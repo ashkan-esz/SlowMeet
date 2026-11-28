@@ -107,6 +107,26 @@ assert.deepEqual(take(), [
   "filter add dev lo protocol ipv6 u32 match u16 4000 0xffff at 40 flowid 1:90"
 ]);
 
+// Moving one participant without rebuilding the qdisc: the tier's filters at
+// prio 10 and 11, ahead of the auto-prio ones, and a lift that deletes just
+// those prios (and does not mind when there is nothing to delete).
+netem.applyParticipantTierOverride(50123, "moderate");
+assert.deepEqual(take(), [
+  "filter add dev lo protocol ip prio 10 u32 match ip sport 50123 0xffff flowid 1:20",
+  "filter add dev lo protocol ip prio 10 u32 match ip dport 50123 0xffff flowid 1:20",
+  "filter add dev lo protocol ipv6 prio 11 u32 match u16 50123 0xffff at 40 flowid 1:20",
+  "filter add dev lo protocol ipv6 prio 11 u32 match u16 50123 0xffff at 42 flowid 1:20"
+]);
+netem.liftTierOverrides();
+assert.deepEqual(take(), ["filter del dev lo protocol ip prio 10", "filter del dev lo protocol ipv6 prio 11"]);
+netem.__setTcRunner((args) => {
+  calls.push(args.join(" "));
+  throw new Error("RTNETLINK answers: No such file or directory");
+}, () => classShow);
+netem.liftTierOverrides();
+assert.equal(take().length, 2, "a lift with nothing to delete tries both prios and does not throw");
+netem.__setTcRunner((args) => calls.push(args.join(" ")), () => classShow);
+
 // TCP ports: protocol 6 plus the port in each direction, v4 and v6.
 netem.applyTcpPortTier(3478, "relay-lossy");
 assert.deepEqual(take(), [

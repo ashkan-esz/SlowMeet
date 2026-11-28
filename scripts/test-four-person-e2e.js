@@ -524,8 +524,8 @@ const clearRoomProfiles = netemTiers.clearRoomProfiles;
 // after a scenario passes (assertScenarioShaping), so a classifier that never
 // matched a port fails the scenario instead of passing it unimpaired.
 const shapingProofs = [];
-function armParticipantTiers(tierByRole, readPorts) {
-  const armer = netemTiers.armParticipantTiers(tierByRole, pages, readPorts);
+function armParticipantTiers(tierByRole, readPorts, options) {
+  const armer = netemTiers.armParticipantTiers(tierByRole, pages, readPorts, undefined, options);
   const proof = {
     tiers: [...new Set(Object.values(tierByRole).filter((tier) => tier !== "clean"))],
     before: netemTiers.tierClassCounters(), after: undefined, armer
@@ -3239,6 +3239,17 @@ function formatAdaptationTimeline(samples) {
   }).join(" ");
 }
 
+// What the samples that were not "good" measured, so a step-down on a clean
+// link names its cause: round trip, inbound jitter, the browser's send
+// estimate, and which loss measurement the verdict used.
+function formatNotGoodSamples(samples) {
+  return samples.filter((sample) => !sample.good).map((sample) =>
+    `${Math.round(sample.t)}s:L${sample.level} rtt=${sample.rttMs === null ? "?" : Math.round(sample.rttMs)}ms ` +
+    `jitter=${sample.jitterMs === null ? "?" : Math.round(sample.jitterMs)}ms ` +
+    `send=${sample.estimatedOutgoingKbps ?? "?"}kbps video=${sample.outgoingVideoKbps ?? "?"}kbps ` +
+    `loss=${sample.lossPct ?? "?"}%(${sample.ownLinkSource ?? "?"}) uplinkLoss=${sample.uplinkLossPct ?? "?"}%`).join("; ");
+}
+
 // The camera sender's first encoding on the page's current peer connection.
 // No screen share is live in the scenarios that read it, so the only video
 // sender is the camera.
@@ -3442,6 +3453,17 @@ async function scenarioAllFastLinkTopQuality() {
     installRoomQdisc({ include: ["fast-2", "fast-3", "fast-4"] });
     armer = armParticipantTiers(tierByRole);
   };
+  // P2's stay on the moderate tier, on top of its fast tier.
+  let moderateArmer;
+  const liftModerate = async () => {
+    if (!moderateArmer) return;
+    const lifting = moderateArmer;
+    moderateArmer = undefined;
+    lifting.stopped = true;
+    // A pass in flight could classify a port after the lift.
+    await lifting.done;
+    netemTiers.liftTierOverrides();
+  };
   const snapshots = [];
   let packetCountersAtArm = null;
   try {
@@ -3484,7 +3506,7 @@ async function scenarioAllFastLinkTopQuality() {
       assert.ok(samples.length >= 10, `${role} produced only ${samples.length} ladder samples in the 15s hold window`);
       assert.ok(samples.every((sample) => sample.selected === "auto"), `${role} left the Automatic profile during the hold window`);
       assert.equal(summary.minLevel, topAutomaticLevel,
-        `${role} stepped down from the top Auto level on the fast tier: ${formatAdaptationTimeline(samples)}`);
+        `${role} stepped down from the top Auto level on the fast tier: ${formatAdaptationTimeline(samples)}; not good: ${formatNotGoodSamples(samples)}`);
       assert.equal(summary.suspendedSamples, 0,
         `${role} suspended video on the fast tier: ${formatAdaptationTimeline(samples)}`);
       // Every sample, not one end-of-window snapshot: a badge that flickers
@@ -3504,8 +3526,14 @@ async function scenarioAllFastLinkTopQuality() {
       console.log(`[fast] ${role} held Auto level ${summary.minLevel} for ${samples.length} samples: rtt<=${summary.maxRttMs}ms loss<=${summary.maxLossPct}% poor=${summary.poorSamples} maxBitrate=${encoding.maxBitrate} maxFramerate=${encoding.maxFramerate}`);
     }
 
-    // One link turns bad and comes back.
-    arm({ ...allFast, P2: "moderate" });
+    // One link turns bad and comes back. Only P2's traffic is moved (override
+    // filters): rebuilding the qdisc here, as arm() does, dropped what the
+    // three fast participants had queued and stepped their delay. On a
+    // machine slow enough that the fake cameras send about 100 kbps (CI's 4
+    // CPUs at load 9), each browser then cut its send estimate from about 900
+    // to about 170 kbps, under the 220 kbps "poor" bar, and the fast
+    // participants' ladders stepped down: this scenario's CI-only failure.
+    moderateArmer = armParticipantTiers({ P2: "moderate" }, undefined, { override: true });
     const impairedSampler = startAdaptationSampler(roles);
     await delay(20000);
     const impaired = await impairedSampler.stop();
@@ -3520,17 +3548,27 @@ async function scenarioAllFastLinkTopQuality() {
     // minimum) stays clean and its ladder holds the top level. This is the
     // contrast case for one-fast-three-bad-uplinks, where no clean stream is
     // left and B1 steps the good participant down.
+    // Printed on every run: how close each fast participant came to the
+    // "poor" bars (send estimate under 220 kbps, jitter over 50 ms, round trip
+    // over 250 ms) while only P2's link was bad.
+    console.log(`[fast] P2 on moderate, worst per fast participant: ${roles.filter((item) => item !== "P2").map((role) => {
+      const samples = impaired.timeline.get(role);
+      const finite = (pick) => samples.map(pick).filter((value) => Number.isFinite(value) && value > 0);
+      const sends = finite((sample) => sample.estimatedOutgoingKbps);
+      return `${role} send>=${sends.length ? Math.min(...sends) : "?"}kbps jitter<=${Math.round(Math.max(0, ...finite((sample) => sample.jitterMs)))}ms ` +
+        `rtt<=${Math.round(Math.max(0, ...finite((sample) => sample.rttMs)))}ms`;
+    }).join("; ")}`);
     for (const role of roles.filter((item) => item !== "P2")) {
       const samples = impaired.timeline.get(role);
       assert.ok(samples.length >= 10, `${role} produced only ${samples.length} ladder samples in P2's moderate window`);
       assert.equal(impairedSummaries[role].minLevel, topAutomaticLevel,
-        `${role} on the fast tier stepped down while only P2's link was moderate: ${formatAdaptationTimeline(samples)}`);
+        `${role} on the fast tier stepped down while only P2's link was moderate: ${formatAdaptationTimeline(samples)}; not good: ${formatNotGoodSamples(samples)}`);
       assert.equal(impairedSummaries[role].suspendedSamples, 0,
         `${role} on the fast tier paused its video while only P2's link was moderate: ${formatAdaptationTimeline(samples)}`);
     }
     console.log(`[fast] P2 on moderate for 20s — min Auto levels: ${roles.map((role) =>
       `${role}=${impairedSummaries[role].minLevel}${impairedSummaries[role].suspendedSamples ? "(paused)" : ""}`).join(" ")}`);
-    arm(allFast);
+    await liftModerate();
     await Promise.all(roles.map((role) =>
       waitForTopAutomaticLevel(role, 90000, "after P2's moderate window lifted")));
     for (const role of roles) {
@@ -3563,6 +3601,7 @@ async function scenarioAllFastLinkTopQuality() {
     console.log(`[fast] at failure: load ${failure.loadavg.map((value) => value.toFixed(1)).join("/")}, ${failure.freeMemMB} MB free; tiers:\n${failure.tierStats}\n${failure.processes}`);
     throw error;
   } finally {
+    if (moderateArmer) moderateArmer.stopped = true;
     if (armer) armer.stopped = true;
     clearRoomProfiles();
   }

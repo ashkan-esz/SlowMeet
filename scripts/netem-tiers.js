@@ -260,6 +260,39 @@ function applyParticipantTier(port, tierName) {
   for (const command of participantFilterCommands(port, tierName)) tcRun(command);
 }
 
+// Moves a port to another tier for a while without touching anyone else. The
+// same filters at prio 10 (IPv4) and 11 (IPv6) are evaluated before the
+// auto-prio tier filters (49152 and counting down), so they win while they
+// exist, and deleting the two prios puts every overridden port back on the
+// tier it had. The other way to move one participant, deleting the root
+// qdisc and building it again, drops what every participant had queued and
+// takes their delay away and back: measured on the participants that were
+// not being moved, 1.5 to 2.4 % loss for a moment and a browser send
+// estimate cut from about 900 to about 170 kbps.
+function overrideFilterCommands(port, tierName) {
+  return participantFilterCommands(port, tierName).map(([filter, add, dev, device, protocol, family, ...rest]) =>
+    [filter, add, dev, device, protocol, family, "prio", family === "ipv6" ? "11" : "10", ...rest]);
+}
+
+function overrideLiftCommands() {
+  return [
+    ["filter", "del", "dev", "lo", "protocol", "ip", "prio", "10"],
+    ["filter", "del", "dev", "lo", "protocol", "ipv6", "prio", "11"]
+  ];
+}
+
+function applyParticipantTierOverride(port, tierName) {
+  for (const command of overrideFilterCommands(port, tierName)) tcRun(command);
+}
+
+// Removes every override. A prio with no filter left makes tc fail, which is
+// the state this asks for.
+function liftTierOverrides() {
+  for (const command of overrideLiftCommands()) {
+    try { tcRun(command); } catch (_) {}
+  }
+}
+
 // Shapes a TCP port in both directions (the participant's TURN/TCP or
 // signaling connection) into a tier. IPv6 matches next-header 6 at byte 6.
 function tcpPortFilterCommands(port, tierName) {
@@ -531,7 +564,10 @@ async function pageGatheredIcePorts(page) {
 // appliedAt maps "role:port" -> time, events lists every classification in
 // order, and errors keeps every failed read or tc call instead of dropping
 // it. intervalMs (default 2000) is how often the ports are re-read.
-function armParticipantTiers(tierByRole, pages, readPorts = pageLocalIcePorts, log = console.log, { intervalMs = 2000, sleep = delay } = {}) {
+// override: true classifies with the override filters above, for moving a
+// participant that another armer already put on a tier; the caller stops
+// this armer, waits for .done and calls liftTierOverrides() to move it back.
+function armParticipantTiers(tierByRole, pages, readPorts = pageLocalIcePorts, log = console.log, { intervalMs = 2000, sleep = delay, override = false } = {}) {
   const applied = new Map();
   const stop = { stopped: false, applied, appliedAt: new Map(), events: [], errors: [] };
   stop.done = (async () => {
@@ -543,7 +579,8 @@ function armParticipantTiers(tierByRole, pages, readPorts = pageLocalIcePorts, l
           for (const port of ports) {
             if (!applied.get(role)?.has(port)) {
               if (!applied.has(role)) applied.set(role, new Set());
-              applyParticipantTier(port, tier);
+              if (override) applyParticipantTierOverride(port, tier);
+              else applyParticipantTier(port, tier);
               applied.get(role).add(port);
               const at = Date.now();
               stop.appliedAt.set(`${role}:${port}`, at);
@@ -565,6 +602,7 @@ module.exports = {
   tiers, defaultTierNames, tcRun, tcOut, snapshotTierStats, installRoomQdisc, applyParticipantTier,
   clearRoomProfiles, pageLocalIcePorts, pageGatheredIcePorts, armParticipantTiers,
   roomQdiscCommands, participantFilterCommands, applyTcpPortTier, tcpPortFilterCommands,
+  overrideFilterCommands, overrideLiftCommands, applyParticipantTierOverride, liftTierOverrides,
   setTierLink, tierLinkCommands, flapTier, parseClassCounters, tierClassCounters, classCounterDelta,
   armRoleUdpIsolation, isolationAllowCommands, isolationCatchAllCommands, isolationLiftCommands,
   __setTcRunner,
