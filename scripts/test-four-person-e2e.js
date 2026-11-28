@@ -4895,6 +4895,29 @@ async function waitForTileVideoHeight(observer, sender, accept, description, tim
   assert.fail(`${observer} decodes ${sender}'s camera at ${height} px, not ${description}: ${JSON.stringify(layers)}`);
 }
 
+// encodingCameraTopHeight is the frame height of the top camera layer a
+// publisher is encoding right now: the largest among its simulcast encodings
+// whose framesEncoded moved over one second. Chromium holds a layer back for
+// its own bandwidth estimate (seen on a busy machine with AV1 through
+// SimulcastEncoderAdapter), and no receiver can get more than that.
+async function encodingCameraTopHeight(page) {
+  const sample = () => page.evaluate(async () => {
+    const out = {};
+    (await cameraSender?.getStats?.())?.forEach((report) => {
+      if (report.type === "outbound-rtp") out[report.rid || "-"] = { frames: report.framesEncoded || 0, height: report.frameHeight || 0 };
+    });
+    return out;
+  });
+  const before = await sample();
+  await delay(1000);
+  const after = await sample();
+  let top = 0;
+  for (const [rid, now] of Object.entries(after)) {
+    if (now.frames > (before[rid]?.frames ?? now.frames)) top = Math.max(top, now.height);
+  }
+  return top;
+}
+
 async function suspendedPublishers() {
   const suspended = [];
   for (const [role, page] of pages) {
@@ -4982,7 +5005,28 @@ async function scenarioSimulcastMixedRoom() {
     } catch (_) {
       assert.fail(`P3 stayed on the low camera layer after its downlink cap lifted (${await layerOf("P3")})`);
     }
-    await waitForTileVideoHeight("P3", "P1", (height) => height === 360, "the 360 px top layer after the cap lifted");
+    // P3 climbs back to the top layer P1 is encoding. On a loaded machine
+    // Chromium can hold back P1's 360 px layer for its own bandwidth
+    // estimate; the SFU then forwards the 180 px layer. A black tile is the
+    // failure: the SFU used to keep a held-back layer selected while the
+    // browser resent its old packets as probes (0 px).
+    {
+      const observer = pages.get("P3");
+      const publisherID = await participantIDFor(observer, names[roles.indexOf("P1")]);
+      const deadline = Date.now() + 30000;
+      let height = -1;
+      let top = -1;
+      while (Date.now() < deadline) {
+        top = await encodingCameraTopHeight(pages.get("P1"));
+        height = await tileVideoHeight(observer, publisherID);
+        if (height > 0 && height === top) break;
+      }
+      if (!(height > 0 && height === top)) {
+        assert.fail(`P3 decodes P1's camera at ${height} px after the cap lifted, while P1 encodes up to ${top} px: ` +
+          JSON.stringify(await describeCameraLayers(observer, publisherID)));
+      }
+      if (top < 360) console.log(`[simulcast-mixed-room] P1 encodes only up to ${top} px after the cap lifted; P3 decodes that layer`);
+    }
     await clearStaleVideoSuspensions();
     await assertFullMeshMedia({ label: "after P3's camera layer climbed back" });
   } finally {

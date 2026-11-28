@@ -51,15 +51,22 @@ type publication struct {
 	// (video_codecs.go), empty for audio. payloadType is the ingress payload
 	// type that codec was read from; it changes when the publisher's browser
 	// switches codec on the same track.
-	codecName    string
-	payloadType  uint8
-	remote       *pion.TrackRemote
-	source       *webrtc.Peer
-	tracks       map[string]*publicationTarget
-	senders      map[string]*pion.RTPSender
-	limiter      *bitrateLimiter
+	codecName   string
+	payloadType uint8
+	remote      *pion.TrackRemote
+	source      *webrtc.Peer
+	tracks      map[string]*publicationTarget
+	senders     map[string]*pion.RTPSender
+	limiter     *bitrateLimiter
+	// lastPacketAt is when a packet last arrived (audio) or a packet of a
+	// new video frame last arrived (noteVideoPacket). Camera layer selection
+	// reads it (hasRecentPacket).
 	lastPacketAt atomic.Int64
 	paused       atomic.Bool
+	// newestTimestamp is the newest RTP timestamp of this video
+	// publication's packets. Only its read loop touches it (noteVideoPacket).
+	newestTimestamp    uint32
+	hasNewestTimestamp bool
 	// lastKeyFrameRequest is when (Unix nanoseconds) a keyframe request last
 	// reached this publication's publisher; see allowKeyFrameRequest.
 	lastKeyFrameRequest atomic.Int64
@@ -1440,7 +1447,7 @@ func (r *Router) forwardVideo(pub *publication) {
 				continue
 			}
 		}
-		pub.lastPacketAt.Store(time.Now().UnixNano())
+		pub.noteVideoPacket(packet, time.Now())
 		if pub.paused.Load() {
 			if !wasPaused {
 				history = videoFrameHistory{}
@@ -1762,6 +1769,30 @@ func cameraLayerRank(layer string) int {
 		}
 	}
 	return len(cameraLayersByQuality)
+}
+
+// staleVideoTimestampWindow is how far behind the newest RTP timestamp a
+// packet may be and still count as a resend: 10 s at the 90 kHz video clock.
+// A larger step back is a new timestamp base, not a resend.
+const staleVideoTimestampWindow = 10 * 90000
+
+// noteVideoPacket stamps lastPacketAt only for a packet of a frame newer than
+// every one before it. A browser whose encoder stopped a simulcast layer for
+// its bandwidth estimate can keep sending that layer's recent packets again
+// as bandwidth probes: about 20 a second of 658 bytes, with no new frame.
+// Counting those kept the dead layer "live", so a receiver that preferred it
+// got neither it nor the layer below, and its tile showed nothing (the "0 px"
+// failure of simulcast-mixed-room in docs/network-testing.md).
+func (pub *publication) noteVideoPacket(packet *rtp.Packet, now time.Time) {
+	if pub.hasNewestTimestamp {
+		behind := int32(pub.newestTimestamp - packet.Timestamp)
+		if behind >= 0 && behind < staleVideoTimestampWindow {
+			return
+		}
+	}
+	pub.newestTimestamp = packet.Timestamp
+	pub.hasNewestTimestamp = true
+	pub.lastPacketAt.Store(now.UnixNano())
 }
 
 func (pub *publication) hasRecentPacket(now time.Time) bool {

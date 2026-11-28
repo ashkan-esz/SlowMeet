@@ -1337,3 +1337,54 @@ func TestApplyTrackOpsSkipsRemoveForMigratedSender(t *testing.T) {
 		t.Fatalf("receiver senders after removal = %d, want 0", got)
 	}
 }
+
+// A simulcast layer whose encoder stopped can keep arriving as resends of its
+// recent packets (the browser's bandwidth probes). Those must not keep the
+// layer selected: the receiver falls to the layer still making frames, and
+// returns once the stopped layer makes new frames again.
+func TestResentPacketsDoNotKeepAStoppedCameraLayerSelected(t *testing.T) {
+	router := NewRouter()
+	router.cameraLayers["receiver"] = "medium"
+	medium := newTestLayerPublication(t, router, "medium")
+	low := newTestLayerPublication(t, router, "low")
+	selected := func(now time.Time) string {
+		router.mu.RLock()
+		defer router.mu.RUnlock()
+		return router.selectedCameraLayerLocked(medium, "receiver", now)
+	}
+	packet := func(timestamp uint32) *rtp.Packet {
+		return &rtp.Packet{Header: rtp.Header{Timestamp: timestamp}, Payload: make([]byte, 658)}
+	}
+
+	start := time.Now()
+	medium.noteVideoPacket(packet(90000), start)
+	low.noteVideoPacket(packet(90000), start)
+	if got := selected(start); got != "medium" {
+		t.Fatalf("selected %q with both layers making frames, want the preferred medium", got)
+	}
+
+	// Four seconds of medium resending its last frame and an older one, while
+	// low keeps making frames at 15 fps.
+	for tick := 1; tick <= 60; tick++ {
+		now := start.Add(time.Duration(tick) * time.Second / 15)
+		medium.noteVideoPacket(packet(90000), now)
+		medium.noteVideoPacket(packet(84000), now)
+		low.noteVideoPacket(packet(90000+uint32(tick)*6000), now)
+	}
+	stopped := start.Add(4 * time.Second)
+	if got := selected(stopped); got != "low" {
+		t.Fatalf("selected %q after medium made no new frame for 4 s, want low", got)
+	}
+
+	medium.noteVideoPacket(packet(2000000), stopped)
+	if got := selected(stopped); got != "medium" {
+		t.Fatalf("selected %q once medium made a new frame, want medium", got)
+	}
+
+	// A step back of more than the resend window (10 s at 90 kHz) is a new
+	// timestamp base, not a resend.
+	medium.noteVideoPacket(packet(1000), stopped.Add(4*time.Second))
+	if got := selected(stopped.Add(4 * time.Second)); got != "medium" {
+		t.Fatalf("selected %q after medium restarted its timestamps, want medium", got)
+	}
+}

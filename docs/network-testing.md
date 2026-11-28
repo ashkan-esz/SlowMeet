@@ -162,7 +162,7 @@ what should change. Fixing an issue means flipping that assertion.
   `MutationObserver` on `li[data-participant-id]` in the
   `createParticipant` init script) to see what kept the tile.
 
-- **Open: `simulcast-mixed-room` still fails now and then.** After B17 it
+- **Fixed: `simulcast-mixed-room`'s "0 px after the cap lifted".** After B17 it
   was recorded as 4 of 4. Measured again: 1 failure in 6 runs on the B17
   commit and 4 in 10 with B18 and B19 fixed, too few runs to call the two
   rates different. Three of the four fail as "P3 decodes P1's camera at 0 px,
@@ -196,6 +196,29 @@ what should change. Fixing an issue means flipping that assertion.
   machine load: in alternating runs while another browser suite ran beside
   them, 3 of 6 failed without the B12 layer-writer fix and 1 of 6 with it,
   and 6 of 10 failed with the fix in a run of its own beside that suite.
+  Cause, from per-second samples of a failing run under that load: P1's
+  medium encoding stopped producing frames (`framesEncoded` stuck,
+  `qualityLimitationReason` `bandwidth`), but Chromium kept sending about
+  20 packets a second of 658 bytes on that layer, no new frame among them:
+  resends of its recent packets as bandwidth probes. The SFU counted every
+  packet as a sign of life (`lastPacketAt`, read by `hasRecentPacket`), so
+  it kept choosing P1's medium layer for P3, which wanted it, and held back
+  the low layer; P3 received nothing of P1. Where the layer went silent
+  instead, the SFU fell back to low after 3 s and P3 showed 180 px. The SFU
+  now counts a layer live only for a packet of a newer frame
+  (`noteVideoPacket`: an RTP timestamp past the newest, and a step back of
+  more than 10 s as a new base), with
+  `TestResentPacketsDoNotKeepAStoppedCameraLayerSelected`.
+  The scenario's last check now waits for P3 to decode the top layer P1 is
+  encoding, not a fixed 360 px, and fails on a black tile: under load P1
+  can hold back its 360 px layer for its own estimate (101 kbit/s of video
+  sent against a 553 kbit/s estimate), and the 180 px layer is the right
+  thing for P3 to show. Under the same load: before, 1 of 10 runs failed
+  with 0 px; with the SFU fix, no 0 px in 10, but 4 of 10 failed the old
+  fixed 360 px check while showing 180 px; with both changes, 9 of 10 passed
+  (two of them with P1 encoding only 180 px). The other failure, in 2 of 20
+  runs, is a different one, still open: "P3 on the narrow downlink never
+  stepped down to the low camera layer".
 
 - **Closed, a fault of the test: "signaling reconnects under network
   impairment" failed every second run** of `make test-media-e2e-netns` (3
@@ -722,7 +745,7 @@ TURN/TCP fallback. None of them runs in CI. They also cover:
   layer (B12); a receiver on the `narrow-downlink` tier (700 kbit, fits
   only the low layers) steps down and decodes every camera at 180 px while
   the fast and clean receivers keep 360 px, then climbs back once the cap
-  lifts. It and `seat-handover-churn-simulcast` run on a server with
+  lifts, to the top layer the fast publisher is encoding. It and `seat-handover-churn-simulcast` run on a server with
   `SIMULCAST_ENABLED=true`.
 
 The netns runner uses Chromium for all four participants unless
