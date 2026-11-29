@@ -55,11 +55,10 @@ func validName(name string) bool {
 	if !utf8.ValidString(name) {
 		return false
 	}
-	runes := []rune(name)
-	if len(runes) < 1 || len(runes) > 32 {
+	if n := utf8.RuneCountInString(name); n < 1 || n > 32 {
 		return false
 	}
-	for _, char := range runes {
+	for _, char := range name {
 		if unicode.IsControl(char) {
 			return false
 		}
@@ -115,7 +114,8 @@ func (m *Meeting) SetRaisedHand(id string, raised bool) ([]Participant, error) {
 		}
 	}
 
-	changed := []Participant{participant}
+	changed := make([]Participant, 1, len(m.raisedHandIDs)+1)
+	changed[0] = participant
 	for index, participantID := range m.raisedHandIDs {
 		queued := m.participants[participantID]
 		queued.HandOrder = index + 1

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -299,6 +300,8 @@ func (g *relayAddressGenerator) listen(port int) (net.PacketConn, net.Addr, erro
 		return nil, nil, err
 	}
 	g.openPorts.mark(port, true)
+	relayAddr, ok := netip.AddrFromSlice(g.addresses.relayIP)
+	relayAddr = relayAddr.Unmap()
 	return &relayPacketConn{
 		PacketConn:   conn,
 		addresses:    g.addresses,
@@ -308,6 +311,8 @@ func (g *relayAddressGenerator) listen(port int) (net.PacketConn, net.Addr, erro
 		sfuPortMax:   g.sfuPortMax,
 		listenPort:   g.listenPort,
 		relayToRelay: g.relayToRelay,
+		relayAddr:    relayAddr,
+		relayAddrOK:  ok && relayAddr.Is4(),
 	}, &net.UDPAddr{IP: g.addresses.relayIP, Port: port}, nil
 }
 
@@ -358,7 +363,12 @@ type relayPacketConn struct {
 	sfuPortMax   int
 	listenPort   int
 	relayToRelay bool
-	closeOnce    sync.Once
+	// relayAddr is relayIP as a netip.Addr, precomputed so WriteTo can send to
+	// the local leg without allocating a net.UDPAddr per datagram. It is used
+	// only when relayAddrOK is set.
+	relayAddr   netip.Addr
+	relayAddrOK bool
+	closeOnce   sync.Once
 }
 
 // isRelayPort reports whether port is a relay socket that is open now.
@@ -408,6 +418,9 @@ func (c *relayPacketConn) WriteTo(payload []byte, destination net.Addr) (int, er
 			return 0, errPeerPortNotAllowed
 		}
 		if c.addresses.translate && udp.IP.Equal(c.addresses.publicIP) {
+			if udpConn, ok := c.PacketConn.(*net.UDPConn); ok && c.relayAddrOK && udp.Port >= 0 && udp.Port <= 0xFFFF {
+				return udpConn.WriteToUDPAddrPort(payload, netip.AddrPortFrom(c.relayAddr, uint16(udp.Port)))
+			}
 			destination = &net.UDPAddr{IP: c.addresses.relayIP, Port: udp.Port}
 		}
 	}
