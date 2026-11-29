@@ -774,6 +774,22 @@ way; the rest of the netns list has not.
 | `make test-known-failing-go` | the Go tests that pinned B5–B8, all fixed (expected to pass) | ~2 min |
 | `make test-soak-netns-strict` | the weak-network soak with full windows and continuity | ~7 min |
 
+Two knobs run the netns suites in parallel namespaces, each with its own
+loopback, server and room:
+
+- `MEDIA_E2E_FOUR_JOBS=N` splits the four-person selection into N shards and
+  runs them at once (`MEDIA_E2E_FOUR_JOBS=4 make test-media-e2e-four-netns`).
+  A single shard runs with `MEDIA_E2E_FOUR_SHARD=k/n`; shards are balanced
+  by the usual CI duration of each scenario (`shardSeconds` in
+  `scripts/test-four-person-e2e.js`), and CI runs the list as four shards on
+  four runners.
+- `SLOWMEET_WEAKNET_JOBS=N` runs each Go weak-net test in a namespace of its
+  own, N at once (`SLOWMEET_WEAKNET_JOBS=10 make test-weaknet`: 139 s down
+  to 40 s on a 32-core machine).
+
+Impairment results are CPU sensitive (a shard runs four browsers), so keep N
+well under the core count; the defaults stay at one namespace.
+
 Run one scenario with `MEDIA_E2E_FOUR_SCENARIO=<exact name> make
 test-media-e2e-four-netns`. Grouped scenarios never match a substring, so
 the CI list cannot pick them up by accident. The CI list names one of them

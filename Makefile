@@ -177,7 +177,7 @@ test-media-e2e-four-scenario: ## Run a subset of the four-person suite: MEDIA_E2
 test-media-e2e-four-list: ## List the four-person suite scenarios
 	MEDIA_E2E_FOUR_LIST=1 $(NODE) scripts/test-four-person-e2e.js
 
-test-media-e2e-four-netns: ## Run the four-person mixed-quality room scenarios in an isolated network namespace
+test-media-e2e-four-netns: ## Run the four-person mixed-quality room scenarios in an isolated network namespace (MEDIA_E2E_FOUR_JOBS=N runs N shards at once)
 	./scripts/test-four-person-e2e-netns.sh
 
 # Keep in sync with the four-person list in .github/workflows/ci.yml.
@@ -204,7 +204,7 @@ test-connection-methods-e2e: ## Verify live connection method switching and admi
 test-media-e2e-netns: ## Test media quality degradation and recovery in an isolated network namespace
 	./scripts/test-media-e2e-netns.sh
 
-test-weaknet: ## Run the Go weak-network integration suite in an isolated network namespace
+test-weaknet: ## Run the Go weak-network integration suite in an isolated network namespace (SLOWMEET_WEAKNET_JOBS=N runs N tests at once)
 	./scripts/test-go-weaknet.sh
 
 test-weaknet-extended: ## Run the Go weak-network suite including the extended tests (thin uplinks, all-impaired mesh, burst loss)

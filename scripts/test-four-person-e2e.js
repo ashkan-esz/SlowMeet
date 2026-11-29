@@ -5214,7 +5214,41 @@ function scenarioFilter() {
     (group && groups.includes(group)) ||
     raw.some((entry) => group ? name === entry : (name === entry || name.includes(entry))));
   assert.ok(selected.length, `no scenario matches MEDIA_E2E_FOUR_SCENARIO=${process.env.MEDIA_E2E_FOUR_SCENARIO || ""} MEDIA_E2E_FOUR_GROUP=${process.env.MEDIA_E2E_FOUR_GROUP || ""}; known scenarios:\n  ${scenarios.map((scenario) => scenario.name).join("\n  ")}`);
-  return selected;
+  return shardOf(selected);
+}
+
+// Rough seconds per scenario on a CI runner, used only to balance shards;
+// a stale or missing value unbalances them but never drops a scenario.
+const shardSeconds = {
+  "cold-join-under-impairment": 91, "one-fast-three-bad-uplinks": 78, "all-four-impaired": 72,
+  "bad-downlink-among-bad-senders": 69, "delay-and-jitter-links": 66, "all-fast-link-top-quality": 66,
+  "fluctuating-link": 43, "mixed-quality-room": 36, "slow-uplink-room": 34, "all-distinct-qualities": 33,
+  "slow-bandwidth-room": 29, "blackout-and-recovery": 27, "reconnect-after-expiry-under-impairment": 25,
+  "ice-restart-under-impairment": 25, "reconnect-under-impairment": 25, "screen-share-mixed-quality": 22,
+  "impaired-sharer-screen-share": 16,
+};
+
+// shardOf keeps the part of the selection that MEDIA_E2E_FOUR_SHARD=k/n
+// assigns to shard k: scenarios are dealt longest first to the shard with the
+// least time so far, so the shards of one selection are disjoint and together
+// cover it. Within a shard the selection order is kept.
+function shardOf(selected) {
+  const value = process.env.MEDIA_E2E_FOUR_SHARD;
+  if (!value) return selected;
+  const match = /^(\d+)\/(\d+)$/.exec(value.trim());
+  const index = match ? Number(match[1]) : 0;
+  const count = match ? Number(match[2]) : 0;
+  assert.ok(count >= 1 && index >= 1 && index <= count, `MEDIA_E2E_FOUR_SHARD=${value} must be k/n with 1 <= k <= n`);
+  const totals = new Array(count).fill(0);
+  const assigned = new Map();
+  const seconds = (scenario) => shardSeconds[scenario.name] ?? 30;
+  const byLength = [...selected].sort((a, b) => seconds(b) - seconds(a) || a.name.localeCompare(b.name));
+  for (const scenario of byLength) {
+    const shard = totals.indexOf(Math.min(...totals));
+    totals[shard] += seconds(scenario);
+    assigned.set(scenario, shard + 1);
+  }
+  return selected.filter((scenario) => assigned.get(scenario) === index);
 }
 
 function reproductionFor(scenario) {
@@ -5288,7 +5322,12 @@ async function saveFailure(error) {
     }
     return;
   }
-  console.log(`[engines] ${engineMode}; [scenarios] ${selected.map((scenario) => scenario.name).join(", ")}`);
+  const shardLabel = process.env.MEDIA_E2E_FOUR_SHARD ? `; [shard] ${process.env.MEDIA_E2E_FOUR_SHARD}` : "";
+  console.log(`[engines] ${engineMode}${shardLabel}; [scenarios] ${selected.map((scenario) => scenario.name).join(", ")}`);
+  if (!selected.length) {
+    console.log(`SKIP | shard ${process.env.MEDIA_E2E_FOUR_SHARD} got no scenario of this selection`);
+    return;
+  }
   try {
     server = await startServer();
     let ran = 0;
