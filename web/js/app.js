@@ -51,6 +51,13 @@ const settingsCamera = document.querySelector("#settings-camera");
 const settingsSpeaker = document.querySelector("#settings-speaker");
 const settingsPreview = document.querySelector("#settings-preview");
 const micLevelMeter = document.querySelector("#mic-level-meter");
+// Last level written to the mic meter; the speaker loop skips the DOM writes
+// when the rounded level has not moved.
+let lastMicMeterLevel = null;
+const chatTimeFormat = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+const micIndicatorIcons = new WeakMap();
+const micOnIconMarkup = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>';
+const micOffIconMarkup = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6M4 4l16 16"/></svg>';
 const peopleList = document.querySelector("#people-list");
 const peopleCount = document.querySelector("#people-count");
 const selfView = document.querySelector("#self-view");
@@ -446,9 +453,10 @@ function renderMeetingLayout() {
   const visible = participantOrder
     .map((id) => participantElements.get(id))
     .filter((element) => element && !element.item.hidden && visibleIDs.has(element.item.dataset.participantId));
+  const visibleSet = new Set(visible);
   const excluded = participantOrder
     .map((id) => participantElements.get(id))
-    .filter((element) => element && !visible.includes(element));
+    .filter((element) => element && !visibleSet.has(element));
   const append = (container, element, className = "") => {
     if (!container || !element) return;
     element.item.classList.toggle("is-layout-main", className === "main");
@@ -465,11 +473,12 @@ function renderMeetingLayout() {
     const pinned = pinnedParticipantIDs
       .map((participantID) => participantElements.get(participantID))
       .filter(Boolean);
-    pinnedMain.style.setProperty("--pinned-count", String(Math.max(1, pinned.length)));
+    setStylePropertyIfChanged(pinnedMain, "--pinned-count", String(Math.max(1, pinned.length)));
     pinnedLayout.dataset.pinnedCount = String(pinned.length);
     pinnedLayout.dataset.unpinnedCount = String(Math.max(0, visible.length - pinned.length));
     pinned.forEach((element) => append(pinnedMain, element, "main"));
-    visible.filter((element) => !pinned.includes(element)).forEach((element) => append(pinnedFilmstrip, element));
+    const pinnedSet = new Set(pinned);
+    visible.filter((element) => !pinnedSet.has(element)).forEach((element) => append(pinnedFilmstrip, element));
   }
   excluded.forEach((element) => append(layoutParking, element));
   updateStageFocusState();
@@ -667,8 +676,8 @@ function updateParticipantTileState(element) {
   } else if (cameraState === "unknown") {
     label = "Connecting…";
   }
-  element.state.textContent = label;
-  element.state.hidden = !label;
+  if (element.state.textContent !== label) element.state.textContent = label;
+  if (element.state.hidden !== !label) element.state.hidden = !label;
 }
 
 let peopleListSignature = "";
@@ -809,10 +818,13 @@ function updateParticipantVideoVisibility(element) {
   const hasScreen = Boolean(element.screenVideo?.srcObject) && element.item.dataset.sharing === "true";
   const screenMain = hasScreen;
   element.item.classList.toggle("is-screen-main", screenMain);
-  element.item.dataset.receiveVideo = String(visible);
-  element.avatar.hidden = visible || hasScreen;
-  element.cameraVideo.hidden = !visible || screenMain;
-  element.screenVideo.hidden = !hasScreen;
+  const receiveVideo = String(visible);
+  if (element.item.dataset.receiveVideo !== receiveVideo) element.item.dataset.receiveVideo = receiveVideo;
+  const avatarHidden = Boolean(visible || hasScreen);
+  if (element.avatar.hidden !== avatarHidden) element.avatar.hidden = avatarHidden;
+  const cameraHidden = Boolean(!visible || screenMain);
+  if (element.cameraVideo.hidden !== cameraHidden) element.cameraVideo.hidden = cameraHidden;
+  if (element.screenVideo.hidden !== !hasScreen) element.screenVideo.hidden = !hasScreen;
   // play()/pause() churn runs several times per second per tile during
   // active conversation; only touch the elements when the state changed.
   if (visible && !screenMain) {
@@ -1456,10 +1468,7 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
   const timestamp = document.createElement("time");
   const timestampDate = timestampValue ? new Date(timestampValue) : new Date();
   timestamp.dateTime = Number.isNaN(timestampDate.getTime()) ? new Date().toISOString() : timestampDate.toISOString();
-  timestamp.textContent = new Date(timestamp.dateTime).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit"
-  });
+  timestamp.textContent = chatTimeFormat.format(Number.isNaN(timestampDate.getTime()) ? new Date(timestamp.dateTime) : timestampDate);
   meta.append(authorLabel, timestamp);
   const content = document.createElement("div");
   content.className = "chat-message__body";
@@ -3725,8 +3734,9 @@ function runSpeakerDetection(timestamp) {
   speakerAnalyzers.forEach((entry, participantID) => {
     entry.analyser.getByteTimeDomainData(entry.data);
     let total = 0;
-    for (const value of entry.data) {
-      const normalized = (value - 128) / 128;
+    const data = entry.data;
+    for (let i = 0; i < data.length; i++) {
+      const normalized = (data[i] - 128) / 128;
       total += normalized * normalized;
     }
     const rms = Math.sqrt(total / entry.data.length);
@@ -3735,8 +3745,11 @@ function runSpeakerDetection(timestamp) {
     const levelDb = 20 * Math.log10(Math.max(entry.level, 0.000001));
     if (participantID === localParticipantID && micLevelMeter) {
       const level = Math.max(0, Math.min(100, Math.round(((levelDb + 60) / 60) * 100)));
-      micLevelMeter.setAttribute("aria-valuenow", String(level));
-      micLevelMeter.firstElementChild.style.setProperty("--level-meter-fill", String(level / 100));
+      if (level !== lastMicMeterLevel) {
+        lastMicMeterLevel = level;
+        micLevelMeter.setAttribute("aria-valuenow", String(level));
+        micLevelMeter.firstElementChild.style.setProperty("--level-meter-fill", String(level / 100));
+      }
     }
     const muted = participantElements.get(participantID)?.item.dataset.mic === "off";
     const aboveThreshold = levelDb > speakerThresholdDb;
@@ -3879,6 +3892,7 @@ function resetSpeakerDetection() {
     element.item.classList.remove("is-speaking");
   });
   if (micLevelMeter) {
+    lastMicMeterLevel = null;
     micLevelMeter.setAttribute("aria-valuenow", "0");
     if (micLevelMeter.firstElementChild) {
       micLevelMeter.firstElementChild.style.setProperty("--level-meter-fill", "0");
@@ -6588,13 +6602,18 @@ function updateMediaState(message) {
   element.micIndicator.hidden = audioOn;
   element.micIndicator.classList.toggle("is-on", audioOn);
   element.micIndicator.classList.toggle("is-off", !audioOn);
-  element.micIndicator.innerHTML = audioOn
-    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>'
-    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6M4 4l16 16"/></svg>';
+  const micIcon = audioOn ? micOnIconMarkup : micOffIconMarkup;
+  if (micIndicatorIcons.get(element.micIndicator) !== micIcon) {
+    micIndicatorIcons.set(element.micIndicator, micIcon);
+    element.micIndicator.innerHTML = micIcon;
+  }
   const cameraStatus = videoPaused ? "paused for low bandwidth" : (videoOn ? "on" : "off");
-  element.micIndicator.setAttribute("aria-label",
-    `${element.name.textContent}: microphone ${audioOn ? "on" : "off"}; camera ${cameraStatus}`);
-  element.micIndicator.title = `Microphone ${audioOn ? "on" : "off"} · Camera ${cameraStatus}`;
+  const micLabel = `${element.name.textContent}: microphone ${audioOn ? "on" : "off"}; camera ${cameraStatus}`;
+  if (element.micIndicator.getAttribute("aria-label") !== micLabel) {
+    element.micIndicator.setAttribute("aria-label", micLabel);
+  }
+  const micTitle = `Microphone ${audioOn ? "on" : "off"} · Camera ${cameraStatus}`;
+  if (element.micIndicator.title !== micTitle) element.micIndicator.title = micTitle;
   updateParticipantTileState(element);
   updateParticipantAriaLabel(element);
   renderPeopleList();
