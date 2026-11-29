@@ -6168,9 +6168,11 @@ async function runDiagnosticsUpdate() {
     // slow decoder on a perfect link does not downgrade (and never recover)
     // the SFU layer.
     const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0;
+    // The SFU's measurement of this download counts as well as the camera's
+    // own stats (cameraLayerLossPct).
     const layerDecision = chooseCameraLayer(
       cameraLayer, cameraLayerPoorSamples, cameraLayerGoodSamples,
-      values.cameraPacketLossPct,
+      cameraLayerLossPct(ownLink, values.cameraPacketLossPct),
       decodeDropsNotNetwork ? 0 : values.cameraDroppedFramesPct
     );
     cameraLayerPoorSamples = layerDecision.poorSamples;

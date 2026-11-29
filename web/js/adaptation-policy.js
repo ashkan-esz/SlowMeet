@@ -156,6 +156,22 @@ function shouldRecoverVideo(goodSamples, isGood, threshold = 5) {
   return isGood && goodSamples >= threshold;
 }
 
+// cameraLayerLossPct is the loss the camera layer choice reads: the SFU's
+// measurement of this download when it is recent (ownLink from
+// chooseOwnLinkQuality), or the camera's own inbound loss when that is higher
+// or the SFU's is missing. The SFU's resends hide loss from the browser's
+// inbound-rtp counters, as they did for the quality ladder before F4: P3 on a
+// full 700 kbit downlink read at most 3.2 % in its camera stats while the
+// SFU measured 6.3 %, and its layer never stepped down.
+function cameraLayerLossPct(ownLink, cameraLossPct) {
+  const camera = Number.isFinite(cameraLossPct) && cameraLossPct >= 0 ? cameraLossPct : null;
+  const server = ownLink?.source === "server" && Number.isFinite(ownLink.lossPct) && ownLink.lossPct >= 0
+    ? ownLink.lossPct
+    : null;
+  if (server === null) return camera;
+  return camera === null ? server : Math.max(server, camera);
+}
+
 function chooseCameraLayer(layer, poorSamples, goodSamples, packetLossPct, droppedFramesPct) {
   const layers = ["low", "medium", "high"];
   const current = layers.includes(layer) ? layer : "medium";
@@ -651,6 +667,7 @@ if (typeof module !== "undefined") {
     createClimbBackoff,
     shouldRecoverVideo,
     chooseCameraLayer,
+    cameraLayerLossPct,
     planCameraSimulcast,
     fitCameraSimulcastEncodings,
     applyServerDefaults,
