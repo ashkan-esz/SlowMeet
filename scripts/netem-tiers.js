@@ -129,7 +129,12 @@ const optInTiers = {
   // full-size ones: three 360p cameras on the normal profile forward ~840
   // kbps at the top layer and ~360 kbps at the low one. Only receiving is
   // shaped, like the capped tier.
-  "narrow-downlink": { classID: "1:d0", handle: "d0:", rate: "700kbit", delay: "50ms", loss: "0%", downlinkOnly: true, limit: "30" },
+  // 450 kbit fits three 180 px layers and their audio (about 3 x 48 + 180
+  // kbit/s) but not three 360 px layers, even when the encoders leave most of
+  // their 280 kbit/s budget unused: on generated video under machine load
+  // they sent 106-177 kbit/s, and three of those fit the 700 kbit this tier
+  // had, so the receiver was right not to step down.
+  "narrow-downlink": { classID: "1:d0", handle: "d0:", rate: "450kbit", delay: "50ms", loss: "0%", downlinkOnly: true, limit: "30" },
   // A DOWNLOAD that only loses packets: 12 % loss at a 10 ms delay, no rate
   // cap, a clean uplink. Neither the round trip nor the send path shows
   // anything, so only inbound loss can reveal the damage, which is exactly
