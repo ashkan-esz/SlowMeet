@@ -315,6 +315,7 @@ func (h *Hub) Close() {
 func (h *Hub) BroadcastConfig(cfg config.Config) {
 	screenShareEnabled := cfg.EnableScreenShare
 	retainChatHistory := cfg.RetainChatHistory
+	videoCodecs := cfg.EffectiveVideoCodecs()
 	releasedScreenShare := false
 	releasedScreenSharerID := ""
 	h.mu.Lock()
@@ -327,9 +328,9 @@ func (h *Hub) BroadcastConfig(cfg config.Config) {
 	}
 	// Publishers hear the new room list before the router starts refusing a
 	// codec the administrator just removed, so they switch first.
-	h.refreshRoomVideoCodecsLocked(cfg.EffectiveVideoCodecs(), nil)
+	h.refreshRoomVideoCodecsLocked(videoCodecs, nil)
 	h.mu.Unlock()
-	h.router.SetAllowedVideoCodecs(cfg.EffectiveVideoCodecs())
+	h.router.SetAllowedVideoCodecs(videoCodecs)
 	h.router.SetLimits(media.Limits{
 		MaxAudioBitrate: cfg.MaxAudioBitrate,
 		MaxVideoBitrate: cfg.MaxVideoBitrate,
@@ -344,7 +345,7 @@ func (h *Hub) BroadcastConfig(cfg config.Config) {
 		MaxAudioBitrate: cfg.MaxAudioBitrate, MaxVideoQuality: cfg.EffectiveMaxVideoQuality(),
 		ScreenShareEnabled: &screenShareEnabled,
 		RetainChatHistory:  &retainChatHistory,
-		VideoCodecs:        cfg.EffectiveVideoCodecs(),
+		VideoCodecs:        videoCodecs,
 		DefaultVideoCodec:  cfg.EffectiveDefaultVideoCodec(),
 	})
 	if !cfg.RetainChatHistory {
@@ -409,7 +410,7 @@ func (h *Hub) cancelChatHistoryExpiry(roomID string) {
 }
 
 func (h *Hub) chatHistorySnapshot(roomID string) []ChatHistoryEntry {
-	if !h.Config.Snapshot().RetainChatHistory {
+	if !h.Config.Current().RetainChatHistory {
 		return nil
 	}
 	h.mu.RLock()
@@ -428,7 +429,7 @@ func (h *Hub) chatHistorySnapshotLocked(roomID string) []ChatHistoryEntry {
 }
 
 func (h *Hub) recordChatMessage(roomID string, entry ChatHistoryEntry) {
-	if !h.Config.Snapshot().RetainChatHistory {
+	if !h.Config.Current().RetainChatHistory {
 		return
 	}
 	h.mu.Lock()
@@ -473,7 +474,7 @@ func (h *Hub) recordAndBroadcastChat(c *client, msg Message, entry *ChatHistoryE
 }
 
 func (h *Hub) scheduleChatHistoryExpiry(roomID string) {
-	if !h.Config.Snapshot().RetainChatHistory || h.Meeting.Count() != 0 {
+	if !h.Config.Current().RetainChatHistory || h.Meeting.Count() != 0 {
 		return
 	}
 	h.mu.Lock()
@@ -528,7 +529,7 @@ func (h *Hub) disconnect(c *client) {
 	if c.reconnectToken != "" && !superseded {
 		delete(h.activeTokens, c.reconnectToken)
 	}
-	timeout := h.Config.Snapshot().ReconnectTimeout
+	timeout := h.Config.Current().ReconnectTimeout
 	// The reconnect grace window defers media teardown: publications and the
 	// peer connection stay alive so a resumed client re-binds its streams
 	// through publication swap — no renegotiation for the rest of the room —
@@ -595,7 +596,7 @@ func (h *Hub) disconnect(c *client) {
 	left := Message{Version: ProtocolVersion, Type: TypeLeft, Participant: &c.participant}
 	left.prepare()
 	for _, client := range clients {
-		_ = client.write(left)
+		_ = client.writePrepared(&left)
 	}
 	h.mu.Lock()
 	if h.pending[c.reconnectToken] == pending {
@@ -1151,7 +1152,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		outbound:   make(chan *Message, outboundQueueSize),
 		writerDone: make(chan struct{}),
 		writeWait:  h.writeWait,
-		remoteIP:   ratelimit.ClientIPWithTrustedProxyCIDRs(r, h.Config.Snapshot().TrustedProxyCIDRs),
+		remoteIP:   ratelimit.ClientIPWithTrustedProxyCIDRs(r, h.Config.Current().TrustedProxyCIDRs),
 	}
 	done := make(chan struct{})
 	c.startWriter(done)
@@ -1241,6 +1242,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if msg.Type == TypeMediaState {
 				msg = roomMessage(c, msg)
+				msg.prepare()
 				h.mu.Lock()
 				previousState, hadPreviousState := h.mediaStates[c.participant.ID]
 				h.mediaStates[c.participant.ID] = msg
@@ -1314,7 +1316,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				msg = roomMessage(c, msg)
 				var entry *ChatHistoryEntry
-				if h.Config.Snapshot().RetainChatHistory {
+				if h.Config.Current().RetainChatHistory {
 					entry = &ChatHistoryEntry{
 						ID: uuid.NewString(), ParticipantID: c.participant.ID, Author: c.participant.Name,
 						Text: msg.ChatText, Timestamp: time.Now().UTC(),
@@ -1534,18 +1536,22 @@ func (c *client) allowVideoSubscriptions() bool {
 }
 
 func readMessage(conn *websocket.Conn, message *Message) error {
-	messageType, payload, err := conn.ReadMessage()
+	messageType, reader, err := conn.NextReader()
 	if err != nil {
 		return err
 	}
 	if messageType != websocket.TextMessage {
 		return fmt.Errorf("signaling messages must be text")
 	}
-	return decodeMessage(payload, message)
+	return decodeMessageFrom(reader, message)
 }
 
 func decodeMessage(payload []byte, message *Message) error {
-	decoder := json.NewDecoder(bytes.NewReader(payload))
+	return decodeMessageFrom(bytes.NewReader(payload), message)
+}
+
+func decodeMessageFrom(reader io.Reader, message *Message) error {
+	decoder := json.NewDecoder(reader)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(message); err != nil {
 		return err
