@@ -147,8 +147,8 @@ const more = document.querySelector("#more");
 const moreStateBadge = document.querySelector("#more-state-badge");
 
 function updateConnectionHistoryControls() {
-  const snapshot = connectionHistoryModel?.get();
-  const hasHistory = Boolean(snapshot);
+  const hasHistory = Boolean(connectionHistoryModel?.hasRecording());
+  const counts = hasHistory ? connectionHistoryModel.counts() : null;
   const active = connectionHistoryModel?.isRecording() || false;
   if (startHistoryRecording) startHistoryRecording.hidden = active;
   if (stopHistoryRecording) stopHistoryRecording.hidden = !active;
@@ -158,7 +158,7 @@ function updateConnectionHistoryControls() {
   if (endedExportConnectionHistory) endedExportConnectionHistory.hidden = !hasHistory;
   if (historyRecordingStatus) {
     historyRecordingStatus.textContent = active ? "Recording connection states and quality samples in this browser." :
-      hasHistory ? `Stopped. Saved ${snapshot.samples.length} quality samples and ${snapshot.stateTransitions.length} state events in this browser.` : "";
+      hasHistory ? `Stopped. Saved ${counts.samples} quality samples and ${counts.transitions} state events in this browser.` : "";
   }
 }
 
@@ -246,7 +246,7 @@ function renderConnectionHistory() {
 }
 
 function showRecordedConnectionHistory() {
-  if (!connectionHistoryModel?.get() || !connectionHistoryPanel) return;
+  if (!connectionHistoryModel?.hasRecording() || !connectionHistoryPanel) return;
   if (!meeting.hidden && meetingSidebar && connectionHistoryPanel.parentElement !== meetingSidebar) {
     meetingSidebar.append(connectionHistoryPanel);
   }
@@ -265,7 +265,7 @@ function hideRecordedConnectionHistory() {
 
 function recordConnectionStateTransition(state, value) {
   connectionHistoryModel?.addTransition(state, value);
-  if (connectionHistoryModel?.get()) updateConnectionHistoryControls();
+  if (connectionHistoryModel?.hasRecording()) updateConnectionHistoryControls();
 }
 
 function exportRecordedConnectionHistory() {
@@ -2363,7 +2363,7 @@ function noteOutboundVideoStat(mimeType, limitationReason, streamID, framesEncod
   const sending = codecs.codecNameFromMime(mimeType);
   if (sending) videoCodecsProven.add(sending);
   videoCodecSentAt = Date.now();
-  if (videoCodecMetric) videoCodecMetric.textContent = codecs.codecLabel(sending) || mimeType;
+  if (videoCodecMetric) setTextIfChanged(videoCodecMetric, codecs.codecLabel(sending) || mimeType);
   // This video started after the codec choice last changed, so its encoder
   // still follows a description written for the earlier choice.
   if (videoCodecDescribed !== videoCodecApplied && peer && renegotiationQueue) {
@@ -2629,7 +2629,7 @@ function describeActivePath(icePath) {
 function updateConnectionActivePath() {
   if (connectionActivePath) {
     const rotating = relayRotationActive && connectionMetrics.icePath?.startsWith("TURN") ? " (rotating)" : "";
-    connectionActivePath.textContent = `Using: ${describeActivePath(connectionMetrics.icePath)}${rotating}`;
+    setTextIfChanged(connectionActivePath, `Using: ${describeActivePath(connectionMetrics.icePath)}${rotating}`);
   }
 }
 
@@ -4788,6 +4788,24 @@ async function startWebRTC() {
   }
 }
 
+// The popover and settings stat rows are static markup, so each pair and its
+// row containers are looked up once instead of on every stats sync.
+const popoverStatRefCache = new Map();
+
+function popoverStatRefs(sourceID, targetID) {
+  if (!popoverStatRefCache.has(sourceID)) {
+    const source = document.querySelector(`#${sourceID}`);
+    const target = document.querySelector(`#${targetID}`);
+    popoverStatRefCache.set(sourceID, {
+      source,
+      sourceRow: source?.closest("div"),
+      target,
+      targetRow: target?.closest("div")
+    });
+  }
+  return popoverStatRefCache.get(sourceID);
+}
+
 function syncConnectionPopoverStats() {
   if (!connectionPopover || connectionPopover.hidden) return;
   const statMap = {
@@ -4798,10 +4816,7 @@ function syncConnectionPopoverStats() {
   };
   let available = false;
   Object.entries(statMap).forEach(([sourceID, targetID]) => {
-    const source = document.querySelector(`#${sourceID}`);
-    const sourceRow = source?.closest("div");
-    const target = document.querySelector(`#${targetID}`);
-    const targetRow = target?.closest("div");
+    const {source, sourceRow, target, targetRow} = popoverStatRefs(sourceID, targetID);
     const visible = Boolean(source && target && sourceRow && !sourceRow.hidden);
     if (target) target.textContent = source?.textContent || "";
     if (targetRow) targetRow.hidden = !visible;
@@ -4869,7 +4884,7 @@ function setConnectionPopoverOpen(open, trigger = null, restoreFocus = true) {
 }
 
 function updateConnectionSummary(level, label) {
-  if (connectionSummaryTitle) connectionSummaryTitle.textContent = label;
+  setTextIfChanged(connectionSummaryTitle, label);
   if (connectionSummaryCopy) {
     const audioAvailable = Boolean(localStream?.getAudioTracks().length);
     const mediaConnected = isPeerConnectionConnected(peer);
@@ -4879,7 +4894,7 @@ function updateConnectionSummary(level, label) {
     const videoText = receiveVideoEnabled
       ? "Incoming video is on for this device."
       : "Incoming video is off for this device.";
-    connectionSummaryCopy.textContent = `${audioText} ${videoText}`;
+    setTextIfChanged(connectionSummaryCopy, `${audioText} ${videoText}`);
   }
   if (connectionPreference) {
     updateConnectionMethodSummary();
@@ -4887,16 +4902,17 @@ function updateConnectionSummary(level, label) {
   updateConnectionPopover(level, label);
   if (!meetingAlert) return;
   const shouldAlert = level === "fair" || level === "poor";
-  meetingAlert.hidden = !shouldAlert;
-  meetingAlert.dataset.level = level || "connecting";
+  if (meetingAlert.hidden !== !shouldAlert) meetingAlert.hidden = !shouldAlert;
+  const alertLevel = level || "connecting";
+  if (meetingAlert.dataset.level !== alertLevel) meetingAlert.dataset.level = alertLevel;
   if (shouldAlert) {
-    meetingAlert.textContent = videoSuspendedAutomatically && !audioOnly?.checked
+    setTextIfChanged(meetingAlert, videoSuspendedAutomatically && !audioOnly?.checked
       ? "Your camera was paused to keep audio connected."
       : label === "Reconnecting"
       ? "Reconnecting media…"
       : level === "poor"
         ? "Connection unstable. Video may be reduced to keep audio connected."
-        : "Connection unstable. Audio is prioritized.";
+        : "Connection unstable. Audio is prioritized.");
   }
 }
 
@@ -5577,9 +5593,8 @@ function setStatValue(element, value) {
   if (!element) return;
   const available = value !== null && value !== undefined && value !== "";
   const row = element.closest("div");
-  if (row) row.hidden = !available;
+  if (row && row.hidden !== !available) row.hidden = !available;
   if (available) element.textContent = value;
-  syncConnectionPopoverStats();
 }
 
 // The settings panel's metric rows are queried once and cached: the
@@ -5592,6 +5607,12 @@ function metricElement(id) {
     metricElementCache.set(id, document.querySelector(`#${id}`));
   }
   return metricElementCache.get(id);
+}
+
+// Skips identical text writes so a steady one-second stats tick does not
+// re-dirty the DOM for labels that did not change.
+function setTextIfChanged(node, text) {
+  if (node && node.textContent !== text) node.textContent = text;
 }
 
 function updateConnectionMetrics(values) {
@@ -5640,15 +5661,16 @@ function updateConnectionMetrics(values) {
   text("metric-screen-format", connectionMetrics.incomingScreenResolution
     ? `${connectionMetrics.incomingScreenResolution} / ${connectionMetrics.incomingScreenFps ?? "Unavailable"} FPS` : "Not active");
   text("metric-reconnects", connectionMetrics.reconnects);
-  const summary = document.querySelector("#connection-metrics-status");
-  if (summary) summary.textContent = connectionMetrics.lastSampleAt ? "Live" : "No sample";
+  text("connection-metrics-status", connectionMetrics.lastSampleAt ? "Live" : "No sample");
   const chipLabel = lastConnectionLevel === "good" && connectionMetrics.rttMs != null
     ? formatRTT(connectionMetrics.rttMs) : connectionMetrics.status;
   if (networkLabel && networkLabel.textContent !== chipLabel) networkLabel.textContent = chipLabel;
   const connectionDescription = lastConnectionLevel === "good" && connectionMetrics.rttMs != null
     ? `Connection status: ${connectionMetrics.status}, path round-trip time ${formatRTT(connectionMetrics.rttMs)}`
     : `Connection status: ${connectionMetrics.status}`;
-  connection?.setAttribute("aria-label", connectionDescription);
+  if (connection && connection.getAttribute("aria-label") !== connectionDescription) {
+    connection.setAttribute("aria-label", connectionDescription);
+  }
   syncConnectionPopoverStats();
 }
 
