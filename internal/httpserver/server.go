@@ -563,13 +563,17 @@ func gzipBytes(data []byte) ([]byte, bool) {
 }
 
 func matchesETag(header, etag string) bool {
-	for _, candidate := range strings.Split(header, ",") {
+	for rest := header; ; {
+		candidate, tail, more := strings.Cut(rest, ",")
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "*" || candidate == etag || strings.TrimPrefix(candidate, "W/") == etag {
 			return true
 		}
+		if !more {
+			return false
+		}
+		rest = tail
 	}
-	return false
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -821,17 +825,20 @@ func acceptsGzip(r *http.Request) bool {
 	if strings.HasPrefix(strings.ToLower(r.Header.Get("Upgrade")), "websocket") {
 		return false
 	}
-	for _, candidate := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+	for rest := r.Header.Get("Accept-Encoding"); ; {
+		candidate, tail, more := strings.Cut(rest, ",")
 		encoding, params, _ := strings.Cut(strings.TrimSpace(strings.ToLower(candidate)), ";")
-		if strings.TrimSpace(encoding) != "gzip" {
-			continue
+		if strings.TrimSpace(encoding) == "gzip" {
+			if q, found := strings.CutPrefix(strings.TrimSpace(params), "q="); found {
+				return parseFloatSafe(q) > 0
+			}
+			return true
 		}
-		if q, found := strings.CutPrefix(strings.TrimSpace(params), "q="); found {
-			return parseFloatSafe(q) > 0
+		if !more {
+			return false
 		}
-		return true
+		rest = tail
 	}
-	return false
 }
 
 func parseFloatSafe(value string) float64 {

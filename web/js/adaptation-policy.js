@@ -286,7 +286,19 @@ function isBelowBitrate(value, threshold) {
   return Number.isFinite(value) && value >= 0 && value < threshold;
 }
 
+// getStats() reports are read several times a second; the selected pair of a
+// given report object never changes, so it is memoized per report object.
+const selectedCandidatePairCache = new WeakMap();
+
 function selectedCandidatePair(report) {
+  const cacheable = report !== null && typeof report === "object";
+  if (cacheable && selectedCandidatePairCache.has(report)) return selectedCandidatePairCache.get(report);
+  const selected = findSelectedCandidatePair(report);
+  if (cacheable) selectedCandidatePairCache.set(report, selected);
+  return selected;
+}
+
+function findSelectedCandidatePair(report) {
   const stats = Array.isArray(report) ? report : Array.from(report?.values?.() || []);
   const pairs = new Map(stats
     .filter((stat) => stat.type === "candidate-pair" && stat.state === "succeeded")

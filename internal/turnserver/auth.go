@@ -27,6 +27,7 @@ import (
 // same username made from the same client address, so they open nothing an
 // expired credential could not already use.
 func newAuthHandler(sharedSecret string, now func() time.Time, logger *slog.Logger) turn.AuthHandler {
+	key := []byte(sharedSecret)
 	return func(request *turn.RequestAttributes) (string, []byte, bool) {
 		expiry, _, _ := strings.Cut(request.Username, ":")
 		expiresAt, err := strconv.ParseInt(expiry, 10, 64)
@@ -40,7 +41,7 @@ func newAuthHandler(sharedSecret string, now func() time.Time, logger *slog.Logg
 				"expiry", expiresAt, "remote", addrString(request.SrcAddr))
 			return "", nil, false
 		}
-		mac := hmac.New(sha1.New, []byte(sharedSecret))
+		mac := hmac.New(sha1.New, key)
 		_, _ = mac.Write([]byte(request.Username))
 		password := base64.StdEncoding.EncodeToString(mac.Sum(nil))
 		// The whole username identifies the user, so an allocation answers only

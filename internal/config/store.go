@@ -108,6 +108,11 @@ func (s *Store) Snapshot() Config {
 	return cloneConfig(*s.cfg.Load())
 }
 
+// Current returns the live config. Callers must not modify it or any slice/map it contains.
+func (s *Store) Current() *Config {
+	return s.cfg.Load()
+}
+
 func (s *Store) CheckAdminPassword(candidate string) bool {
 	return s.Snapshot().checkAdminPassword(candidate)
 }

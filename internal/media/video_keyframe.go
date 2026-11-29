@@ -13,11 +13,55 @@ import (
 // answers false for anything it does not recognise. It exists so a keyframe
 // request stops being repeated once the keyframe is on its way.
 func startsVideoKeyFrame(mimeType string, payload []byte) bool {
+	return startsKeyFrameOfKind(keyFrameCodecOf(mimeType), payload)
+}
+
+// startsKeyFrame is startsVideoKeyFrame for this publication. The codec kind is
+// derived from the publication's MIME type once, on first use; the type never
+// changes after the publication is created. Only the publication's forwarding
+// goroutine calls it.
+func (pub *publication) startsKeyFrame(payload []byte) bool {
+	if pub.keyFrameKind == keyFrameCodecUnknown {
+		pub.keyFrameKind = keyFrameCodecOf(pub.codec.MimeType)
+	}
+	return startsKeyFrameOfKind(pub.keyFrameKind, payload)
+}
+
+// keyFrameCodec is the codec family a keyframe check dispatches on.
+type keyFrameCodec uint8
+
+const (
+	keyFrameCodecUnknown keyFrameCodec = iota
+	keyFrameCodecVP8
+	keyFrameCodecVP9
+	keyFrameCodecAV1
+	keyFrameCodecH264
+	keyFrameCodecOther
+)
+
+// keyFrameCodecOf maps a MIME type to its keyframe check family, comparing the
+// type names case-insensitively.
+func keyFrameCodecOf(mimeType string) keyFrameCodec {
+	switch {
+	case strings.EqualFold(mimeType, pion.MimeTypeVP8):
+		return keyFrameCodecVP8
+	case strings.EqualFold(mimeType, pion.MimeTypeVP9):
+		return keyFrameCodecVP9
+	case strings.EqualFold(mimeType, pion.MimeTypeAV1):
+		return keyFrameCodecAV1
+	case strings.EqualFold(mimeType, pion.MimeTypeH264):
+		return keyFrameCodecH264
+	}
+	return keyFrameCodecOther
+}
+
+// startsKeyFrameOfKind applies the payload check for one codec family.
+func startsKeyFrameOfKind(kind keyFrameCodec, payload []byte) bool {
 	if len(payload) == 0 {
 		return false
 	}
-	switch {
-	case strings.EqualFold(mimeType, pion.MimeTypeVP8):
+	switch kind {
+	case keyFrameCodecVP8:
 		// RFC 7741: the first packet of the first partition (reserved bits
 		// clear), a payload header whose P bit is clear, and the start code
 		// every VP8 keyframe carries after its three-byte frame tag.
@@ -26,7 +70,7 @@ func startsVideoKeyFrame(mimeType string, payload []byte) bool {
 		return err == nil && payload[0]&0x48 == 0 && packet.S == 1 && packet.PID == 0 &&
 			len(picture) >= 6 && picture[0]&0x01 == 0 &&
 			picture[3] == 0x9d && picture[4] == 0x01 && picture[5] == 0x2a
-	case strings.EqualFold(mimeType, pion.MimeTypeVP9):
+	case keyFrameCodecVP9:
 		// RFC 9628: the beginning of a frame that is not predicted from
 		// another picture, in the lowest spatial layer.
 		var packet codecs.VP9Packet
@@ -34,11 +78,11 @@ func startsVideoKeyFrame(mimeType string, payload []byte) bool {
 			return false
 		}
 		return packet.B && !packet.P && packet.SID == 0
-	case strings.EqualFold(mimeType, pion.MimeTypeAV1):
+	case keyFrameCodecAV1:
 		// AV1 RTP: the aggregation header's N bit marks the first packet of a
 		// new coded video sequence; Z set would make it a continuation.
 		return payload[0]&0x80 == 0 && payload[0]&0x08 != 0
-	case strings.EqualFold(mimeType, pion.MimeTypeH264):
+	case keyFrameCodecH264:
 		return startsH264KeyFrame(payload)
 	}
 	return false

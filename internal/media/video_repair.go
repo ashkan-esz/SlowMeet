@@ -84,7 +84,7 @@ func (f *videoRepairFrame) markSeen(sequence uint16) {
 func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoFrameHistory,
 	frames chan<- videoFrame, packet *rtp.Packet,
 ) bool {
-	if startsVideoKeyFrame(pub.codec.MimeType, packet.Payload) {
+	if pub.startsKeyFrame(packet.Payload) {
 		// Once per picture: H.264 sends its parameter set and the picture as
 		// separate packets, and a retransmission repeats the first packet.
 		if stamp := keyFrameStamp(packet.Timestamp); pub.keyFrameTimestamp.Swap(stamp) != stamp {

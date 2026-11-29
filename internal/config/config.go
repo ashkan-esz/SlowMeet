@@ -558,7 +558,7 @@ func (c Config) TURNCredentials(subject string, now time.Time) (string, string, 
 		return "", "", false
 	}
 	expiresAt := now.Add(c.TURNCredentialTTL).Unix()
-	username := fmt.Sprintf("%d:%s", expiresAt, subject)
+	username := strconv.FormatInt(expiresAt, 10) + ":" + subject
 	mac := hmac.New(sha1.New, []byte(c.TURNSharedSecret))
 	_, _ = mac.Write([]byte(username))
 	return username, base64.StdEncoding.EncodeToString(mac.Sum(nil)), true

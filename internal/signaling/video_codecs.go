@@ -35,14 +35,14 @@ func (h *Hub) allowedVideoCodecs() []string {
 	if h.Config == nil {
 		return config.SupportedVideoCodecs()
 	}
-	return h.Config.Snapshot().EffectiveVideoCodecs()
+	return h.Config.Current().EffectiveVideoCodecs()
 }
 
 func (h *Hub) defaultVideoCodec() string {
 	if h.Config == nil {
 		return config.Config{}.EffectiveDefaultVideoCodec()
 	}
-	return h.Config.Snapshot().EffectiveDefaultVideoCodec()
+	return h.Config.Current().EffectiveDefaultVideoCodec()
 }
 
 // setVideoCodecClaimLocked records what a participant's browser supports. It
@@ -80,7 +80,7 @@ func (h *Hub) refreshRoomVideoCodecsLocked(allowed []string, excluded *client) [
 	if h.roomVideoCodecs == nil || !slices.Equal(room, h.roomVideoCodecs) {
 		h.roomVideoCodecs = room
 		h.broadcastExceptLocked(excluded, Message{
-			Version: ProtocolVersion, Type: TypeVideoCodecState, RoomVideoCodecs: slices.Clone(room),
+			Version: ProtocolVersion, Type: TypeVideoCodecState, RoomVideoCodecs: room,
 		})
 	}
 	return slices.Clone(room)

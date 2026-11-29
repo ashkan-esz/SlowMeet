@@ -60,7 +60,12 @@ func (q *audioMailbox) expireLocked(now time.Time) {
 }
 
 func (q *audioMailbox) enqueue(packet *rtp.Packet) bool {
-	bytes := packet.MarshalSize()
+	return q.enqueueSized(packet, packet.MarshalSize())
+}
+
+// enqueueSized is enqueue for a caller that has already measured the packet;
+// bytes must equal packet.MarshalSize().
+func (q *audioMailbox) enqueueSized(packet *rtp.Packet, bytes int) bool {
 	q.mu.Lock()
 	now := q.now()
 	q.expireLocked(now)

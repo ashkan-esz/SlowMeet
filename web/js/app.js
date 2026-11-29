@@ -51,6 +51,13 @@ const settingsCamera = document.querySelector("#settings-camera");
 const settingsSpeaker = document.querySelector("#settings-speaker");
 const settingsPreview = document.querySelector("#settings-preview");
 const micLevelMeter = document.querySelector("#mic-level-meter");
+// Last level written to the mic meter; the speaker loop skips the DOM writes
+// when the rounded level has not moved.
+let lastMicMeterLevel = null;
+const chatTimeFormat = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+const micIndicatorIcons = new WeakMap();
+const micOnIconMarkup = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>';
+const micOffIconMarkup = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6M4 4l16 16"/></svg>';
 const peopleList = document.querySelector("#people-list");
 const peopleCount = document.querySelector("#people-count");
 const selfView = document.querySelector("#self-view");
@@ -140,8 +147,8 @@ const more = document.querySelector("#more");
 const moreStateBadge = document.querySelector("#more-state-badge");
 
 function updateConnectionHistoryControls() {
-  const snapshot = connectionHistoryModel?.get();
-  const hasHistory = Boolean(snapshot);
+  const hasHistory = Boolean(connectionHistoryModel?.hasRecording());
+  const counts = hasHistory ? connectionHistoryModel.counts() : null;
   const active = connectionHistoryModel?.isRecording() || false;
   if (startHistoryRecording) startHistoryRecording.hidden = active;
   if (stopHistoryRecording) stopHistoryRecording.hidden = !active;
@@ -151,7 +158,7 @@ function updateConnectionHistoryControls() {
   if (endedExportConnectionHistory) endedExportConnectionHistory.hidden = !hasHistory;
   if (historyRecordingStatus) {
     historyRecordingStatus.textContent = active ? "Recording connection states and quality samples in this browser." :
-      hasHistory ? `Stopped. Saved ${snapshot.samples.length} quality samples and ${snapshot.stateTransitions.length} state events in this browser.` : "";
+      hasHistory ? `Stopped. Saved ${counts.samples} quality samples and ${counts.transitions} state events in this browser.` : "";
   }
 }
 
@@ -239,7 +246,7 @@ function renderConnectionHistory() {
 }
 
 function showRecordedConnectionHistory() {
-  if (!connectionHistoryModel?.get() || !connectionHistoryPanel) return;
+  if (!connectionHistoryModel?.hasRecording() || !connectionHistoryPanel) return;
   if (!meeting.hidden && meetingSidebar && connectionHistoryPanel.parentElement !== meetingSidebar) {
     meetingSidebar.append(connectionHistoryPanel);
   }
@@ -258,7 +265,7 @@ function hideRecordedConnectionHistory() {
 
 function recordConnectionStateTransition(state, value) {
   connectionHistoryModel?.addTransition(state, value);
-  if (connectionHistoryModel?.get()) updateConnectionHistoryControls();
+  if (connectionHistoryModel?.hasRecording()) updateConnectionHistoryControls();
 }
 
 function exportRecordedConnectionHistory() {
@@ -446,9 +453,10 @@ function renderMeetingLayout() {
   const visible = participantOrder
     .map((id) => participantElements.get(id))
     .filter((element) => element && !element.item.hidden && visibleIDs.has(element.item.dataset.participantId));
+  const visibleSet = new Set(visible);
   const excluded = participantOrder
     .map((id) => participantElements.get(id))
-    .filter((element) => element && !visible.includes(element));
+    .filter((element) => element && !visibleSet.has(element));
   const append = (container, element, className = "") => {
     if (!container || !element) return;
     element.item.classList.toggle("is-layout-main", className === "main");
@@ -465,11 +473,12 @@ function renderMeetingLayout() {
     const pinned = pinnedParticipantIDs
       .map((participantID) => participantElements.get(participantID))
       .filter(Boolean);
-    pinnedMain.style.setProperty("--pinned-count", String(Math.max(1, pinned.length)));
+    setStylePropertyIfChanged(pinnedMain, "--pinned-count", String(Math.max(1, pinned.length)));
     pinnedLayout.dataset.pinnedCount = String(pinned.length);
     pinnedLayout.dataset.unpinnedCount = String(Math.max(0, visible.length - pinned.length));
     pinned.forEach((element) => append(pinnedMain, element, "main"));
-    visible.filter((element) => !pinned.includes(element)).forEach((element) => append(pinnedFilmstrip, element));
+    const pinnedSet = new Set(pinned);
+    visible.filter((element) => !pinnedSet.has(element)).forEach((element) => append(pinnedFilmstrip, element));
   }
   excluded.forEach((element) => append(layoutParking, element));
   updateStageFocusState();
@@ -667,8 +676,8 @@ function updateParticipantTileState(element) {
   } else if (cameraState === "unknown") {
     label = "Connecting…";
   }
-  element.state.textContent = label;
-  element.state.hidden = !label;
+  if (element.state.textContent !== label) element.state.textContent = label;
+  if (element.state.hidden !== !label) element.state.hidden = !label;
 }
 
 let peopleListSignature = "";
@@ -809,10 +818,13 @@ function updateParticipantVideoVisibility(element) {
   const hasScreen = Boolean(element.screenVideo?.srcObject) && element.item.dataset.sharing === "true";
   const screenMain = hasScreen;
   element.item.classList.toggle("is-screen-main", screenMain);
-  element.item.dataset.receiveVideo = String(visible);
-  element.avatar.hidden = visible || hasScreen;
-  element.cameraVideo.hidden = !visible || screenMain;
-  element.screenVideo.hidden = !hasScreen;
+  const receiveVideo = String(visible);
+  if (element.item.dataset.receiveVideo !== receiveVideo) element.item.dataset.receiveVideo = receiveVideo;
+  const avatarHidden = Boolean(visible || hasScreen);
+  if (element.avatar.hidden !== avatarHidden) element.avatar.hidden = avatarHidden;
+  const cameraHidden = Boolean(!visible || screenMain);
+  if (element.cameraVideo.hidden !== cameraHidden) element.cameraVideo.hidden = cameraHidden;
+  if (element.screenVideo.hidden !== !hasScreen) element.screenVideo.hidden = !hasScreen;
   // play()/pause() churn runs several times per second per tile during
   // active conversation; only touch the elements when the state changed.
   if (visible && !screenMain) {
@@ -1456,10 +1468,7 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
   const timestamp = document.createElement("time");
   const timestampDate = timestampValue ? new Date(timestampValue) : new Date();
   timestamp.dateTime = Number.isNaN(timestampDate.getTime()) ? new Date().toISOString() : timestampDate.toISOString();
-  timestamp.textContent = new Date(timestamp.dateTime).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit"
-  });
+  timestamp.textContent = chatTimeFormat.format(Number.isNaN(timestampDate.getTime()) ? new Date(timestamp.dateTime) : timestampDate);
   meta.append(authorLabel, timestamp);
   const content = document.createElement("div");
   content.className = "chat-message__body";
@@ -2354,7 +2363,7 @@ function noteOutboundVideoStat(mimeType, limitationReason, streamID, framesEncod
   const sending = codecs.codecNameFromMime(mimeType);
   if (sending) videoCodecsProven.add(sending);
   videoCodecSentAt = Date.now();
-  if (videoCodecMetric) videoCodecMetric.textContent = codecs.codecLabel(sending) || mimeType;
+  if (videoCodecMetric) setTextIfChanged(videoCodecMetric, codecs.codecLabel(sending) || mimeType);
   // This video started after the codec choice last changed, so its encoder
   // still follows a description written for the earlier choice.
   if (videoCodecDescribed !== videoCodecApplied && peer && renegotiationQueue) {
@@ -2620,7 +2629,7 @@ function describeActivePath(icePath) {
 function updateConnectionActivePath() {
   if (connectionActivePath) {
     const rotating = relayRotationActive && connectionMetrics.icePath?.startsWith("TURN") ? " (rotating)" : "";
-    connectionActivePath.textContent = `Using: ${describeActivePath(connectionMetrics.icePath)}${rotating}`;
+    setTextIfChanged(connectionActivePath, `Using: ${describeActivePath(connectionMetrics.icePath)}${rotating}`);
   }
 }
 
@@ -3725,8 +3734,9 @@ function runSpeakerDetection(timestamp) {
   speakerAnalyzers.forEach((entry, participantID) => {
     entry.analyser.getByteTimeDomainData(entry.data);
     let total = 0;
-    for (const value of entry.data) {
-      const normalized = (value - 128) / 128;
+    const data = entry.data;
+    for (let i = 0; i < data.length; i++) {
+      const normalized = (data[i] - 128) / 128;
       total += normalized * normalized;
     }
     const rms = Math.sqrt(total / entry.data.length);
@@ -3735,8 +3745,11 @@ function runSpeakerDetection(timestamp) {
     const levelDb = 20 * Math.log10(Math.max(entry.level, 0.000001));
     if (participantID === localParticipantID && micLevelMeter) {
       const level = Math.max(0, Math.min(100, Math.round(((levelDb + 60) / 60) * 100)));
-      micLevelMeter.setAttribute("aria-valuenow", String(level));
-      micLevelMeter.firstElementChild.style.setProperty("--level-meter-fill", String(level / 100));
+      if (level !== lastMicMeterLevel) {
+        lastMicMeterLevel = level;
+        micLevelMeter.setAttribute("aria-valuenow", String(level));
+        micLevelMeter.firstElementChild.style.setProperty("--level-meter-fill", String(level / 100));
+      }
     }
     const muted = participantElements.get(participantID)?.item.dataset.mic === "off";
     const aboveThreshold = levelDb > speakerThresholdDb;
@@ -3879,6 +3892,7 @@ function resetSpeakerDetection() {
     element.item.classList.remove("is-speaking");
   });
   if (micLevelMeter) {
+    lastMicMeterLevel = null;
     micLevelMeter.setAttribute("aria-valuenow", "0");
     if (micLevelMeter.firstElementChild) {
       micLevelMeter.firstElementChild.style.setProperty("--level-meter-fill", "0");
@@ -4774,6 +4788,24 @@ async function startWebRTC() {
   }
 }
 
+// The popover and settings stat rows are static markup, so each pair and its
+// row containers are looked up once instead of on every stats sync.
+const popoverStatRefCache = new Map();
+
+function popoverStatRefs(sourceID, targetID) {
+  if (!popoverStatRefCache.has(sourceID)) {
+    const source = document.querySelector(`#${sourceID}`);
+    const target = document.querySelector(`#${targetID}`);
+    popoverStatRefCache.set(sourceID, {
+      source,
+      sourceRow: source?.closest("div"),
+      target,
+      targetRow: target?.closest("div")
+    });
+  }
+  return popoverStatRefCache.get(sourceID);
+}
+
 function syncConnectionPopoverStats() {
   if (!connectionPopover || connectionPopover.hidden) return;
   const statMap = {
@@ -4784,10 +4816,7 @@ function syncConnectionPopoverStats() {
   };
   let available = false;
   Object.entries(statMap).forEach(([sourceID, targetID]) => {
-    const source = document.querySelector(`#${sourceID}`);
-    const sourceRow = source?.closest("div");
-    const target = document.querySelector(`#${targetID}`);
-    const targetRow = target?.closest("div");
+    const {source, sourceRow, target, targetRow} = popoverStatRefs(sourceID, targetID);
     const visible = Boolean(source && target && sourceRow && !sourceRow.hidden);
     if (target) target.textContent = source?.textContent || "";
     if (targetRow) targetRow.hidden = !visible;
@@ -4855,7 +4884,7 @@ function setConnectionPopoverOpen(open, trigger = null, restoreFocus = true) {
 }
 
 function updateConnectionSummary(level, label) {
-  if (connectionSummaryTitle) connectionSummaryTitle.textContent = label;
+  setTextIfChanged(connectionSummaryTitle, label);
   if (connectionSummaryCopy) {
     const audioAvailable = Boolean(localStream?.getAudioTracks().length);
     const mediaConnected = isPeerConnectionConnected(peer);
@@ -4865,7 +4894,7 @@ function updateConnectionSummary(level, label) {
     const videoText = receiveVideoEnabled
       ? "Incoming video is on for this device."
       : "Incoming video is off for this device.";
-    connectionSummaryCopy.textContent = `${audioText} ${videoText}`;
+    setTextIfChanged(connectionSummaryCopy, `${audioText} ${videoText}`);
   }
   if (connectionPreference) {
     updateConnectionMethodSummary();
@@ -4873,16 +4902,17 @@ function updateConnectionSummary(level, label) {
   updateConnectionPopover(level, label);
   if (!meetingAlert) return;
   const shouldAlert = level === "fair" || level === "poor";
-  meetingAlert.hidden = !shouldAlert;
-  meetingAlert.dataset.level = level || "connecting";
+  if (meetingAlert.hidden !== !shouldAlert) meetingAlert.hidden = !shouldAlert;
+  const alertLevel = level || "connecting";
+  if (meetingAlert.dataset.level !== alertLevel) meetingAlert.dataset.level = alertLevel;
   if (shouldAlert) {
-    meetingAlert.textContent = videoSuspendedAutomatically && !audioOnly?.checked
+    setTextIfChanged(meetingAlert, videoSuspendedAutomatically && !audioOnly?.checked
       ? "Your camera was paused to keep audio connected."
       : label === "Reconnecting"
       ? "Reconnecting media…"
       : level === "poor"
         ? "Connection unstable. Video may be reduced to keep audio connected."
-        : "Connection unstable. Audio is prioritized.";
+        : "Connection unstable. Audio is prioritized.");
   }
 }
 
@@ -5563,9 +5593,8 @@ function setStatValue(element, value) {
   if (!element) return;
   const available = value !== null && value !== undefined && value !== "";
   const row = element.closest("div");
-  if (row) row.hidden = !available;
+  if (row && row.hidden !== !available) row.hidden = !available;
   if (available) element.textContent = value;
-  syncConnectionPopoverStats();
 }
 
 // The settings panel's metric rows are queried once and cached: the
@@ -5578,6 +5607,12 @@ function metricElement(id) {
     metricElementCache.set(id, document.querySelector(`#${id}`));
   }
   return metricElementCache.get(id);
+}
+
+// Skips identical text writes so a steady one-second stats tick does not
+// re-dirty the DOM for labels that did not change.
+function setTextIfChanged(node, text) {
+  if (node && node.textContent !== text) node.textContent = text;
 }
 
 function updateConnectionMetrics(values) {
@@ -5626,15 +5661,16 @@ function updateConnectionMetrics(values) {
   text("metric-screen-format", connectionMetrics.incomingScreenResolution
     ? `${connectionMetrics.incomingScreenResolution} / ${connectionMetrics.incomingScreenFps ?? "Unavailable"} FPS` : "Not active");
   text("metric-reconnects", connectionMetrics.reconnects);
-  const summary = document.querySelector("#connection-metrics-status");
-  if (summary) summary.textContent = connectionMetrics.lastSampleAt ? "Live" : "No sample";
+  text("connection-metrics-status", connectionMetrics.lastSampleAt ? "Live" : "No sample");
   const chipLabel = lastConnectionLevel === "good" && connectionMetrics.rttMs != null
     ? formatRTT(connectionMetrics.rttMs) : connectionMetrics.status;
   if (networkLabel && networkLabel.textContent !== chipLabel) networkLabel.textContent = chipLabel;
   const connectionDescription = lastConnectionLevel === "good" && connectionMetrics.rttMs != null
     ? `Connection status: ${connectionMetrics.status}, path round-trip time ${formatRTT(connectionMetrics.rttMs)}`
     : `Connection status: ${connectionMetrics.status}`;
-  connection?.setAttribute("aria-label", connectionDescription);
+  if (connection && connection.getAttribute("aria-label") !== connectionDescription) {
+    connection.setAttribute("aria-label", connectionDescription);
+  }
   syncConnectionPopoverStats();
 }
 
@@ -6588,13 +6624,18 @@ function updateMediaState(message) {
   element.micIndicator.hidden = audioOn;
   element.micIndicator.classList.toggle("is-on", audioOn);
   element.micIndicator.classList.toggle("is-off", !audioOn);
-  element.micIndicator.innerHTML = audioOn
-    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>'
-    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6M4 4l16 16"/></svg>';
+  const micIcon = audioOn ? micOnIconMarkup : micOffIconMarkup;
+  if (micIndicatorIcons.get(element.micIndicator) !== micIcon) {
+    micIndicatorIcons.set(element.micIndicator, micIcon);
+    element.micIndicator.innerHTML = micIcon;
+  }
   const cameraStatus = videoPaused ? "paused for low bandwidth" : (videoOn ? "on" : "off");
-  element.micIndicator.setAttribute("aria-label",
-    `${element.name.textContent}: microphone ${audioOn ? "on" : "off"}; camera ${cameraStatus}`);
-  element.micIndicator.title = `Microphone ${audioOn ? "on" : "off"} · Camera ${cameraStatus}`;
+  const micLabel = `${element.name.textContent}: microphone ${audioOn ? "on" : "off"}; camera ${cameraStatus}`;
+  if (element.micIndicator.getAttribute("aria-label") !== micLabel) {
+    element.micIndicator.setAttribute("aria-label", micLabel);
+  }
+  const micTitle = `Microphone ${audioOn ? "on" : "off"} · Camera ${cameraStatus}`;
+  if (element.micIndicator.title !== micTitle) element.micIndicator.title = micTitle;
   updateParticipantTileState(element);
   updateParticipantAriaLabel(element);
   renderPeopleList();
