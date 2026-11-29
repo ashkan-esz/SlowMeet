@@ -3275,6 +3275,265 @@ async function cameraSenderEncoding(page) {
   });
 }
 
+// One reading a second per participant of everything the "poor link" rule
+// reads and decides, beside what the participant really sends (every byte on
+// its selected candidate pair) and what its connection chip says.
+function startSendEstimateSampler(roleList, intervalMs = 1000) {
+  const startedAt = Date.now();
+  const sampler = { stopped: false, timeline: new Map(roleList.map((role) => [role, []])) };
+  const previous = new Map();
+  const loop = (async () => {
+    while (!sampler.stopped) {
+      for (const role of roleList) {
+        const page = pages.get(role);
+        if (!page) continue;
+        const reading = await page.evaluate(async () => {
+          const adaptation = window.__slowMeetTest?.adaptationState;
+          const quality = window.__slowMeetTest?.networkQuality;
+          const peer = [...(window.__slowMeetTest?.peerConnections || [])].at(-1);
+          if (!adaptation || !quality || !peer || typeof peer.getStats !== "function") return null;
+          let bytesSent = 0;
+          let framesEncoded = 0;
+          (await peer.getStats()).forEach((stat) => {
+            if (stat.type === "candidate-pair" && stat.nominated && stat.state === "succeeded") {
+              bytesSent = Math.max(bytesSent, stat.bytesSent || 0);
+            }
+            if (stat.type === "outbound-rtp" && stat.kind === "video") framesEncoded += stat.framesEncoded || 0;
+          });
+          return {
+            bytesSent, framesEncoded, at: performance.now(),
+            selected: adaptation.selectedProfile, level: adaptation.profileLevel,
+            suspended: adaptation.videoSuspended === true,
+            poor: quality.poor === true, critical: quality.critical === true, good: quality.good === true,
+            estimateKbps: quality.estimatedOutgoingKbps ?? null, videoKbps: quality.outgoingVideoKbps ?? null,
+            rttMs: quality.rttMs ?? null, lossPct: quality.packetLossPct ?? null, jitterMs: quality.jitterMs ?? null,
+            chip: document.querySelector("#connection")?.getAttribute("aria-label") || null,
+            degradedTiles: [...document.querySelectorAll("li[data-participant-id]")].filter((tile) =>
+              tile.classList.contains("is-poor-connection") || ["degraded", "poor"].includes(tile.dataset.quality || "")).length
+          };
+        }).catch(() => null);
+        if (!reading) continue;
+        const before = previous.get(role);
+        previous.set(role, reading);
+        const sentKbps = before && reading.at > before.at && reading.bytesSent >= before.bytesSent
+          ? Math.round((reading.bytesSent - before.bytesSent) * 8 / (reading.at - before.at))
+          : null;
+        const framesPerSample = before && reading.framesEncoded >= before.framesEncoded
+          ? reading.framesEncoded - before.framesEncoded
+          : null;
+        sampler.timeline.get(role).push({ ...reading, t: Math.round((Date.now() - startedAt) / 100) / 10, sentKbps, framesPerSample });
+      }
+      await delay(intervalMs);
+    }
+  })();
+  sampler.elapsed = () => Math.round((Date.now() - startedAt) / 100) / 10;
+  sampler.stop = async () => { sampler.stopped = true; await loop; return sampler; };
+  return sampler;
+}
+
+// What does one short disturbance on a clean 20 mbit link do to a participant
+// with little to send? It prints the measurement for all four and, with the
+// default disturbance, checks the two with the camera off: they stay at the
+// top level, their audio is not cut, and their camera starts at the top
+// level. A browser answers a disturbance by cutting its send
+// estimate to about 0.85 of what it is sending, and an estimate under
+// 220 kbps counts as a "poor" link (classifyNetworkSample), whatever the
+// sender needs. Four kinds of sender share the room:
+//   P1 camera on, Automatic at the top level (the heavy sender)
+//   P2 camera off, microphone on
+//   P3 camera on at the fixed "slow" profile (180 kbps, what Automatic sends
+//      at level 1)
+//   P4 camera off, microphone muted (a listener)
+// MEDIA_E2E_LIGHT_DISTURBANCE names the tier each participant's own traffic
+// is moved to (default latency: 175 ms more each way, no loss) and
+// MEDIA_E2E_LIGHT_DISTURBANCE_MS for how long (default 1500). Nobody else's
+// queue is touched (override filters). After 40 s the two camera-off
+// participants turn their cameras on, and the scenario prints the level each
+// starts at and how long it takes to reach the top.
+async function scenarioLightSendersAfterDisturbance() {
+  await setupRoom();
+  await unmuteAllForAudioGuarantee();
+  await clearStaleVideoSuspensions();
+  const disturbanceTier = process.env.MEDIA_E2E_LIGHT_DISTURBANCE || "latency";
+  const disturbanceMs = Number(process.env.MEDIA_E2E_LIGHT_DISTURBANCE_MS || 1500);
+  const kinds = {
+    P1: "camera on, top level", P2: "camera off, microphone on",
+    P3: "camera on, fixed slow profile", P4: "camera off, microphone muted"
+  };
+  const fastTierByRole = { P1: "fast", P2: "fast-2", P3: "fast-3", P4: "fast-4" };
+  const setControl = async (role, control, pressed) => {
+    const page = pages.get(role);
+    const button = page.locator(`#${control}`);
+    if (await button.getAttribute("aria-pressed") !== String(pressed)) await button.click();
+    await page.waitForFunction(([id, expected]) =>
+      document.querySelector(`#${id}`)?.getAttribute("aria-pressed") === expected,
+    [control, String(pressed)], { timeout: 15000 });
+  };
+  let armer;
+  let sampler;
+  try {
+    clearRoomProfiles();
+    installRoomQdisc({ include: ["fast-2", "fast-3", "fast-4", "lossy-uplink"] });
+    armer = armParticipantTiers(fastTierByRole);
+    for (const role of roles) await waitForShapedLink(role, 15);
+    await restartAutomaticLadders();
+    await Promise.all(roles.map((role) => waitForTopAutomaticLevel(role, 30000, "before the disturbance")));
+    await setControl("P2", "camera", false);
+    await setControl("P4", "camera", false);
+    await setControl("P4", "mic", false);
+    await openSettingsPanel(pages.get("P3"));
+    await pages.get("P3").selectOption("#profile", "slow");
+    // The estimate of a sender that has just started sending less needs a
+    // while to show what it does on its own, before anything disturbs it.
+    await delay(15000);
+    sampler = startSendEstimateSampler(roles);
+    await delay(10000);
+    const disturbedAt = sampler.elapsed();
+    // A browser does not cut its estimate on every disturbance (the
+    // camera-off, microphone-on participant's came back within 2 s in 2 of 7
+    // runs), so it is repeated, up to three times, until a camera-off
+    // participant's estimate is still under the bar 6 s later.
+    const starvedCameraOff = async () => {
+      for (const role of ["P2", "P4"]) {
+        const estimate = await pages.get(role).evaluate(() => window.__slowMeetTest?.networkQuality?.estimatedOutgoingKbps);
+        if (Number.isFinite(estimate) && estimate > 0 && estimate < 220) return true;
+      }
+      return false;
+    };
+    let disturbances = 0;
+    let liftedAt;
+    do {
+      disturbances += 1;
+      for (const role of roles) {
+        for (const port of await pageLocalIcePorts(pages.get(role))) {
+          netemTiers.applyParticipantTierOverride(port, disturbanceTier);
+        }
+      }
+      await delay(disturbanceMs);
+      netemTiers.liftTierOverrides();
+      liftedAt = sampler.elapsed();
+      await delay(6000);
+    } while (disturbances < 3 && !(await starvedCameraOff()));
+    await delay(34000);
+    const cameraOnAt = sampler.elapsed();
+    const levelAtCameraOn = {};
+    for (const role of ["P2", "P4"]) {
+      levelAtCameraOn[role] = await pages.get(role).evaluate(() => window.__slowMeetTest?.adaptationState?.profileLevel);
+      await setControl(role, "camera", true);
+    }
+    const secondsToTop = {};
+    await Promise.all(["P2", "P4"].map(async (role) => {
+      const started = Date.now();
+      try {
+        await waitForTopAutomaticLevel(role, 90000, "after turning the camera on");
+        secondsToTop[role] = Math.round((Date.now() - started) / 100) / 10;
+      } catch (_) {
+        secondsToTop[role] = null;
+      }
+    }));
+    // A camera that starts on a starved estimate can reach the top level at
+    // once and then be stepped down: watch what follows. Measured over 25 s
+    // in 8 such starts: the estimate was back over 700 kbps within 2 s, 7
+    // stayed at the top, 1 went to level 2 and was back after 8 s.
+    await delay(12000);
+    await sampler.stop();
+    const median = (values) => {
+      const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+      return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
+    };
+    console.log(`[light] disturbance: ${disturbanceTier} for ${disturbanceMs} ms at ${disturbedAt}s, ${disturbances} time(s), last lifted at ${liftedAt}s; cameras on at ${cameraOnAt}s; ${hostAndTierSnapshot("light senders").loadavg.map((value) => value.toFixed(1)).join("/")} load`);
+    const report = {};
+    for (const role of roles) {
+      const samples = sampler.timeline.get(role);
+      const baseline = samples.filter((sample) => sample.t < disturbedAt);
+      const after = samples.filter((sample) => sample.t >= disturbedAt && sample.t < cameraOnAt);
+      const estimates = after.map((sample) => sample.estimateKbps).filter((value) => Number.isFinite(value) && value > 0);
+      const under = after.filter((sample) => Number.isFinite(sample.estimateKbps) && sample.estimateKbps > 0 && sample.estimateKbps < 220);
+      report[role] = {
+        kind: kinds[role],
+        estimateBeforeKbps: median(baseline.map((sample) => sample.estimateKbps)),
+        sentBeforeKbps: median(baseline.map((sample) => sample.sentKbps)),
+        // What the page counts as outgoing video (bytes of its video
+        // streams) beside the frames its encoders really produced: padding
+        // and resends are bytes without frames.
+        videoBeforeKbps: median(baseline.map((sample) => sample.videoKbps)),
+        framesBeforePerSample: median(baseline.map((sample) => sample.framesPerSample)),
+        videoAfterKbps: median(after.map((sample) => sample.videoKbps)),
+        framesAfterPerSample: median(after.map((sample) => sample.framesPerSample)),
+        poorBefore: baseline.filter((sample) => sample.poor).length,
+        levelBefore: baseline.length ? Math.min(...baseline.map((sample) => sample.level)) : null,
+        estimateMinAfterKbps: estimates.length ? Math.min(...estimates) : null,
+        sentAfterKbps: median(after.map((sample) => sample.sentKbps)),
+        secondsUnder220: under.length,
+        lastUnder220At: under.length ? Math.round((under.at(-1).t - disturbedAt) * 10) / 10 : null,
+        poorAfter: after.filter((sample) => sample.poor).length,
+        // From 3 s after the disturbance ended its round trip no longer
+        // shows in the samples: seconds with the estimate under the bar,
+        // and seconds read as "poor".
+        starvedOnQuietLink: under.filter((sample) => sample.t > liftedAt + 3).length,
+        poorOnQuietLink: after.filter((sample) => sample.t > liftedAt + 3 && sample.poor).length,
+        minLevelAfter: after.length ? Math.min(...after.map((sample) => sample.level)) : null,
+        levelAtEnd: after.at(-1)?.level ?? null,
+        chips: [...new Set(samples.map((sample) => sample.chip))],
+        degradedTileSamples: after.filter((sample) => sample.degradedTiles > 0).length,
+        levelAtCameraOn: levelAtCameraOn[role] ?? null,
+        secondsToTopAfterCameraOn: role in secondsToTop ? secondsToTop[role] : undefined
+      };
+      if (role in secondsToTop) {
+        const withCamera = samples.filter((sample) => sample.t >= cameraOnAt);
+        const belowTop = withCamera.filter((sample) => sample.level < topAutomaticLevel);
+        report[role].minLevelWithCamera = withCamera.length ? Math.min(...withCamera.map((sample) => sample.level)) : null;
+        report[role].poorWithCamera = withCamera.filter((sample) => sample.poor).length;
+        // Seconds after the camera came on until the level was at the top
+        // and stayed there for the rest of the watch.
+        report[role].settledAtTopAfter = belowTop.length
+          ? (belowTop.at(-1) === withCamera.at(-1) ? null : Math.round((belowTop.at(-1).t - cameraOnAt + 1) * 10) / 10)
+          : 0;
+      }
+      console.log(`[light] ${role} (${kinds[role]}): ${JSON.stringify(report[role])}`);
+      console.log(`[light] ${role} timeline (s:Level[~poor] estimate/sent kbps): ${samples.map((sample) =>
+        `${Math.round(sample.t)}:L${sample.level}${sample.poor ? "~" : ""}${sample.estimateKbps ?? "?"}/${sample.sentKbps ?? "?"}`).join(" ")}`);
+    }
+    recordEvidence("light-senders", { disturbanceTier, disturbanceMs, disturbedAt, liftedAt, cameraOnAt, report });
+    if (disturbanceTier !== "latency") return;
+    // Without this the checks below would pass on a run in which no browser
+    // cut its estimate. In a fresh room it then sits under the bar for the
+    // whole 40 s; in a room with some history the browser pads the idle
+    // video stream and has it back after about 10 s.
+    assert.ok(Math.max(report.P2.starvedOnQuietLink, report.P4.starvedOnQuietLink) >= 3,
+      `${disturbances} disturbance(s) starved neither camera-off participant's send estimate (under 220 kbps for ${report.P2.starvedOnQuietLink} s and ${report.P4.starvedOnQuietLink} s once the link was quiet), so this run checked nothing`);
+    const timelineOf = (role) => sampler.timeline.get(role).map((sample) =>
+      `${Math.round(sample.t)}:L${sample.level}${sample.poor ? "~" : ""}${sample.estimateKbps ?? "?"}/${sample.sentKbps ?? "?"}`).join(" ");
+    for (const role of ["P2", "P4"]) {
+      // The rule itself. Before, every second under the bar was "poor".
+      assert.equal(report[role].poorOnQuietLink, 0,
+        `${role} (${kinds[role]}) read as a poor link for ${report[role].poorOnQuietLink} s on a clean link after the disturbance was over: ${timelineOf(role)}`);
+      // Before: level 0 at the end and when the camera came on, in 10 of 10
+      // runs for P2 and in 4 of 5 starved runs for P4.
+      assert.equal(report[role].levelAtEnd, topAutomaticLevel,
+        `${role} (${kinds[role]}) was left below the top level on a clean link 40 s after a ${disturbanceMs} ms disturbance: ${timelineOf(role)}`);
+      assert.equal(levelAtCameraOn[role], topAutomaticLevel,
+        `${role} (${kinds[role]}) turned its camera on below the top level on a clean link: ${timelineOf(role)}`);
+    }
+    // Not checked, only printed (minLevelWithCamera): a muted participant
+    // whose camera comes on while its estimate is starved goes from 3 to 2
+    // for 7 to 9 s in 12 of 14 starts (see sendEstimateForVerdict).
+    // The ladder also sets the audio bitrate: at level 0 P2 sent about
+    // 40 kbps in all, against about 95 at the top.
+    assert.ok(report.P2.sentAfterKbps >= 70,
+      `P2's audio was cut on a clean link: it sent ${report.P2.sentAfterKbps} kbps after the disturbance, ${report.P2.sentBeforeKbps} before`);
+  } finally {
+    if (sampler) await sampler.stop();
+    if (armer) armer.stopped = true;
+    netemTiers.liftTierOverrides();
+    clearRoomProfiles();
+    // Leave the shared pages as the other scenarios expect them.
+    await openSettingsPanel(pages.get("P3")).then(() => pages.get("P3").selectOption("#profile", "auto")).catch(() => {});
+    for (const role of ["P2", "P4"]) await setControl(role, "camera", true).catch(() => {});
+    await setControl("P4", "mic", true).catch(() => {});
+  }
+}
+
 async function degradedTileIDs(page) {
   return page.evaluate(() =>
     [...document.querySelectorAll("li[data-participant-id]")].filter((tile) => {
@@ -5235,6 +5494,7 @@ const scenarios = [
   { name: "server-restart-rejoin", group: "resilience", description: "The server restarts under a live four-person room: every browser rejoins on its own as a fresh participant, nobody goes Offline, and the room's media comes back pair by pair.", run: scenarioServerRestartRejoin },
   { name: "path-change-auto-ice-restart", group: "resilience", description: "One participant's current UDP path dies for good: the client finds a working path on its own without a reload, keeps its identity, and the other three keep talking.", run: scenarioPathChangeAutoIceRestart, netns: true },
   { name: "slow-uplink-room", group: "resilience", description: "One participant's upload alone is thin and lossy: the room still hears it, its camera degrades for the others, and its clean download keeps everyone else's camera sharp.", run: scenarioSlowUplinkRoom, netns: true },
+  { name: "light-senders-after-disturbance", description: "After one short disturbance on a clean link, participants with the camera off keep the top level and their audio bitrate, and their camera starts at the top level; prints what the disturbance did to every sender's estimate.", run: scenarioLightSendersAfterDisturbance, netns: true },
   { name: "bursty-link-room", group: "resilience", description: "One participant's link drops packets in bursts and reorders and duplicates them: audio both ways keeps flowing with no gap over 3 s, and the room recovers.", run: scenarioBurstyLinkRoom, netns: true },
   { name: "all-impaired-room", group: "resilience", description: "Every link is bad and bad differently (moderate, thin uplink, severe, capped) for 40 s: everyone keeps hearing someone, nobody goes Offline or into a reconnect storm, and the room recovers.", run: scenarioAllImpairedRoom, netns: true },
   { name: "sharer-reconnect-mid-share-impaired", group: "resilience", description: "The screen-share owner on a moderate link drops signaling mid-share: the share ends cleanly everywhere and the lease is free again.", run: scenarioSharerReconnectMidShareImpaired, netns: true },
@@ -5273,6 +5533,7 @@ function scenarioFilter() {
 const shardSeconds = {
   "cold-join-under-impairment": 91, "one-fast-three-bad-uplinks": 78, "all-four-impaired": 72,
   "bad-downlink-among-bad-senders": 69, "delay-and-jitter-links": 66, "all-fast-link-top-quality": 66,
+  "light-senders-after-disturbance": 110,
   "fluctuating-link": 43, "mixed-quality-room": 36, "slow-uplink-room": 34, "all-distinct-qualities": 33,
   "slow-bandwidth-room": 29, "blackout-and-recovery": 27, "reconnect-after-expiry-under-impairment": 25,
   "ice-restart-under-impairment": 25, "reconnect-under-impairment": 25, "screen-share-mixed-quality": 22,

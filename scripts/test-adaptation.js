@@ -23,6 +23,7 @@ const {
   setVideoJitterBufferTarget,
   formatRTT,
   classifyNetworkSample,
+  sendEstimateForVerdict,
   rttThresholds,
   createRTTBaseline,
   shouldPauseVideo,
@@ -565,6 +566,39 @@ const constrainedCapacityWithHighRTT = classifyNetworkSample({
 });
 if (!constrainedCapacityWithHighRTT.poor || !constrainedCapacityWithHighRTT.critical || constrainedCapacityWithHighRTT.good) {
   throw new Error("low available outgoing bitrate should remain critical when severe measured latency corroborates it");
+}
+// A participant with the camera off, on a clean link, after one short
+// disturbance: the browser's send estimate sits at 115 kbps and nothing
+// brings it back (measured, 11 of 11 runs). It must not read as a poor link.
+const audioOnlyStarvedEstimate = classifyNetworkSample({
+  rttMs: 20, packetLoss: 0, jitterMs: 1, availableOutgoingKbps: sendEstimateForVerdict(115, 0, false)
+});
+if (audioOnlyStarvedEstimate.poor || audioOnlyStarvedEstimate.sendPathPoor || audioOnlyStarvedEstimate.critical ||
+    !audioOnlyStarvedEstimate.good || !audioOnlyStarvedEstimate.transportHealthy) {
+  throw new Error("a starved send estimate must not make a clean link poor while no video is sent");
+}
+// The same estimate while video is being sent (15 frames encoded since the
+// last sample) still counts: the encoder is then held to it.
+const videoStarvedEstimate = classifyNetworkSample({
+  rttMs: 20, packetLoss: 0, jitterMs: 1, availableOutgoingKbps: sendEstimateForVerdict(115, 15, false)
+});
+if (!videoStarvedEstimate.poor || !videoStarvedEstimate.sendPathPoor) {
+  throw new Error("a send estimate under the bar must still count while video is being sent");
+}
+// Real trouble still shows without video: round trip, loss and jitter count.
+const audioOnlySlowLink = classifyNetworkSample({
+  rttMs: 600, packetLoss: 0, jitterMs: 1, availableOutgoingKbps: sendEstimateForVerdict(115, 0, false)
+});
+if (!audioOnlySlowLink.poor || !audioOnlySlowLink.critical) {
+  throw new Error("a slow round trip must still read as poor and critical while no video is sent");
+}
+// An automatic pause keeps the estimate (its recovery rules allow for a
+// starved one), and so do a frame count that is not measured and the
+// negative one of a sender that was just replaced.
+if (sendEstimateForVerdict(115, 0, true) !== 115 || sendEstimateForVerdict(115, null, false) !== 115 ||
+    sendEstimateForVerdict(115, undefined, false) !== 115 || sendEstimateForVerdict(900, 15, false) !== 900 ||
+    sendEstimateForVerdict(115, -300, false) !== 115 || sendEstimateForVerdict(null, 0, false) !== undefined) {
+  throw new Error("the send estimate is left out only while an unpaused participant encodes a measured zero of video frames");
 }
 const startupCapacityEstimate = classifyNetworkSample({ availableOutgoingKbps: 0 });
 const healthyStartupCapacityEstimate = classifyNetworkSample({
