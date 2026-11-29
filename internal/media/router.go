@@ -161,6 +161,9 @@ type audioRebase struct {
 	started         bool
 	sequenceOffset  uint16
 	timestampOffset uint32
+	// scratch holds the rewritten packet apply returns; it is reused by the
+	// next call, like egressHeaderExtensions.out.
+	scratch rtp.Packet
 }
 
 // audioRebaseFrameTicks is the timestamp step assumed between the last packet
@@ -178,10 +181,12 @@ func (rebase *audioRebase) apply(packet *rtp.Packet) *rtp.Packet {
 		rebase.predecessor = nil
 	}
 	// The packet is shared by every target of the publication: rewrite a copy.
-	rewritten := *packet
-	rewritten.SequenceNumber += rebase.sequenceOffset
-	rewritten.Timestamp += rebase.timestampOffset
-	return &rewritten
+	// The copy is reused by the next call (only the target's writer calls
+	// apply, and WriteRTP copies the packet before returning).
+	rebase.scratch = *packet
+	rebase.scratch.SequenceNumber += rebase.sequenceOffset
+	rebase.scratch.Timestamp += rebase.timestampOffset
+	return &rebase.scratch
 }
 
 // writeAudio writes one audio packet to the receiver, continuing its stream
@@ -242,8 +247,11 @@ func newPublicationTarget(track *pion.TrackLocalStaticRTP, queueDepth int) *publ
 // packet is shared between all target writers on purpose: pion v4
 // (track_local_static.go WriteRTP) copies the whole packet into pooled
 // storage before rewriting its SSRC and payload type, so concurrent writers
-// never mutate the caller's packet. If the pinned pion version is upgraded,
-// re-verify that behavior before removing the copy-once note below.
+// never mutate the caller's packet. The per-target copies made for egress
+// (egressHeaderExtensions.packet and audioRebase.apply) are reused by that
+// target's next write for the same reason: WriteRTP keeps nothing after it
+// returns. If the pinned pion version is upgraded, re-verify that behavior
+// before removing the copy-once note below.
 func (t *publicationTarget) enqueue(packet *rtp.Packet) bool {
 	if t.audio != nil {
 		return t.audio.enqueue(packet)
