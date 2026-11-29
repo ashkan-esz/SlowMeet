@@ -382,8 +382,20 @@ async function participantIDFor(page, name) {
   const participantID = await page.evaluate((target) =>
     [...document.querySelectorAll("#meeting-layout-host .participant-tile")]
       .find((tile) => tile.textContent.includes(target))?.dataset.participantId, name);
-  assert.ok(participantID, `${name} participant tile has no participant ID`);
-  return participantID;
+  if (participantID) return participantID;
+  // A page drops every tile while its own signaling reconnects and drops one
+  // tile when that participant's seat expires. The two need different fixes,
+  // so say which page state the lookup met instead of only that it failed.
+  const seen = await page.evaluate(() => ({
+    tiles: [...document.querySelectorAll("#meeting-layout-host .participant-tile")].map((tile) =>
+      `${tile.querySelector(".participant-name")?.textContent || "unnamed"}#${tile.dataset.participantId || "no-id"}:${tile.dataset.connection || "?"}`),
+    sockets: window.__slowMeetTest?.sockets.length,
+    socketState: window.__slowMeetTest?.sockets.at(-1)?.readyState,
+    status: document.querySelector("#status")?.textContent,
+    lastSocketEvents: (window.__slowMeetTest?.socketEvents || []).slice(-6).map((event) =>
+      `${event.direction}:${event.message?.type || "?"}${event.message?.participant ? `(${event.message.participant})` : ""}`)
+  })).catch((cause) => ({ error: cause.message }));
+  assert.fail(`${name} participant tile has no participant ID; the page showed ${JSON.stringify(seen)}`);
 }
 
 function waitForTileState(peer, participantID, attribute, value, timeout = 10000) {

@@ -269,6 +269,25 @@ what should change. Fixing an issue means flipping that assertion.
   little to send is stepped down on a clean link, and sends even less. It
   recovered within 10 s every time. Seen only with the starved fake camera.
 
+- **Open, seen once: `reconnect-after-expiry-under-impairment` lost a tile
+  before it did anything** (CI on `2e9c867`, "Casey participant tile has no
+  participant ID"). All four tiles were on every page when the scenario
+  before it ended; 18 s later, 10 s after P3 went on the severe tier and
+  before the scenario closed any browser, P1's page had no tile for P3. A
+  tile always carries its ID, so the tile itself was gone. P3's ICE port did
+  not change in that time. Not reproduced: 0 failures in 19 runs here, 13 of
+  them pinned to two CPUs beside four busy loops. The code leaves two ways:
+  P3's signaling socket closed and did not resume inside the 5 s grace
+  window, so the server removed P3; or P1's own signaling reconnected, and a
+  page drops every tile until the room list comes back
+  (`resetMediaConnection` in `web/js/app.js`). The keepalive (60 s) and the
+  write timeout (10 s) are too long to have closed either socket in 18 s.
+  The CI log could not say which, and the job kept no artifacts. Now the
+  failed lookup prints the tiles the page had, its socket count and state,
+  its status line and its last six signaling messages, and the four-person
+  CI job uploads the failure folder (page state, signaling messages,
+  screenshots, traces, the end of the server log) when a shard fails.
+
 - **Fixed: B1–B9 and B11–B23.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
