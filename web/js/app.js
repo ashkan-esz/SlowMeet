@@ -3874,6 +3874,7 @@ function removeSpeakerAnalyzer(participantID) {
     entry.analyser.disconnect();
   } catch (_) {}
   speakerAnalyzers.delete(participantID);
+  speakerLevels.delete(participantID);
   setSpeakerState(participantID, false, true);
   if (speakerAnalyzers.size === 0 && speakerAnimationFrame) {
     cancelAnimationFrame(speakerAnimationFrame);

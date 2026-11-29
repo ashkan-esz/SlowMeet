@@ -368,4 +368,10 @@ assert.deepEqual(runFlowingCameras(new Set(["x1", "x2", "y1", "z1"])), [],
 assert.ok(flowingContext.flowingRemoteVideoTrackIDs.has("z1") && flowingContext.flowingRemoteVideoTrackIDs.size === 4,
   "the flowing set is replaced by the new one");
 
+// A removed speaker analyzer also drops the level it last reported.
+const removeSpeakerSource = slice(appSource, "function removeSpeakerAnalyzer(",
+  "\nfunction resetSpeakerDetection(");
+assert.match(removeSpeakerSource, /speakerLevels\.delete\(participantID\)/,
+  "removing a speaker analyzer must drop its stored level");
+
 console.log("Media fix checks passed (pass 4)");
