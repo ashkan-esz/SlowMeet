@@ -217,8 +217,24 @@ what should change. Fixing an issue means flipping that assertion.
   with 0 px; with the SFU fix, no 0 px in 10, but 4 of 10 failed the old
   fixed 360 px check while showing 180 px; with both changes, 9 of 10 passed
   (two of them with P1 encoding only 180 px). The other failure, in 2 of 20
-  runs, is a different one, still open: "P3 on the narrow downlink never
-  stepped down to the low camera layer".
+  runs, was a different one: "P3 on the narrow downlink never stepped down to
+  the low camera layer". Per-second samples of one, under the same load: the
+  narrow tier was full (about 90 kB/s at 700 kbit) but dropped little (0 to
+  16 packets a second, against 232 to 729 over the same span in passing
+  runs); the SFU measured 6.3, 6.3, 5.8 and 6.0 % loss on P3's download four
+  seconds in a row, while P3's own camera stats never passed 3.2 %. The
+  camera layer choice (`chooseCameraLayer`) read only those camera stats,
+  which the SFU's resends keep low, the same reason F4 moved the quality
+  ladder to the SFU's measurement; it never saw the 5 % that steps a layer
+  down. It now reads the higher of the two (`cameraLayerLossPct`, the SFU's
+  only while recent). With it, 20 of 20 runs under load passed, against 1
+  step-down failure in 20 before. Capping the climb at the top layer any
+  camera sends (`high` forwards `medium` when every camera is 360p, so its
+  step down changes nothing) was tried with it and reverted: under load the
+  fast receiver P1 then fell to `low` on decoder frame drops alone in 15 of
+  20 runs, because the unused `high` step had been giving it two samples of
+  slack. A link that fills by queueing without losing packets still never
+  steps the layer down; nothing in the layer choice reads delay.
 
 - **Closed, a fault of the test: "signaling reconnects under network
   impairment" failed every second run** of `make test-media-e2e-netns` (3
@@ -403,7 +419,10 @@ what should change. Fixing an issue means flipping that assertion.
     and jitter while it is under 3 s old and falls back to
     `selectOwnLinkMeasurements` otherwise (old servers, a peer without
     transport-cc, the first seconds of a call; `chooseOwnLinkQuality`).
-    It drives the quality ladder only. The loss is counted before NACK
+    It drives the quality ladder and, since the fix under
+    `simulcast-mixed-room` above, counts in the receiver's camera layer
+    choice too (`cameraLayerLossPct`: the higher of it and the camera's own
+    inbound loss); not the pause. The loss is counted before NACK
     repair (since the fix below), so a 12 % download reads about 12 % steadily
     and crosses the 10 % critical bar in most samples, and pausing the own
     camera cannot help a download: when it drove the pause too, the camera was

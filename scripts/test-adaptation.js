@@ -233,6 +233,25 @@ for (const { size, ...expected } of simulcastPlanCases) {
     "a capture with no known size keeps the size of the last fit");
 }
 
+{
+  // The layer choice reads the SFU's measurement of this download when it is
+  // recent: the SFU's resends hide the loss from the browser's own camera
+  // stats (P3 on the narrow downlink saw 6.3 % from the SFU and at most 3.2 %
+  // in its camera stats, and never stepped down).
+  const { deepStrictEqual } = require("node:assert");
+  const { cameraLayerLossPct } = require("../web/js/adaptation-policy.js");
+  if (typeof cameraLayerLossPct !== "function") throw new Error("cameraLayerLossPct is missing");
+  deepStrictEqual(cameraLayerLossPct({ source: "server", lossPct: 6.3 }, 0), 6.3,
+    "the server's download loss must drive the layer when the camera stats show none");
+  deepStrictEqual(cameraLayerLossPct({ source: "server", lossPct: 1 }, 7), 7,
+    "camera loss above the server's figure still counts");
+  deepStrictEqual(cameraLayerLossPct({ source: "estimate", lossPct: 6 }, 2), 2,
+    "without the server's measurement the camera's own loss decides, as before");
+  deepStrictEqual(cameraLayerLossPct({ source: "server", lossPct: null }, null), null,
+    "no measurement at all stays unmeasured");
+
+}
+
 let layerState = { layer: "high", poorSamples: 0, goodSamples: 0 };
 layerState = chooseCameraLayer(layerState.layer, layerState.poorSamples, layerState.goodSamples, 5, null);
 if (layerState.layer !== "high" || layerState.poorSamples !== 1) {
