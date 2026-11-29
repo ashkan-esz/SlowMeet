@@ -346,12 +346,25 @@ function sampleMinimumJitterBufferTarget(previous, stat) {
   }
 
   if (state.recent.length === 0) return { state, targetMs: null };
-  const sorted = [...state.recent].sort((left, right) => left - right);
-  const middle = Math.floor(sorted.length / 2);
-  const median = sorted.length % 2 === 0
-    ? (sorted[middle - 1] + sorted[middle]) / 2
-    : sorted[middle];
+  const median = medianOfSamples(state.recent);
   return { state, targetMs: Math.min(4000, Math.max(0, Math.round(median))) };
+}
+
+// Median of the jitter-buffer window. The window holds at most three samples,
+// so the common sizes are computed directly instead of sorting a copy.
+function medianOfSamples(values) {
+  const count = values.length;
+  if (count === 1) return values[0];
+  if (count === 2) return (values[0] + values[1]) / 2;
+  if (count === 3) {
+    const a = values[0];
+    const b = values[1];
+    const c = values[2];
+    return Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
+  }
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
 function setVideoJitterBufferTarget(receiver, targetMs) {
