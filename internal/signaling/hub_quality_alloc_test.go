@@ -1,0 +1,77 @@
+package signaling
+
+import (
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"SlowMeet/internal/config"
+	"SlowMeet/internal/meeting"
+)
+
+// The 250 ms source-quality tick runs relayDownlinkQuality every time; with no
+// measurement to relay it must not allocate, so the per-tick member and
+// reading lists stay on the stack for a room of up to sixteen members.
+func TestRelayDownlinkQualityNoMeasurementAllocatesNothing(t *testing.T) {
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	defer h.Close()
+	h.downlinkQualityForTest = func(string) (int, int) { return -1, -1 }
+	h.mu.Lock()
+	for i := 0; i < 4; i++ {
+		h.roomMembers[&client{participant: meeting.Participant{ID: fmt.Sprintf("p%d", i)}}] = struct{}{}
+	}
+	h.mu.Unlock()
+	now := time.Now()
+	h.relayDownlinkQuality(now)
+	allocs := testing.AllocsPerRun(100, func() { h.relayDownlinkQuality(now) })
+	if allocs != 0 {
+		t.Fatalf("relayDownlinkQuality with no measurement allocated %v times per tick, want 0", allocs)
+	}
+}
+
+// refreshSourceQuality can overlap with another timer arm (it clears
+// sourceQualityRefresh first), and noteSourceQuality runs from the client
+// goroutines, so concurrent ticks and reports must be race-free.
+func TestRefreshSourceQualityConcurrentTicksAreRaceFree(t *testing.T) {
+	t.Parallel()
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	defer h.Close()
+	var tick atomic.Int32
+	h.forwardQualityForTest = func(string) (int, int, int, int) {
+		n := tick.Add(1)
+		return 0, int(n/3%2) * 200, 0, 0
+	}
+	clients := make([]*client, 0, 3)
+	h.mu.Lock()
+	for i := 0; i < 3; i++ {
+		c := &client{participant: meeting.Participant{ID: fmt.Sprintf("p%d", i)}}
+		h.roomMembers[c] = struct{}{}
+		clients = append(clients, c)
+	}
+	h.mu.Unlock()
+	for _, c := range clients {
+		h.noteSourceQuality(c, 0, 0, 0, time.Now())
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 2; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				h.refreshSourceQuality()
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			h.noteSourceQuality(clients[i%len(clients)], (i%5)*40, 0, 0, time.Now())
+		}
+	}()
+	wg.Wait()
+}

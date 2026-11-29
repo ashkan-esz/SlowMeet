@@ -972,7 +972,10 @@ func (h *Hub) refreshSourceQuality() {
 		h.mu.Unlock()
 		return
 	}
-	participantIDs := make([]string, 0, len(h.sourceQuality))
+	// The buffer lives on this goroutine's stack: ticks can overlap, so a
+	// shared scratch slice on the Hub would race.
+	var idBuf [16]string
+	participantIDs := idBuf[:0]
 	for participantID := range h.sourceQuality {
 		participantIDs = append(participantIDs, participantID)
 	}
@@ -1011,7 +1014,10 @@ func (h *Hub) measuredDownlink(participantID string) (loss10, jitterMs int) {
 // estimate once the last value is old.
 func (h *Hub) relayDownlinkQuality(now time.Time) {
 	h.mu.RLock()
-	members := make([]*client, 0, len(h.roomMembers))
+	// Stack buffers for the common room size; append spills to the heap for a
+	// larger one. Local to this call, since ticks can overlap.
+	var memberBuf [16]*client
+	members := memberBuf[:0]
 	for c := range h.roomMembers {
 		if c.participant.ID != "" {
 			members = append(members, c)
@@ -1022,7 +1028,8 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 		c                *client
 		loss10, jitterMs int
 	}
-	readings := make([]reading, 0, len(members))
+	var readBuf [16]reading
+	readings := readBuf[:0]
 	for _, c := range members {
 		if loss10, jitterMs := h.measuredDownlink(c.participant.ID); loss10 >= 0 && jitterMs >= 0 {
 			readings = append(readings, reading{c, loss10, jitterMs})
