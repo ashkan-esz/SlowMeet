@@ -242,6 +242,33 @@ what should change. Fixing an issue means flipping that assertion.
   with a playback clock that stood still at 16004 s while audio packets
   arrived ("remote audio playback time did not advance").
 
+- **Closed, a fault of the test: `all-fast-link-top-quality` failed in CI
+  only** (on `0449cf9` and `f55ad06`, about 2 runs in 5; never on a
+  developer machine): a participant on the fast tier stepped down, as far
+  as level 0, "while only P2's link was moderate", with 0 % loss, 1 ms
+  jitter and a 23 ms round trip. Reproduced by pinning the run to two CPUs
+  beside four busy loops (2 of 3 runs). To move P2 to the moderate tier the
+  scenario deleted the root qdisc and built it again, for all four
+  participants: what the three fast ones had queued was dropped (the SFU
+  measured 1.5 to 2.4 % loss on them for a moment) and their delay went
+  away and came back. A browser answers that by cutting its send estimate to
+  about 0.85 of what it is sending. A fake camera on a starved machine sends
+  about 100 kbps, so the estimate fell from 900-1500 kbps to 162-189 kbps,
+  under the 220 kbps bar that makes a link "poor", for two to ten seconds,
+  and two poor samples step the ladder down. On a faster machine the camera
+  sends more and the same cut stays above the bar. The scenario now moves
+  only P2 (override filters at a higher priority, removed afterwards;
+  `overrideFilterCommands` in `scripts/netem-tiers.js`): 5 passes in 5 runs
+  under the same starvation, the fast participants' estimates not moving at
+  all. It prints each fast participant's lowest send estimate, highest
+  jitter and round trip on every run, and a step-down names what its
+  not-good samples measured.
+  Left as it is, in the product: a send estimate under 220 kbps counts as a
+  poor link also when the sender is sending less than the estimate (here
+  100 kbps of video against 170). After one short disturbance a sender with
+  little to send is stepped down on a clean link, and sends even less. It
+  recovered within 10 s every time. Seen only with the starved fake camera.
+
 - **Fixed: B1–B9 and B11–B23.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
