@@ -227,14 +227,30 @@ what should change. Fixing an issue means flipping that assertion.
   which the SFU's resends keep low, the same reason F4 moved the quality
   ladder to the SFU's measurement; it never saw the 5 % that steps a layer
   down. It now reads the higher of the two (`cameraLayerLossPct`, the SFU's
-  only while recent). With it, 20 of 20 runs under load passed, against 1
-  step-down failure in 20 before. Capping the climb at the top layer any
+  only while recent). That change is kept, since the SFU's figure is the
+  truer one, but it was not the cause: with it the failure came back in 3 of
+  81 runs under load (1 of 20 before it). The cause was the test's link.
+  Per-second counters of a later failure: the SFU passed on everything P3's
+  camera layers brought in and dropped nothing for P3, but the publishers'
+  360 px layers ran at 106-177 kbit/s (135-155 on average) against their
+  280 kbit/s budget, with bandwidth estimates of 968 and 1915 kbit/s for two
+  of them, so the encoders were simply sending less on the generated video
+  under load. Three of them and the audio fit the 700 kbit tier, and P3 was
+  right to keep 360 px. The tier is now 450 kbit, which fits three 180 px
+  layers and their audio (about 325 kbit/s) but not three 360 px layers
+  even at that low rate (about 500): 0 of 20 runs under load failed to step
+  down, the tier dropping 978 to 2292 packets per run. Capping the climb at the top layer any
   camera sends (`high` forwards `medium` when every camera is 360p, so its
   step down changes nothing) was tried with it and reverted: under load the
   fast receiver P1 then fell to `low` on decoder frame drops alone in 15 of
   20 runs, because the unused `high` step had been giving it two samples of
   slack. A link that fills by queueing without losing packets still never
   steps the layer down; nothing in the layer choice reads delay.
+  Still open from the same runs: "after P3's camera layer climbed back, P1,
+  P2 and P4 get no video from P3" (P3's camera reaches nobody, 2 in about
+  100 runs under load, one of them on the 450 kbit tier) and the sender-side
+  B12 check failing with a one-layer camera (`low:true:1:400000`,
+  `medium:false`, 2 in about 60).
 
 - **Closed, a fault of the test: "signaling reconnects under network
   impairment" failed every second run** of `make test-media-e2e-netns` (3
@@ -867,7 +883,7 @@ TURN/TCP fallback. None of them runs in CI. They also cover:
   participant taking a departed one's seat, with every page binding the
   newcomer to its own tile.
 - `simulcast-mixed-room`: every 360p camera sends a 180 px and a 360 px
-  layer (B12); a receiver on the `narrow-downlink` tier (700 kbit, fits
+  layer (B12); a receiver on the `narrow-downlink` tier (450 kbit, fits
   only the low layers) steps down and decodes every camera at 180 px while
   the fast and clean receivers keep 360 px, then climbs back once the cap
   lifts, to the top layer the fast publisher is encoding. It and `seat-handover-churn-simulcast` run on a server with
