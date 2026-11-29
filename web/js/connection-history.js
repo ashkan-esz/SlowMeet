@@ -52,7 +52,13 @@
       },
       addTransition(state, value, at = Date.now()) {
         if (!recording || recording.endedAt !== null || typeof value !== "string") return;
-        const previous = [...recording.stateTransitions].reverse().find((event) => event.state === state);
+        let previous;
+        for (let index = recording.stateTransitions.length - 1; index >= 0; index -= 1) {
+          if (recording.stateTransitions[index].state === state) {
+            previous = recording.stateTransitions[index];
+            break;
+          }
+        }
         if (previous?.value === value) return;
         recording.stateTransitions.push({at, state, value});
       },
@@ -64,6 +70,13 @@
       },
       get() {
         return snapshot();
+      },
+      hasRecording() {
+        return Boolean(recording);
+      },
+      counts() {
+        if (!recording) return null;
+        return {samples: recording.samples.length, transitions: recording.stateTransitions.length};
       },
       exportJSON() {
         return snapshot();

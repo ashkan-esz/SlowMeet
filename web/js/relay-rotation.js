@@ -24,14 +24,16 @@
 
   // The transport's selected pair in any check state, else a nominated pair.
   function selectedPairAnyState(report) {
-    const stats = Array.from(report?.values?.() || []);
-    for (const stat of stats) {
+    for (const stat of report?.values?.() || []) {
       if (stat.type !== "transport" || !stat.selectedCandidatePairId) continue;
       const pair = report.get(stat.selectedCandidatePairId);
       if (pair) return pair;
     }
-    return stats.find((stat) => stat.type === "candidate-pair" &&
-      (stat.selected === true || (stat.nominated === true && stat.state === "succeeded"))) || null;
+    for (const stat of report?.values?.() || []) {
+      if (stat.type === "candidate-pair" &&
+        (stat.selected === true || (stat.nominated === true && stat.state === "succeeded"))) return stat;
+    }
+    return null;
   }
 
   // Returns "tcp"/"tls" when the report's selected pair (an RTCStatsReport or
