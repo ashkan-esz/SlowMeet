@@ -2,7 +2,6 @@ package media
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"sync"
@@ -47,6 +46,8 @@ type publication struct {
 	trackID  string
 	streamID string
 	codec    pion.RTPCodecCapability
+	// keyFrameKind caches keyFrameCodecOf(codec.MimeType); see startsKeyFrame.
+	keyFrameKind keyFrameCodec
 	// codecName is the configuration name of a video publication's codec
 	// (video_codecs.go), empty for audio. payloadType is the ingress payload
 	// type that codec was read from; it changes when the publisher's browser
@@ -613,11 +614,12 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 		layer = ""
 	}
 	key := publicationKey(sourceID, role, layer)
-	trackID := fmt.Sprintf("%s|%s", sourceID, role)
+	trackID := sourceID + "|" + string(role)
 	if layer != "" {
 		trackID += "|" + layer
 	}
-	streamID := fmt.Sprintf("slowmeet-%s-%s", sourceID, role)
+	streamID := "slowmeet-" + sourceID + "-" + string(role)
+	limits := r.currentLimits()
 	pub := &publication{
 		key:         key,
 		sourceID:    sourceID,
@@ -633,12 +635,11 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 		tracks:      make(map[string]*publicationTarget),
 		senders:     make(map[string]*pion.RTPSender),
 		readBuf:     make([]byte, receiveMTU),
-		limiter:     newPublicationBitrateLimiter(remote.Kind(), rateForKind(remote.Kind(), r.currentLimits())),
+		limiter:     newPublicationBitrateLimiter(remote.Kind(), rateForKind(remote.Kind(), limits)),
 		videoDrops:  &r.videoDrops,
 		stopped:     make(chan struct{}),
 		forwardDone: make(chan struct{}),
 	}
-	limits := r.currentLimits()
 	pub.limiter.setFPS(limits.MaxVideoFPS)
 	if role == SourceRoleCamera {
 		for rank, layer := range cameraLayersByQuality {
@@ -1500,11 +1501,12 @@ func (r *Router) forwardAudio(pub *publication) {
 		if pub.paused.Load() {
 			continue
 		}
-		if !pub.limiter.allow(packet.MarshalSize()) {
+		packetBytes := packet.MarshalSize()
+		if !pub.limiter.allow(packetBytes) {
 			r.audioDrops.Admission.Add(1)
 			continue
 		}
-		r.forwardAudioPacket(pub, packet)
+		r.forwardAudioSized(pub, packet, packetBytes)
 	}
 }
 
@@ -1689,6 +1691,13 @@ func enqueueVideoFrame(queue chan<- videoFrame, frame videoFrame) bool {
 // forwardAudioPacket fans one audio packet out to every subscriber. Audio
 // publications carry no simulcast layer, so no per-receiver selection applies.
 func (r *Router) forwardAudioPacket(pub *publication, packet *rtp.Packet) {
+	r.forwardAudioSized(pub, packet, packet.MarshalSize())
+}
+
+// forwardAudioSized is forwardAudioPacket for a caller that has measured the
+// packet; packetBytes must equal packet.MarshalSize(). Each receiver's mailbox
+// reuses it instead of measuring the packet again.
+func (r *Router) forwardAudioSized(pub *publication, packet *rtp.Packet, packetBytes int) {
 	r.mu.RLock()
 	if pub.paused.Load() || len(pub.tracks) == 0 {
 		r.mu.RUnlock()
@@ -1704,6 +1713,10 @@ func (r *Router) forwardAudioPacket(pub *publication, packet *rtp.Packet) {
 	pub.forwardLoss.observe(packet.SequenceNumber, now)
 	pub.forwardJitter.observe(packet.Timestamp, pub.codec.ClockRate, now)
 	for _, target := range targets {
+		if target.audio != nil {
+			target.audio.enqueueSized(packet, packetBytes)
+			continue
+		}
 		target.enqueue(packet)
 	}
 }
@@ -1823,7 +1836,7 @@ func (pub *publication) noteVideoPacket(packet *rtp.Packet, now time.Time) {
 
 func (pub *publication) hasRecentPacket(now time.Time) bool {
 	lastPacketAt := pub.lastPacketAt.Load()
-	return lastPacketAt != 0 && now.Sub(time.Unix(0, lastPacketAt)) <= cameraLayerActivityWindow
+	return lastPacketAt != 0 && now.UnixNano()-lastPacketAt <= int64(cameraLayerActivityWindow)
 }
 
 type videoFrameBuffer struct {
@@ -1839,6 +1852,9 @@ type videoFrameBuffer struct {
 	// oversized counts frames given up for exceeding the buffer limits; it
 	// survives the resets between frames.
 	oversized uint32
+	// lastFramePackets is the packet count of the latest complete frame, used
+	// to size the next frame's packet slice. It survives the resets too.
+	lastFramePackets int
 }
 
 type videoFrame struct {
@@ -1884,7 +1900,8 @@ func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 			f.oversized++
 		} else {
 			if f.packets == nil {
-				f.packets = make([]*rtp.Packet, 0, initialFramePacketCapacity)
+				// A fresh slice per frame: it is handed to the pacer channel.
+				f.packets = make([]*rtp.Packet, 0, max(initialFramePacketCapacity, min(f.lastFramePackets, maxFramePackets)))
 			}
 			f.packets = append(f.packets, packet)
 			f.bytes += packetBytes
@@ -1897,12 +1914,19 @@ func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 
 	packets, frameBytes, complete := f.packets, f.bytes, !f.dropping
 	frameTimestamp := f.timestamp
+	// While consecutive holds, every buffered packet followed its predecessor
+	// in sequence order, so the frame is already sorted.
+	ordered := f.consecutive
+	lastFramePackets := f.lastFramePackets
+	if complete {
+		lastFramePackets = len(packets)
+	}
 	lastTimestamp, hasLastTimestamp := frameTimestamp, true
-	*f = videoFrameBuffer{lastTimestamp: lastTimestamp, hasLastTimestamp: hasLastTimestamp, oversized: f.oversized}
+	*f = videoFrameBuffer{lastTimestamp: lastTimestamp, hasLastTimestamp: hasLastTimestamp, oversized: f.oversized, lastFramePackets: lastFramePackets}
 	if !complete {
 		return nil, 0, false
 	}
-	if len(packets) > 1 {
+	if len(packets) > 1 && !ordered {
 		sortFramePackets(packets)
 	}
 	return packets, frameBytes, true
@@ -1938,6 +1962,7 @@ func (f *videoFrameBuffer) start(timestamp uint32) {
 	lastTimestamp, hasLastTimestamp := f.lastTimestamp, f.hasLastTimestamp
 	*f = videoFrameBuffer{
 		oversized:        f.oversized,
+		lastFramePackets: f.lastFramePackets,
 		timestamp:        timestamp,
 		lastTimestamp:    lastTimestamp,
 		consecutive:      true,
