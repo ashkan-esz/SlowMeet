@@ -16,6 +16,7 @@ import (
 // receiver's transceivers had the publisher's mid (B17). Here the publisher
 // stamps mid "9"; the receiver must read its own transceiver's mid.
 func TestRouterGivesEachReceiverItsOwnMid(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	sourceClient := newIntegrationPeer(t)
 	sourceIngress := newIntegrationWrapperPeer(t)

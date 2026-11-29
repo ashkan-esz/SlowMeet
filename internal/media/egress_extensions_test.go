@@ -15,6 +15,7 @@ import (
 // *rtp.Packet, and the transport-cc interceptor then stamps each receiver's
 // sequence into that copy in place.
 func TestEgressHeaderExtensionsRewriteForEachReceiver(t *testing.T) {
+	t.Parallel()
 	const publisherTransportCC, publisherMid, publisherRID, midID, transportCCID = 3, 4, 10, 4, 3
 	shared := &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 100, Timestamp: 9000, SSRC: 1}, Payload: []byte{1, 2, 3}}
 	for id, payload := range map[uint8][]byte{publisherTransportCC: {0x27, 0x10}, publisherMid: []byte("4"), publisherRID: []byte("medium")} {

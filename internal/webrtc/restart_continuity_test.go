@@ -182,6 +182,7 @@ func selectedPairID(t *testing.T, connection *pion.PeerConnection) string {
 // is created, which showed up as a 1-2 second audio/video freeze on every
 // rotation (docs/vps-regression-diagnostics.md).
 func TestICERestartKeepsMediaFlowingUntilNewPairIsSelected(t *testing.T) {
+	t.Parallel()
 	pair := newRestartPair(t)
 	defer pair.close()
 

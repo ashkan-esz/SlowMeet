@@ -263,6 +263,7 @@ func expectRoomFull(t *testing.T, socketURL string) {
 }
 
 func TestNewHubLivenessDefaults(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{HTTPAddr: ":8080", MaxParticipants: 4, DefaultVideoFPS: 15, MaxVideoFPS: 30,
 		DefaultVideoQuality: "low", DefaultAudioBitrate: 32000, MaxVideoBitrate: 500000, MaxAudioBitrate: 64000}
 	hub := NewHub(meeting.New(4), config.NewStore(cfg), slog.Default())
@@ -282,6 +283,7 @@ func TestNewHubLivenessDefaults(t *testing.T) {
 // for the grace window, and its token reclaims the same identity. With a
 // short grace the seat is released instead.
 func TestHubSilentPeerIsEvictedAfterPongTimeout(t *testing.T) {
+	t.Parallel()
 	const pongWait = 600 * time.Millisecond
 	for _, tc := range []struct {
 		name  string
@@ -364,6 +366,7 @@ func TestHubSilentPeerIsEvictedAfterPongTimeout(t *testing.T) {
 // and come back together, either after a TCP reset (grace window) or by
 // dialing again while the old socket still looks alive (takeover).
 func TestHubSimultaneousReconnect(t *testing.T) {
+	t.Parallel()
 	for _, drop := range []int{2, 3, 4} {
 		for _, mode := range []string{"grace", "takeover"} {
 			t.Run(fmt.Sprintf("%d %s", drop, mode), func(t *testing.T) {
@@ -506,6 +509,7 @@ func TestHubSimultaneousReconnect(t *testing.T) {
 // admitted as a fresh participant, the room fills exactly, and a fifth is
 // still turned away.
 func TestHubRestartRejoinWithStaleTokensFillsExactlyFourSeats(t *testing.T) {
+	t.Parallel()
 	_, oldURL := newFourSeatHub(t, 5*time.Second)
 	before := joinFour(t, oldURL)
 
@@ -578,6 +582,7 @@ func TestHubRestartRejoinWithStaleTokensFillsExactlyFourSeats(t *testing.T) {
 // closes. This holds both for a resume inside the grace window and for a
 // takeover of a socket that still looks alive.
 func TestResumeSupersededPeerCloseDelay(t *testing.T) {
+	t.Parallel()
 	const delay = 600 * time.Millisecond
 	for _, mode := range []string{"grace", "takeover"} {
 		t.Run(mode, func(t *testing.T) {

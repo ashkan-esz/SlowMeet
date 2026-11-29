@@ -15,6 +15,7 @@ import (
 )
 
 func TestNormalizeVideoCodecClaim(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		claim []string
@@ -35,6 +36,7 @@ func TestNormalizeVideoCodecClaim(t *testing.T) {
 }
 
 func TestJoinRejectsOversizedVideoCodecClaim(t *testing.T) {
+	t.Parallel()
 	join := Message{Version: ProtocolVersion, Type: TypeJoin, Name: "Ashkan"}
 	join.VideoCodecs = []string{"av1", "vp9", "vp8", "h264"}
 	if err := join.Validate(); err != nil {
@@ -51,6 +53,7 @@ func TestJoinRejectsOversizedVideoCodecClaim(t *testing.T) {
 }
 
 func TestRoomVideoCodecsAreWhatEveryParticipantSupports(t *testing.T) {
+	t.Parallel()
 	hub := &Hub{}
 	all := config.SupportedVideoCodecs()
 	if got := hub.refreshRoomVideoCodecsLocked(all, nil); !slices.Equal(got, all) {
@@ -89,6 +92,7 @@ func readUntilTestMessageType(t *testing.T, conn *websocket.Conn, wanted string)
 }
 
 func TestRoomVideoCodecStateFollowsJoinLeaveAndAdminChange(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:            ":8080",
 		MaxParticipants:     3,
@@ -207,6 +211,7 @@ func joinVideoCodecTestClient(t *testing.T, socketURL, name string, codecs []str
 var allTestVideoCodecs = []string{"av1", "vp9", "vp8", "h264"}
 
 func TestOlderClientLimitsRoomToLegacyVideoCodecs(t *testing.T) {
+	t.Parallel()
 	socketURL := newVideoCodecTestHub(t, 0)
 	modern, _ := joinVideoCodecTestClient(t, socketURL, "Modern", allTestVideoCodecs, "")
 	_, cached := joinVideoCodecTestClient(t, socketURL, "Cached", nil, "")
@@ -222,6 +227,7 @@ func TestOlderClientLimitsRoomToLegacyVideoCodecs(t *testing.T) {
 // window, so the room keeps its codecs until that window ends; otherwise every
 // short drop would switch all encoders up and back down.
 func TestRoomVideoCodecsHoldThroughReconnectGrace(t *testing.T) {
+	t.Parallel()
 	const grace = 700 * time.Millisecond
 	socketURL := newVideoCodecTestHub(t, grace)
 	modern, _ := joinVideoCodecTestClient(t, socketURL, "Modern", allTestVideoCodecs, "")
@@ -243,6 +249,7 @@ func TestRoomVideoCodecsHoldThroughReconnectGrace(t *testing.T) {
 
 // A session resumed from another browser counts with that browser's codecs.
 func TestResumedSessionReplacesItsVideoCodecClaim(t *testing.T) {
+	t.Parallel()
 	socketURL := newVideoCodecTestHub(t, 5*time.Second)
 	modern, _ := joinVideoCodecTestClient(t, socketURL, "Modern", allTestVideoCodecs, "")
 	phone, joined := joinVideoCodecTestClient(t, socketURL, "Phone", []string{"vp9", "vp8"}, "")

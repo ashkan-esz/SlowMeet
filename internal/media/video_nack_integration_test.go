@@ -128,6 +128,7 @@ func newNackIntegrationPeer(t *testing.T, probe *nackIntegrationProbe) *pion.Pee
 }
 
 func TestRouterRetransmitsIngressVideoPacketLostBeforeMarker(t *testing.T) {
+	parallelPeerTest(t)
 	t.Run("continuous source", func(t *testing.T) { testRouterRetransmitsIngressVideo(t, false) })
 	t.Run("idle source", func(t *testing.T) { testRouterRetransmitsIngressVideo(t, true) })
 }

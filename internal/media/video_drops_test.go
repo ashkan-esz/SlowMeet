@@ -10,6 +10,7 @@ import (
 )
 
 func TestVideoFrameDropsAreCountedByCause(t *testing.T) {
+	t.Parallel()
 	var drops metrics.VideoDrops
 	limiter := newBitrateLimiterAt(0, time.Now)
 	pub := &publication{limiter: limiter, videoDrops: &drops}
@@ -53,6 +54,7 @@ func TestVideoFrameDropsAreCountedByCause(t *testing.T) {
 }
 
 func TestVideoMailboxDropsAndPeakAreCounted(t *testing.T) {
+	t.Parallel()
 	var drops metrics.VideoDrops
 	router := NewRouter()
 	// A two-packet mailbox with no writer: the third packet has no room.
@@ -88,6 +90,7 @@ func TestVideoMailboxDropsAndPeakAreCounted(t *testing.T) {
 }
 
 func TestFramesBehindALargeKeyframeAreNotDropped(t *testing.T) {
+	t.Parallel()
 	// A 150 KB keyframe at the 3 Mbps default keeps the pacer busy for about
 	// 300 ms. The next frames of the publisher arrive during that time;
 	// dropping any of them leaves the receiver unable to continue from the
@@ -139,6 +142,7 @@ func TestFramesBehindALargeKeyframeAreNotDropped(t *testing.T) {
 }
 
 func TestDroppedFrameAsksForAKeyframeButAnOversizedOneDoesNot(t *testing.T) {
+	t.Parallel()
 	limiter := newBitrateLimiterAt(0, time.Now)
 	pub := &publication{limiter: limiter}
 	var frame videoFrameBuffer
@@ -173,6 +177,7 @@ func TestDroppedFrameAsksForAKeyframeButAnOversizedOneDoesNot(t *testing.T) {
 }
 
 func TestKeyframeAfterDropIsBoundedAndWaitsForTheSharedBudget(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(1_000, 0)
 	pub := &publication{}
 	if pub.keyFrameAfterDropDue(start) {

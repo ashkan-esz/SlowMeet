@@ -7,6 +7,7 @@ import (
 )
 
 func TestVideoCodecName(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		mime string
 		fmtp string
@@ -32,6 +33,7 @@ func TestVideoCodecName(t *testing.T) {
 }
 
 func TestIngressCodecActionFor(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name                       string
 		publication, packet, track uint8
@@ -72,6 +74,7 @@ func testCodecPublication(sourceID string, role SourceRole, codecName string) *p
 }
 
 func TestVideoCodecFiltersGateSubscriptions(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	vp9Camera := testCodecPublication("publisher", SourceRoleCamera, "vp9")
 	av1Screen := testCodecPublication("publisher", SourceRoleScreen, "av1")

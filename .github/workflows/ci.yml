@@ -112,7 +112,10 @@ jobs:
             --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             .
 
-  weaknet:
+  # The netns suites run as parallel jobs, each on its own runner, so every
+  # impairment scenario still gets a whole 4-vCPU machine: run one after
+  # another in a single job they took ~19.5 min, mostly the four-person room.
+  weaknet-go:
     runs-on: ubuntu-24.04
 
     steps:
@@ -123,7 +126,30 @@ jobs:
       # (kernel.apparmor_restrict_unprivileged_userns=1), which the netns
       # suites need for unshare --user --map-root-user; GitHub declined to
       # change the image (actions/runner-images #10443, #10015). The hosted
-      # runner has passwordless sudo, and iproute2/tc is preinstalled.
+      # runner has passwordless sudo, and iproute2/tc is preinstalled. Every
+      # netns job below repeats this step.
+      - name: Allow unprivileged user namespaces for the netns suites
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download Go modules before network-isolated tests
+        run: go mod download
+
+      - name: Run the Go weak-network integration suite in an isolated namespace
+        run: make test-weaknet
+
+  browser-netns:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
       - name: Allow unprivileged user namespaces for the netns suites
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
@@ -141,9 +167,6 @@ jobs:
         with:
           node-version: 22
 
-      - name: Run the Go weak-network integration suite in an isolated namespace
-        run: make test-weaknet
-
       - name: Install browser test dependencies
         run: |
           npm ci
@@ -152,9 +175,63 @@ jobs:
       - name: Run the isolated browser network profile
         run: ./scripts/test-media-e2e-netns.sh
 
-      - name: Run the four-person mixed-quality room scenarios in an isolated namespace
-        run: MEDIA_E2E_FOUR_SCENARIO="mixed-quality-room,screen-share-mixed-quality,fluctuating-link,slow-bandwidth-room,reconnect-under-impairment,ice-restart-under-impairment,reconnect-after-expiry-under-impairment,cold-join-under-impairment,blackout-and-recovery,all-distinct-qualities,impaired-sharer-screen-share,delay-and-jitter-links,all-fast-link-top-quality,one-fast-three-bad-uplinks,all-four-impaired,slow-uplink-room,bad-downlink-among-bad-senders" make test-media-e2e-four-netns
-
       - name: Run the sustained weak-network soak in an isolated namespace
         run: make test-soak-netns
         timeout-minutes: 10
+
+  four-person:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # MEDIA_E2E_FOUR_SHARD balances the scenarios by their usual CI
+        # duration (shardSeconds in scripts/test-four-person-e2e.js).
+        shard: [1, 2, 3, 4]
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Allow unprivileged user namespaces for the netns suites
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download Go modules before network-isolated tests
+        run: go mod download
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install browser test dependencies
+        run: |
+          npm ci
+          npx playwright-core install chromium
+
+      - name: Run shard ${{ matrix.shard }}/4 of the four-person mixed-quality room scenarios in an isolated namespace
+        env:
+          MEDIA_E2E_FOUR_SHARD: ${{ matrix.shard }}/4
+        run: MEDIA_E2E_FOUR_SCENARIO="mixed-quality-room,screen-share-mixed-quality,fluctuating-link,slow-bandwidth-room,reconnect-under-impairment,ice-restart-under-impairment,reconnect-after-expiry-under-impairment,cold-join-under-impairment,blackout-and-recovery,all-distinct-qualities,impaired-sharer-screen-share,delay-and-jitter-links,all-fast-link-top-quality,one-fast-three-bad-uplinks,all-four-impaired,slow-uplink-room,bad-downlink-among-bad-senders" make test-media-e2e-four-netns
+
+  # Keeps the single "weaknet" check that branch protection may require: it
+  # passes only when every netns job above passed.
+  weaknet:
+    runs-on: ubuntu-24.04
+    if: always()
+    needs: [weaknet-go, browser-netns, four-person]
+
+    steps:
+      - name: Require every netns job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "netns job results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

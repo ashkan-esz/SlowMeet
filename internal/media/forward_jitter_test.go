@@ -10,6 +10,7 @@ import (
 // what it must discount so a sender's queueing is not charged to its own link
 // (B13).
 func TestForwardJitterMeasuresForwardedInterarrivalJitter(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(1_800_000_000, 0)
 	for _, test := range []struct {
 		name      string
@@ -63,6 +64,7 @@ func TestForwardJitterMeasuresForwardedInterarrivalJitter(t *testing.T) {
 // receiver's sample overlaps it, and it ages out once a clean window
 // completes after it.
 func TestForwardJitterReportsLastCompleteWindow(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(1_800_000_000, 0)
 	var jitter forwardJitter
 	timestamp := uint32(0)
@@ -91,6 +93,7 @@ func TestForwardJitterReportsLastCompleteWindow(t *testing.T) {
 
 // A codec without a clock rate gives nothing to measure.
 func TestForwardJitterIgnoresUnknownClockRate(t *testing.T) {
+	t.Parallel()
 	var jitter forwardJitter
 	start := time.Unix(1_800_000_000, 0)
 	for index := 0; index < 200; index++ {
@@ -102,6 +105,7 @@ func TestForwardJitterIgnoresUnknownClockRate(t *testing.T) {
 }
 
 func TestRouterForwardJitterPicksAudioAndBusiestCameraLayer(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	add := func(key string, role SourceRole, layer string, jitterMs, packets int64) {
 		pub := &publication{key: key, sourceID: "p", role: role, layer: layer}
@@ -126,6 +130,7 @@ func TestRouterForwardJitterPicksAudioAndBusiestCameraLayer(t *testing.T) {
 // The jitter of the window in progress is reported before it closes, like the
 // loss: a sender's new queueing reaches receivers' samples first.
 func TestForwardJitterReportsWindowInProgress(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(1_800_000_000, 0)
 	var jitter forwardJitter
 	timestamp := uint32(0)

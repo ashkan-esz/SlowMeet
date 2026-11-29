@@ -9,6 +9,7 @@ import (
 )
 
 func TestEnableOpusDTXMarksOnlyOpus(t *testing.T) {
+	t.Parallel()
 	sdp := "v=0\r\n" +
 		"m=audio 9 UDP/TLS/RTP/SAVPF 111 63\r\n" +
 		"a=rtpmap:111 opus/48000/2\r\n" +
@@ -38,6 +39,7 @@ func TestEnableOpusDTXMarksOnlyOpus(t *testing.T) {
 // The marker must land on the Opus line of a real server offer, once per audio
 // section, and the result must still be a description a peer accepts.
 func TestEnableOpusDTXOnServerOffer(t *testing.T) {
+	t.Parallel()
 	server, err := webrtc.NewPeer(nil)
 	if err != nil {
 		t.Fatal(err)

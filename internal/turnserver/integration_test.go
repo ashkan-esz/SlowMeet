@@ -109,6 +109,10 @@ func TestBrowserReachesTheSFUThroughTheRelay(t *testing.T) {
 			var settings pion.SettingEngine
 			settings.SetIncludeLoopbackCandidate(true)
 			settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+			// The browser is the controlling agent and only has relay
+			// candidates; pion would otherwise hold its nomination for the
+			// default 2 s relay acceptance wait in every case.
+			settings.SetRelayAcceptanceMinWait(0)
 			browser, err := pion.NewAPI(pion.WithSettingEngine(settings)).NewPeerConnection(pion.Configuration{
 				ICETransportPolicy: pion.ICETransportPolicyRelay,
 				ICEServers: []pion.ICEServer{{

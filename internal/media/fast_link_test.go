@@ -33,6 +33,7 @@ func fastLinkFramePackets(timestamp uint32, firstSequence uint16, count int) []*
 }
 
 func TestVideoFrameBufferMaxPacketsBoundary(t *testing.T) {
+	t.Parallel()
 	// A 1080p keyframe at the 3 Mbps default cap can reach ~150 KB, more than
 	// 128 full-size packets; the old 128-packet limit dropped such keyframes
 	// whole, so receivers kept asking for one that never arrived (B3). Frames
@@ -93,6 +94,7 @@ func TestVideoFrameBufferMaxPacketsBoundary(t *testing.T) {
 }
 
 func TestBitrateLimiterFPSGateAtSourceRate(t *testing.T) {
+	t.Parallel()
 	// A source at the cap passes in full, including one whose ±1 ms (±90 tick)
 	// capture jitter alternates short and long gaps: the gate used to drop
 	// every short gap and lost half such a source's frames (B4). A source
@@ -162,6 +164,7 @@ func TestBitrateLimiterFPSGateAtSourceRate(t *testing.T) {
 }
 
 func TestVideoTargetMailboxHoldsAWholeFrame(t *testing.T) {
+	t.Parallel()
 	// The pacer can hand over a frame before the receiver's writer runs at all.
 	target := newPublicationTarget(nil, targetQueueDepth(nil))
 	for index, packet := range fastLinkFramePackets(9_000, 4_000, maxFramePackets) {
@@ -175,6 +178,7 @@ func TestVideoTargetMailboxHoldsAWholeFrame(t *testing.T) {
 }
 
 func TestVideoPacerBurstVersusTargetMailbox(t *testing.T) {
+	t.Parallel()
 	// The pacer admits packets back to back while the token bucket holds them,
 	// and each target's mailbox (targetVideoQueueDepth) must absorb that burst
 	// while its writer catches up. At the floor the burst is one packet; at the
@@ -230,6 +234,7 @@ func TestVideoPacerBurstVersusTargetMailbox(t *testing.T) {
 }
 
 func TestHighRateFanOutToThreeHealthyTargets(t *testing.T) {
+	t.Parallel()
 	// One fast publisher at 30 fps x 10 full-size packets (2.88 Mbps) under the
 	// 3 Mbps default cap, fanned out to three healthy receivers: the budget is
 	// never exhausted, so every receiver gets every packet in order and no

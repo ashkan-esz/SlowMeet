@@ -24,6 +24,7 @@ func (p *testParticipant) sourceQualityFor(participantID string) []Message {
 // minimum interval, a change below the step never, and a joiner is told the
 // current value.
 func TestHubRelaysReportedUplinkQuality(t *testing.T) {
+	t.Parallel()
 	_, socketURL := newFourSeatHub(t, 5*time.Second)
 	sender := joinTestParticipant(t, socketURL, "Avery", "")
 	receiver := joinTestParticipant(t, socketURL, "Blake", "")
@@ -96,6 +97,7 @@ func TestHubRelaysReportedUplinkQuality(t *testing.T) {
 // sender's audio stream instead of charging that queueing to its own link
 // (the B1 leftover: a fast participant stuck below the top level).
 func TestHubRelaysAudioUplinkJitter(t *testing.T) {
+	t.Parallel()
 	_, socketURL := newFourSeatHub(t, 5*time.Second)
 	sender := joinTestParticipant(t, socketURL, "Avery", "")
 	receiver := joinTestParticipant(t, socketURL, "Blake", "")
@@ -153,6 +155,7 @@ func TestHubRelaysAudioUplinkJitter(t *testing.T) {
 // new loss reached receivers a second or two after their own samples showed
 // it, long enough for a participant on a fast link to step down on it.
 func TestHubPushesForwardMeasurementWithoutSenderReport(t *testing.T) {
+	t.Parallel()
 	var measured struct {
 		sync.Mutex
 		audioLoss10, videoLoss10, audioJitterMs, videoJitterMs int
@@ -222,6 +225,7 @@ func TestHubPushesForwardMeasurementWithoutSenderReport(t *testing.T) {
 // the refresher used to mark it sent without broadcasting it, so after the
 // resume the room kept the stale value until the next real change.
 func TestHubRelaysChangeMeasuredDuringReconnectAfterResume(t *testing.T) {
+	t.Parallel()
 	var measured struct {
 		sync.Mutex
 		videoLoss10 int

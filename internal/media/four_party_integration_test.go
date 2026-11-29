@@ -412,6 +412,7 @@ func (room *fourPartyRoom) sfuTransceivers(ids []string) map[string]int {
 // subscribes to everyone else. The other integration tests never have more
 // than two peers that both send and receive.
 func TestRouterForwardsFourPartyFullMesh(t *testing.T) {
+	parallelPeerTest(t)
 	room := newFourPartyRoom(t)
 	ids := []string{"p1", "p2", "p3", "p4"}
 	for _, id := range ids {

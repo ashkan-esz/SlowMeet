@@ -18,7 +18,7 @@ cd "$repo_root"
 
 # The qdisc is attached only to the loopback created inside this disposable
 # network namespace; no physical or shared host interface is changed.
-exec unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c '
+inner='
   set -eu
   ip link set lo up
   unset MEDIA_E2E_FOUR_RECONNECT_GRACE
@@ -44,3 +44,48 @@ exec unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c '
   fi
   exec node scripts/test-four-person-e2e.js
 '
+
+# MEDIA_E2E_FOUR_JOBS=N splits the selection into N shards
+# (MEDIA_E2E_FOUR_SHARD=i/N), each in a namespace of its own with its own
+# server, room and loopback, all at once. Impairment scenarios are CPU
+# sensitive: keep N well under the core count (four browsers per shard).
+jobs=${MEDIA_E2E_FOUR_JOBS:-1}
+case $jobs in
+  '' | *[!0-9]* | 0)
+    echo "MEDIA_E2E_FOUR_JOBS must be a positive integer, got '$jobs'." >&2
+    exit 2
+    ;;
+esac
+if [ "$jobs" -eq 1 ]; then
+  exec unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c "$inner"
+fi
+if [ -n "${MEDIA_E2E_FOUR_SHARD:-}" ]; then
+  echo "Set MEDIA_E2E_FOUR_JOBS or MEDIA_E2E_FOUR_SHARD, not both." >&2
+  exit 2
+fi
+
+status_dir=$(mktemp -d)
+trap 'rm -rf "$status_dir"' EXIT
+shard=1
+while [ "$shard" -le "$jobs" ]; do
+  (
+    set +e
+    MEDIA_E2E_FOUR_SHARD="$shard/$jobs" \
+      unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c "$inner" 2>&1
+    echo "$?" >"$status_dir/$shard"
+  ) | sed -u "s/^/[shard $shard\/$jobs] /" &
+  shard=$((shard + 1))
+done
+wait
+
+failed=0
+shard=1
+while [ "$shard" -le "$jobs" ]; do
+  code=$(cat "$status_dir/$shard" 2>/dev/null || echo missing)
+  if [ "$code" != 0 ]; then
+    echo "shard $shard/$jobs failed (exit $code)" >&2
+    failed=1
+  fi
+  shard=$((shard + 1))
+done
+exit "$failed"

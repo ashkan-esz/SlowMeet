@@ -38,6 +38,7 @@ func mixedTargetPacket(sequence uint16, payloadBytes int) *rtp.Packet {
 }
 
 func TestMixedRateTargetsIsolateLossUnderPacing(t *testing.T) {
+	t.Parallel()
 	router, pub, healthy, saturated, slow := mixedTargetsPublication(12_500)
 	frames := make(chan videoFrame, maxQueuedVideoFrames)
 	stop, finished := make(chan struct{}), make(chan struct{})
@@ -108,6 +109,7 @@ func TestMixedRateTargetsIsolateLossUnderPacing(t *testing.T) {
 }
 
 func TestSharedPacerDebtStaysBoundedForHealthyTarget(t *testing.T) {
+	t.Parallel()
 	router, pub, healthy, _, _ := mixedTargetsPublication(12_500)
 	frames := make(chan videoFrame, maxQueuedVideoFrames)
 	stop, finished := make(chan struct{}), make(chan struct{})

@@ -8,6 +8,7 @@ import (
 )
 
 func TestTargetVideoLossBoundaries(t *testing.T) {
+	t.Parallel()
 	target := newPublicationTarget(nil, 1)
 	packet := &rtp.Packet{Header: rtp.Header{Timestamp: 5, SequenceNumber: 65535}}
 	target.enqueue(&rtp.Packet{})
@@ -29,6 +30,7 @@ func TestTargetVideoLossBoundaries(t *testing.T) {
 }
 
 func TestVideoPacerRepairsOnlyDroppedTarget(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	slow := newPublicationTarget(nil, 1)
 	healthy := newPublicationTarget(nil, 8)
@@ -94,6 +96,7 @@ func TestVideoPacerRepairsOnlyDroppedTarget(t *testing.T) {
 }
 
 func TestVideoLossTargetsExcludesReplacedTarget(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	old := newPublicationTarget(nil, 1)
 	old.enqueue(&rtp.Packet{})
@@ -107,6 +110,7 @@ func TestVideoLossTargetsExcludesReplacedTarget(t *testing.T) {
 }
 
 func TestVideoPacerSkipsReplacedRepairTarget(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	old := newPublicationTarget(nil, 1)
 	old.enqueue(&rtp.Packet{})

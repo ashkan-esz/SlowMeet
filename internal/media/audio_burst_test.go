@@ -11,6 +11,7 @@ import (
 )
 
 func TestAudioBudgetAdmitsCompliantCatchUpBurst(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{3_000, 12_000} {
 		now := time.Unix(0, 0)
 		limiter := newAudioBitrateLimiterAt(rate, func() time.Time { return now })
@@ -25,6 +26,7 @@ func TestAudioBudgetAdmitsCompliantCatchUpBurst(t *testing.T) {
 }
 
 func TestAudioBudgetBoundsSilenceCreditAndSustainedExcess(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(0, 0)
 	limiter := newAudioBitrateLimiterAt(3_000, func() time.Time { return now })
 	now = now.Add(time.Hour)
@@ -49,6 +51,7 @@ func TestAudioBudgetBoundsSilenceCreditAndSustainedExcess(t *testing.T) {
 }
 
 func TestAudioBudgetCapReductionDoesNotGrantFreshCredit(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(0, 0)
 	limiter := newAudioBitrateLimiterAt(12_000, func() time.Time { return now })
 	if !limiter.allow(24_000) {
@@ -65,6 +68,7 @@ func TestAudioBudgetCapReductionDoesNotGrantFreshCredit(t *testing.T) {
 }
 
 func TestAudioBudgetClockRollbackDoesNotGrantCredit(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(100, 0)
 	limiter := newAudioBitrateLimiterAt(3_000, func() time.Time { return now })
 	if !limiter.allow(6_000) {
@@ -85,6 +89,7 @@ func TestAudioBudgetClockRollbackDoesNotGrantCredit(t *testing.T) {
 }
 
 func TestAudioMailboxBoundsPacketsAndEvictsExpiredWork(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(0, 0)
 	drops := &metrics.AudioDrops{}
 	mailbox := newAudioMailbox(drops, func() time.Time { return now })
@@ -111,6 +116,7 @@ func TestAudioMailboxBoundsPacketsAndEvictsExpiredWork(t *testing.T) {
 }
 
 func TestAudioMailboxDrainsImmediatelyAndIsolatesSlowReceiver(t *testing.T) {
+	t.Parallel()
 	var clock atomic.Int64
 	now := func() time.Time { return time.Unix(0, clock.Load()) }
 	drops := &metrics.AudioDrops{}
@@ -178,6 +184,7 @@ func TestAudioMailboxDrainsImmediatelyAndIsolatesSlowReceiver(t *testing.T) {
 }
 
 func TestAudioMailboxCountsWriteFailures(t *testing.T) {
+	t.Parallel()
 	drops := &metrics.AudioDrops{}
 	mailbox := newAudioMailbox(drops, time.Now)
 	stop := make(chan struct{})

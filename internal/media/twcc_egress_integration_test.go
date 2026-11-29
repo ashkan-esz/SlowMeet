@@ -23,6 +23,7 @@ import (
 // netns run). Here the two publishers stamp numbers 40000 apart; the receiver
 // must get one contiguous run that is neither publisher's.
 func TestRouterStampsItsOwnTransportSequenceOnForwardedPackets(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	type source struct {
 		id      string

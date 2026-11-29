@@ -35,6 +35,7 @@ func negotiateTestLines(t *testing.T, offerer, answerer *pion.PeerConnection) {
 // or changes codec. (Browsers find the stream on the reused line through the
 // mid the router writes on forwarded packets.)
 func TestAddTrackReusesAFreedMediaLine(t *testing.T) {
+	t.Parallel()
 	server, err := NewPeer(nil)
 	if err != nil {
 		t.Fatal(err)

@@ -23,6 +23,7 @@ func (p *testParticipant) downlinkQuality() []Message {
 // current value about once a second otherwise, nothing without a
 // measurement.
 func TestHubTellsEachMemberItsOwnDownlink(t *testing.T) {
+	t.Parallel()
 	var measured sync.Mutex
 	downlinks := map[string][2]int{}
 	set := func(participantID string, loss10, jitterMs int) {
@@ -91,6 +92,7 @@ func TestHubTellsEachMemberItsOwnDownlink(t *testing.T) {
 
 // downlink_quality is the server's to send; a client sending it is refused.
 func TestDownlinkQualityIsServerOnly(t *testing.T) {
+	t.Parallel()
 	if err := (Message{Version: ProtocolVersion, Type: TypeDownlinkQuality, PacketLoss10: 0}).Validate(); err == nil {
 		t.Fatal("a client-sent downlink_quality validated")
 	}

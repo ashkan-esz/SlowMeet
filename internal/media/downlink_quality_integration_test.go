@@ -13,6 +13,8 @@ import (
 // clean link reads no loss; a participant the SFU sends nothing has no
 // measurement.
 func TestRouterMeasuresEachReceiversDownlink(t *testing.T) {
+	// Serial: it asserts near-zero jitter on loopback, which parallel tests
+	// sharing the CPU would add.
 	router := NewRouter()
 	sourceClient := newIntegrationPeer(t)
 	sourceIngress := newIntegrationWrapperPeer(t)

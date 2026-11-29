@@ -128,6 +128,7 @@ drain:
 // them to renegotiate, media resumes on the same tracks with nothing
 // misrouted, and the resumed member gets the other three back.
 func TestRouterResumedCameraPublisherRebindsThreeReceivers(t *testing.T) {
+	t.Parallel()
 	room, ids := newFourPartyMesh(t)
 	receivers := fourPartyOthers(ids, "p2")
 
@@ -175,6 +176,7 @@ func TestRouterResumedCameraPublisherRebindsThreeReceivers(t *testing.T) {
 // All four members resume at once onto new peer connections. The room must
 // converge back to a full mesh with every stream flowing and none misrouted.
 func TestRouterSimultaneousResumeRebindsFourWayMesh(t *testing.T) {
+	t.Parallel()
 	skipUnlessExtended(t)
 	room, ids := newFourPartyMesh(t)
 	fresh := make(map[string]*fourPartyMember, len(ids))

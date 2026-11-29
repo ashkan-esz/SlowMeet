@@ -133,6 +133,9 @@ func (fixture *codecSwitchFixture) receive(t *testing.T, source *pion.TrackLocal
 	t.Helper()
 	waitIntegrationSignal(t, fixture.targetOffer, "camera offer")
 	negotiateIntegrationPeers(t, fixture.targetEgress.Connection(), fixture.targetClient)
+	// The burst below is sent once: on a loaded machine it is lost if the
+	// receiver's DTLS is still coming up, and no track event ever follows.
+	waitIntegrationPeerConnected(t, fixture.targetClient, "camera receiver")
 	ctx, cancel := context.WithTimeout(context.Background(), routerIntegrationTimeout)
 	defer cancel()
 	fixture.send(t, source, 150)
@@ -162,6 +165,7 @@ func (fixture *codecSwitchFixture) publicationCodec(t *testing.T) string {
 // new track event reaches the router: it has to notice the new payload type
 // on the live publication and give receivers a track in the new codec.
 func TestRouterFollowsInPlaceCodecChange(t *testing.T) {
+	parallelPeerTest(t)
 	fixture := newCodecSwitchFixture(t, nil, nil)
 	vp8, sender := fixture.publish(t, integrationVP8)
 	if got := fixture.publicationCodec(t); got != "vp8" {
@@ -198,6 +202,7 @@ func TestRouterFollowsInPlaceCodecChange(t *testing.T) {
 // A codec the administrator removes stops being forwarded at once, and comes
 // back when it is allowed again, without the publisher doing anything.
 func TestRouterStopsForwardingACodecTheServerNoLongerAllows(t *testing.T) {
+	parallelPeerTest(t)
 	fixture := newCodecSwitchFixture(t, nil, nil)
 	vp9, _ := fixture.publish(t, integrationVP9)
 	fixture.receive(t, vp9, pion.MimeTypeVP9)
@@ -219,6 +224,7 @@ func TestRouterStopsForwardingACodecTheServerNoLongerAllows(t *testing.T) {
 // whole next description, so the router checks what was really negotiated
 // before it keeps the track.
 func TestRouterDoesNotBindACodecTheReceiverNeverNegotiated(t *testing.T) {
+	parallelPeerTest(t)
 	engine := &pion.MediaEngine{}
 	if err := engine.RegisterCodec(pion.RTPCodecParameters{
 		RTPCodecCapability: integrationVP8, PayloadType: 96,
@@ -244,6 +250,7 @@ func TestRouterDoesNotBindACodecTheReceiverNeverNegotiated(t *testing.T) {
 // which keeps its own negotiation working, and is subscribed as soon as the
 // publisher switches to a codec it has.
 func TestRouterSkipsReceiverUntilItCanDecode(t *testing.T) {
+	parallelPeerTest(t)
 	fixture := newCodecSwitchFixture(t, []string{"vp8", "h264"}, nil)
 	_, sender := fixture.publish(t, integrationVP9)
 	if got := fixture.publicationCodec(t); got != "vp9" {

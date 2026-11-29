@@ -28,9 +28,52 @@ go test -tags weaknet -race ./internal/media/ -c -o "$test_dir/weaknet.test"
 # network namespace; no physical or shared host interface is changed. The
 # guard environment variable keeps the tagged tests from ever shaping a host
 # interface when someone runs the binary directly.
-unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c '
+inner='
   set -eu
   ip link set lo up
   export SLOWMEET_WEAKNET_NETNS=1
-  exec "$1" -test.run "${SLOWMEET_WEAKNET_RUN:-^TestWeakNet}" -test.timeout 20m -test.v
-' sh "$test_dir/weaknet.test"
+  exec "$1" -test.run "$2" -test.timeout 20m -test.v
+'
+run=${SLOWMEET_WEAKNET_RUN:-^TestWeakNet}
+
+# SLOWMEET_WEAKNET_JOBS=N runs each selected test in a namespace of its own,
+# up to N at once. Tests in one namespace share its shaped loopback, which is
+# why a single namespace runs them one by one. Shaping results are CPU
+# sensitive: keep N well under the core count.
+jobs=${SLOWMEET_WEAKNET_JOBS:-1}
+case $jobs in
+  '' | *[!0-9]* | 0)
+    echo "SLOWMEET_WEAKNET_JOBS must be a positive integer, got '$jobs'." >&2
+    exit 2
+    ;;
+esac
+if [ "$jobs" -eq 1 ]; then
+  exec unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c "$inner" sh "$test_dir/weaknet.test" "$run"
+fi
+
+# Listing runs no test and touches no network, so it happens out here.
+"$test_dir/weaknet.test" -test.list "$run" | grep '^Test' >"$test_dir/tests" || true
+if [ ! -s "$test_dir/tests" ]; then
+  echo "No test matches SLOWMEET_WEAKNET_RUN=$run." >&2
+  exit 1
+fi
+mkdir "$test_dir/status"
+export inner test_dir
+# Each test writes its own exit code: the pipe into sed would hide it.
+xargs -P "$jobs" -I '{}' /bin/sh -c '
+  (
+    unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c "$inner" sh "$test_dir/weaknet.test" "^$1\$" 2>&1
+    echo "$?" >"$test_dir/status/$1"
+  ) | sed -u "s/^/[$1] /"
+' sh '{}' <"$test_dir/tests"
+
+failed=0
+while read -r name; do
+  code=$(cat "$test_dir/status/$name" 2>/dev/null || echo missing)
+  if [ "$code" != 0 ]; then
+    echo "FAIL $name (exit $code)" >&2
+    failed=1
+  fi
+done <"$test_dir/tests"
+[ "$failed" -eq 0 ] && echo "PASS ($(wc -l <"$test_dir/tests") tests, $jobs at a time)"
+exit "$failed"

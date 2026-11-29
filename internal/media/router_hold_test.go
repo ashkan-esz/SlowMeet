@@ -12,6 +12,7 @@ import (
 // resumed publisher's audio must continue that receiver's sequence numbers
 // and timestamps instead of jumping to the new source's own (B11).
 func TestAudioRebaseContinuesSwappedStream(t *testing.T) {
+	t.Parallel()
 	predecessor := &publicationTarget{}
 	predecessor.lastAudio.Store(uint64(65534)<<32 | uint64(4_000_000_000))
 	predecessor.hasLastAudio.Store(true)
@@ -43,6 +44,7 @@ func TestAudioRebaseContinuesSwappedStream(t *testing.T) {
 // swaps into the same receiver senders (B9); it is removed when the media
 // ended on the publisher's current peer, or once the publisher is gone.
 func TestKeepStoppedPublicationAcrossResume(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	oldPeer, newPeer := &webrtc.Peer{}, &webrtc.Peer{}
 	pub := &publication{key: "p|camera", sourceID: "p", role: SourceRoleCamera, source: oldPeer}

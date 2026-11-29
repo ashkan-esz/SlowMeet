@@ -24,6 +24,7 @@ func (r rtcpTestReader) Read(buf []byte) (int, interceptor.Attributes, error) {
 }
 
 func TestReadSenderRTCP(t *testing.T) {
+	t.Parallel()
 	packet := &rtcp.PictureLossIndication{SenderSSRC: 10, MediaSSRC: 20}
 	raw, err := packet.Marshal()
 	if err != nil {
@@ -115,6 +116,7 @@ func BenchmarkReadSenderRTCP(b *testing.B) {
 }
 
 func TestRouteRTCPFeedbackTargetsSourceTrack(t *testing.T) {
+	t.Parallel()
 	const sourceSSRC = 1234
 	pli := &rtcp.PictureLossIndication{SenderSSRC: 10, MediaSSRC: 20}
 	fir := &rtcp.FullIntraRequest{
@@ -150,6 +152,7 @@ func TestRouteRTCPFeedbackTargetsSourceTrack(t *testing.T) {
 }
 
 func TestRouteRTCPFeedbackDropsSubscriberLegReports(t *testing.T) {
+	t.Parallel()
 	// Receiver reports and transport-cc feedback describe the SFU-to-subscriber
 	// leg in the subscriber's SSRC and sequence space; the publisher cannot use
 	// them and the SFU already reports on the publisher's own leg.
@@ -175,6 +178,7 @@ func TestRouteRTCPFeedbackDropsSubscriberLegReports(t *testing.T) {
 }
 
 func TestBitrateLimiterDropsWithoutQueueingAndRefills(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(0, 0)
 	limiter := newBitrateLimiterAt(100_000, func() time.Time { return now })
 
@@ -192,6 +196,7 @@ func TestBitrateLimiterDropsWithoutQueueingAndRefills(t *testing.T) {
 }
 
 func TestBitrateLimiterZeroRateDoesNotShape(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(0, 0)
 	limiter := newBitrateLimiterAt(0, func() time.Time { return now })
 
@@ -201,6 +206,7 @@ func TestBitrateLimiterZeroRateDoesNotShape(t *testing.T) {
 }
 
 func TestBitrateLimiterSetRateAppliesImmediately(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(0, 0)
 	limiter := newBitrateLimiterAt(0, func() time.Time { return now })
 	limiter.setRate(100_000)
@@ -214,6 +220,7 @@ func TestBitrateLimiterSetRateAppliesImmediately(t *testing.T) {
 }
 
 func TestBitrateLimiterCapsVideoFramesWithoutQueueing(t *testing.T) {
+	t.Parallel()
 	limiter := newBitrateLimiterAt(0, time.Now)
 	limiter.setFPS(10)
 
@@ -232,6 +239,7 @@ func TestBitrateLimiterCapsVideoFramesWithoutQueueing(t *testing.T) {
 }
 
 func TestScreenShareFPSRemainsLimited(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(0, 0)
 	limiter := newBitrateLimiterAt(10_000, func() time.Time { return now })
 	limiter.setFPS(10)
@@ -248,6 +256,7 @@ func TestScreenShareFPSRemainsLimited(t *testing.T) {
 }
 
 func TestBitrateLimiterPacesInsteadOfDroppingWhenBudgetRefills(t *testing.T) {
+	t.Parallel()
 	limiter := newBitrateLimiter(10_000)
 	if !limiter.allow(1_200) {
 		t.Fatal("initial burst should be available")
@@ -262,6 +271,7 @@ func TestBitrateLimiterPacesInsteadOfDroppingWhenBudgetRefills(t *testing.T) {
 }
 
 func TestRateForKindConvertsConfiguredBitsToBytes(t *testing.T) {
+	t.Parallel()
 	limits := Limits{MaxVideoBitrate: 800_000, MaxAudioBitrate: 96_000}
 	if got := rateForKind(pion.RTPCodecTypeVideo, limits); got != 100_000 {
 		t.Fatalf("video byte rate = %d, want 100000", got)
@@ -275,6 +285,7 @@ func TestRateForKindConvertsConfiguredBitsToBytes(t *testing.T) {
 }
 
 func TestVideoFrameQueueDropsOnlyWholeFrames(t *testing.T) {
+	t.Parallel()
 	queue := make(chan videoFrame, 1)
 	first := videoFrame{packets: []*rtp.Packet{{Header: rtp.Header{Timestamp: 1}}, {Header: rtp.Header{Timestamp: 1, Marker: true}}}}
 	second := videoFrame{packets: []*rtp.Packet{{Header: rtp.Header{Timestamp: 2}}, {Header: rtp.Header{Timestamp: 2, Marker: true}}}}
@@ -291,6 +302,7 @@ func TestVideoFrameQueueDropsOnlyWholeFrames(t *testing.T) {
 }
 
 func TestVideoFrameBufferWaitsForCompleteFrame(t *testing.T) {
+	t.Parallel()
 	var frame videoFrameBuffer
 	first := &rtp.Packet{Header: rtp.Header{Timestamp: 10, SequenceNumber: 101}, Payload: make([]byte, 900)}
 	reordered := &rtp.Packet{Header: rtp.Header{Timestamp: 10, SequenceNumber: 100}, Payload: make([]byte, 900)}
@@ -340,6 +352,7 @@ func TestVideoFrameBufferWaitsForCompleteFrame(t *testing.T) {
 }
 
 func TestVideoFrameBufferAcceptsRTPTimeStampWrap(t *testing.T) {
+	t.Parallel()
 	var frame videoFrameBuffer
 	first := &rtp.Packet{Header: rtp.Header{Timestamp: 0xfffffff0, SequenceNumber: 0}}
 	sequenceBeforeWrap := &rtp.Packet{Header: rtp.Header{Timestamp: 0xfffffff0, SequenceNumber: 65535}}
@@ -360,6 +373,7 @@ func TestVideoFrameBufferAcceptsRTPTimeStampWrap(t *testing.T) {
 }
 
 func TestVideoFrameBufferDeduplicatesAfterReorderingAndSequenceWrap(t *testing.T) {
+	t.Parallel()
 	var frame videoFrameBuffer
 	for _, sequence := range []uint16{65534, 65535, 0, 2, 1, 2} {
 		frame.add(&rtp.Packet{Header: rtp.Header{Timestamp: 10, SequenceNumber: sequence}})
@@ -376,6 +390,7 @@ func TestVideoFrameBufferDeduplicatesAfterReorderingAndSequenceWrap(t *testing.T
 }
 
 func TestVideoFrameQueueForwardsLateRepairsWithoutDelayingFrames(t *testing.T) {
+	t.Parallel()
 	pub := &publication{limiter: newBitrateLimiter(0)}
 	var frame videoFrameBuffer
 	var history videoFrameHistory
@@ -410,6 +425,7 @@ func TestVideoFrameQueueForwardsLateRepairsWithoutDelayingFrames(t *testing.T) {
 }
 
 func TestVideoFrameHistoryBoundsRepairs(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	var history videoFrameHistory
 	history.remember([]*rtp.Packet{{Header: rtp.Header{Timestamp: 42, SequenceNumber: 1, Marker: true}}}, now)
@@ -437,6 +453,7 @@ func TestVideoFrameHistoryBoundsRepairs(t *testing.T) {
 }
 
 func TestVideoFrameHistoryRespectsQueueDrops(t *testing.T) {
+	t.Parallel()
 	pub := &publication{limiter: newBitrateLimiter(0)}
 	var frame videoFrameBuffer
 	var history videoFrameHistory
@@ -464,6 +481,7 @@ func TestVideoFrameHistoryRespectsQueueDrops(t *testing.T) {
 }
 
 func TestVideoFrameQueueRepairsMarkerFirstAndSkipsLimitedFrames(t *testing.T) {
+	t.Parallel()
 	pub := &publication{limiter: newBitrateLimiter(0)}
 	pub.limiter.maxFPS = 10
 	var frame videoFrameBuffer
@@ -491,6 +509,7 @@ func TestVideoFrameQueueRepairsMarkerFirstAndSkipsLimitedFrames(t *testing.T) {
 }
 
 func TestBitrateLimiterPacesOversizedPacketAndChargesDebt(t *testing.T) {
+	t.Parallel()
 	limiter := newBitrateLimiter(10_000)
 	if !limiter.waitForBytes(2_000, make(chan struct{})) {
 		t.Fatal("oversized RTP packet should be paced and admitted")
@@ -509,6 +528,7 @@ func newTestPublicationTarget(track *pion.TrackLocalStaticRTP) *publicationTarge
 }
 
 func TestSlowVideoTargetDoesNotBlockOtherMedia(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	slow := newTestPublicationTarget(nil)
 	healthy := &publicationTarget{pending: make(chan *rtp.Packet, 8), done: make(chan struct{})}
@@ -563,6 +583,7 @@ func TestSlowVideoTargetDoesNotBlockOtherMedia(t *testing.T) {
 }
 
 func TestRouterSetLimitsUpdatesExistingPublication(t *testing.T) {
+	t.Parallel()
 	router := NewRouter(Limits{MaxAudioBitrate: 64_000, MaxVideoBitrate: 500_000, MaxVideoFPS: 30})
 	pub := &publication{
 		key:      "source/audio",
@@ -586,6 +607,7 @@ func TestRouterSetLimitsUpdatesExistingPublication(t *testing.T) {
 }
 
 func TestPublicationTargetMailboxDropsInsteadOfBlocking(t *testing.T) {
+	t.Parallel()
 	track, err := pion.NewTrackLocalStaticRTP(
 		pion.RTPCodecCapability{MimeType: pion.MimeTypeOpus, ClockRate: 48000},
 		"source|audio", "slowmeet-source-audio",
@@ -665,6 +687,7 @@ func forwardTestFrame(t *testing.T, router *Router, pub *publication, packets ..
 }
 
 func TestForwardPacketSelectsActiveLayerAndRequestsKeyframeOnTransition(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	router.videoSubscriptionsSet["receiver"] = true
 	router.videoSubscriptions["receiver"] = map[string]struct{}{"publisher": {}}
@@ -705,6 +728,7 @@ func TestForwardPacketSelectsActiveLayerAndRequestsKeyframeOnTransition(t *testi
 }
 
 func TestSetPublicationActivePausesAndResumesMatchingRole(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	screen := &publication{key: "owner/screen", sourceID: "owner", role: SourceRoleScreen}
 	camera := &publication{key: "owner/camera", sourceID: "owner", role: SourceRoleCamera}
@@ -726,6 +750,7 @@ func TestSetPublicationActivePausesAndResumesMatchingRole(t *testing.T) {
 }
 
 func TestUnregisterRemovesSourcePublicationsAndSubscriptions(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	sourcePeer := &webrtc.Peer{}
 	targetPeer := &webrtc.Peer{}
@@ -766,6 +791,7 @@ func TestUnregisterRemovesSourcePublicationsAndSubscriptions(t *testing.T) {
 }
 
 func TestUnregisterRemovesPublisherLayerSendersFromReceivers(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	receiver, err := webrtc.NewPeer(nil)
 	if err != nil {
@@ -809,6 +835,7 @@ func TestUnregisterRemovesPublisherLayerSendersFromReceivers(t *testing.T) {
 }
 
 func TestVideoSubscriptionPolicyPreservesLegacyAudioAndScreen(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	visibleCamera := &publication{sourceID: "visible", role: SourceRoleCamera}
 	hiddenCamera := &publication{sourceID: "hidden", role: SourceRoleCamera}
@@ -838,6 +865,7 @@ func TestVideoSubscriptionPolicyPreservesLegacyAudioAndScreen(t *testing.T) {
 }
 
 func TestSetVideoSubscriptionsAddsAndRemovesCameraTracks(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	peer, err := webrtc.NewPeer(nil)
 	if err != nil {
@@ -869,6 +897,7 @@ func TestSetVideoSubscriptionsAddsAndRemovesCameraTracks(t *testing.T) {
 }
 
 func TestSetVideoSubscriptionsLayerSwitchDoesNotRenegotiate(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	peer, err := webrtc.NewPeer(nil)
 	if err != nil {
@@ -909,6 +938,7 @@ func TestSetVideoSubscriptionsLayerSwitchDoesNotRenegotiate(t *testing.T) {
 }
 
 func TestRemovePublicationDoesNotDeleteReplacement(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	old := &publication{
 		key:      "source/audio",
@@ -928,6 +958,7 @@ func TestRemovePublicationDoesNotDeleteReplacement(t *testing.T) {
 }
 
 func TestRolePublicationIdentity(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		role     SourceRole
 		key      string
@@ -949,6 +980,7 @@ func TestRolePublicationIdentity(t *testing.T) {
 }
 
 func TestUnpublishRemovesOnlySelectedRole(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	router.pubs["p1/audio"] = &publication{key: "p1/audio", sourceID: "p1", role: SourceRoleAudio}
 	router.pubs["p1/camera"] = &publication{key: "p1/camera", sourceID: "p1", role: SourceRoleCamera}
@@ -968,6 +1000,7 @@ func TestUnpublishRemovesOnlySelectedRole(t *testing.T) {
 }
 
 func TestUnpublishRemovesEveryCameraLayer(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	for _, layer := range []string{"low", "medium", "high"} {
 		key := publicationKey("p1", SourceRoleCamera, layer)
@@ -988,6 +1021,7 @@ func TestUnpublishRemovesEveryCameraLayer(t *testing.T) {
 }
 
 func TestCameraLayerFromRID(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ rid, want string }{
 		{"low", "low"}, {"medium", "medium"}, {"high", "high"},
 		{"q", "low"}, {"h", "medium"}, {"f", "high"}, {"", ""}, {"unknown", ""},
@@ -1054,6 +1088,7 @@ func stopVideoKeyFrameRetry(router *Router, key videoKeyFrameRequestKey) {
 }
 
 func TestPublisherKeyFrameRetrySurvivesSubscriberRemoval(t *testing.T) {
+	t.Parallel()
 	router, _ := newVideoKeyFrameRetryPublication(t, "selected", "remaining")
 	router.RequestVideoKeyFrameForPublisher("publisher")
 
@@ -1079,6 +1114,7 @@ func TestPublisherKeyFrameRetrySurvivesSubscriberRemoval(t *testing.T) {
 }
 
 func TestPublisherKeyFrameRetryStopsWithoutSubscribers(t *testing.T) {
+	t.Parallel()
 	router, _ := newVideoKeyFrameRetryPublication(t, "first", "second")
 	router.RequestVideoKeyFrameForPublisher("publisher")
 
@@ -1105,6 +1141,7 @@ func TestPublisherKeyFrameRetryStopsWithoutSubscribers(t *testing.T) {
 }
 
 func TestPublisherKeyFrameRetryIsCancelledByPublicationReplacement(t *testing.T) {
+	t.Parallel()
 	router, pub := newVideoKeyFrameRetryPublication(t, "receiver")
 	router.RequestVideoKeyFrameForPublisher("publisher")
 
@@ -1200,6 +1237,7 @@ func BenchmarkRouterForwardPacket(b *testing.B) {
 // extension payloads, so the returned packet must be a deep copy — the next
 // read overwrites the buffer while frame buffers and mailboxes hold packets.
 func TestDecodeIngressPacketClonesAliasedBytes(t *testing.T) {
+	t.Parallel()
 	// Hand-crafted wire bytes: RTP header with the extension bit set, a
 	// 0xBEDE one-byte-header extension (id 1, payload 0xAB), and a payload.
 	wire := []byte{
@@ -1243,6 +1281,7 @@ func TestDecodeIngressPacketClonesAliasedBytes(t *testing.T) {
 }
 
 func TestQueueSubscriptionSkipsSelfAndUnsubscribedPeers(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	sourcePeer := &webrtc.Peer{}
 	receiverPeer, peerErr := webrtc.NewPeer(nil)
@@ -1299,6 +1338,7 @@ func TestQueueSubscriptionSkipsSelfAndUnsubscribedPeers(t *testing.T) {
 }
 
 func TestApplyTrackOpsSkipsRemoveForMigratedSender(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	receiver, err := webrtc.NewPeer(nil)
 	if err != nil {
@@ -1343,6 +1383,7 @@ func TestApplyTrackOpsSkipsRemoveForMigratedSender(t *testing.T) {
 // layer selected: the receiver falls to the layer still making frames, and
 // returns once the stopped layer makes new frames again.
 func TestResentPacketsDoNotKeepAStoppedCameraLayerSelected(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	router.cameraLayers["receiver"] = "medium"
 	medium := newTestLayerPublication(t, router, "medium")
