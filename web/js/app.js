@@ -5832,6 +5832,12 @@ async function runDiagnosticsUpdate() {
   };
   values.timestamp = Date.now();
   let sentBytes = 0;
+  // Frames this participant's video encoders have produced, summed over its
+  // outgoing video streams; null when a stream is there but does not report
+  // the count. Bytes do not say whether video is being sent: the browser
+  // pads an idle video stream to probe the link (measured with the camera
+  // off: 70 to 294 kbps of video-stream bytes, 0 frames).
+  let encodedVideoFrames = 0;
   let receivedBytes = 0;
   let sentAudioBytes = 0;
   let receivedAudioBytes = 0;
@@ -5918,6 +5924,9 @@ async function runDiagnosticsUpdate() {
     timestamp = Math.max(timestamp, stat.timestamp || 0);
     if (stat.type === "outbound-rtp" && stat.kind === "video") {
       sentBytes += stat.bytesSent || 0;
+      if (encodedVideoFrames !== null) {
+        encodedVideoFrames = Number.isFinite(stat.framesEncoded) ? encodedVideoFrames + stat.framesEncoded : null;
+      }
       values.sentFps = stat.framesPerSecond ?? null;
       if (stat.framesDropped != null) {
         hasFrameDropStats = true;
@@ -6075,8 +6084,13 @@ async function runDiagnosticsUpdate() {
     }
   }
   values.framesDropped = hasFrameDropStats ? framesDropped : null;
+  // Frames encoded since the previous sample; null when either count is
+  // missing. A replaced sender starts its count over (a negative number).
+  values.encodedVideoFrames = previousStats && Number.isFinite(previousStats.encodedVideoFrames) && encodedVideoFrames !== null
+    ? encodedVideoFrames - previousStats.encodedVideoFrames
+    : null;
   previousStats = {
-    timestamp, sentBytes, receivedBytes, sentAudioBytes, receivedAudioBytes,
+    timestamp, sentBytes, encodedVideoFrames, receivedBytes, sentAudioBytes, receivedAudioBytes,
     cameraFramesDropped, cameraFramesDecoded, hasCameraFrameStats,
     packetCounters, videoPlayoutSamples
   };
@@ -6135,12 +6149,15 @@ async function runDiagnosticsUpdate() {
     setParticipantQualityFromSample(element, id, classifyParticipantQuality(remoteStats, values.rttMs));
   });
   const packetLoss = values.packetLoss ?? 0;
+  // With the camera off and no screen shared the send estimate says nothing
+  // about the link (sendEstimateForVerdict).
+  const sendEstimateKbps = sendEstimateForVerdict(values.availableOutgoingKbps, values.encodedVideoFrames, videoSuspended);
   const networkCondition = classifyNetworkSample({
     rttMs: values.rttMs,
     rttBaselineMs: rttBaseline.observe(values.rttMs),
     packetLoss: lossKnown ? packetLoss : undefined,
     jitterMs: values.jitterMs,
-    availableOutgoingKbps: values.availableOutgoingKbps
+    availableOutgoingKbps: sendEstimateKbps
   });
   const { poor, good, transportHealthy } = networkCondition;
   // Pausing the own camera, and resuming it, stays on the browser's estimate.
@@ -6154,7 +6171,7 @@ async function runDiagnosticsUpdate() {
     rttBaselineMs: rttBaseline.value(),
     packetLoss: ownLinkEstimate.lossPct ?? undefined,
     jitterMs: estimatedJitterMs,
-    availableOutgoingKbps: values.availableOutgoingKbps
+    availableOutgoingKbps: sendEstimateKbps
   }) : networkCondition;
   const { critical } = pauseCondition;
   criticalSamples = critical ? criticalSamples + 1 : 0;

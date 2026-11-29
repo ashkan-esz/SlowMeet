@@ -439,6 +439,37 @@ function createRTTBaseline(bucketSamples = 60) {
   return { observe, value, reset };
 }
 
+// sendEstimateForVerdict is the browser's send estimate as far as it says
+// anything about the link. A browser answers any short disturbance by cutting
+// the estimate to about what it is sending, and only video brings it back up:
+// nothing probes the path for a participant who sends audio alone. Measured
+// on a clean 20 mbit link, 1.5 s of extra delay cut the estimate of a
+// participant with the camera off from about 1000 to 115 kbps in 11 of 11
+// runs, and it stayed there for the 40 s watched. Under the 220 kbps bar that
+// is a "poor" link every second: the ladder fell from level 3 to 0, which
+// also cut that participant's audio (the profile's audio bitrate goes from 96
+// to 24 kbps; about 95 to 40 on the wire), and the camera, once
+// turned on, started at the lowest level and took 24 s to reach the top
+// (0 s for a participant the disturbance had not touched). So while this
+// participant encodes no video frame the estimate is left out of the verdict
+// (returned as undefined, "not measured"); round trip, loss and jitter still
+// count. Frames, not bytes: in a room with some history the browser pads the
+// idle video stream to probe the link (70 to 294 kbps of video-stream bytes
+// with the camera off, 0 frames), and a rule on bytes then did nothing.
+// An automatic pause is not such a case: its own recovery rules already
+// allow for a starved estimate and stay as they were. A frame count that is
+// not measured (null) keeps the estimate.
+// Left as it is: a camera turned on while the estimate is still starved. A
+// participant with the microphone on had the estimate back within 2 s and
+// kept level 3 (18 of 18 starts). A muted one sent about 43 kbps for 6 to
+// 9 s before it came back, and went from 3 to 2 for 7 to 9 s (12 of 14).
+// Leaving the first 4 s of video out as well only moved that step 4 s later
+// (6 of 6, once to level 1), so it was taken out again.
+function sendEstimateForVerdict(availableOutgoingKbps, encodedVideoFrames, videoSuspended) {
+  if (encodedVideoFrames === 0 && !videoSuspended) return undefined;
+  return availableOutgoingKbps;
+}
+
 function classifyNetworkSample({ rttMs, packetLoss, jitterMs, availableOutgoingKbps, rttBaselineMs } = {}) {
   const { healthyBelowMs, poorAboveMs, criticalAboveMs } = rttThresholds(rttBaselineMs);
   const rttKnown = Number.isFinite(rttMs) && rttMs >= 0;
@@ -705,6 +736,7 @@ if (typeof module !== "undefined") {
     setVideoJitterBufferTarget,
     formatRTT,
     classifyNetworkSample,
+    sendEstimateForVerdict,
     rttThresholds,
     createRTTBaseline,
     countLadderRecoverySamples,

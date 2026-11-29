@@ -279,11 +279,9 @@ what should change. Fixing an issue means flipping that assertion.
   all. It prints each fast participant's lowest send estimate, highest
   jitter and round trip on every run, and a step-down names what its
   not-good samples measured.
-  Left as it is, in the product: a send estimate under 220 kbps counts as a
-  poor link also when the sender is sending less than the estimate (here
-  100 kbps of video against 170). After one short disturbance a sender with
-  little to send is stepped down on a clean link, and sends even less. It
-  recovered within 10 s every time. Seen only with the starved fake camera.
+  What this showed in the product, a send estimate under 220 kbps counting
+  as a poor link whatever the sender has to send, was then measured with
+  senders of every kind: B24 below.
 
 - **Open, seen once: `reconnect-after-expiry-under-impairment` lost a tile
   before it did anything** (CI on `2e9c867`, "Casey participant tile has no
@@ -304,7 +302,14 @@ what should change. Fixing an issue means flipping that assertion.
   CI job uploads the failure folder (page state, signaling messages,
   screenshots, traces, the end of the server log) when a shard fails.
 
-- **Fixed: B1–B9 and B11–B23.** Their tests now enforce the fix without a gate.
+- **Open, seen once: `TestRouterReplacesPublicationWhenPublisherReFiresTrack`**
+  failed in one `make check` on `5ef6b04` ("stale publication was not
+  replaced by the re-fired track", a 10 s wait). Not reproduced: 35 of 35
+  alone and 9 of 9 for the whole `internal/media` package with the race
+  detector, the last 30 and 5 of them on a machine busy with other test
+  runs. Nothing changed for it.
+
+- **Fixed: B1–B9 and B11–B24.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -653,6 +658,61 @@ what should change. Fixing an issue means flipping that assertion.
     `TestKeyFrameRequestIsNotRepeatedOnceAKeyFrameIsComing`; browser scenario
     "a sender at the server's bitrate limit does not fall seconds behind"
     covers B22 and B23 together.
+  - B24, a participant with the camera off called "poor" on a clean link: a
+    browser answers a short disturbance by cutting its send estimate to
+    about what it is sending, and only video brings the estimate back; with
+    audio alone nothing probes the path. An estimate under 220 kbps counted
+    as a poor link whatever the participant had to send. Measured in
+    `light-senders-after-disturbance`: four participants on clean 20 mbit
+    links, 1.5 s of 175 ms extra delay on each one's own traffic, 40 s
+    watched, then the cameras that were off turned on. Before, in 5 runs
+    and 5 more pinned to two CPUs beside four busy loops:
+
+    | sender | sends | estimate | under 220 kbps | ladder | camera turned on |
+    | --- | --- | --- | --- | --- | --- |
+    | camera off, microphone on | 92-97 kbps | 900-1780 -> 115-119 | the whole 40 s, 10 of 10 | 3 -> 0 in 5 s, 10 of 10 | at level 0; 23.5-25.3 s to the top |
+    | camera off, muted | 10 kbps | unchanged in 5 of 5; pinned: -> 115 in 4 of 5 | pinned: the whole 40 s | pinned: 3 -> 0, 4 of 5 | pinned: at level 0; 24.7-67.5 s to the top |
+    | camera on, top level (the fake camera sends about 200 kbps) | 200-215 kbps | 630-1930 -> 152-190 | 1-4 s | 3 -> 2, in 3 runs 1, back at 3 | |
+    | camera on, fixed "slow" profile | 150-180 kbps | 500-1500 -> 125-149 | 1-12 s | none (fixed) | |
+
+    At level 0 the ladder also sets the audio bitrate: the participant with
+    the microphone on went from about 95 to about 40 kbps on the wire, on a
+    clean link, for as long as its camera stayed off. 10 % upload loss for
+    1.5 s instead of the delay moved no estimate (3 runs).
+    Now the estimate is left out of the verdict while the participant
+    encodes no video frame (`sendEstimateForVerdict` in
+    `web/js/adaptation-policy.js`; round trip, loss and jitter still count;
+    an automatic pause keeps its own rules). Frames, not bytes: a first
+    version asked whether any video-stream bytes were sent, and passed 28
+    runs of the scenario alone, in a fresh room (both camera-off
+    participants at level 3 after the 40 s and when the camera came on, the
+    audio at 90-97 kbps, the estimate itself still at 115 kbps, as it must).
+    Run after other scenarios in the same room it did nothing: there the
+    browser pads the idle video stream to probe the link, 70 to 294 kbps of
+    video-stream bytes with the camera off and 0 frames, and the participant
+    was "poor" for the whole 40 s again. The padding also brings the
+    estimate back, after about 10 s instead of never.
+    The scenario checks that a camera-off participant never reads as "poor"
+    once the disturbance is over while its estimate is under the bar, that
+    it is at level 3 after the 40 s and when its camera comes on, and that
+    its audio is not cut. It repeats the disturbance up to three times when
+    no camera-off estimate was cut (the microphone-on participant's came
+    back by itself within 2 s in 2 of 7 runs).
+    Left as it is: (1) the camera turned on while the estimate is still
+    starved. With the microphone on the estimate was back over 400 kbps
+    within 2 s and the level stayed 3 (18 of 18 starts). A muted participant
+    sent about 43 kbps for 6 to 9 s first and went 3 -> 2 for 7 to 9 s (12
+    of 14). Leaving the first 4 s of video out of the verdict as well only
+    moved that step 4 s later (6 of 6), so it was taken out again. (2) The
+    two camera-on rows of the table: with video flowing, a cut estimate and
+    a thin link read the same, and the step lasts seconds. A real camera at
+    the top level sends about 650 kbps, and 0.85 of that stays over the bar.
+    (3) "Audio only" mode: it sets the flag an automatic pause sets
+    (`videoSuspended`), for which the rule keeps the estimate, so a
+    participant who chose it is probably still called "poor" after a
+    disturbance. Not measured.
+    The test camera is not a real camera, and none of this was run in
+    Firefox or Safari.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
@@ -768,7 +828,7 @@ what should change. Fixing an issue means flipping that assertion.
   Run the whole gated set the way CI does:
 
   ```sh
-  MEDIA_E2E_FOUR_SCENARIO="mixed-quality-room,screen-share-mixed-quality,fluctuating-link,slow-bandwidth-room,reconnect-under-impairment,ice-restart-under-impairment,reconnect-after-expiry-under-impairment,cold-join-under-impairment,blackout-and-recovery,all-distinct-qualities,impaired-sharer-screen-share,delay-and-jitter-links,all-fast-link-top-quality,one-fast-three-bad-uplinks,all-four-impaired,slow-uplink-room,bad-downlink-among-bad-senders" make test-media-e2e-four-netns
+  MEDIA_E2E_FOUR_SCENARIO="mixed-quality-room,screen-share-mixed-quality,fluctuating-link,slow-bandwidth-room,reconnect-under-impairment,ice-restart-under-impairment,reconnect-after-expiry-under-impairment,cold-join-under-impairment,blackout-and-recovery,all-distinct-qualities,impaired-sharer-screen-share,delay-and-jitter-links,all-fast-link-top-quality,one-fast-three-bad-uplinks,all-four-impaired,slow-uplink-room,bad-downlink-among-bad-senders,light-senders-after-disturbance" make test-media-e2e-four-netns
   ```
 
 - `make test-soak-netns` runs the sustained weak-network soak: the same
