@@ -11,6 +11,7 @@ import (
 )
 
 func TestVideoKeyFrameStartIsRecognisedPerCodec(t *testing.T) {
+	t.Parallel()
 	picture := []byte{0xAA, 0xBB, 0xCC, 0xDD}
 	with := func(header ...byte) []byte { return append(header, picture...) }
 	tests := []struct {
@@ -69,6 +70,7 @@ func TestVideoKeyFrameStartIsRecognisedPerCodec(t *testing.T) {
 }
 
 func TestKeyFrameComing(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	ago := func(d time.Duration) int64 { return now.Add(-d).UnixNano() }
 	tests := []struct {
@@ -95,6 +97,7 @@ func TestKeyFrameComing(t *testing.T) {
 }
 
 func TestKeyFrameInTransit(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	ago := func(d time.Duration) int64 { return now.Add(-d).UnixNano() }
 	tests := []struct {
@@ -135,6 +138,7 @@ func vp8TestFrame(timestamp uint32, firstSequence uint16, count int, keyFrame bo
 }
 
 func TestKeyFramesAreCountedOnceAndMarkedOnTheirWayOut(t *testing.T) {
+	t.Parallel()
 	var drops metrics.VideoDrops
 	router := NewRouter()
 	target := newPublicationTarget(nil, targetVideoQueueDepth)
@@ -194,6 +198,7 @@ func TestKeyFramesAreCountedOnceAndMarkedOnTheirWayOut(t *testing.T) {
 }
 
 func TestKeyFrameRequestIsNotRepeatedOnceAKeyFrameIsComing(t *testing.T) {
+	t.Parallel()
 	for _, coming := range []bool{false, true} {
 		router, pub := newVideoKeyFrameRetryPublication(t, "viewer")
 		router.RequestVideoKeyFrameForPublisher("publisher")
@@ -215,6 +220,7 @@ func TestKeyFrameRequestIsNotRepeatedOnceAKeyFrameIsComing(t *testing.T) {
 }
 
 func TestPacedVideoBytesSpeedUpALateFrame(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	tests := []struct {
 		name   string
@@ -240,6 +246,7 @@ func TestPacedVideoBytesSpeedUpALateFrame(t *testing.T) {
 }
 
 func TestASenderALittleOverTheRateDoesNotFallBehind(t *testing.T) {
+	t.Parallel()
 	// A sender encoding at exactly the server's limit is a few percent over
 	// it once headers are counted; this one is 30% over, for three seconds.
 	// At the plain rate the queue would be 0.7 s behind by the end and keep

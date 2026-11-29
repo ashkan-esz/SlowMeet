@@ -10,6 +10,7 @@ import (
 )
 
 func TestRouterForwardsCompliantAudioCatchUpBurst(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter(Limits{MaxAudioBitrate: 96_000})
 	sourceClient := newIntegrationPeer(t)
 	sourceIngress := newIntegrationWrapperPeer(t)

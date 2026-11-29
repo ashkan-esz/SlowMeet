@@ -11,6 +11,7 @@ import (
 )
 
 func TestNewPeerCreatesConnection(t *testing.T) {
+	t.Parallel()
 	peer, err := NewPeer([]string{"stun:stun.example.com:3478"})
 	if err != nil {
 		t.Fatalf("NewPeer() error = %v", err)
@@ -22,6 +23,7 @@ func TestNewPeerCreatesConnection(t *testing.T) {
 }
 
 func TestNewPeerWithTURNCreatesConnection(t *testing.T) {
+	t.Parallel()
 	peer, err := NewPeerWithTURN(
 		[]string{"stun:stun.example.com:3478"},
 		"turn:turn.example.com:3478",
@@ -38,6 +40,7 @@ func TestNewPeerWithTURNCreatesConnection(t *testing.T) {
 }
 
 func TestNewPeerWithTURNAndPortRangeCreatesConnection(t *testing.T) {
+	t.Parallel()
 	peer, err := NewPeerWithTURNAndPortRange(nil, "", "", "", 50000, 50010)
 	if err != nil {
 		t.Fatalf("NewPeerWithTURNAndPortRange() error = %v", err)
@@ -46,6 +49,7 @@ func TestNewPeerWithTURNAndPortRangeCreatesConnection(t *testing.T) {
 }
 
 func TestNewPeerWithTURNURLsAndIPv4OnlyCreatesConnection(t *testing.T) {
+	t.Parallel()
 	peer, err := NewPeerWithTURNURLsAndPortRange(
 		nil,
 		[]string{"turn:turn.example.com:3478?transport=udp", "turns:turn.example.com:443?transport=tcp"},
@@ -62,6 +66,7 @@ func TestNewPeerWithTURNURLsAndIPv4OnlyCreatesConnection(t *testing.T) {
 }
 
 func TestNewPeerWithPublicIPCreatesConnection(t *testing.T) {
+	t.Parallel()
 	peer, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 		nil, nil, "", "", 50000, 50010, true, "all", "203.0.113.42",
 	)
@@ -75,6 +80,7 @@ func TestNewPeerWithPublicIPCreatesConnection(t *testing.T) {
 }
 
 func TestNewPeerWithLoopbackPublicIPGathersLoopbackCandidate(t *testing.T) {
+	t.Parallel()
 	peer, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 		nil, nil, "", "", 50000, 50100, true, "all", "127.0.0.1",
 	)
@@ -109,6 +115,7 @@ func TestNewPeerWithLoopbackPublicIPGathersLoopbackCandidate(t *testing.T) {
 }
 
 func TestNewPeerWithInvalidPublicIPFails(t *testing.T) {
+	t.Parallel()
 	if _, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 		nil, nil, "", "", 50000, 50010, true, "all", "not-an-ip",
 	); err == nil {
@@ -117,12 +124,14 @@ func TestNewPeerWithInvalidPublicIPFails(t *testing.T) {
 }
 
 func TestNewPeerWithPortRangeRejectsInvalidRange(t *testing.T) {
+	t.Parallel()
 	if _, err := NewPeerWithPortRange(pion.Configuration{}, 50010, 50000); err == nil {
 		t.Fatal("expected invalid ICE UDP port range to fail")
 	}
 }
 
 func TestPeerCloseIsIdempotent(t *testing.T) {
+	t.Parallel()
 	peer, err := NewPeer(nil)
 	if err != nil {
 		t.Fatalf("NewPeer() error = %v", err)
@@ -147,6 +156,7 @@ func TestPeerCloseIsIdempotent(t *testing.T) {
 // constructions — the ID-to-URI mapping is the negotiated contract, not the
 // line order.
 func TestCustomRegistrySDPMatchesDefaultInterceptors(t *testing.T) {
+	t.Parallel()
 	normalize := func(sdp string) []string {
 		var kept []string
 		for _, line := range strings.Split(sdp, "\n") {
@@ -216,6 +226,7 @@ func TestCustomRegistrySDPMatchesDefaultInterceptors(t *testing.T) {
 // the first local description is set. This is the failure mode behind the
 // November 2026 VPS relay-only deployment (docs/vps-regression-diagnostics.md).
 func TestNewPeerWithRelayPolicyAndPublicIPSetsLocalDescription(t *testing.T) {
+	t.Parallel()
 	peer, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 		nil, nil, "", "", 50000, 50100, true, "relay", "203.0.113.42",
 	)
@@ -246,6 +257,7 @@ func TestNewPeerWithRelayPolicyAndPublicIPSetsLocalDescription(t *testing.T) {
 }
 
 func TestLocalInterfaceHasIP(t *testing.T) {
+	t.Parallel()
 	if !localInterfaceHasIP(net.ParseIP("127.0.0.1")) {
 		t.Fatal("loopback is a local interface address")
 	}

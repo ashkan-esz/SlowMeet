@@ -132,6 +132,7 @@ type rtcpFanInSubscriber struct {
 // two and three subscribers of the same camera through the SFU on loopback
 // and counts what the publisher's sender reads.
 func TestSubscriberKeyFrameRequestsFanInToPublisher(t *testing.T) {
+	parallelPeerTest(t)
 	for _, test := range []struct {
 		name        string
 		subscribers int
@@ -457,6 +458,7 @@ func rtcpFanInExpectFrame(t *testing.T, pub *publication, frame *rtp.Packet, rec
 }
 
 func TestLayerTransitionKeyFrameRetriesPerReceiver(t *testing.T) {
+	parallelPeerTest(t)
 	for _, test := range []struct {
 		name      string
 		receivers []string
@@ -531,6 +533,7 @@ func TestLayerTransitionKeyFrameRetriesPerReceiver(t *testing.T) {
 // from one publisher's simulcast layers: three receivers step down to low and
 // back while the fourth stays on high throughout.
 func TestSimulcastMixedLayersAcrossFourReceivers(t *testing.T) {
+	parallelPeerTest(t)
 	weak := []string{"weak-1", "weak-2", "weak-3"}
 	const strong = "strong"
 	everyone := append(slices.Clone(weak), strong)

@@ -16,6 +16,7 @@ import (
 // re-subscription and the rebuilt peer receives zero audio while ICE stays
 // connected (observed as the CI weaknet audio failures).
 func TestRouterRegisterReplacesSupersededReceiverTargets(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	sourceClient := newIntegrationPeer(t)
 	sourceIngress := newIntegrationWrapperPeer(t)

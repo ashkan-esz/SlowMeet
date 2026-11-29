@@ -9,6 +9,7 @@ import (
 // did not forward, which is what a receiver on a perfect downlink sees as
 // lost (B1).
 func TestForwardLossMeasuresUnforwardedSequences(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(1_800_000_000, 0)
 	var loss forwardLoss
 	if _, _, ok := loss.lossTenths(); ok {
@@ -52,6 +53,7 @@ func TestForwardLossMeasuresUnforwardedSequences(t *testing.T) {
 }
 
 func TestRouterForwardLossPicksAudioAndBusiestCameraLayer(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	add := func(key string, role SourceRole, layer string, loss10, packets int64) {
 		pub := &publication{key: key, sourceID: "p", role: role, layer: layer}
@@ -74,6 +76,7 @@ func TestRouterForwardLossPicksAudioAndBusiestCameraLayer(t *testing.T) {
 // completed windows only, the newest one held just the start of an
 // impairment and the receiver charged the rest to its own link.
 func TestForwardLossReportsWindowInProgress(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(1_800_000_000, 0)
 	var loss forwardLoss
 	// A clean completed window first.

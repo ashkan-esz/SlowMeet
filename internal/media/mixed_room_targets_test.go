@@ -93,6 +93,7 @@ func mixedRoomIngest(router *Router, pub *publication, buffer *videoFrameBuffer,
 }
 
 func TestThreeSaturatedTargetsDoNotDelayHealthyTarget(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		healthy   int
 		saturated int
@@ -169,6 +170,7 @@ func TestThreeSaturatedTargetsDoNotDelayHealthyTarget(t *testing.T) {
 }
 
 func TestRetransmitRepairsForThreeLossyTargetsKeepHealthyOriginals(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	healthy := newPublicationTarget(nil, targetVideoQueueDepth)
 	// Three lossy receivers drop different parts of the same frame: lossyAll

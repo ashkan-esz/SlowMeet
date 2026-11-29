@@ -41,6 +41,7 @@ func downlinkRun(t *testing.T, meter *downlinkMeter, first uint16, count int, ar
 }
 
 func TestDownlinkMeterMeasuresLossAndJitterFromFeedback(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name                 string
 		first                uint16
@@ -87,6 +88,7 @@ func TestDownlinkMeterMeasuresLossAndJitterFromFeedback(t *testing.T) {
 // Feedback about sequence numbers the meter never sent (another transport's,
 // or older than the ring) is not a measurement.
 func TestDownlinkMeterIgnoresUnknownSequenceNumbers(t *testing.T) {
+	t.Parallel()
 	meter := newDownlinkMeter()
 	recorder := twcc.NewRecorder(1)
 	for sequence := uint16(0); sequence < 100; sequence += 2 {
@@ -108,6 +110,7 @@ func TestDownlinkMeterIgnoresUnknownSequenceNumbers(t *testing.T) {
 // A packet first reported missing and then reported received arrived late; a
 // duplicate of one feedback (delivered to two senders' readers) counts once.
 func TestDownlinkMeterCorrectsLateArrivalsAndSkipsDuplicates(t *testing.T) {
+	t.Parallel()
 	meter := newDownlinkMeter()
 	for sequence := uint16(0); sequence < 40; sequence++ {
 		meter.recordSent(sequence, meter.start.Add(time.Duration(sequence)*time.Millisecond))
@@ -152,6 +155,7 @@ func TestDownlinkMeterCorrectsLateArrivalsAndSkipsDuplicates(t *testing.T) {
 // lost a little and did not, and a window under downlinkMinPackets counts
 // for nothing.
 func TestDownlinkMeterReportsTheWorseOfEachMeasure(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name                      string
 		result, partial           uint64
@@ -193,6 +197,7 @@ func TestDownlinkMeterReportsTheWorseOfEachMeasure(t *testing.T) {
 // Every forwarding goroutine records its own packets at once while the hub
 // reads the result; run with -race.
 func TestDownlinkMeterRecordsConcurrently(t *testing.T) {
+	t.Parallel()
 	meter := newDownlinkMeter()
 	var wait sync.WaitGroup
 	for writer := 0; writer < 8; writer++ {

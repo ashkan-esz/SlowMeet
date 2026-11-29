@@ -13,6 +13,7 @@ import (
 // encodings on every renegotiation, so an echoed `~medium` switched the
 // medium layer off again each time the SFU renegotiated (B12).
 func TestSFUDoesNotEchoSimulcastPauseMarks(t *testing.T) {
+	t.Parallel()
 	mediaEngine := &pion.MediaEngine{}
 	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
 		t.Fatalf("register codecs: %v", err)

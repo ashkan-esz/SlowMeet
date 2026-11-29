@@ -19,6 +19,7 @@ type receivedRTP struct {
 }
 
 func TestRouterForwardsRTPBetweenRealPeerConnections(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 
 	sourceClient := newIntegrationPeer(t)
@@ -284,6 +285,7 @@ func TestRouterForwardsRTPBetweenRealPeerConnections(t *testing.T) {
 }
 
 func TestRouterUnpublishStopsForwardingWhilePublisherStaysOpen(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	sourceClient := newIntegrationPeer(t)
 	sourceIngress := newIntegrationWrapperPeer(t)
@@ -351,6 +353,7 @@ func TestRouterUnpublishStopsForwardingWhilePublisherStaysOpen(t *testing.T) {
 }
 
 func TestRouterRegistersLateReceiverForActiveCamera(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	sourceClient := newIntegrationPeer(t)
 	sourceIngress := newIntegrationWrapperPeer(t)
@@ -418,6 +421,7 @@ func TestRouterRegistersLateReceiverForActiveCamera(t *testing.T) {
 }
 
 func TestRouterForwardsReorderedVideoPacketAfterMarker(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	sourceClient := newIntegrationPeer(t)
 	sourceIngress := newIntegrationWrapperPeer(t)
@@ -494,6 +498,7 @@ func TestRouterForwardsReorderedVideoPacketAfterMarker(t *testing.T) {
 }
 
 func TestRouterForwardsSimultaneousCamerasBothWays(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	clientA := newIntegrationPeer(t)
 	peerA := newIntegrationWrapperPeer(t)
@@ -589,6 +594,7 @@ func TestRouterForwardsSimultaneousCamerasBothWays(t *testing.T) {
 }
 
 func TestRouterForwardsLateSecondCameraContinuously(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	clientA := newIntegrationPeer(t)
 	peerA := newIntegrationWrapperPeer(t)
@@ -681,6 +687,7 @@ func TestRouterForwardsLateSecondCameraContinuously(t *testing.T) {
 }
 
 func TestRouterRemovesEndedCameraBeforeRepublish(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	sourceClient := newIntegrationPeer(t)
 	sourceIngress := newIntegrationWrapperPeer(t)
@@ -776,6 +783,7 @@ func TestRouterRemovesEndedCameraBeforeRepublish(t *testing.T) {
 }
 
 func TestRouterReplacesPublicationWhenPublisherReFiresTrack(t *testing.T) {
+	parallelPeerTest(t)
 	router := NewRouter()
 	sourceClient := newIntegrationPeer(t)
 	sourceIngress := newIntegrationWrapperPeer(t)

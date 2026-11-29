@@ -6,6 +6,7 @@ import (
 )
 
 func TestSameOrigin(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		origin  string

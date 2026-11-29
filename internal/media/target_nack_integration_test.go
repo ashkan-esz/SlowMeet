@@ -13,6 +13,7 @@ import (
 // full. The target writer is started only after the lost packet is observed,
 // making the mailbox overflow deterministic without changing production code.
 func TestRouterRepairsMailboxDropThroughReceiverNACK(t *testing.T) {
+	parallelPeerTest(t)
 	probe := &nackIntegrationProbe{dropped: make(chan uint16, 1), nacked: make(chan uint16, 1), resent: make(chan uint16, 1)}
 	probe.didDrop.Store(true) // This test loses the packet at the SFU mailbox.
 	router := NewRouter()

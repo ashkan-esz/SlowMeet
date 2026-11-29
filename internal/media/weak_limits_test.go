@@ -15,6 +15,7 @@ import (
 // paces with a bounded delay, and video pacing never delays audio.
 
 func TestWeakNetworkLimitsConvertToByteBudgets(t *testing.T) {
+	t.Parallel()
 	limits := Limits{MaxVideoBitrate: 100_000, MaxAudioBitrate: 24_000}
 	if got := rateForKind(pion.RTPCodecTypeAudio, limits); got != 3_000 {
 		t.Fatalf("audio byte rate at the 24kbps floor = %d, want 3000", got)
@@ -25,6 +26,7 @@ func TestWeakNetworkLimitsConvertToByteBudgets(t *testing.T) {
 }
 
 func TestAudioBudgetDropsInsteadOfQueueingAtFloor(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(0, 0)
 	limiter := newAudioBitrateLimiterAt(3_000, func() time.Time { return now })
 
@@ -46,6 +48,7 @@ func TestAudioBudgetDropsInsteadOfQueueingAtFloor(t *testing.T) {
 }
 
 func TestVideoFloorAdmitsOneFrameThenPaces(t *testing.T) {
+	t.Parallel()
 	stop := make(chan struct{})
 	limiter := newBitrateLimiter(12_500)
 
@@ -71,6 +74,7 @@ func TestVideoFloorAdmitsOneFrameThenPaces(t *testing.T) {
 }
 
 func TestVideoPacingDoesNotDelayAudioAtWeakNetworkFloor(t *testing.T) {
+	t.Parallel()
 	router := NewRouter()
 	videoTarget := newPublicationTarget(nil, targetVideoQueueDepth)
 	audioTarget := newPublicationTarget(nil, targetAudioQueueDepth)

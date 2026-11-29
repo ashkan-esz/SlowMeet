@@ -18,6 +18,7 @@ import (
 )
 
 func TestRoomBroadcastsRequireAdmission(t *testing.T) {
+	t.Parallel()
 	h := NewHub(meeting.New(1), config.NewStore(config.Config{MeetingPassword: "secret"}), slog.Default())
 	defer h.Close()
 	s := httptest.NewServer(h)
@@ -72,6 +73,7 @@ func TestRoomBroadcastsRequireAdmission(t *testing.T) {
 }
 
 func TestRoomMessageDropsUnrelatedFields(t *testing.T) {
+	t.Parallel()
 	c := &client{participant: meeting.Participant{ID: "real", Name: "author"}}
 	on := true
 	for _, kind := range []string{TypeChat, TypeReaction, TypeMediaState} {
@@ -92,6 +94,7 @@ func TestRoomMessageDropsUnrelatedFields(t *testing.T) {
 }
 
 func TestPendingConnectionCapAndFixedJoinDeadline(t *testing.T) {
+	t.Parallel()
 	h := NewHub(meeting.New(2), config.NewStore(config.Config{}), slog.Default())
 	h.maxPendingConnections = 1
 	h.joinTimeout = 100 * time.Millisecond
@@ -167,6 +170,7 @@ func TestPendingConnectionCapAndFixedJoinDeadline(t *testing.T) {
 // flows between admitted peers throughout, and every slot is reclaimable
 // once the deadline expires.
 func TestPendingSlotFloodKeepsAdmittedPeersUsable(t *testing.T) {
+	t.Parallel()
 	h := NewHub(meeting.New(3), config.NewStore(config.Config{}), slog.Default())
 	h.maxPendingConnections = 4
 	h.joinTimeout = time.Second
@@ -244,6 +248,7 @@ func TestPendingSlotFloodKeepsAdmittedPeersUsable(t *testing.T) {
 }
 
 func TestHubBoundsSignalingMessageSize(t *testing.T) {
+	t.Parallel()
 	h := NewHub(meeting.New(2), config.NewStore(config.Config{}), slog.Default())
 	defer h.Close()
 	s := httptest.NewServer(h)
@@ -277,6 +282,7 @@ func TestHubBoundsSignalingMessageSize(t *testing.T) {
 }
 
 func TestActiveAdmissionTokenLifecycle(t *testing.T) {
+	t.Parallel()
 	h := NewHub(meeting.New(1), config.NewStore(config.Config{}), slog.Default())
 	defer h.Close()
 	c, replacement := &client{}, &client{}
@@ -309,6 +315,7 @@ func TestActiveAdmissionTokenLifecycle(t *testing.T) {
 }
 
 func TestExpiredAdmissionCannotCommitAfterPeerSetup(t *testing.T) {
+	t.Parallel()
 	h := NewHub(meeting.New(1), config.NewStore(config.Config{}), slog.Default())
 	defer h.Close()
 	c := &client{outbound: make(chan *Message, 1)}
@@ -330,6 +337,7 @@ func TestExpiredAdmissionCannotCommitAfterPeerSetup(t *testing.T) {
 }
 
 func TestJoinPasswordBudgetSurvivesFreshSocketsAndRefills(t *testing.T) {
+	t.Parallel()
 	h := NewHub(meeting.New(2), config.NewStore(config.Config{MeetingPassword: "secret"}), slog.Default())
 	defer h.Close()
 	var clock atomic.Int64
@@ -361,6 +369,7 @@ func TestJoinPasswordBudgetSurvivesFreshSocketsAndRefills(t *testing.T) {
 }
 
 func TestJoinPasswordBudgetUsesOnlyTrustedProxyIdentity(t *testing.T) {
+	t.Parallel()
 	for _, trust := range []bool{false, true} {
 		t.Run(fmt.Sprint(trust), func(t *testing.T) {
 			cfg := config.Config{MeetingPassword: "secret"}

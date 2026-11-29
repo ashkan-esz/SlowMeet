@@ -6,6 +6,7 @@ import (
 )
 
 func TestValidateJoinMessage(t *testing.T) {
+	t.Parallel()
 	msg := Message{Version: ProtocolVersion, Type: TypeJoin, Name: "Ashkan"}
 	if err := msg.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v", err)
@@ -13,6 +14,7 @@ func TestValidateJoinMessage(t *testing.T) {
 }
 
 func TestValidateRejectsOversizedReconnectToken(t *testing.T) {
+	t.Parallel()
 	msg := Message{
 		Version: ProtocolVersion, Type: TypeJoin, Name: "Ashkan",
 		ReconnectToken: string(make([]byte, 129)),
@@ -23,6 +25,7 @@ func TestValidateRejectsOversizedReconnectToken(t *testing.T) {
 }
 
 func TestValidateRejectsUnknownOrMalformedMessage(t *testing.T) {
+	t.Parallel()
 	cases := []Message{
 		{Version: 2, Type: TypeJoin, Name: "Ashkan"},
 		{Version: ProtocolVersion, Type: "unknown", Name: "Ashkan"},
@@ -36,6 +39,7 @@ func TestValidateRejectsUnknownOrMalformedMessage(t *testing.T) {
 }
 
 func TestValidateMediaStateRequiresParticipantAndState(t *testing.T) {
+	t.Parallel()
 	enabled := true
 	if err := (Message{
 		Version: ProtocolVersion, Type: TypeMediaState,
@@ -49,6 +53,7 @@ func TestValidateMediaStateRequiresParticipantAndState(t *testing.T) {
 }
 
 func TestMediaStateCarriesVideoPaused(t *testing.T) {
+	t.Parallel()
 	videoEnabled := false
 	paused := true
 	original := Message{
@@ -69,6 +74,7 @@ func TestMediaStateCarriesVideoPaused(t *testing.T) {
 }
 
 func TestMediaStreamIDIsOptionalAndBounded(t *testing.T) {
+	t.Parallel()
 	active := true
 	message := Message{
 		Version: ProtocolVersion, Type: TypeScreenShare,
@@ -102,6 +108,7 @@ func TestMediaStreamIDIsOptionalAndBounded(t *testing.T) {
 }
 
 func TestValidateNetworkState(t *testing.T) {
+	t.Parallel()
 	valid := Message{
 		Version: ProtocolVersion, Type: TypeNetworkState, ParticipantID: "p1",
 		RTTMs: 180, PacketLoss10: 25, JitterMs: 12, VideoKbps: 300, AudioKbps: 40,
@@ -126,6 +133,7 @@ func TestValidateNetworkState(t *testing.T) {
 }
 
 func TestValidateNetworkStateThroughputBounds(t *testing.T) {
+	t.Parallel()
 	base := Message{
 		Version: ProtocolVersion, Type: TypeNetworkState, ParticipantID: "p1",
 	}
@@ -158,6 +166,7 @@ func TestValidateNetworkStateThroughputBounds(t *testing.T) {
 }
 
 func TestValidateScreenShareRequest(t *testing.T) {
+	t.Parallel()
 	active := true
 	if err := (Message{
 		Version: ProtocolVersion, Type: TypeScreenShare,
@@ -171,6 +180,7 @@ func TestValidateScreenShareRequest(t *testing.T) {
 }
 
 func TestValidateChatMessage(t *testing.T) {
+	t.Parallel()
 	valid := Message{
 		Version: ProtocolVersion, Type: TypeChat,
 		ParticipantID: "p1", ChatText: "Hello room",
@@ -190,6 +200,7 @@ func TestValidateChatMessage(t *testing.T) {
 }
 
 func TestValidateReactionMessage(t *testing.T) {
+	t.Parallel()
 	valid := Message{
 		Version: ProtocolVersion, Type: TypeReaction,
 		ParticipantID: "p1", Emoji: "🎉",
@@ -209,6 +220,7 @@ func TestValidateReactionMessage(t *testing.T) {
 }
 
 func TestValidateReactionRejectsOversizedEmoji(t *testing.T) {
+	t.Parallel()
 	msg := Message{
 		Version: ProtocolVersion, Type: TypeReaction,
 		ParticipantID: "p1", Emoji: string([]rune("🎉🎉🎉🎉🎉🎉🎉")),
@@ -219,6 +231,7 @@ func TestValidateReactionRejectsOversizedEmoji(t *testing.T) {
 }
 
 func TestValidateHandStateMessage(t *testing.T) {
+	t.Parallel()
 	raised := true
 	if err := (Message{
 		Version: ProtocolVersion, Type: TypeHandState,
@@ -237,6 +250,7 @@ func TestValidateHandStateMessage(t *testing.T) {
 }
 
 func TestVideoSubscriptionsMessageIsBoundedAndAllowsEmptyList(t *testing.T) {
+	t.Parallel()
 	message := Message{
 		Version: ProtocolVersion, Type: TypeVideoSubscriptions,
 		CameraParticipantIDs: []string{"camera-1", "camera-2"},
@@ -281,6 +295,7 @@ func TestVideoSubscriptionsMessageIsBoundedAndAllowsEmptyList(t *testing.T) {
 }
 
 func TestValidateRejectsEmptySDPAndCandidate(t *testing.T) {
+	t.Parallel()
 	for _, msg := range []Message{
 		{Version: ProtocolVersion, Type: TypeOffer},
 		{Version: ProtocolVersion, Type: TypeAnswer},
@@ -293,6 +308,7 @@ func TestValidateRejectsEmptySDPAndCandidate(t *testing.T) {
 }
 
 func TestValidateAcceptsEndOfCandidates(t *testing.T) {
+	t.Parallel()
 	mline := uint16(0)
 	message := Message{
 		Version: ProtocolVersion, Type: TypeCandidate,
@@ -304,6 +320,7 @@ func TestValidateAcceptsEndOfCandidates(t *testing.T) {
 }
 
 func TestReadMessageRejectsUnknownAndTrailingJSON(t *testing.T) {
+	t.Parallel()
 	cases := []string{
 		`{"version":1,"type":"join","name":"Ashkan","unexpected":true}`,
 		`{"version":1,"type":"join","name":"Ashkan"}{"version":1,"type":"join","name":"Ali"}`,
@@ -317,6 +334,7 @@ func TestReadMessageRejectsUnknownAndTrailingJSON(t *testing.T) {
 }
 
 func TestValidateICERestartReason(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"", ICERestartReasonRotate, ICERestartReasonSwitch} {
 		if err := (Message{Version: ProtocolVersion, Type: TypeICERestart, Reason: reason}).Validate(); err != nil {
 			t.Errorf("reason %q rejected: %v", reason, err)

@@ -378,8 +378,37 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	return app
 }
 
-func newStaticFileHandler(appName string) http.Handler {
-	appName = cmp.Or(appName, "SlowMeet")
+// staticAssets is the per-app-name view of the embedded web files: branded
+// HTML, identity and gzip ETags, and the level-9 gzip variants. Its maps are
+// never written after buildStaticAssets returns, so handlers share them.
+type staticAssets struct {
+	etags           map[string]string
+	brandedHTML     map[string][]byte
+	precompressed   map[string][]byte
+	compressedEtags map[string]string
+}
+
+var (
+	staticAssetsMu    sync.Mutex
+	staticAssetsCache = make(map[string]*staticAssets)
+)
+
+// loadStaticAssets builds the assets for appName once per process. The
+// embedded files never change, and level-9 gzip of every asset is costly
+// enough that rebuilding it for each handler (every test server) dominated
+// the package's test time.
+func loadStaticAssets(appName string) *staticAssets {
+	staticAssetsMu.Lock()
+	defer staticAssetsMu.Unlock()
+	if assets, ok := staticAssetsCache[appName]; ok {
+		return assets
+	}
+	assets := buildStaticAssets(appName)
+	staticAssetsCache[appName] = assets
+	return assets
+}
+
+func buildStaticAssets(appName string) *staticAssets {
 	etags := make(map[string]string)
 	brandedHTML := make(map[string][]byte)
 	// precompressed holds level-9 gzip variants built once at startup: cold
@@ -424,6 +453,18 @@ func newStaticFileHandler(appName string) http.Handler {
 	if err != nil {
 		panic(fmt.Sprintf("prepare embedded static assets: %v", err))
 	}
+	return &staticAssets{
+		etags:           etags,
+		brandedHTML:     brandedHTML,
+		precompressed:   precompressed,
+		compressedEtags: compressedEtags,
+	}
+}
+
+func newStaticFileHandler(appName string) http.Handler {
+	assets := loadStaticAssets(cmp.Or(appName, "SlowMeet"))
+	etags, brandedHTML := assets.etags, assets.brandedHTML
+	precompressed, compressedEtags := assets.precompressed, assets.compressedEtags
 	staticFiles := http.FileServer(http.FS(webassets.Files))
 
 	// servePrecompressed writes the gzip variant for a compressible asset.

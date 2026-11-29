@@ -23,6 +23,7 @@ import (
 )
 
 func TestHubJoinLeaveLifecycle(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:            ":8080",
 		MaxParticipants:     2,
@@ -113,6 +114,7 @@ func TestHubJoinLeaveLifecycle(t *testing.T) {
 }
 
 func TestVideoMediaStateBecameActive(t *testing.T) {
+	t.Parallel()
 	state := func(enabled bool, paused *bool) Message {
 		return Message{VideoEnabled: &enabled, VideoPaused: paused}
 	}
@@ -173,6 +175,7 @@ func TestVideoMediaStateBecameActive(t *testing.T) {
 }
 
 func TestHubReplaysLatestMediaStateToLateJoiners(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:            ":8080",
 		MaxParticipants:     3,
@@ -302,6 +305,7 @@ func TestChatHistoryRetentionIsRoomScopedCappedAndExpiring(t *testing.T) {
 }
 
 func TestChatHistoryIsReplayedToNewRoomMembers(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:            ":8080",
 		RetainChatHistory:   true,
@@ -358,6 +362,7 @@ func TestChatHistoryIsReplayedToNewRoomMembers(t *testing.T) {
 }
 
 func TestDisablingChatHistoryClearsExistingMessages(t *testing.T) {
+	t.Parallel()
 	retain := true
 	store := config.NewStore(config.Config{
 		HTTPAddr:            ":8080",
@@ -387,6 +392,7 @@ func TestDisablingChatHistoryClearsExistingMessages(t *testing.T) {
 }
 
 func TestSendOfferWaitsForInitialBrowserOffer(t *testing.T) {
+	t.Parallel()
 	hub := NewHub(meeting.New(1), config.NewStore(config.Config{}), slog.Default())
 	client := &client{}
 
@@ -402,6 +408,7 @@ func TestSendOfferWaitsForInitialBrowserOffer(t *testing.T) {
 }
 
 func TestRouterOfferWaitsUntilBrowserAnswerIsWritten(t *testing.T) {
+	t.Parallel()
 	serverConnections := make(chan *websocket.Conn, 1)
 	websocketServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
@@ -502,6 +509,7 @@ func TestRouterOfferWaitsUntilBrowserAnswerIsWritten(t *testing.T) {
 }
 
 func TestCompletedNegotiationsRequestCameraKeyFrames(t *testing.T) {
+	t.Parallel()
 	serverConnections := make(chan *websocket.Conn, 1)
 	websocketServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
@@ -691,6 +699,7 @@ func TestCompletedNegotiationsRequestCameraKeyFrames(t *testing.T) {
 }
 
 func TestICERestartBuffersCandidatesUntilAnswer(t *testing.T) {
+	t.Parallel()
 	serverConnections := make(chan *websocket.Conn, 1)
 	websocketServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
@@ -771,6 +780,7 @@ func TestICERestartBuffersCandidatesUntilAnswer(t *testing.T) {
 }
 
 func TestServerOfferIsWrittenBeforeGatheredCandidates(t *testing.T) {
+	t.Parallel()
 	serverConnections := make(chan *websocket.Conn, 1)
 	websocketServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
@@ -922,6 +932,7 @@ func waitForLocalAnswer(t *testing.T, peer *pion.PeerConnection) {
 }
 
 func TestWebSocketLivenessConfiguration(t *testing.T) {
+	t.Parallel()
 	if websocketPongWait <= websocketPingPeriod {
 		t.Fatalf("pong wait %s must exceed ping period %s", websocketPongWait, websocketPingPeriod)
 	}
@@ -931,6 +942,7 @@ func TestWebSocketLivenessConfiguration(t *testing.T) {
 }
 
 func TestReactionRateLimit(t *testing.T) {
+	t.Parallel()
 	client := &client{}
 	for range reactionBurstLimit {
 		if !client.allowReaction() {
@@ -947,6 +959,7 @@ func TestReactionRateLimit(t *testing.T) {
 }
 
 func TestChatRateLimit(t *testing.T) {
+	t.Parallel()
 	client := &client{}
 	for range chatBurstLimit {
 		if !client.allowChat() {
@@ -963,6 +976,7 @@ func TestChatRateLimit(t *testing.T) {
 }
 
 func TestICERestartRateLimit(t *testing.T) {
+	t.Parallel()
 	client := &client{}
 	for range iceRestartBurstLimit {
 		if !client.allowICERestart() {
@@ -979,6 +993,7 @@ func TestICERestartRateLimit(t *testing.T) {
 }
 
 func TestVideoSubscriptionsRateLimit(t *testing.T) {
+	t.Parallel()
 	client := &client{}
 	for range videoSubscriptionsBurstLimit {
 		if !client.allowVideoSubscriptions() {
@@ -995,6 +1010,7 @@ func TestVideoSubscriptionsRateLimit(t *testing.T) {
 }
 
 func TestICERestartRateLimitReportsErrorWithoutQueueingOffer(t *testing.T) {
+	t.Parallel()
 	c := &client{
 		conn:                  &websocket.Conn{},
 		outbound:              make(chan *Message, 1),
@@ -1023,6 +1039,7 @@ func TestICERestartRateLimitReportsErrorWithoutQueueingOffer(t *testing.T) {
 // A flooded chat sender is told the message was dropped, and nothing beyond
 // the burst limit reaches the rest of the room.
 func TestChatRateLimitRejectsBeyondBurstWithoutBroadcast(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:            ":8080",
 		MaxParticipants:     2,
@@ -1080,6 +1097,7 @@ func TestChatRateLimitRejectsBeyondBurstWithoutBroadcast(t *testing.T) {
 }
 
 func TestReactionBroadcastsToAllParticipantsWithoutHistory(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:            ":8080",
 		RetainChatHistory:   true,
@@ -1131,6 +1149,7 @@ func TestReactionBroadcastsToAllParticipantsWithoutHistory(t *testing.T) {
 }
 
 func TestHubRejectsWrongPasswordAndFullMeeting(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:            ":8080",
 		MeetingPassword:     "secret",
@@ -1237,6 +1256,7 @@ func TestHubRejectsWrongPasswordAndFullMeeting(t *testing.T) {
 }
 
 func TestHubRejectsMessagesBeforeJoin(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 3, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -1259,6 +1279,7 @@ func TestHubRejectsMessagesBeforeJoin(t *testing.T) {
 }
 
 func TestHubAllowsOnlyOneScreenShare(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 2, EnableScreenShare: true,
 		DefaultVideoQuality: "low", DefaultVideoFPS: 15, MaxVideoFPS: 30,
@@ -1312,6 +1333,7 @@ func TestHubAllowsOnlyOneScreenShare(t *testing.T) {
 }
 
 func TestHubReleasesScreenShareWhenOwnerDisconnects(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 2, EnableScreenShare: true,
 		DefaultVideoQuality: "low", DefaultVideoFPS: 15, MaxVideoFPS: 30,
@@ -1356,6 +1378,7 @@ func TestHubReleasesScreenShareWhenOwnerDisconnects(t *testing.T) {
 }
 
 func TestHubScreenShareLeaseBindsToConnection(t *testing.T) {
+	t.Parallel()
 	hub := NewHub(meeting.New(1), config.NewStore(config.Config{
 		HTTPAddr: ":8080", EnableScreenShare: true,
 		DefaultVideoQuality: "low", DefaultVideoFPS: 15, MaxVideoFPS: 30,
@@ -1384,6 +1407,7 @@ func TestHubScreenShareLeaseBindsToConnection(t *testing.T) {
 }
 
 func TestHubAllowsScreenShareReleaseWhenDisabled(t *testing.T) {
+	t.Parallel()
 	hub := NewHub(meeting.New(1), config.NewStore(config.Config{
 		HTTPAddr: ":8080", EnableScreenShare: false,
 		DefaultVideoQuality: "low", DefaultVideoFPS: 15, MaxVideoFPS: 30,
@@ -1409,6 +1433,7 @@ func TestHubAllowsScreenShareReleaseWhenDisabled(t *testing.T) {
 }
 
 func TestHubScreenShareStreamIDTracksLeaseLifecycle(t *testing.T) {
+	t.Parallel()
 	hub := NewHub(meeting.New(1), config.NewStore(config.Config{
 		HTTPAddr: ":8080", EnableScreenShare: true,
 		DefaultVideoQuality: "low", DefaultVideoFPS: 15, MaxVideoFPS: 30,
@@ -1439,6 +1464,7 @@ func TestHubScreenShareStreamIDTracksLeaseLifecycle(t *testing.T) {
 }
 
 func TestHubCloseCleansUpJoinedParticipants(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 2, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -1469,6 +1495,7 @@ func TestHubCloseCleansUpJoinedParticipants(t *testing.T) {
 }
 
 func TestHubReconnectReclaimsParticipantDuringGracePeriod(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 1, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -1503,6 +1530,7 @@ func TestHubReconnectReclaimsParticipantDuringGracePeriod(t *testing.T) {
 }
 
 func TestHubReconnectTakesOverStillConnectedParticipant(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 3, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -1585,6 +1613,7 @@ func TestHubReconnectTakesOverStillConnectedParticipant(t *testing.T) {
 }
 
 func TestHubHidesDisconnectedParticipantDuringGracePeriod(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 2, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -1636,6 +1665,7 @@ func TestHubHidesDisconnectedParticipantDuringGracePeriod(t *testing.T) {
 }
 
 func TestHubReconnectExpiryReleasesParticipantSlot(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 1, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -1672,6 +1702,7 @@ func TestHubReconnectExpiryReleasesParticipantSlot(t *testing.T) {
 }
 
 func TestHubLimitsJoinAttemptsPerConnection(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MeetingPassword: "secret", MaxParticipants: 1,
 		DefaultVideoQuality: "low", DefaultVideoFPS: 15, MaxVideoFPS: 30,
@@ -1709,6 +1740,7 @@ func TestHubLimitsJoinAttemptsPerConnection(t *testing.T) {
 }
 
 func TestHubRaisedHandQueueBroadcastsAndRejectsSpoofing(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:            ":8080",
 		MaxParticipants:     2,
@@ -1804,6 +1836,7 @@ func TestHubRaisedHandQueueBroadcastsAndRejectsSpoofing(t *testing.T) {
 }
 
 func TestHubNegotiatesMessageCompression(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 2, DefaultVideoQuality: "low", DefaultVideoFPS: 15,
 		MaxVideoFPS: 30, DefaultAudioBitrate: 32000, MaxVideoBitrate: 500000, MaxAudioBitrate: 64000,
@@ -1893,6 +1926,7 @@ func assertNoTestMessage(t *testing.T, conn *websocket.Conn) {
 }
 
 func TestHubZeroReconnectTimeoutLeavesImmediately(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 2, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -1924,6 +1958,7 @@ func TestHubZeroReconnectTimeoutLeavesImmediately(t *testing.T) {
 }
 
 func TestHubBroadcastDoesNotBlockOnStalledClient(t *testing.T) {
+	t.Parallel()
 	hub := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
 
 	serverConnections := make(chan *websocket.Conn, 2)
@@ -2015,6 +2050,7 @@ func TestHubBroadcastDoesNotBlockOnStalledClient(t *testing.T) {
 // enqueued, so every member receives byte-identical frames — and under -race,
 // no writer observes another mutating it.
 func TestHubBroadcastDeliversIdenticalFramesToAllMembers(t *testing.T) {
+	t.Parallel()
 	hub := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
 
 	serverConnections := make(chan *websocket.Conn, 2)
@@ -2083,6 +2119,7 @@ func TestHubBroadcastDeliversIdenticalFramesToAllMembers(t *testing.T) {
 // window. A weak-network stall ends in a clean reconnect, not a lost
 // participant.
 func TestHubDeadConnectionEntersGraceThenReclaims(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 2, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -2181,6 +2218,7 @@ func TestHubDeadConnectionEntersGraceThenReclaims(t *testing.T) {
 }
 
 func TestHubHandStateUnderConcurrentConfigBroadcast(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 2, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -2257,6 +2295,7 @@ func TestHubHandStateUnderConcurrentConfigBroadcast(t *testing.T) {
 }
 
 func TestHubAnswerWithoutOfferReturnsError(t *testing.T) {
+	t.Parallel()
 	hub := NewHub(meeting.New(1), config.NewStore(config.Config{}), slog.Default())
 
 	serverConnections := make(chan *websocket.Conn, 1)
@@ -2292,6 +2331,7 @@ func TestHubAnswerWithoutOfferReturnsError(t *testing.T) {
 }
 
 func TestHubChatRecordedDuringJoinIsDeliveredExactlyOnce(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:          ":8080",
 		MaxParticipants:   4,
@@ -2358,6 +2398,7 @@ func TestHubChatRecordedDuringJoinIsDeliveredExactlyOnce(t *testing.T) {
 }
 
 func TestDisconnectBeforeAnnouncementDoesNotBroadcastLeft(t *testing.T) {
+	t.Parallel()
 	hub := NewHub(meeting.New(4), config.NewStore(config.Config{MaxParticipants: 4}), slog.Default())
 	server := httptest.NewServer(hub)
 	defer server.Close()
@@ -2414,6 +2455,7 @@ func TestDisconnectBeforeAnnouncementDoesNotBroadcastLeft(t *testing.T) {
 }
 
 func TestAddOrQueueCandidateCapsPendingQueue(t *testing.T) {
+	t.Parallel()
 	c := &client{}
 	c.outbound = make(chan *Message, outboundQueueSize)
 	c.writerDone = make(chan struct{})
@@ -2492,6 +2534,7 @@ func TestICEFailureTeardownClosesConnectionAndCanBeCancelled(t *testing.T) {
 }
 
 func TestHubScreenShareStateCorrectedAfterActiveTakeover(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr:          ":8080",
 		MaxParticipants:   4,
@@ -2545,6 +2588,7 @@ func TestHubScreenShareStateCorrectedAfterActiveTakeover(t *testing.T) {
 }
 
 func TestApplyPendingCandidatesRequeuesRemainderOnError(t *testing.T) {
+	t.Parallel()
 	c := &client{}
 	c.outbound = make(chan *Message, outboundQueueSize)
 	c.writerDone = make(chan struct{})
@@ -2593,6 +2637,7 @@ func waitForHubCondition(t *testing.T, description string, condition func() bool
 }
 
 func TestDisconnectWithinGraceKeepsPublicationsRegistered(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 4, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -2649,6 +2694,7 @@ func TestDisconnectWithinGraceKeepsPublicationsRegistered(t *testing.T) {
 }
 
 func TestGraceExpiryTearsDownDeferredMedia(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 4, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -2679,6 +2725,7 @@ func TestGraceExpiryTearsDownDeferredMedia(t *testing.T) {
 }
 
 func TestIntentionalLeaveTearsDownMediaImmediately(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 4, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -2706,6 +2753,7 @@ func TestIntentionalLeaveTearsDownMediaImmediately(t *testing.T) {
 }
 
 func TestHubCloseTearsDownGraceWindowMedia(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		HTTPAddr: ":8080", MaxParticipants: 4, DefaultVideoQuality: "low",
 		DefaultVideoFPS: 15, MaxVideoFPS: 30, DefaultAudioBitrate: 32000,
@@ -2767,6 +2815,7 @@ func buildGraceState(t *testing.T, hub *Hub, name string) (meeting.Participant, 
 }
 
 func TestWebRTCInitFailureAfterReclaimReleasesSlotImmediately(t *testing.T) {
+	t.Parallel()
 	// An invalid ICE transport policy makes every peer-connection creation
 	// fail, deterministically exercising the failed-resume path.
 	cfg := config.Config{
@@ -2803,6 +2852,7 @@ func TestWebRTCInitFailureAfterReclaimReleasesSlotImmediately(t *testing.T) {
 }
 
 func TestAdmissionFailureAfterReclaimReleasesSlotImmediately(t *testing.T) {
+	t.Parallel()
 	hub := NewHub(meeting.New(4), config.NewStore(config.Config{
 		MaxParticipants: 4, ReconnectTimeout: 30 * time.Second,
 	}), slog.Default())
@@ -2881,6 +2931,7 @@ func TestChatHistoryReArmSurvivesRoomRefill(t *testing.T) {
 // keyframes; every other restart, and a rotation merged with queued
 // renegotiation, still must.
 func TestRotationRestartSkipsKeyFramesUnlessOtherNegotiationIsInvolved(t *testing.T) {
+	t.Parallel()
 	type step struct {
 		name                 string
 		before               func(c *client)
@@ -2920,6 +2971,7 @@ func TestRotationRestartSkipsKeyFramesUnlessOtherNegotiationIsInvolved(t *testin
 // A renegotiation queued behind an in-flight offer can be merged into a
 // restart offer; that merged offer must keep its keyframe requests.
 func TestQueuedRenegotiationMarksMergedRestartForKeyFrames(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name       string
 		iceRestart bool

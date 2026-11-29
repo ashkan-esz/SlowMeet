@@ -8,6 +8,7 @@ import (
 )
 
 func TestDecodeIngressPacketPreservesWireVariants(t *testing.T) {
+	t.Parallel()
 	plain := &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 17, CSRC: []uint32{1, 2}}, Payload: []byte{1, 2, 3}}
 	extended := &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 18, Padding: true, PaddingSize: 4}, Payload: []byte{4, 5, 6}}
 	if err := extended.SetExtension(1, []byte{0xaa, 0xbb}); err != nil {

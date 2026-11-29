@@ -136,6 +136,7 @@ func transportNumber(t *testing.T, header rtp.Header) uint16 {
 // receiver report that number as arrived, so the loss it repaired disappears
 // from the download measurement. Each resend must be a packet of its own.
 func TestResentPacketsGetTheirOwnTransportNumber(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		rtxSSRC uint32
@@ -170,6 +171,7 @@ func TestResentPacketsGetTheirOwnTransportNumber(t *testing.T) {
 // The measurement on a video download that loses 12 % and has every loss
 // resent at once: the repairs must not hide the losses, nor count as jitter.
 func TestDownlinkMeterSeesLossThatResendsRepair(t *testing.T) {
+	t.Parallel()
 	const ssrc, rtxSSRC, packets = 1111, 2222, 500
 	chain := newResendChain(t, ssrc, rtxSSRC)
 	recorder := twcc.NewRecorder(1)
@@ -217,6 +219,7 @@ func TestDownlinkMeterSeesLossThatResendsRepair(t *testing.T) {
 // Every NACK is served in its own goroutine from one stored packet, so
 // stamping a resend must not write to that packet's header; run with -race.
 func TestConcurrentResendsOfOnePacketDoNotShareItsHeader(t *testing.T) {
+	t.Parallel()
 	for _, rtxSSRC := range []uint32{2222, 0} {
 		const ssrc, resends = 1111, 50
 		chain := newResendChain(t, ssrc, rtxSSRC)
@@ -238,6 +241,7 @@ func TestConcurrentResendsOfOnePacketDoNotShareItsHeader(t *testing.T) {
 // Resends stay out of the sender reports: those describe the media stream,
 // and a resend's older timestamp and extra octets are not part of it.
 func TestResendsStayOutOfSenderReports(t *testing.T) {
+	t.Parallel()
 	const ssrc = 1111
 	chain := newResendChain(t, ssrc, 2222)
 	chain.send(t, ssrc, 10)

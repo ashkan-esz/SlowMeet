@@ -43,6 +43,7 @@ func setSocketBuffer(option int) func(network, address string, raw syscall.RawCo
 // overflow both buffers long before the 512-entry outbound queue fills: the
 // eviction comes from the write deadline, not from the queue-full path.
 func TestHubStalledPeerIsEvictedByWriteDeadline(t *testing.T) {
+	t.Parallel()
 	const writeWait = time.Second
 	listener, err := (&net.ListenConfig{Control: setSocketBuffer(syscall.SO_SNDBUF)}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
