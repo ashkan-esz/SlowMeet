@@ -2399,6 +2399,10 @@ setInterval(() => {
   const camera = cameraSender?.track;
   const onTime = now - videoCodecStallCheckedAt < 2500;
   videoCodecStallCheckedAt = now;
+  if (encodedRecently) {
+    videoCodecStalledSince = 0;
+    return;
+  }
   const expecting = window.SlowMeetVideoCodec.encoderSilenceCounts({
     onTime,
     connected: peer?.connectionState === "connected",
@@ -3433,10 +3437,17 @@ function updateFlowingCameraLayers(flowing) {
   const previous = flowingRemoteVideoTrackIDs;
   flowingRemoteVideoTrackIDs = flowing;
   remoteCameraLayerTracks.forEach((tracks, participantID) => {
-    const changed = [...tracks.values()].some((track) => previous.has(track.id) !== flowing.has(track.id));
+    const changed = cameraLayerFlowChanged(tracks, previous, flowing);
     const element = participantElements.get(participantID);
     if (changed && element) showSelectedRemoteCamera(element);
   });
+}
+
+function cameraLayerFlowChanged(tracks, previous, flowing) {
+  for (const track of tracks.values()) {
+    if (previous.has(track.id) !== flowing.has(track.id)) return true;
+  }
+  return false;
 }
 
 function setCameraLayer(layer) {
@@ -3610,14 +3621,14 @@ function setParticipantQualityFromSample(element, participantID, candidate) {
 }
 
 function participantForInboundStat(stat, trackStatsOwners) {
-  for (const key of [stat.trackIdentifier, stat.trackId, stat.receiverId]) {
-    if (!key) continue;
-    const directOwner = remoteTrackOwners.get(key) || remoteReceiverOwners.get(key);
-    if (directOwner) return directOwner;
-    const statOwner = trackStatsOwners.get(key);
-    if (statOwner) return statOwner;
-  }
-  return undefined;
+  return inboundStatOwner(stat.trackIdentifier, trackStatsOwners) ||
+    inboundStatOwner(stat.trackId, trackStatsOwners) ||
+    inboundStatOwner(stat.receiverId, trackStatsOwners);
+}
+
+function inboundStatOwner(key, trackStatsOwners) {
+  if (!key) return undefined;
+  return remoteTrackOwners.get(key) || remoteReceiverOwners.get(key) || trackStatsOwners.get(key) || undefined;
 }
 
 function remoteMediaStream(streams, track) {
@@ -3863,6 +3874,7 @@ function removeSpeakerAnalyzer(participantID) {
     entry.analyser.disconnect();
   } catch (_) {}
   speakerAnalyzers.delete(participantID);
+  speakerLevels.delete(participantID);
   setSpeakerState(participantID, false, true);
   if (speakerAnalyzers.size === 0 && speakerAnimationFrame) {
     cancelAnimationFrame(speakerAnimationFrame);

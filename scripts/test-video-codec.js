@@ -363,4 +363,19 @@ assert.ok(indexMarkup.indexOf('src="/js/video-codec.js"') > 0 &&
   indexMarkup.indexOf('src="/js/video-codec.js"') < indexMarkup.indexOf('src="/js/app.js"'),
   "video-codec.js loads before app.js");
 
+// The codec-stall tick takes its sample time first, and a codec that encoded
+// recently is cleared before the encoder-silence decision reads sender
+// parameters, so that decision is skipped when it cannot matter.
+const stallTickStart = appSource.indexOf("const onTime = now - videoCodecStallCheckedAt");
+const stallTickEnd = appSource.indexOf("if (!videoCodecStalledSince) videoCodecStalledSince = now;", stallTickStart);
+assert.ok(stallTickStart >= 0 && stallTickEnd > stallTickStart, "the codec-stall tick must exist");
+const stallTick = appSource.slice(stallTickStart, stallTickEnd);
+const sampledAt = stallTick.indexOf("videoCodecStallCheckedAt = now;");
+const recentlyEncoded = stallTick.indexOf("if (encodedRecently)");
+const readsParameters = stallTick.indexOf("getParameters()");
+assert.ok(sampledAt >= 0 && recentlyEncoded > sampledAt && readsParameters > recentlyEncoded,
+  "the stall tick must sample time, then return early for a recently encoded codec, before reading sender parameters");
+assert.match(stallTick, /if \(encodedRecently\) \{\s*videoCodecStalledSince = 0;\s*return;/,
+  "a recently encoded codec clears the stall timer and returns before the silence decision");
+
 console.log("video codec tests passed");

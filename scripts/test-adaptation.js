@@ -59,6 +59,81 @@ if (resetJitterBufferSample.targetMs !== null || resetJitterBufferSample.state.r
 if (sampleMinimumJitterBufferTarget(jitterBufferSample.state, {}).targetMs !== null) {
   throw new Error("missing jitter-buffer stats must not produce a target");
 }
+{
+  // The window holds the last three delay samples; the target is their median.
+  // Samples are derived from minimum-delay deltas over emitted-frame deltas
+  // (10 frames per step, so 0.03 s = 3 ms, 0.12 s = 12 ms).
+  const assert = require("node:assert/strict");
+  const jitterStat = (minimumDelay, emittedCount) => ({
+    id: "video-in-2", jitterBufferMinimumDelay: minimumDelay, jitterBufferEmittedCount: emittedCount
+  });
+  let chain = sampleMinimumJitterBufferTarget(null, jitterStat(0.1, 10));
+  chain = sampleMinimumJitterBufferTarget(chain.state, jitterStat(0.2, 20));
+  chain = sampleMinimumJitterBufferTarget(chain.state, jitterStat(0.25, 30));
+  chain = sampleMinimumJitterBufferTarget(chain.state, jitterStat(0.28, 40));
+  assert.deepEqual(chain.state.recent.map(Math.round), [10, 5, 3], "the window holds the three newest samples");
+  assert.equal(chain.targetMs, 5, "the median of [10, 5, 3] ms must be 5 ms");
+  chain = sampleMinimumJitterBufferTarget(chain.state, jitterStat(0.40, 50));
+  assert.deepEqual(chain.state.recent.map(Math.round), [5, 3, 12], "the oldest sample must slide out of the window");
+  assert.equal(chain.targetMs, 5, "the median of [5, 3, 12] ms must be 5 ms");
+
+  // Sampling is copy-on-write: the previous state is left untouched.
+  const before = JSON.stringify(chain.state);
+  const next = jitterStat(0.52, 60);
+  const r1 = sampleMinimumJitterBufferTarget(chain.state, next);
+  const r2 = sampleMinimumJitterBufferTarget(chain.state, next);
+  assert.equal(JSON.stringify(chain.state), before, "sampling must not mutate the previous state");
+  assert.deepStrictEqual(r1, r2);
+  assert.notStrictEqual(r1.state, chain.state);
+  assert.notStrictEqual(r1.state.recent, chain.state.recent);
+
+  // No newly emitted frames: no new sample is added, so the previous target holds.
+  const held = sampleMinimumJitterBufferTarget(chain.state, jitterStat(0.60, 50));
+  assert.equal(held.targetMs, 5, "a stat with no newly emitted frames keeps the previous target");
+  assert.deepEqual(held.state.recent, chain.state.recent, "no newly emitted frames adds no sample");
+
+  // Seeded property check against a reference that sorts a copy of the last
+  // three samples and applies the same clamp and rounding as the function.
+  let seed = 12345;
+  const nextRandom = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const randomInt = (low, high) => low + Math.floor(nextRandom() * (high - low + 1));
+  const referenceTarget = (window) => {
+    const sorted = [...window].sort((left, right) => left - right);
+    const middle = Math.floor(sorted.length / 2);
+    const median = sorted.length % 2 === 0
+      ? (sorted[middle - 1] + sorted[middle]) / 2
+      : sorted[middle];
+    return Math.min(4000, Math.max(0, Math.round(median)));
+  };
+  for (let run = 0; run < 200; run += 1) {
+    const steps = randomInt(1, 6);
+    const baseline = sampleMinimumJitterBufferTarget(null, {
+      id: "video-prop", jitterBufferMinimumDelay: 0, jitterBufferEmittedCount: 0
+    });
+    assert.equal(baseline.targetMs, null);
+    let state = baseline.state;
+    let previousEmitted = 0;
+    let previousMinimum = 0;
+    const samples = [];
+    for (let step = 0; step < steps; step += 1) {
+      const emittedDelta = randomInt(1, 20);
+      const sampleMs = randomInt(1, 300);
+      const nextEmitted = previousEmitted + emittedDelta;
+      const nextMinimum = previousMinimum + sampleMs * emittedDelta / 1000;
+      const result = sampleMinimumJitterBufferTarget(state, {
+        id: "video-prop", jitterBufferMinimumDelay: nextMinimum, jitterBufferEmittedCount: nextEmitted
+      });
+      samples.push((nextMinimum - previousMinimum) / emittedDelta * 1000);
+      assert.equal(result.targetMs, referenceTarget(samples.slice(-3)), `run ${run} step ${step}`);
+      state = result.state;
+      previousEmitted = nextEmitted;
+      previousMinimum = nextMinimum;
+    }
+  }
+}
 
 let assignedJitterBufferTarget = null;
 const jitterBufferReceiver = {

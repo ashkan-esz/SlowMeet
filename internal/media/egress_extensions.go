@@ -32,6 +32,14 @@ type egressHeaderExtensions struct {
 	resolved bool
 	midID    uint8
 	mid      []byte
+
+	// out and ext are reused for every packet this target writes: only the
+	// target's single writer goroutine calls packet(), and WriteRTP copies the
+	// packet before returning (see the enqueue note in router.go). The ext
+	// slice has capacity 1, so an interceptor that appends another extension
+	// (the TWCC stamper) reallocates instead of writing into ext.
+	out rtp.Packet
+	ext [1]rtp.Extension
 }
 
 func newEgressHeaderExtensions(peer *webrtc.Peer, sender *pion.RTPSender) *egressHeaderExtensions {
@@ -69,22 +77,32 @@ func (e *egressHeaderExtensions) resolve() {
 // packet returns what this receiver is sent for packet: a copy without the
 // publisher's header extensions and with the receiver's own mid when its
 // connection negotiated the mid extension. packet itself, shared with every
-// other receiver's writer, is not modified; the copy has its own extension
-// array, which the transport-cc interceptor then extends in place.
+// other receiver's writer, is not modified. On a resolved receiver the copy
+// is e.out, reused by the next call, and its extension array is e.ext, so
+// the result is only valid until the next packet() call on this receiver.
+// A nil receiver returns a fresh copy.
 func (e *egressHeaderExtensions) packet(packet *rtp.Packet) *rtp.Packet {
 	e.resolve()
 	setMid := e != nil && e.resolved && e.midID != 0
 	if !setMid && !packet.Header.Extension && len(packet.Header.Extensions) == 0 {
 		return packet
 	}
-	out := *packet
-	out.Header.Extension = false
-	out.Header.ExtensionProfile = 0
-	out.Header.Extensions = nil
+	if e == nil {
+		out := *packet
+		out.Header.Extension = false
+		out.Header.ExtensionProfile = 0
+		out.Header.Extensions = nil
+		return &out
+	}
+	e.out = *packet
+	e.out.Header.Extension = false
+	e.out.Header.ExtensionProfile = 0
+	e.out.Header.Extensions = nil
 	if setMid {
 		// One-byte extensions carry up to 16 bytes; a longer mid would need
 		// the two-byte form, and pion's mids are short decimal strings.
-		_ = out.Header.SetExtension(e.midID, e.mid)
+		e.out.Header.Extensions = e.ext[:0:1]
+		_ = e.out.Header.SetExtension(e.midID, e.mid)
 	}
-	return &out
+	return &e.out
 }

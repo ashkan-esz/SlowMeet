@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const appSource = fs.readFileSync(path.join(__dirname, "../web/js/app.js"), "utf8");
 const adaptationSource = fs.readFileSync(
@@ -314,5 +315,63 @@ assert.match(appSource, /function isCaptureDownStep\(videoTrack, targetHeight\) 
 assert.match(appSource,
   /if \(!options\.captureConstraintsApplied && !isCaptureDownStep\(videoTrack, height\)\) \{\s*\n\s*await applyVideoCaptureConstraints/,
   "down-steps must skip capture reconfiguration");
+
+// Inbound stat ownership: direct track and receiver owners win over the
+// stats owners, key by key, in the order track id, track, receiver.
+const inboundStatSource = slice(appSource, "function participantForInboundStat(",
+  "\nfunction remoteMediaStream(");
+const inboundContext = vm.createContext({
+  remoteTrackOwners: new Map([["t1", "A"]]),
+  remoteReceiverOwners: new Map([["r1", "B"]]),
+});
+const participantForInboundStatOf = vm.runInContext(`${inboundStatSource}\nparticipantForInboundStat`,
+  inboundContext);
+const statOwners = new Map([["s1", "C"], ["t9", "D"]]);
+assert.equal(participantForInboundStatOf({ trackIdentifier: "t1", receiverId: "r1" }, statOwners), "A",
+  "a direct track owner wins over the receiver owner");
+assert.equal(participantForInboundStatOf({ trackIdentifier: "zz", receiverId: "r1" }, statOwners), "B",
+  "a receiver owner is found when the track id is unknown");
+assert.equal(participantForInboundStatOf({ trackIdentifier: "t9", receiverId: "r1" }, statOwners), "D",
+  "a stats owner for the track id wins over a later receiver owner");
+assert.equal(participantForInboundStatOf({ trackId: "s1" }, statOwners), "C",
+  "a stats owner is found through the track id field");
+assert.equal(participantForInboundStatOf({ trackIdentifier: "", trackId: undefined }, statOwners), undefined,
+  "a stat with no known key has no owner");
+
+// Camera layer flow: only remote cameras whose flowing layer set changed are
+// re-picked, and only when they have a tile on the page.
+const flowingCameraSource = slice(appSource, "function updateFlowingCameraLayers(",
+  "\nfunction setCameraLayer(");
+const pickedCameras = [];
+const flowingContext = vm.createContext({
+  flowingRemoteVideoTrackIDs: new Set(["x1"]),
+  remoteCameraLayerTracks: new Map([
+    ["A", new Map([["low", { id: "x1" }], ["high", { id: "x2" }]])],
+    ["B", new Map([["low", { id: "y1" }]])],
+    ["C", new Map([["low", { id: "z1" }]])],
+  ]),
+  participantElements: new Map([["A", { name: "A" }], ["B", { name: "B" }]]),
+  showSelectedRemoteCamera: (element) => pickedCameras.push(element.name),
+});
+const runFlowingCameras = (flowing) => {
+  pickedCameras.length = 0;
+  flowingContext.nextFlowing = flowing;
+  vm.runInContext(`${flowingCameraSource}\nupdateFlowingCameraLayers(nextFlowing);`, flowingContext);
+  return [...pickedCameras];
+};
+assert.deepEqual(runFlowingCameras(new Set(["x1"])), [],
+  "an unchanged flowing set re-picks no camera");
+assert.deepEqual(runFlowingCameras(new Set(["x1", "x2", "y1", "z1"])), ["A", "B"],
+  "only cameras whose flowing layers changed are re-picked, and C has no tile");
+assert.deepEqual(runFlowingCameras(new Set(["x1", "x2", "y1", "z1"])), [],
+  "a repeated flowing set re-picks no camera");
+assert.ok(flowingContext.flowingRemoteVideoTrackIDs.has("z1") && flowingContext.flowingRemoteVideoTrackIDs.size === 4,
+  "the flowing set is replaced by the new one");
+
+// A removed speaker analyzer also drops the level it last reported.
+const removeSpeakerSource = slice(appSource, "function removeSpeakerAnalyzer(",
+  "\nfunction resetSpeakerDetection(");
+assert.match(removeSpeakerSource, /speakerLevels\.delete\(participantID\)/,
+  "removing a speaker analyzer must drop its stored level");
 
 console.log("Media fix checks passed (pass 4)");

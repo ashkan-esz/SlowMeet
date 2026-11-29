@@ -812,11 +812,11 @@ func withGzip(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		gz := gzipWriterPool.Get().(*gzip.Writer)
-		defer gzipWriterPool.Put(gz)
-		gz.Reset(w)
-		defer gz.Close()
-		wrapped := &gzipResponseWriter{ResponseWriter: w, gz: gz}
+		// The compressor is only taken from the pool once a response is known to
+		// carry a compressed body, so uncompressed responses never emit a gzip
+		// stream of their own.
+		wrapped := &gzipResponseWriter{ResponseWriter: w}
+		defer wrapped.finish()
 		next.ServeHTTP(wrapped, r)
 	})
 }
@@ -874,6 +874,19 @@ type gzipResponseWriter struct {
 	wroteHeader bool
 }
 
+// finish terminates the compressed stream, if one was started, and returns
+// the compressor to the pool. Responses that were never compressed have no
+// stream to close, so nothing is written to them.
+func (g *gzipResponseWriter) finish() {
+	if g.gz == nil {
+		return
+	}
+	_ = g.gz.Close()
+	g.gz.Reset(io.Discard)
+	gzipWriterPool.Put(g.gz)
+	g.gz = nil
+}
+
 func (g *gzipResponseWriter) WriteHeader(status int) {
 	if g.wroteHeader {
 		return
@@ -889,6 +902,12 @@ func (g *gzipResponseWriter) WriteHeader(status int) {
 	} else {
 		g.enabled = false
 	}
+	// Bodyless statuses must not receive any bytes, so no compressor is
+	// started for them even when the headers were marked gzip.
+	if g.enabled && status >= 200 && status != http.StatusNoContent && status != http.StatusNotModified {
+		g.gz = gzipWriterPool.Get().(*gzip.Writer)
+		g.gz.Reset(g.ResponseWriter)
+	}
 	g.ResponseWriter.WriteHeader(status)
 }
 
@@ -896,16 +915,20 @@ func (g *gzipResponseWriter) Write(payload []byte) (int, error) {
 	if !g.wroteHeader {
 		g.WriteHeader(http.StatusOK)
 	}
-	if g.enabled {
+	if g.gz != nil {
 		return g.gz.Write(payload)
 	}
 	return g.ResponseWriter.Write(payload)
 }
 
 // Flush pushes compressed bytes through so streamed responses are not
-// buffered by the compressor.
+// buffered by the compressor. A flush before any write commits the status
+// first, so the encoding decision is made from the handler's headers.
 func (g *gzipResponseWriter) Flush() {
-	if g.enabled {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.gz != nil {
 		_ = g.gz.Flush()
 	}
 	if flusher, ok := g.ResponseWriter.(http.Flusher); ok {
