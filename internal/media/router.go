@@ -533,8 +533,6 @@ func (r *Router) Register(id string, peer *webrtc.Peer, offerer Offerer) {
 		if pub.tracks[id] != nil {
 			r.removeTargetLocked(pub, id)
 		}
-	}
-	for _, pub := range r.pubs {
 		if r.shouldSubscribeLocked(pub, id) && r.queueSubscriptionLocked(pub, id, &ops) && offerer != nil {
 			offers[id] = offerer
 		}
@@ -934,9 +932,10 @@ func (r *Router) retryVideoKeyFrame(key videoKeyFrameRequestKey, request *videoK
 	if request.remaining == 0 {
 		delete(r.videoKeyFrameRetries, key)
 	} else {
-		request.timer = time.AfterFunc(videoKeyFrameRetryDelay, func() {
-			r.retryVideoKeyFrame(key, request)
-		})
+		// Re-arm the same timer: its callback is this function with the same
+		// key and request, and request.timer is set before any callback can
+		// run (scheduleVideoKeyFrameRetryLocked holds r.mu across both).
+		request.timer.Reset(videoKeyFrameRetryDelay)
 	}
 	r.mu.Unlock()
 
@@ -1260,6 +1259,12 @@ func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], rel
 			return
 		}
 		current := route.Load()
+		if !feedbackConcernsPublisher(packets) {
+			// routeFilteredRTCPFeedback returns nothing for a batch with
+			// no keyframe request, NACK or REMB, so only the metrics see it.
+			relayed.Observe(packets)
+			continue
+		}
 		now := time.Now()
 		var keyFrameAllowed func() bool
 		if current.pub != nil {
@@ -1356,16 +1361,31 @@ func routeFilteredRTCPFeedback(packets []rtcp.Packet, sourceSSRC uint32, resenda
 	return routed
 }
 
+// feedbackConcernsPublisher reports whether a batch holds a packet that
+// routeFilteredRTCPFeedback acts on: a keyframe request, a NACK or a REMB.
+func feedbackConcernsPublisher(packets []rtcp.Packet) bool {
+	for _, packet := range packets {
+		switch packet.(type) {
+		case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest,
+			*rtcp.TransportLayerNack, *rtcp.ReceiverEstimatedMaximumBitrate:
+			return true
+		}
+	}
+	return false
+}
+
 // filterNackPairs rebuilds NACK pairs from the sequence numbers keep accepts,
 // returning nil when none is left. The receiver's pairs are never modified.
 func filterNackPairs(pairs []rtcp.NackPair, keep func(uint16) bool) []rtcp.NackPair {
-	var kept []uint16
+	var buf [64]uint16
+	kept := buf[:0]
 	for _, pair := range pairs {
-		for _, sequence := range pair.PacketList() {
+		pair.Range(func(sequence uint16) bool {
 			if keep(sequence) {
 				kept = append(kept, sequence)
 			}
-		}
+			return true
+		})
 	}
 	if len(kept) == 0 {
 		return nil
@@ -1596,13 +1616,19 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 					pub.forwardLoss.observe(packet.SequenceNumber, now)
 					pub.forwardJitter.observe(packet.Timestamp, pub.codec.ClockRate, now)
 				}
+				peak := 0
+				observed := false
 				for _, target := range targets {
 					if frame.repairTargets == nil || target.hasVideoLoss(packet) {
 						if !target.enqueueVideo(packet) {
 							pub.videoDrops.MailboxDrop()
 						}
-						pub.videoDrops.ObserveMailbox(len(target.pending))
+						peak = max(peak, len(target.pending))
+						observed = true
 					}
+				}
+				if observed {
+					pub.videoDrops.ObserveMailbox(peak)
 				}
 			}
 			if frame.keyFrame && frame.repairTargets == nil {
