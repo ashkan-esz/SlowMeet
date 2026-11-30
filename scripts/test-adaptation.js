@@ -5,6 +5,7 @@ const {
   packetLossPercentFromDeltas,
   selectOwnLinkMeasurements,
   classifyParticipantQuality,
+  classifyRemoteParticipantQuality,
   stabilizeParticipantQuality,
   chooseAdaptationLevel,
   createClimbBackoff,
@@ -27,7 +28,11 @@ const {
   rttThresholds,
   createRTTBaseline,
   shouldPauseVideo,
-  chooseParticipantLayout
+  chooseParticipantLayout,
+  videoStalled,
+  nextDecodeProgress,
+  remoteSendingExpected,
+  isLinkUp
 } = require("../web/js/adaptation-policy.js");
 
 const transition = (level, poor, good) =>
@@ -1284,7 +1289,7 @@ for (const behavior of [
   "updateParticipantVideoVisibility(element)",
   "element.micIndicator.hidden = audioOn",
   "element.pausedChip.hidden = !videoPaused",
-  "videoStage.append(avatar, video, pausedChip, quality, handIndicator)",
+  "videoStage.append(avatar, video, pausedChip, stalledChip, quality, handIndicator)",
   "video_paused: videoPaused"
 ]) {
   if (!appSource.includes(behavior)) {
@@ -1583,6 +1588,239 @@ for (const control of ["mic", "camera", "receive-video", "screen"]) {
 if (indexSource.includes("control-button__label") ||
     appSource.includes("setControlLabel")) {
   throw new Error("meeting controls should use their direct button labels");
+}
+
+{
+  // Camera loss on this download is discounted by each camera sender's uplink
+  // report, so two bad senders do not step the one camera layer down for every
+  // tile. Sender losses 0, 8 and 12 % with the same inbound loss (the download
+  // itself is clean): the raw camera pool reads 6.7 %, the discounted loss 0 %.
+  const { cameraStreamsLossPct, senderUplinkForStream } = require("../web/js/adaptation-policy.js");
+  const senderReports = new Map([
+    ["a", { videoLossPct: 0, audioLossPct: 0, jitterMs: 0, audioJitterMs: 0 }],
+    ["b", { videoLossPct: 8, audioLossPct: 8, jitterMs: 0, audioJitterMs: 0 }],
+    ["c", { videoLossPct: 12, audioLossPct: 12, jitterMs: 0, audioJitterMs: 0 }]
+  ]);
+  const senderUplink = (participantID, stream) => senderUplinkForStream(senderReports.get(participantID), stream);
+  const cameraStream = (participantID, lost, received) => ({
+    participantID, kind: "video", role: "camera", lossPct: packetLossPercentFromDeltas(lost, received),
+    receivedDelta: received, jitterMs: 3
+  });
+  const cameraStreams = [
+    cameraStream("a", 0, 200),
+    cameraStream("b", 16, 184),
+    cameraStream("c", 24, 176),
+    // The lossiest sender's screen share is not the camera and must not count.
+    { participantID: "c", kind: "video", role: "screen", lossPct: 30, receivedDelta: 200, jitterMs: 3 }
+  ];
+  // 40 lost of the 600 packets the three camera senders sent (560 received).
+  const rawCameraPool = packetLossPercentFromDeltas(40, 560);
+  if (rawCameraPool !== 6.7) throw new Error("the raw camera pool for this fixture must read 6.7 %");
+  const discountedCameraLoss = cameraStreamsLossPct(cameraStreams, senderUplink, rawCameraPool);
+  if (discountedCameraLoss === null || discountedCameraLoss >= 5) {
+    throw new Error(`camera loss must be discounted by the senders' uplink reports, got ${discountedCameraLoss}`);
+  }
+  const { cameraLayerLossPct } = require("../web/js/adaptation-policy.js");
+  let rawLayer = { layer: "high", poorSamples: 0, goodSamples: 0 };
+  let discountedLayer = { layer: "high", poorSamples: 0, goodSamples: 0 };
+  for (let tick = 0; tick < 2; tick += 1) {
+    rawLayer = chooseCameraLayer(rawLayer.layer, rawLayer.poorSamples, rawLayer.goodSamples, rawCameraPool, null);
+    discountedLayer = chooseCameraLayer(
+      discountedLayer.layer,
+      discountedLayer.poorSamples,
+      discountedLayer.goodSamples,
+      cameraLayerLossPct({ source: "estimate", lossPct: 0 }, discountedCameraLoss),
+      null
+    );
+  }
+  if (rawLayer.layer !== "medium" || discountedLayer.layer !== "high") {
+    throw new Error("two bad camera senders must not step a good receiver's camera layer down");
+  }
+  // Every camera sender near an outage leaves the camera unmeasurable: no
+  // figure, so the server's measurement decides, as for the own-link estimate.
+  if (cameraStreamsLossPct(
+    [{ participantID: "d", kind: "video", role: "camera", lossPct: 80, receivedDelta: 200, jitterMs: 3 }],
+    () => ({ lossPct: 75, jitterMs: 0 }),
+    20
+  ) !== null) {
+    throw new Error("camera senders near an outage must leave the camera loss unmeasured");
+  }
+}
+
+{
+  // Remote badges: judged on the sender's own packets, with no round trip, and
+  // a window too small to judge (or silence from a sender that is not sending)
+  // says nothing: null keeps the badge and its streaks.
+  const remote = (lostPackets, receivedPackets, sending = true) => ({
+    hasData: true, lostPackets, receivedPackets, sending
+  });
+  const badgeChecks = [
+    [remote(1, 3), null, "one lost packet out of four is noise, not 25 % loss"],
+    [remote(2, 7), null, "nine packets is below the minimum window"],
+    [remote(1, 9), "poor", "the first ten-packet window is judged: 1 of 10 is 10 %"],
+    [remote(0, 0, true), "poor", "a sending sender with no packets in the window is frozen"],
+    [remote(0, 0, false), null, "a silent sender (microphone and camera off) keeps its badge"],
+    [{ hasData: false, lostPackets: 0, receivedPackets: 0, sending: true }, null, "no stats keeps the badge"],
+    [remote(0, 100), "good", "a clean window is good with no round trip to judge it by"],
+    [remote(3, 97), "degraded", "3 % loss is degraded"],
+    [remote(12, 88), "poor", "12 % loss is poor"]
+  ];
+  for (const [stats, expected, why] of badgeChecks) {
+    const actual = classifyRemoteParticipantQuality(stats);
+    if (actual !== expected) {
+      throw new Error(`remote badge: expected ${expected} (${why}), got ${actual} for ${JSON.stringify(stats)}`);
+    }
+  }
+  // The local tile keeps its own RTT rule, and a remote tile never takes one.
+  if (classifyParticipantQuality({ hasData: true, packetLossPct: null }, 301) !== "poor") {
+    throw new Error("the local tile must keep its round-trip rule");
+  }
+  const remoteStart = appSource.indexOf("const remoteSending = remoteSendingExpected({");
+  const remoteEnd = appSource.indexOf("setParticipantQualityFromSample(element, id, remoteQuality);", remoteStart);
+  if (remoteStart < 0 || remoteEnd < 0 || appSource.slice(remoteStart, remoteEnd).includes("rttMs")) {
+    throw new Error("remote tiles must be judged without the local round trip");
+  }
+}
+
+{
+  // A local connection drop belongs on the local tile; remote tiles must not
+  // be marked poor (or "Reconnecting…") for it.
+  const start = appSource.indexOf("function setParticipantConnectionState(state) {");
+  const end = appSource.indexOf("\nfunction ", start + 10);
+  if (start < 0 || end < 0) throw new Error("setParticipantConnectionState is missing");
+  const connectionSource = appSource.slice(start, end);
+  if (/setParticipantQuality\(element, "poor"\)/.test(connectionSource)) {
+    throw new Error("a local disconnect must not mark remote tiles poor");
+  }
+  if (!/if \(participantID === localParticipantID\) \{\s*element\.item\.dataset\.connection = state;/.test(connectionSource)) {
+    throw new Error("the connection state must be carried by the local tile");
+  }
+}
+for (const statement of [
+  "const remoteQuality = classifyRemoteParticipantQuality(remoteStats);",
+  "if (remoteQuality !== null) setParticipantQualityFromSample(element, id, remoteQuality);",
+  "const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);",
+  "role: remoteTrackRoles.get(stat.trackIdentifier) || null"
+]) {
+  if (!appSource.includes(statement)) throw new Error(`app wiring is missing: ${statement}`);
+}
+if (appSource.includes("classifyParticipantQuality(remoteStats")) {
+  throw new Error("remote tiles must not be classified with the local round trip");
+}
+
+{
+  // Stalled remote video: a live, subscribed camera whose decoded-frame count
+  // has not moved for 3 s. A null baseline is never a stall.
+  const live = { cameraOn: true, receiving: true, lastDecodeAdvanceMs: 10000, nowMs: 12999 };
+  const cases = [
+    [{ ...live }, false, "2999 ms without progress is not yet stalled"],
+    [{ ...live, nowMs: 13000 }, true, "3000 ms without progress is stalled"],
+    [{ ...live, nowMs: 60000 }, true, "a long freeze stays stalled"],
+    [{ ...live, nowMs: 13000, lastDecodeAdvanceMs: 12500 }, false, "recent progress clears the stall"],
+    [{ ...live, nowMs: 13000, cameraOn: false }, false, "a camera that is off or paused is never stalled"],
+    [{ ...live, nowMs: 13000, receiving: false }, false, "video that is not received is not stalled"],
+    [{ ...live, nowMs: 13000, lastDecodeAdvanceMs: null }, false, "no progress baseline is not a stall"],
+    [{ ...live, nowMs: 13000, lastDecodeAdvanceMs: undefined }, false, "an undefined baseline is not a stall"],
+    [{ ...live, nowMs: 13000, thresholdMs: 5000 }, false, "the threshold can be overridden"],
+    [{ ...live, nowMs: 15000, thresholdMs: 5000 }, true, "a custom threshold is honoured"]
+  ];
+  for (const [input, expected, description] of cases) {
+    if (videoStalled(input) !== expected) throw new Error(`videoStalled: ${description}`);
+  }
+  if (videoStalled() !== false) throw new Error("videoStalled must tolerate no input");
+}
+{
+  // Frame progress, one stats sample per second, as the stall flag sees it.
+  let state = nextDecodeProgress(undefined, 100, 0, false);
+  if (state.progress !== undefined) throw new Error("an inactive camera must keep no baseline");
+  // off -> on with the same frame count: the inactive stretch must not leak an old timestamp.
+  state = nextDecodeProgress(state.progress, 100, 60000, true);
+  if (state.stalled || state.progress.advancedAtMs !== 60000) {
+    throw new Error("turning the camera on must start a fresh window, not stall immediately");
+  }
+  state = nextDecodeProgress(state.progress, 100, 62999, true);
+  if (state.stalled) throw new Error("2999 ms without advance is not yet stalled");
+  state = nextDecodeProgress(state.progress, 100, 63000, true);
+  if (!state.stalled) throw new Error("3000 ms without advance must stall");
+  state = nextDecodeProgress(state.progress, 101, 63500, true);
+  if (state.stalled || state.progress.advancedAtMs !== 63500) throw new Error("an advance must clear the stall");
+  // A counter that drops (new track) is progress, not a stall.
+  state = nextDecodeProgress(state.progress, 5, 70000, true);
+  if (state.stalled || state.progress.advancedAtMs !== 70000) throw new Error("a reset counter must count as progress");
+  // Camera off mid-stall drops the stall and the baseline at once.
+  const off = nextDecodeProgress(state.progress, 5, 90000, false);
+  if (off.stalled || off.progress !== undefined) throw new Error("an inactive sample must clear stall and baseline");
+  if (nextDecodeProgress(undefined, undefined, 1000, true).progress !== undefined) {
+    throw new Error("without a decoded count there is no baseline");
+  }
+  // Remote senders: a hidden camera-on, mic-off sender with an empty window is
+  // silence, not poor; the same sender subscribed is judged.
+  // hasData: the sender's inbound stats exist, but this window received nothing.
+  const empty = { hasData: true, lostPackets: 0, receivedPackets: 0 };
+  if (classifyRemoteParticipantQuality({ ...empty, sending: remoteSendingExpected({ micOn: false, cameraOn: true, subscribed: false }) }) !== null) {
+    throw new Error("an unsubscribed camera-on sender must not be judged poor");
+  }
+  if (classifyRemoteParticipantQuality({ ...empty, sending: remoteSendingExpected({ micOn: false, cameraOn: true, subscribed: true }) }) !== "poor") {
+    throw new Error("a subscribed camera-on sender with an empty window must be judged poor");
+  }
+  if (classifyRemoteParticipantQuality({ ...empty, sending: remoteSendingExpected({ micOn: true, cameraOn: false, subscribed: false }) }) !== "poor") {
+    throw new Error("a mic-on sender with an empty window must be judged poor");
+  }
+  if (isLinkUp("connected") !== true || isLinkUp(undefined) !== true || isLinkUp("disconnected") !== false || isLinkUp("left") !== false) {
+    throw new Error("only a connected or unset local link counts as up");
+  }
+}
+{
+  // The tile wiring: the stats loop decides, the tile shows the avatar and a
+  // "Video stalled" chip, and the aria label carries the same state.
+  for (const statement of [
+    "updateCameraStallState(cameraFramesDecodedByParticipant, Date.now());",
+    "if (role === \"camera\" && participantID && Number.isFinite(stat.framesDecoded)) {",
+    "const { progress, stalled } = nextDecodeProgress(cameraDecodeProgress.get(participantID),",
+    "setVideoStalled(element, stalled);",
+    "if (!localConnectionIsUp()) return;",
+    "function remoteVideoSubscribed(element, participantID) {",
+    "const stalled = videoOn && element.item.dataset.videoStalled === \"true\";",
+    "const avatarHidden = Boolean((visible && !stalled) || hasScreen);",
+    "stalledChip.className = \"participant-video-stalled\";",
+    "stalledChip.innerHTML = ",
+    "<span>Video stalled</span>",
+    "if (!videoOn) setVideoStalled(element, false);",
+    "\", video stalled\" : \"\")"
+  ]) {
+    if (!appSource.includes(statement)) throw new Error(`stalled-video wiring is missing: ${statement}`);
+  }
+  const cssSource = fs.readFileSync(path.join(__dirname, "..", "web/css/style.css"), "utf8");
+  if (!/\.participant-tile\[data-camera="on"\]:not\(\[data-video-stalled="true"\]\) \.participant-avatar \{ display: none; \}/.test(cssSource)) {
+    throw new Error("the camera-on avatar rule must yield to a stalled tile");
+  }
+  if (!/\.participant-video-paused, \.participant-video-stalled \{ position: absolute;/.test(cssSource)) {
+    throw new Error("the stalled chip must share the low-bandwidth chip style");
+  }
+  // A stalled camera must keep playing: it is hidden with visibility only.
+  const stalledVideoRule = cssSource.match(/\.participant-tile\[data-video-stalled="true"\] \.camera-video \{([^}]*)\}/);
+  if (!stalledVideoRule || !/visibility:\s*hidden/.test(stalledVideoRule[1]) || /display/.test(stalledVideoRule[1])) {
+    throw new Error("a stalled camera must be hidden with visibility only, never display:none");
+  }
+  // The stalled path must never pause or hide-with-display the video element.
+  const visibilityStart = appSource.indexOf("function updateParticipantVideoVisibility(element) {");
+  const visibilityEnd = appSource.indexOf("\n// Per remote participant: the camera frames", visibilityStart);
+  const visibilityBody = appSource.slice(visibilityStart, visibilityEnd);
+  if (visibilityStart < 0 || visibilityEnd < 0) throw new Error("updateParticipantVideoVisibility boundaries are missing");
+  if (/stalled/.test(visibilityBody.slice(visibilityBody.indexOf("if (visible && !screenMain)")))) {
+    throw new Error("the play/pause decision must ignore the stalled flag");
+  }
+  if (!/if \(visible && !screenMain\) \{\s*if \(element\.cameraVideo\.paused\) element\.cameraVideo\.play\(\)/.test(visibilityBody)) {
+    throw new Error("the camera play/pause condition must be unchanged");
+  }
+  if (!/const cameraHidden = Boolean\(!visible \|\| screenMain\);/.test(visibilityBody)) {
+    throw new Error("the camera display state must be unchanged; a stall hides via CSS only");
+  }
+  const setStalledStart = appSource.indexOf("function setVideoStalled(element, stalled) {");
+  const setStalledBody = appSource.slice(setStalledStart, appSource.indexOf("\nfunction ", setStalledStart + 10));
+  if (setStalledStart < 0 || /\.pause\(|\.play\(/.test(setStalledBody)) {
+    throw new Error("setVideoStalled must not pause or play the camera element");
+  }
 }
 
 console.log("Adaptation tests passed");
