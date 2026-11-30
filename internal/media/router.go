@@ -110,6 +110,9 @@ type publication struct {
 	// forwarding goroutine; packets must copy their payload out of it before
 	// escaping the read loop.
 	readBuf []byte
+	// framePackets recycles the packet slices of forwarded video frames. The
+	// ingress goroutine takes from it and the pacer returns to it.
+	framePackets framePacketPool
 	// targetScratch reuses a single fan-out buffer per publication;
 	// forwardPacket for a publication always runs on its single forwarding
 	// goroutine (the read loop for audio, the pacer for video).
@@ -702,24 +705,25 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 	streamID := "slowmeet-" + sourceID + "-" + string(role)
 	limits := r.currentLimits()
 	pub := &publication{
-		key:         key,
-		sourceID:    sourceID,
-		role:        role,
-		layer:       layer,
-		trackID:     trackID,
-		streamID:    streamID,
-		codec:       remote.Codec().RTPCodecCapability,
-		codecName:   videoCodecNameForTrack(remote),
-		payloadType: uint8(remote.PayloadType()),
-		remote:      remote,
-		source:      source,
-		tracks:      make(map[string]*publicationTarget),
-		senders:     make(map[string]*pion.RTPSender),
-		readBuf:     make([]byte, receiveMTU),
-		limiter:     newPublicationBitrateLimiter(remote.Kind(), rateForKind(remote.Kind(), limits)),
-		videoDrops:  &r.videoDrops,
-		stopped:     make(chan struct{}),
-		forwardDone: make(chan struct{}),
+		key:          key,
+		sourceID:     sourceID,
+		role:         role,
+		layer:        layer,
+		trackID:      trackID,
+		streamID:     streamID,
+		codec:        remote.Codec().RTPCodecCapability,
+		codecName:    videoCodecNameForTrack(remote),
+		payloadType:  uint8(remote.PayloadType()),
+		remote:       remote,
+		source:       source,
+		tracks:       make(map[string]*publicationTarget),
+		senders:      make(map[string]*pion.RTPSender),
+		readBuf:      make([]byte, receiveMTU),
+		framePackets: make(framePacketPool, framePacketPoolSize),
+		limiter:      newPublicationBitrateLimiter(remote.Kind(), rateForKind(remote.Kind(), limits)),
+		videoDrops:   &r.videoDrops,
+		stopped:      make(chan struct{}),
+		forwardDone:  make(chan struct{}),
 	}
 	pub.limiter.setFPS(limits.MaxVideoFPS)
 	if role == SourceRoleCamera {
@@ -1374,7 +1378,25 @@ func newFeedbackRoute(pub *publication, target *publicationTarget) *feedbackRout
 	return route
 }
 
-// publisherResendable reports, for a receiver's NACK, the packets only the
+// rtcpRelayScratch is the reusable state of one relayRTCP goroutine. It is
+// created once when the goroutine starts and never shared: the packets a
+// batch builds are read only by WriteRTCP, which serialises them before it
+// returns, and the goroutine reads its next batch only after that, so the
+// next batch may overwrite them.
+type rtcpRelayScratch struct {
+	routed    []rtcp.Packet
+	routedBuf [8]rtcp.Packet
+	plis      []rtcp.PictureLossIndication
+	firs      []rtcp.FullIntraRequest
+	nacks     []rtcp.TransportLayerNack
+	kept      []uint16
+	// resendTarget and resendNow are the receiver's video target and the
+	// batch time isResendable judges NACKed sequence numbers by.
+	resendTarget *publicationTarget
+	resendNow    time.Time
+}
+
+// isResendable reports, for a receiver's NACK, the packets only the
 // publisher can resend: those this receiver's mailbox dropped, which the
 // SFU never wrote to the receiver and repairs from the publisher's
 // retransmission (target_video_loss.go). Every other NACKed packet is
@@ -1385,11 +1407,22 @@ func newFeedbackRoute(pub *publication, target *publicationTarget) *feedbackRout
 // publisher's retransmissions by the number of receivers. On a thin lossy
 // uplink that multiplication filled the link and starved the publisher's
 // own audio (B8 in docs/network-testing.md).
-func (route *feedbackRoute) publisherResendable(now time.Time) func(uint16) bool {
-	if route.videoTarget == nil {
-		return nil
+func (s *rtcpRelayScratch) isResendable(sequence uint16) bool {
+	return s.resendTarget.hasVideoLossSequence(sequence, s.resendNow)
+}
+
+// nextSlot returns a pointer to the next unused element of slots in this
+// batch, growing the slice only when an earlier batch needed fewer elements.
+// Elements keep their buffers from earlier batches, which the caller reuses.
+func nextSlot[T any](slots *[]T) *T {
+	n := len(*slots)
+	if n < cap(*slots) {
+		*slots = (*slots)[:n+1]
+	} else {
+		var zero T
+		*slots = append(*slots, zero)
 	}
-	return func(sequence uint16) bool { return route.videoTarget.hasVideoLossSequence(sequence, now) }
+	return &(*slots)[n]
 }
 
 // relayRTCP forwards receiver feedback to the publication's source. The route
@@ -1401,6 +1434,7 @@ func (route *feedbackRoute) publisherResendable(now time.Time) func(uint16) bool
 // sender itself stops.
 func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], relayed *metrics.RTCPRelay) {
 	buf := make([]byte, receiveMTU)
+	scratch := new(rtcpRelayScratch)
 	for {
 		packets, err := readSenderRTCP(sender, buf)
 		if err != nil {
@@ -1418,7 +1452,13 @@ func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], rel
 		if current.pub != nil {
 			keyFrameAllowed = func() bool { return current.keyFrameRequestAllowed(now) }
 		}
-		routed := routeFilteredRTCPFeedback(packets, current.ssrc, current.publisherResendable(now), keyFrameAllowed)
+		var resendable func(uint16) bool
+		if current.videoTarget != nil {
+			scratch.resendTarget = current.videoTarget
+			scratch.resendNow = now
+			resendable = scratch.isResendable
+		}
+		routed := scratch.route(packets, current.ssrc, resendable, keyFrameAllowed)
 		relayed.Observe(packets)
 		if len(routed) == 0 || current.source == nil {
 			// Nothing in the batch concerns the publisher; skip the
@@ -1468,41 +1508,65 @@ func routeRTCPFeedback(packets []rtcp.Packet, sourceSSRC uint32) []rtcp.Packet {
 func routeFilteredRTCPFeedback(packets []rtcp.Packet, sourceSSRC uint32, resendable func(uint16) bool,
 	keyFrameAllowed func() bool,
 ) []rtcp.Packet {
-	var routed []rtcp.Packet
+	var scratch rtcpRelayScratch
+	return scratch.route(packets, sourceSSRC, resendable, keyFrameAllowed)
+}
+
+// route is routeFilteredRTCPFeedback on the scratch's reused packets. The
+// returned slice and the packets in it stay valid until the next call.
+func (s *rtcpRelayScratch) route(packets []rtcp.Packet, sourceSSRC uint32, resendable func(uint16) bool,
+	keyFrameAllowed func() bool,
+) []rtcp.Packet {
+	routed := s.routed[:0]
+	if cap(routed) == 0 {
+		routed = s.routedBuf[:0]
+	}
+	s.plis = s.plis[:0]
+	s.firs = s.firs[:0]
+	s.nacks = s.nacks[:0]
 	for _, packet := range packets {
 		switch feedback := packet.(type) {
 		case *rtcp.PictureLossIndication:
 			if keyFrameAllowed != nil && !keyFrameAllowed() {
 				continue
 			}
-			copy := *feedback
-			copy.MediaSSRC = sourceSSRC
-			routed = append(routed, &copy)
+			pli := nextSlot(&s.plis)
+			*pli = *feedback
+			pli.MediaSSRC = sourceSSRC
+			routed = append(routed, pli)
 		case *rtcp.FullIntraRequest:
 			if keyFrameAllowed != nil && !keyFrameAllowed() {
 				continue
 			}
-			copy := *feedback
-			copy.MediaSSRC = sourceSSRC
-			copy.FIR = append([]rtcp.FIREntry(nil), feedback.FIR...)
-			for index := range copy.FIR {
-				copy.FIR[index].SSRC = sourceSSRC
+			fir := nextSlot(&s.firs)
+			entries := fir.FIR[:0]
+			*fir = *feedback
+			fir.MediaSSRC = sourceSSRC
+			fir.FIR = append(entries, feedback.FIR...)
+			for index := range fir.FIR {
+				fir.FIR[index].SSRC = sourceSSRC
 			}
-			routed = append(routed, &copy)
+			routed = append(routed, fir)
 		case *rtcp.TransportLayerNack:
-			copy := *feedback
-			copy.MediaSSRC = sourceSSRC
 			if resendable != nil {
-				copy.Nacks = filterNackPairs(feedback.Nacks, resendable)
-				if len(copy.Nacks) == 0 {
+				s.keepResendable(feedback.Nacks, resendable)
+				if len(s.kept) == 0 {
 					continue
 				}
-			} else {
-				copy.Nacks = append([]rtcp.NackPair(nil), feedback.Nacks...)
 			}
-			routed = append(routed, &copy)
+			nack := nextSlot(&s.nacks)
+			pairs := nack.Nacks[:0]
+			*nack = *feedback
+			nack.MediaSSRC = sourceSSRC
+			if resendable != nil {
+				nack.Nacks = appendNackPairs(pairs, s.kept)
+			} else {
+				nack.Nacks = append(pairs, feedback.Nacks...)
+			}
+			routed = append(routed, nack)
 		}
 	}
+	s.routed = routed
 	return routed
 }
 
@@ -1518,23 +1582,34 @@ func feedbackConcernsPublisher(packets []rtcp.Packet) bool {
 	return false
 }
 
-// filterNackPairs rebuilds NACK pairs from the sequence numbers keep accepts,
-// returning nil when none is left. The receiver's pairs are never modified.
-func filterNackPairs(pairs []rtcp.NackPair, keep func(uint16) bool) []rtcp.NackPair {
-	var buf [64]uint16
-	kept := buf[:0]
+// keepResendable collects into s.kept the sequence numbers of pairs that
+// resendable accepts, in order. The receiver's pairs are never modified.
+func (s *rtcpRelayScratch) keepResendable(pairs []rtcp.NackPair, resendable func(uint16) bool) {
+	s.kept = s.kept[:0]
 	for _, pair := range pairs {
 		pair.Range(func(sequence uint16) bool {
-			if keep(sequence) {
-				kept = append(kept, sequence)
+			if resendable(sequence) {
+				s.kept = append(s.kept, sequence)
 			}
 			return true
 		})
 	}
-	if len(kept) == 0 {
-		return nil
+}
+
+// appendNackPairs appends to dst the NACK pairs that name seqs, which must be
+// non-empty and ascending. It packs them exactly as
+// rtcp.NackPairsFromSequenceNumbers does, without allocating a new slice.
+func appendNackPairs(dst []rtcp.NackPair, seqs []uint16) []rtcp.NackPair {
+	pair := rtcp.NackPair{PacketID: seqs[0]}
+	for _, sequence := range seqs[1:] {
+		if sequence-pair.PacketID > 16 {
+			dst = append(dst, pair)
+			pair = rtcp.NackPair{PacketID: sequence}
+			continue
+		}
+		pair.LostPackets |= 1 << (sequence - pair.PacketID - 1)
 	}
-	return rtcp.NackPairsFromSequenceNumbers(kept)
+	return append(dst, pair)
 }
 
 func (r *Router) forward(pub *publication) {
@@ -1549,7 +1624,7 @@ func (r *Router) forward(pub *publication) {
 }
 
 func (r *Router) forwardVideo(pub *publication) {
-	var frame videoFrameBuffer
+	frame := videoFrameBuffer{packetPool: pub.framePackets}
 	var history videoFrameHistory
 	var wasPaused bool
 	frames := make(chan videoFrame, maxQueuedVideoFrames)
@@ -1622,7 +1697,7 @@ func (r *Router) forwardVideo(pub *publication) {
 		wasPaused = false
 		if queueVideoPacket(pub, &frame, &history, frames, packet) {
 			if targets := r.videoLossTargets(pub, packet); len(targets) > 0 {
-				enqueueVideoFrame(frames, videoFrame{packets: []*rtp.Packet{packet}, repairTargets: targets})
+				enqueueVideoFrame(frames, videoFrame{single: packet, repairTargets: targets})
 			}
 		}
 		if pub.keyFrameAfterDrop.Load() && pub.keyFrameAfterDropDue(time.Now()) {
@@ -1670,34 +1745,70 @@ func readIngressPacket(pub *publication) (*rtp.Packet, error) {
 	return decodeIngressPacket(pub.readBuf[:n])
 }
 
-// ingressPacket keeps a packet and room for its first header extensions in one
-// allocation. pion's Header.Unmarshal reuses Extensions capacity
-// (h.Extensions = h.Extensions[:0]), so the extensions of a typical packet
-// need no separate slice growth.
-type ingressPacket struct {
-	pkt rtp.Packet
-	ext [4]rtp.Extension
+// ingressSmallWire and ingressLargeWire are the wire capacities of the two
+// merged ingress size classes. Audio packets use the small class so they do not
+// pay for a receive-MTU-sized buffer. The large class is sized for the common
+// ~1200-byte video payload plus RTP header and extensions: with the packet
+// struct it lands in the 1536-byte allocation class. The struct costs ~290 B,
+// so a full receiveMTU array would round up to 1792 B and add ~14% bytes/op for
+// those packets. Longer packets fall back to separate allocations.
+const (
+	ingressSmallWire = 192
+	ingressLargeWire = 1232
+)
+
+// ingressPacketSmall and ingressPacketLarge keep a packet, room for its first
+// header extensions, and a copy of its wire bytes in one allocation. pion's
+// Header.Unmarshal reuses Extensions capacity (h.Extensions = h.Extensions[:0]),
+// so the extensions of a typical packet need no separate slice growth.
+type ingressPacketSmall struct {
+	pkt  rtp.Packet
+	ext  [4]rtp.Extension
+	wire [ingressSmallWire]byte
+}
+
+type ingressPacketLarge struct {
+	pkt  rtp.Packet
+	ext  [4]rtp.Extension
+	wire [ingressLargeWire]byte
 }
 
 // decodeIngressPacket copies the wire bytes before parsing because Unmarshal
 // aliases its input for the payload and header extensions. The returned packet
 // remains valid when the next read overwrites the publication's buffer.
 //
-// The packet and its first extensions share one allocation with the copy. A
-// packet without extensions gets a nil Extensions slice, matching a plain
-// Unmarshal, because packets without extensions are forwarded shared to every
-// receiver and spare capacity would let an appending interceptor race on ext.
+// The packet, its first extensions, and the copy share one allocation for any
+// packet that fits a size class; larger input falls back to separate
+// allocations. The copy is capped at its length so an append to a payload can
+// never write into the spare bytes of the shared allocation. A packet without
+// extensions gets a nil Extensions slice, matching a plain Unmarshal, because
+// packets without extensions are forwarded shared to every receiver and spare
+// capacity would let an appending interceptor race on ext.
 func decodeIngressPacket(wire []byte) (*rtp.Packet, error) {
-	ip := &ingressPacket{}
-	ip.pkt.Header.Extensions = ip.ext[:0]
-	owned := append([]byte(nil), wire...)
-	if err := ip.pkt.Unmarshal(owned); err != nil {
+	var (
+		pkt   *rtp.Packet
+		ext   []rtp.Extension
+		owned []byte
+	)
+	switch {
+	case len(wire) <= ingressSmallWire:
+		ip := &ingressPacketSmall{}
+		pkt, ext, owned = &ip.pkt, ip.ext[:0], ip.wire[:len(wire):len(wire)]
+	case len(wire) <= ingressLargeWire:
+		ip := &ingressPacketLarge{}
+		pkt, ext, owned = &ip.pkt, ip.ext[:0], ip.wire[:len(wire):len(wire)]
+	default:
+		pkt, ext, owned = &rtp.Packet{}, nil, make([]byte, len(wire))
+	}
+	copy(owned, wire)
+	pkt.Header.Extensions = ext
+	if err := pkt.Unmarshal(owned); err != nil {
 		return nil, err
 	}
-	if len(ip.pkt.Header.Extensions) == 0 {
-		ip.pkt.Header.Extensions = nil
+	if len(pkt.Header.Extensions) == 0 {
+		pkt.Header.Extensions = nil
 	}
-	return &ip.pkt, nil
+	return pkt, nil
 }
 
 func (r *Router) reportPublicationReadStop(pub *publication, err error) {
@@ -1745,6 +1856,8 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 			// The camera-layer selection can only change per frame, not per
 			// packet; resolve the target list and any layer transitions once.
 			targets, layerStarts := r.resolveFrameTargets(pub)
+			var one [1]*rtp.Packet
+			packets := frame.packetList(&one)
 			if frame.repairTargets != nil {
 				// A duplicate source packet is useful only to receivers whose
 				// mailbox dropped it. Recheck current subscriptions and losses:
@@ -1753,7 +1866,7 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				eligible := targets[:0]
 				for _, target := range targets {
 					for _, repairTarget := range frame.repairTargets {
-						if target == repairTarget && target.hasVideoLoss(frame.packets[0], now) {
+						if target == repairTarget && target.hasVideoLoss(packets[0], now) {
 							eligible = append(eligible, target)
 							break
 						}
@@ -1762,6 +1875,9 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				targets = eligible
 			}
 			if len(targets) == 0 {
+				if frame.recycle {
+					pub.framePackets.put(frame.packets)
+				}
 				for _, receiverID := range layerStarts {
 					r.requestVideoKeyFrameForPublication(pub, receiverID)
 				}
@@ -1770,7 +1886,7 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 			if frame.keyFrame && frame.repairTargets == nil {
 				pub.lastKeyFrameForward.Store(time.Now().UnixNano())
 			}
-			for _, packet := range frame.packets {
+			for _, packet := range packets {
 				if pub.paused.Load() {
 					break
 				}
@@ -1804,6 +1920,9 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				if observed {
 					pub.videoDrops.ObserveMailbox(peak)
 				}
+			}
+			if frame.recycle {
+				pub.framePackets.put(frame.packets)
 			}
 			if frame.keyFrame && frame.repairTargets == nil {
 				pub.lastKeyFrameSent.Store(time.Now().UnixNano())
@@ -2094,15 +2213,70 @@ type videoFrameBuffer struct {
 	// lastFramePackets is the packet count of the latest complete frame, used
 	// to size the next frame's packet slice. It survives the resets too.
 	lastFramePackets int
+	// packetPool supplies the packet slices of new frames. It survives resets.
+	packetPool framePacketPool
+}
+
+// framePacketPoolSize bounds the spare frame packet slices a publication keeps.
+const framePacketPoolSize = 8
+
+// framePacketPool is a per-publication free list of frame packet slices. A
+// slice is taken when a frame starts and returned by the pacer once the frame
+// has been forwarded. Only packet pointers leave a frame, so a returned slice
+// has no other holder. A nil pool allocates every slice.
+type framePacketPool chan []*rtp.Packet
+
+// get returns an empty slice with at least capacity room, reusing a spare when
+// one is available.
+func (p framePacketPool) get(capacity int) []*rtp.Packet {
+	select {
+	case packets := <-p:
+		if cap(packets) >= capacity {
+			return packets[:0]
+		}
+	default:
+	}
+	return make([]*rtp.Packet, 0, capacity)
+}
+
+// put clears a slice so its packets can be collected, then keeps it for reuse
+// if the pool has room. The caller must not touch the slice afterwards.
+func (p framePacketPool) put(packets []*rtp.Packet) {
+	if cap(packets) == 0 {
+		return
+	}
+	clear(packets)
+	select {
+	case p <- packets[:0]:
+	default:
+	}
 }
 
 type videoFrame struct {
-	packets       []*rtp.Packet
+	packets []*rtp.Packet
+	// single is the packet of a one-packet repair frame that has no packets
+	// slice. Storing the pointer here avoids allocating a slice per repair;
+	// packetList builds the slice on the caller's stack.
+	single        *rtp.Packet
 	repairTargets []*publicationTarget
 	// queuedAt is when the frame entered the pacing queue (enqueueVideoFrame).
 	queuedAt time.Time
 	// keyFrame marks a frame whose first packet starts a keyframe.
 	keyFrame bool
+	// recycle marks packets as a slice from the frame buffer's pool, which the
+	// pacer returns once the frame has been forwarded.
+	recycle bool
+}
+
+// packetList returns the frame's packets. A frame built with single has no
+// packets slice; its one packet is placed in one, so the caller's array holds
+// the slice and nothing escapes to the heap.
+func (f videoFrame) packetList(one *[1]*rtp.Packet) []*rtp.Packet {
+	if f.packets != nil || f.single == nil {
+		return f.packets
+	}
+	one[0] = f.single
+	return one[:]
 }
 
 // add returns a complete video frame only after its marker packet arrives.
@@ -2138,14 +2312,16 @@ func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 		}
 		packetBytes := packet.MarshalSize()
 		if packetBytes > maxVideoFrameBufferBytes-f.bytes || len(f.packets) >= maxFramePackets {
+			f.packetPool.put(f.packets)
 			f.packets = nil
 			f.bytes = 0
 			f.dropping = true
 			f.oversized++
 		} else {
 			if f.packets == nil {
-				// A fresh slice per frame: it is handed to the pacer channel.
-				f.packets = make([]*rtp.Packet, 0, max(initialFramePacketCapacity, min(f.lastFramePackets, maxFramePackets)))
+				// The slice is handed to the pacer channel, so it is owned by
+				// the frame until forwardVideoFrames returns it to the pool.
+				f.packets = f.packetPool.get(max(initialFramePacketCapacity, min(f.lastFramePackets, maxFramePackets)))
 			}
 			f.packets = append(f.packets, packet)
 			f.bytes += packetBytes
@@ -2166,7 +2342,7 @@ func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 		lastFramePackets = len(packets)
 	}
 	lastTimestamp, hasLastTimestamp := frameTimestamp, true
-	*f = videoFrameBuffer{lastTimestamp: lastTimestamp, hasLastTimestamp: hasLastTimestamp, oversized: f.oversized, discarded: f.discarded, lastFramePackets: lastFramePackets}
+	*f = videoFrameBuffer{lastTimestamp: lastTimestamp, hasLastTimestamp: hasLastTimestamp, oversized: f.oversized, discarded: f.discarded, lastFramePackets: lastFramePackets, packetPool: f.packetPool}
 	if !complete {
 		return nil, 0, false
 	}
@@ -2204,10 +2380,14 @@ func sortFramePackets(packets []*rtp.Packet) {
 
 func (f *videoFrameBuffer) start(timestamp uint32) {
 	lastTimestamp, hasLastTimestamp := f.lastTimestamp, f.hasLastTimestamp
+	// An incomplete frame that a newer timestamp pushes out was never handed
+	// to the pacer, so its slice goes back to the pool.
+	f.packetPool.put(f.packets)
 	*f = videoFrameBuffer{
 		oversized:        f.oversized,
 		discarded:        f.discarded,
 		lastFramePackets: f.lastFramePackets,
+		packetPool:       f.packetPool,
 		timestamp:        timestamp,
 		lastTimestamp:    lastTimestamp,
 		consecutive:      true,

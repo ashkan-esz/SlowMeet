@@ -383,25 +383,52 @@ function selectedCandidatePair(report) {
   return selected;
 }
 
+function statsEntries(report) {
+  return Array.isArray(report) ? report : (report?.values?.() || []);
+}
+
+// The succeeded candidate pair with this id, or null. A Map-like report is
+// read with get(); for an array the last succeeded entry with the id wins.
+function succeededPairById(report, lookup, id) {
+  if (lookup) {
+    const stat = lookup.get(id);
+    return stat && stat.type === "candidate-pair" && stat.id === id && stat.state === "succeeded" ? stat : null;
+  }
+  let found = null;
+  for (const stat of report) {
+    if (stat?.type === "candidate-pair" && stat.id === id && stat.state === "succeeded") found = stat;
+  }
+  return found;
+}
+
 function findSelectedCandidatePair(report) {
-  // One pass: succeeded pairs by id (a repeated id keeps the last entry), transports
-  // that name a selected pair, and the first selected-or-nominated pair as fallback.
-  const pairs = new Map();
-  const transports = [];
+  // One pass: the first selected-or-nominated succeeded pair (fallback), and the
+  // selectedCandidatePairId of the transports in order. The first transport and
+  // any further ones are kept in scalars so no per-report Map or array is built
+  // in the common single-transport case.
+  const lookup = !Array.isArray(report) && typeof report?.get === "function" ? report : null;
   let fallback = null;
-  for (const stat of Array.isArray(report) ? report : (report?.values?.() || [])) {
+  let firstTransportPairId = null;
+  let moreTransportPairIds = null;
+  for (const stat of statsEntries(report)) {
     if (stat.type === "candidate-pair") {
       if (stat.state !== "succeeded") continue;
-      pairs.set(stat.id, stat);
       if (fallback === null && (stat.selected === true || stat.nominated === true)) fallback = stat;
     } else if (stat.type === "transport" && stat.selectedCandidatePairId) {
-      transports.push(stat);
+      if (firstTransportPairId === null) firstTransportPairId = stat.selectedCandidatePairId;
+      else (moreTransportPairIds ||= []).push(stat.selectedCandidatePairId);
     }
   }
 
-  for (const transport of transports) {
-    const selected = pairs.get(transport.selectedCandidatePairId);
+  if (firstTransportPairId !== null) {
+    const selected = succeededPairById(report, lookup, firstTransportPairId);
     if (selected) return selected;
+  }
+  if (moreTransportPairIds) {
+    for (const id of moreTransportPairIds) {
+      const selected = succeededPairById(report, lookup, id);
+      if (selected) return selected;
+    }
   }
 
   return fallback;

@@ -446,6 +446,24 @@ function setStageFocusParticipant(participantID, trigger) {
 const mobileLayoutQuery = typeof window.matchMedia === "function"
   ? window.matchMedia("(max-width: 720px)") : undefined;
 
+// Scratch collections reused by every layout pass so the per-pass tile lists
+// and pinned set are not reallocated on each speaker change.
+const pinnedFilmstripScratch = [];
+const pinnedSetScratch = new Set();
+const gridTileScratch = [];
+const filmstripTileScratch = [];
+
+// Fills out with the visible participant tiles that are direct children of
+// container (an absent container yields an empty list).
+function collectVisibleTiles(container, out) {
+  out.length = 0;
+  if (!container) return out;
+  for (const child of container.children) {
+    if (child.classList.contains("participant-tile") && !child.hidden) out.push(child);
+  }
+  return out;
+}
+
 // True when the last list.length children of container are exactly list, in
 // order, so appending them again would not change the DOM.
 function isTailInOrder(container, list) {
@@ -496,10 +514,18 @@ function renderMeetingLayout() {
     pinnedLayout.dataset.unpinnedCount = String(Math.max(0, visible.length - pinned.length));
     const pinnedMainInOrder = isTailInOrder(pinnedMain, pinned);
     pinned.forEach((element) => append(pinnedMain, element, "main", !pinnedMainInOrder));
-    const pinnedSet = new Set(pinned);
-    const filmstrip = visible.filter((element) => !pinnedSet.has(element));
+    const pinnedSet = pinnedSetScratch;
+    pinnedSet.clear();
+    for (const element of pinned) pinnedSet.add(element);
+    const filmstrip = pinnedFilmstripScratch;
+    filmstrip.length = 0;
+    for (const element of visible) {
+      if (!pinnedSet.has(element)) filmstrip.push(element);
+    }
+    pinnedSet.clear();
     const filmstripInOrder = isTailInOrder(pinnedFilmstrip, filmstrip);
     filmstrip.forEach((element) => append(pinnedFilmstrip, element, "", !filmstripInOrder));
+    filmstrip.length = 0;
   }
   const parkingInOrder = isTailInOrder(layoutParking, excluded);
   excluded.forEach((element) => append(layoutParking, element, "", !parkingInOrder));
@@ -529,11 +555,9 @@ function updateParticipantLayout() {
   const mode = currentMeetingLayoutMode();
   const layoutContainer = mode === "grid" ? participants : pinnedMain;
   if (!layoutContainer || layoutContainer.hidden) return;
-  const visibleItems = [...layoutContainer.querySelectorAll(":scope > .participant-tile")].filter((item) => !item.hidden);
+  const visibleItems = collectVisibleTiles(layoutContainer, gridTileScratch);
   const filmstripContainer = mode === "pinned" ? pinnedFilmstrip : null;
-  const filmstripItems = filmstripContainer
-    ? [...filmstripContainer.querySelectorAll(":scope > .participant-tile")].filter((item) => !item.hidden)
-    : [];
+  const filmstripItems = collectVisibleTiles(filmstripContainer, filmstripTileScratch);
 
   if (filmstripContainer && typeof chooseParticipantLayout === "function") {
     const filmstripBounds = filmstripContainer.getBoundingClientRect();
@@ -2483,16 +2507,20 @@ setInterval(() => {
     videoCodecStalledSince = 0;
     return;
   }
+  // encoderSilenceCounts is a pure conjunction, so a camera that is not live
+  // already yields false; the && guards skip the getParameters and
+  // getTransceivers reads unless the camera is live.
+  const cameraLive = camera?.readyState === "live" && camera.enabled && !camera.muted;
   const expecting = window.SlowMeetVideoCodec.encoderSilenceCounts({
     onTime,
     connected: peer?.connectionState === "connected",
     signalingStable: peer?.signalingState === "stable",
     codec: videoCodecApplied,
     proven: videoCodecsProven.has(videoCodecApplied),
-    cameraLive: camera?.readyState === "live" && camera.enabled && !camera.muted,
-    encodingActive: Boolean(camera) &&
+    cameraLive,
+    encodingActive: cameraLive &&
       cameraSender.getParameters().encodings.some((encoding) => encoding.active !== false),
-    lineNegotiated: Boolean(peer) && peer.getTransceivers().some((transceiver) =>
+    lineNegotiated: cameraLive && Boolean(peer) && peer.getTransceivers().some((transceiver) =>
       transceiver.sender === cameraSender && /send/.test(transceiver.currentDirection || ""))
   });
   if (!expecting || encodedRecently) {
@@ -3832,7 +3860,7 @@ function runSpeakerDetection(timestamp) {
     : speakerDetectionIntervalMs;
   lastSpeakerDetectionAt = now;
   const levelAlpha = 1 - Math.exp(-sampleInterval / speakerLevelTimeConstantMs);
-  speakerAnalyzers.forEach((entry, participantID) => {
+  for (const [participantID, entry] of speakerAnalyzers) {
     entry.analyser.getByteTimeDomainData(entry.data);
     let total = 0;
     const data = entry.data;
@@ -3855,7 +3883,7 @@ function runSpeakerDetection(timestamp) {
     const muted = participantElements.get(participantID)?.item.dataset.mic === "off";
     const aboveThreshold = levelDb > speakerThresholdDb;
     if (participantID === localParticipantID) {
-      const warning = MutedSpeechWarning.advance(
+      const shouldWarn = MutedSpeechWarning.advance(
         entry.mutedSpeechWarning,
         muted && aboveThreshold,
         now,
@@ -3863,8 +3891,7 @@ function runSpeakerDetection(timestamp) {
         speakerDeactivationHoldMs,
         mutedSpeechWarningRepeatIntervalMs
       );
-      entry.mutedSpeechWarning = warning.state;
-      if (warning.shouldWarn) showToast("You're speaking, but your microphone is muted.", "warning");
+      if (shouldWarn) showToast("You're speaking, but your microphone is muted.", "warning");
     }
     if (aboveThreshold && !muted) {
       entry.quietSince = 0;
@@ -3886,7 +3913,7 @@ function runSpeakerDetection(timestamp) {
       entry.quietSince = 0;
       setSpeakerState(participantID, false);
     }
-  });
+  }
   speakerAnimationFrame = speakerAnalyzers.size > 0
     ? requestAnimationFrame(runSpeakerDetection) : undefined;
 }
@@ -3924,6 +3951,7 @@ function attachSpeakerAnalyzer(participantID, source, preserveOutput = false) {
       speaking: false,
       speakingSince: 0,
       quietSince: 0,
+      mutedSpeechWarning: MutedSpeechWarning.createState(),
       sourceNode
     });
     if (!speakerAnimationFrame) speakerAnimationFrame = requestAnimationFrame(runSpeakerDetection);
@@ -5478,8 +5506,11 @@ async function checkRelayRotation() {
         ? shared.report
         : await targetPeer.getStats();
       if (!isCurrentWebRTC(generation, targetPeer, targetSocket)) return;
-      relayProtocol = window.SlowMeetRelayRotation.rotatableRelayProtocol(report);
-      relayServerURL = window.SlowMeetRelayRotation.selectedRelayServerURL(report);
+      // One pass over the report; the result is a shared scratch object, so
+      // copy its fields out before the next call.
+      const relayInfo = window.SlowMeetRelayRotation.selectedRelayInfo(report);
+      relayProtocol = relayInfo.protocol;
+      relayServerURL = relayInfo.url;
       rttMs = selectedCandidatePairRTT(report);
     }
     const nowMs = Date.now();
@@ -5930,6 +5961,28 @@ async function sampleCameraUplinkLoss() {
   return lossPct;
 }
 
+// Lookup tables for runDiagnosticsUpdate, hoisted so the 1 Hz pass does not
+// allocate them every tick. diagnosticsUpdateRunning serializes the passes, so
+// they are only used by one tick at a time. flowingVideoTrackIDs (kept as
+// flowingRemoteVideoTrackIDs) and packetCounters (kept as previousStats) are
+// read after the tick ends, so they alternate between two buffers and the
+// pick never writes the one still referenced.
+const diagnosticsCodecById = new Map();
+const diagnosticsCandidatesById = new Map();
+const diagnosticsVideoReceiversByTrackID = new Map();
+const diagnosticsTrackStatsOwners = new Map();
+const diagnosticsParticipantStats = new Map();
+const diagnosticsCameraFramesDecodedByParticipant = new Map();
+const diagnosticsStreamLossSamples = [];
+const diagnosticsFlowingTrackBuffers = [new Set(), new Set()];
+const diagnosticsPacketCounterBuffers = [new Map(), new Map()];
+
+function pickScratchBuffer(buffers, inUse) {
+  const buffer = buffers[0] === inUse ? buffers[1] : buffers[0];
+  buffer.clear();
+  return buffer;
+}
+
 async function runDiagnosticsUpdate() {
   const currentPeer = peer;
   if (!currentPeer) return;
@@ -5982,11 +6035,15 @@ async function runDiagnosticsUpdate() {
   let hasCameraFrameStats = false;
   let timestamp = 0;
   let hasInboundVideo = false;
-  const flowingVideoTrackIDs = new Set();
-  const cameraFramesDecodedByParticipant = new Map();
-  const codecById = new Map();
-  const candidatesById = new Map();
-  const videoReceiversByTrackID = new Map();
+  const flowingVideoTrackIDs = pickScratchBuffer(diagnosticsFlowingTrackBuffers, flowingRemoteVideoTrackIDs);
+  const cameraFramesDecodedByParticipant = diagnosticsCameraFramesDecodedByParticipant;
+  cameraFramesDecodedByParticipant.clear();
+  const codecById = diagnosticsCodecById;
+  codecById.clear();
+  const candidatesById = diagnosticsCandidatesById;
+  candidatesById.clear();
+  const videoReceiversByTrackID = diagnosticsVideoReceiversByTrackID;
+  videoReceiversByTrackID.clear();
   try {
     for (const receiver of currentPeer.getReceivers()) {
       if (receiver.track?.kind === "video" && receiver.track.id) {
@@ -5996,9 +6053,11 @@ async function runDiagnosticsUpdate() {
   } catch (_) {
     // Keep diagnostics available on implementations without receiver enumeration.
   }
-  const trackStatsOwners = new Map();
-  const participantStats = new Map();
-  const packetCounters = new Map();
+  const trackStatsOwners = diagnosticsTrackStatsOwners;
+  trackStatsOwners.clear();
+  const participantStats = diagnosticsParticipantStats;
+  participantStats.clear();
+  const packetCounters = pickScratchBuffer(diagnosticsPacketCounterBuffers, previousStats?.packetCounters);
   // Reuses the previous tick's Map in place: nothing reads the old entries
   // after this tick writes to it, and previousStats is replaced at the end.
   const videoPlayoutSamples = previousStats?.videoPlayoutSamples ?? new Map();
@@ -6006,7 +6065,8 @@ async function runDiagnosticsUpdate() {
   let receivedPacketsSincePreviousSample = 0;
   // Per-stream window measurements for the own-link loss estimate; the
   // pooled totals stay as the fallback when no stream is measurable.
-  const streamLossSamples = [];
+  const streamLossSamples = diagnosticsStreamLossSamples;
+  streamLossSamples.length = 0;
   const recordPacketCounters = (stat, lostPackets, receivedPackets) => {
     const previous = previousStats?.packetCounters?.get(stat.id);
     const current = { lost: lostPackets, received: receivedPackets };
@@ -6043,7 +6103,7 @@ async function runDiagnosticsUpdate() {
   values.availableOutgoingKbps = Number.isFinite(selectedPair?.availableOutgoingBitrate)
     ? Math.round(selectedPair.availableOutgoingBitrate / 1000)
     : null;
-  report.forEach((stat) => {
+  for (const stat of report.values()) {
     if (stat.type === "codec" && stat.id && stat.mimeType) {
       codecById.set(stat.id, stat.mimeType);
     }
@@ -6055,8 +6115,8 @@ async function runDiagnosticsUpdate() {
         remoteReceiverOwners.get(stat.receiverId);
       if (owner) trackStatsOwners.set(stat.id, owner);
     }
-  });
-  report.forEach((stat) => {
+  }
+  for (const stat of report.values()) {
     timestamp = Math.max(timestamp, stat.timestamp || 0);
     if (stat.type === "outbound-rtp" && stat.kind === "video") {
       sentBytes += stat.bytesSent || 0;
@@ -6134,7 +6194,7 @@ async function runDiagnosticsUpdate() {
       const participantID = participantForInboundStat(stat, trackStatsOwners);
       recordParticipantPacketDeltas(participantID, packetDeltas);
     }
-  });
+  }
   updateCameraStallState(cameraFramesDecodedByParticipant, Date.now());
   if (previousStats) updateFlowingCameraLayers(flowingVideoTrackIDs);
   if (selectedPair) {

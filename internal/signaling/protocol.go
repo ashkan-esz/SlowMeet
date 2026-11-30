@@ -3,6 +3,7 @@ package signaling
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -174,6 +175,47 @@ func (m *Message) prepare() {
 	if m.raw == nil {
 		m.raw, _ = json.Marshal(m)
 	}
+}
+
+// appendDownlinkQuality appends the downlink_quality message for participantID
+// to dst. The bytes are exactly what json.Marshal produces for
+// Message{Version, Type, ParticipantID, PacketLoss10, JitterMs}: version and
+// type are always present, participant_id, packet_loss10 and jitter_ms are
+// omitted when empty or zero, and fields appear in struct order. The tests
+// compare against json.Marshal so the two cannot drift apart.
+func appendDownlinkQuality(dst []byte, participantID string, packetLoss10, jitterMs int) []byte {
+	dst = append(dst, `{"version":`...)
+	dst = strconv.AppendInt(dst, ProtocolVersion, 10)
+	dst = append(dst, `,"type":`...)
+	dst = appendJSONString(dst, TypeDownlinkQuality)
+	if participantID != "" {
+		dst = append(dst, `,"participant_id":`...)
+		dst = appendJSONString(dst, participantID)
+	}
+	if packetLoss10 != 0 {
+		dst = append(dst, `,"packet_loss10":`...)
+		dst = strconv.AppendInt(dst, int64(packetLoss10), 10)
+	}
+	if jitterMs != 0 {
+		dst = append(dst, `,"jitter_ms":`...)
+		dst = strconv.AppendInt(dst, int64(jitterMs), 10)
+	}
+	return append(dst, '}')
+}
+
+// appendJSONString appends s as a JSON string. Plain printable ASCII is copied
+// as is; anything else (control bytes, quotes, backslashes, HTML characters,
+// non-ASCII) takes the encoder's own path so the escaping matches json.Marshal.
+func appendJSONString(dst []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			encoded, _ := json.Marshal(s)
+			return append(dst, encoded...)
+		}
+	}
+	dst = append(dst, '"')
+	dst = append(dst, s...)
+	return append(dst, '"')
 }
 
 func (m Message) Validate() error {

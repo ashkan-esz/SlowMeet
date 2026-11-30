@@ -544,7 +544,8 @@ func TestVideoFrameQueueForwardsLateRepairsWithoutDelayingFrames(t *testing.T) {
 	queueVideoPacket(pub, &frame, &history, queue, packet(100, 11, false))
 	select {
 	case repaired := <-queue:
-		if len(repaired.packets) != 1 || repaired.packets[0].SequenceNumber != 11 {
+		var one [1]*rtp.Packet
+		if got := repaired.packetList(&one); len(got) != 1 || got[0].SequenceNumber != 11 {
 			t.Fatal("late repair did not preserve the missing packet")
 		}
 	default:

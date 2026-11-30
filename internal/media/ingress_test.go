@@ -92,3 +92,36 @@ func TestDecodeIngressPacketMatchesUnmarshalWithExtensions(t *testing.T) {
 		t.Fatalf("Payload = %x; want %x", got.Payload, want.Payload)
 	}
 }
+
+func TestDecodeIngressPacketAllocsPerSizeClass(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun measures process-wide allocations.
+	for _, tc := range []struct {
+		name        string
+		payloadSize int
+		wantAllocs  float64
+	}{
+		{"audio-single-class", 160, 1},
+		{"video-single-class", 1200, 1},
+		// Fallback: packet, copy, and the extension slice Unmarshal grows.
+		{"oversized-fallback", 1400, 3},
+	} {
+		packet := &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 1, Timestamp: 2}, Payload: make([]byte, tc.payloadSize)}
+		if err := packet.SetExtension(1, []byte{1, 2, 3}); err != nil {
+			t.Fatal(err)
+		}
+		wire, err := packet.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sink *rtp.Packet
+		allocs := testing.AllocsPerRun(200, func() {
+			sink, err = decodeIngressPacket(wire)
+		})
+		if err != nil || sink == nil {
+			t.Fatalf("%s: decode failed: %v", tc.name, err)
+		}
+		if allocs != tc.wantAllocs {
+			t.Errorf("%s: allocs per decode = %v; want %v", tc.name, allocs, tc.wantAllocs)
+		}
+	}
+}

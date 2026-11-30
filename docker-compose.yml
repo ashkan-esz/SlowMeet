@@ -19,6 +19,8 @@ services:
       # the soft heap limit (~80% of SLOWMEET_MEMORY_LIMIT) so join storms or
       # screen shares can never push the process into a cgroup OOM kill.
       GOMEMLIMIT: "${SLOWMEET_GOMEMLIMIT:-200MiB}"
+      # Collect garbage half as often; GOMEMLIMIT above still caps the heap.
+      GOGC: "${SLOWMEET_GOGC:-200}"
     ports:
       - "${HTTP_PUBLISH_ADDRESS:-127.0.0.1}:${HTTP_PUBLISH_PORT:-8080}:8080"
       - "${ICE_UDP_PORT_MIN:-50000}-${ICE_UDP_PORT_MAX:-50100}:${ICE_UDP_PORT_MIN:-50000}-${ICE_UDP_PORT_MAX:-50100}/udp"

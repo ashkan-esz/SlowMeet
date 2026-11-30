@@ -228,50 +228,55 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		cfg := store.Current()
 		snapshot := hub.Metrics().Snapshot()
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		var buf bytes.Buffer
-		_, _ = fmt.Fprintf(&buf, "slowmeet_active_participants %d\n", meetingState.Count())
-		_, _ = fmt.Fprintf(&buf, "slowmeet_peer_connections %d\n", snapshot.PeerConnections)
+		bufferPtr := metricsBufferPool.Get().(*[]byte)
+		buf := (*bufferPtr)[:0]
+		buf = appendMetric(buf, "slowmeet_active_participants", meetingState.Count())
+		buf = appendMetric(buf, "slowmeet_peer_connections", snapshot.PeerConnections)
 		if app.turnStats != nil {
 			stats := app.turnStats()
 			// One per relay candidate a browser (or a relay-only SFU peer)
 			// currently holds; a rotating method holds several at a time.
-			_, _ = fmt.Fprintf(&buf, "slowmeet_turn_allocations %d\n", stats.Allocations)
+			buf = appendMetric(buf, "slowmeet_turn_allocations", stats.Allocations)
 			// Each transport's listener holds a limited number of connections
 			// and makes further clients wait once it is full.
-			_, _ = fmt.Fprintf(&buf, "slowmeet_turn_stream_connections{transport=\"tcp\"} %d\n", stats.TCPConnections)
-			_, _ = fmt.Fprintf(&buf, "slowmeet_turn_stream_connections{transport=\"tls\"} %d\n", stats.TLSConnections)
+			buf = appendMetric(buf, `slowmeet_turn_stream_connections{transport="tcp"}`, stats.TCPConnections)
+			buf = appendMetric(buf, `slowmeet_turn_stream_connections{transport="tls"}`, stats.TLSConnections)
 		}
-		_, _ = fmt.Fprintf(&buf, "slowmeet_connection_failures_total %d\n", snapshot.ConnectionFailures)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_reconnects_total %d\n", snapshot.Reconnects)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_ice_restarts_total{reason=\"recovery\"} %d\n", snapshot.ICERestartsRecovery)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_ice_restarts_total{reason=\"rotate\"} %d\n", snapshot.ICERestartsRotate)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_ice_restarts_total{reason=\"switch\"} %d\n", snapshot.ICERestartsSwitch)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_network_samples_total %d\n", snapshot.NetworkSamples)
+		buf = appendMetric(buf, "slowmeet_connection_failures_total", snapshot.ConnectionFailures)
+		buf = appendMetric(buf, "slowmeet_reconnects_total", snapshot.Reconnects)
+		buf = appendMetric(buf, `slowmeet_ice_restarts_total{reason="recovery"}`, snapshot.ICERestartsRecovery)
+		buf = appendMetric(buf, `slowmeet_ice_restarts_total{reason="rotate"}`, snapshot.ICERestartsRotate)
+		buf = appendMetric(buf, `slowmeet_ice_restarts_total{reason="switch"}`, snapshot.ICERestartsSwitch)
+		buf = appendMetric(buf, "slowmeet_network_samples_total", snapshot.NetworkSamples)
 		audioDrops := hub.AudioDrops()
-		_, _ = fmt.Fprintf(&buf, "slowmeet_audio_admission_drops_total %d\n", audioDrops.Admission)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_audio_queue_overflow_drops_total %d\n", audioDrops.QueueOverflow)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_audio_queue_expired_drops_total %d\n", audioDrops.QueueExpired)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_audio_write_failures_total %d\n", audioDrops.WriteFailures)
+		buf = appendMetric(buf, "slowmeet_audio_admission_drops_total", audioDrops.Admission)
+		buf = appendMetric(buf, "slowmeet_audio_queue_overflow_drops_total", audioDrops.QueueOverflow)
+		buf = appendMetric(buf, "slowmeet_audio_queue_expired_drops_total", audioDrops.QueueExpired)
+		buf = appendMetric(buf, "slowmeet_audio_write_failures_total", audioDrops.WriteFailures)
 		videoCodecs := hub.VideoCodecs()
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_codec_switches_total %d\n", videoCodecs.Switches)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_subscriptions_withheld %d\n", videoCodecs.Withheld)
+		buf = appendMetric(buf, "slowmeet_video_codec_switches_total", videoCodecs.Switches)
+		buf = appendMetric(buf, "slowmeet_video_subscriptions_withheld", videoCodecs.Withheld)
 		for _, codec := range config.SupportedVideoCodecs() {
-			_, _ = fmt.Fprintf(&buf, "slowmeet_video_publications{codec=%q} %d\n", codec, videoCodecs.Publications[codec])
+			buf = append(buf, `slowmeet_video_publications{codec=`...)
+			buf = strconv.AppendQuote(buf, codec)
+			buf = append(buf, `} `...)
+			buf = appendMetricInteger(buf, videoCodecs.Publications[codec])
+			buf = append(buf, '\n')
 		}
 		videoDrops := hub.VideoDrops()
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frames_dropped_total{reason=\"queue_full\"} %d\n", videoDrops.FramesQueueFull)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frames_dropped_total{reason=\"fps_limit\"} %d\n", videoDrops.FramesFPSLimit)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frames_dropped_total{reason=\"too_large\"} %d\n", videoDrops.FramesTooLarge)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frames_dropped_total{reason=\"incomplete\"} %d\n", videoDrops.FramesIncomplete)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_mailbox_drops_total %d\n", videoDrops.MailboxPackets)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_mailbox_peak_packets %d\n", videoDrops.MailboxPeak)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_keyframes_total %d\n", videoDrops.KeyFrames)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frame_queue_peak_frames %d\n", videoDrops.FrameQueuePeak)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frame_wait_max_ms %d\n", videoDrops.FrameWaitMax.Milliseconds())
+		buf = appendMetric(buf, `slowmeet_video_frames_dropped_total{reason="queue_full"}`, videoDrops.FramesQueueFull)
+		buf = appendMetric(buf, `slowmeet_video_frames_dropped_total{reason="fps_limit"}`, videoDrops.FramesFPSLimit)
+		buf = appendMetric(buf, `slowmeet_video_frames_dropped_total{reason="too_large"}`, videoDrops.FramesTooLarge)
+		buf = appendMetric(buf, `slowmeet_video_frames_dropped_total{reason="incomplete"}`, videoDrops.FramesIncomplete)
+		buf = appendMetric(buf, "slowmeet_video_mailbox_drops_total", videoDrops.MailboxPackets)
+		buf = appendMetric(buf, "slowmeet_video_mailbox_peak_packets", videoDrops.MailboxPeak)
+		buf = appendMetric(buf, "slowmeet_video_keyframes_total", videoDrops.KeyFrames)
+		buf = appendMetric(buf, "slowmeet_video_frame_queue_peak_frames", videoDrops.FrameQueuePeak)
+		buf = appendMetric(buf, "slowmeet_video_frame_wait_max_ms", videoDrops.FrameWaitMax.Milliseconds())
 		relayed := hub.RTCPRelay()
-		_, _ = fmt.Fprintf(&buf, "slowmeet_rtcp_relayed_batches_total %d\n", relayed.Batches)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_rtcp_forwarded_batches_total %d\n", relayed.ForwardedBatches)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_rtcp_relayed_report_only_batches_total %d\n", relayed.ReportOnlyBatches)
+		buf = appendMetric(buf, "slowmeet_rtcp_relayed_batches_total", relayed.Batches)
+		buf = appendMetric(buf, "slowmeet_rtcp_forwarded_batches_total", relayed.ForwardedBatches)
+		buf = appendMetric(buf, "slowmeet_rtcp_relayed_report_only_batches_total", relayed.ReportOnlyBatches)
 		for _, entry := range []struct {
 			kind  string
 			count uint64
@@ -280,32 +285,44 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			{"receiver_report", relayed.ReceiverReport}, {"sender_report", relayed.SenderReport},
 			{"transport_cc", relayed.TransportCC}, {"remb", relayed.REMB}, {"other", relayed.Other},
 		} {
-			_, _ = fmt.Fprintf(&buf, "slowmeet_rtcp_relayed_total{type=%q} %d\n", entry.kind, entry.count)
+			buf = append(buf, `slowmeet_rtcp_relayed_total{type=`...)
+			buf = strconv.AppendQuote(buf, entry.kind)
+			buf = append(buf, `} `...)
+			buf = appendMetricInteger(buf, entry.count)
+			buf = append(buf, '\n')
 		}
-		_, _ = fmt.Fprintf(&buf, "slowmeet_network_sample_available %d\n", boolMetric(snapshot.HasNetworkSample))
+		buf = appendMetric(buf, "slowmeet_network_sample_available", boolMetric(snapshot.HasNetworkSample))
 		if snapshot.HasNetworkSample {
-			_, _ = fmt.Fprintf(&buf, "slowmeet_last_network_sample_timestamp_seconds %d\n", snapshot.LastNetworkSample)
+			buf = appendMetric(buf, "slowmeet_last_network_sample_timestamp_seconds", snapshot.LastNetworkSample)
 		}
 		if snapshot.HasRTT {
-			_, _ = fmt.Fprintf(&buf, "slowmeet_average_rtt_ms %.1f\n", snapshot.AverageRTTMs)
-			_, _ = fmt.Fprintf(&buf, "slowmeet_last_rtt_ms %d\n", snapshot.LastRTTMs)
+			buf = append(buf, "slowmeet_average_rtt_ms "...)
+			buf = strconv.AppendFloat(buf, snapshot.AverageRTTMs, 'f', 1, 64)
+			buf = append(buf, '\n')
+			buf = appendMetric(buf, "slowmeet_last_rtt_ms", snapshot.LastRTTMs)
 		}
 		if snapshot.HasPacketLoss {
-			_, _ = fmt.Fprintf(&buf, "slowmeet_last_packet_loss_percent %.1f\n", float64(snapshot.LastPacketLoss10)/10)
+			buf = append(buf, "slowmeet_last_packet_loss_percent "...)
+			buf = strconv.AppendFloat(buf, float64(snapshot.LastPacketLoss10)/10, 'f', 1, 64)
+			buf = append(buf, '\n')
 		}
 		if snapshot.HasJitter {
-			_, _ = fmt.Fprintf(&buf, "slowmeet_last_jitter_ms %d\n", snapshot.LastJitterMs)
+			buf = appendMetric(buf, "slowmeet_last_jitter_ms", snapshot.LastJitterMs)
 		}
 		if snapshot.HasVideo {
-			_, _ = fmt.Fprintf(&buf, "slowmeet_last_video_kbps %d\n", snapshot.LastVideoKbps)
+			buf = appendMetric(buf, "slowmeet_last_video_kbps", snapshot.LastVideoKbps)
 		}
 		if snapshot.HasAudio {
-			_, _ = fmt.Fprintf(&buf, "slowmeet_last_audio_kbps %d\n", snapshot.LastAudioKbps)
+			buf = appendMetric(buf, "slowmeet_last_audio_kbps", snapshot.LastAudioKbps)
 		}
-		_, _ = fmt.Fprintf(&buf, "slowmeet_max_participants %d\n", cfg.MaxParticipants)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_max_video_bitrate %d\n", cfg.MaxVideoBitrate)
-		_, _ = fmt.Fprintf(&buf, "slowmeet_max_audio_bitrate %d\n", cfg.MaxAudioBitrate)
-		_, _ = w.Write(buf.Bytes())
+		buf = appendMetric(buf, "slowmeet_max_participants", cfg.MaxParticipants)
+		buf = appendMetric(buf, "slowmeet_max_video_bitrate", cfg.MaxVideoBitrate)
+		buf = appendMetric(buf, "slowmeet_max_audio_bitrate", cfg.MaxAudioBitrate)
+		_, _ = w.Write(buf)
+		if cap(buf) <= maxPooledMetricsBuffer {
+			*bufferPtr = buf[:0]
+			metricsBufferPool.Put(bufferPtr)
+		}
 	})
 	mux.HandleFunc("/admin/config", func(w http.ResponseWriter, r *http.Request) {
 		cfg := store.Current()
@@ -793,6 +810,35 @@ func boolMetric(value bool) int {
 		return 1
 	}
 	return 0
+}
+
+// maxPooledMetricsBuffer bounds the size of a /metrics buffer kept for reuse.
+const maxPooledMetricsBuffer = 64 << 10
+
+// metricsBufferPool reuses /metrics response buffers across scrapes.
+var metricsBufferPool = sync.Pool{New: func() any {
+	buf := make([]byte, 0, 8<<10)
+	return &buf
+}}
+
+type metricInteger interface {
+	~int | ~int8 | ~int16 | ~int32 | ~int64 | ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr
+}
+
+// appendMetricInteger appends v in base 10, as fmt's %d would.
+func appendMetricInteger[T metricInteger](buf []byte, v T) []byte {
+	if v < 0 {
+		return strconv.AppendInt(buf, int64(v), 10)
+	}
+	return strconv.AppendUint(buf, uint64(v), 10)
+}
+
+// appendMetric appends one "name value" exposition line.
+func appendMetric[T metricInteger](buf []byte, name string, v T) []byte {
+	buf = append(buf, name...)
+	buf = append(buf, ' ')
+	buf = appendMetricInteger(buf, v)
+	return append(buf, '\n')
 }
 
 func withSecurityHeaders(next http.Handler) http.Handler {

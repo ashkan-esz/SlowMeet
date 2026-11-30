@@ -208,8 +208,9 @@ The default container limits are 0.75 CPU and 256 MiB for SlowMeet. The TURN
 relay runs inside the same container and shares them. With it enabled, raise
 `SLOWMEET_MEMORY_LIMIT` and `SLOWMEET_GOMEMLIMIT` in `.env` (the installer
 uses 384m and 300MiB); the CPU limit stays at 0.75 unless you raise
-`SLOWMEET_CPUS` yourself. As a
-host-sizing starting estimate for up to five participants, allow 1 vCPU and
+`SLOWMEET_CPUS` yourself. `SLOWMEET_GOGC` (default 200) only changes how often
+Go collects garbage and does not raise the memory cap. As a host-sizing
+starting estimate for up to five participants, allow 1 vCPU and
 1 GiB RAM for SlowMeet alone, or 2 vCPU and 2 GiB RAM when it also relays TURN
 and co-hosts the HTTPS proxy. These host estimates are not benchmarked minimums; scale
 for actual media use and load. The Go binary embeds the frontend assets, so

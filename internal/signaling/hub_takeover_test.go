@@ -28,7 +28,7 @@ func TestFailedActiveTakeoverBroadcastsLeft(t *testing.T) {
 	mark := blake.mark()
 
 	takeover := &client{
-		outbound:   make(chan *Message, outboundQueueSize),
+		outbound:   make(chan outFrame, outboundQueueSize),
 		writerDone: make(chan struct{}),
 		finished:   make(chan struct{}),
 	}
