@@ -615,6 +615,64 @@ const nominatedPair = { ...selectedPair, selected: false, nominated: true };
 if (selectedCandidatePair([nominatedPair]) !== nominatedPair) {
   throw new Error("nominated candidate pairs should support browsers without transport selection references");
 }
+{
+  // The selected candidate pair must resolve identically for any stats ordering and container shape.
+  const candidatePair = (id, extra = {}) => ({
+    id, type: "candidate-pair", state: "succeeded", currentRoundTripTime: 0.001, ...extra
+  });
+  const transportFor = (id, selectedCandidatePairId) => ({ id, type: "transport", selectedCandidatePairId });
+  const pairA = candidatePair("pair-a");
+  const pairB = candidatePair("pair-b");
+  const noMatchTransport = transportFor("transport-x", "pair-missing");
+  const matchTransport = transportFor("transport-y", "pair-b");
+  if (selectedCandidatePair([noMatchTransport, pairA, matchTransport, pairB]) !== pairB ||
+      selectedCandidatePair([noMatchTransport, matchTransport, pairA, pairB]) !== pairB ||
+      selectedCandidatePair([transportFor("t1", "pair-a"), transportFor("t2", "pair-b"), pairA, pairB]) !== pairA) {
+    throw new Error("the first transport whose selected pair is in the report must win, regardless of order");
+  }
+
+  const duplicateFirst = candidatePair("pair-dup", { currentRoundTripTime: 0.01 });
+  const duplicateLast = candidatePair("pair-dup", { currentRoundTripTime: 0.02 });
+  if (selectedCandidatePair([transportFor("t-dup", "pair-dup"), duplicateFirst, duplicateLast]) !== duplicateLast) {
+    throw new Error("a repeated candidate pair id must resolve to the last report entry");
+  }
+  const duplicateSelectedFirst = candidatePair("pair-sel-dup", { selected: true, currentRoundTripTime: 0.01 });
+  const duplicateSelectedLast = candidatePair("pair-sel-dup", { selected: true, currentRoundTripTime: 0.02 });
+  if (selectedCandidatePair([duplicateSelectedFirst, duplicateSelectedLast]) !== duplicateSelectedFirst) {
+    throw new Error("the selected fallback must return the first matching report entry");
+  }
+
+  const selectedOnly = candidatePair("pair-sel", { selected: true });
+  const nominatedOnly = candidatePair("pair-nom", { nominated: true });
+  const failedSelected = candidatePair("pair-failed", { state: "failed", selected: true });
+  if (selectedCandidatePair([candidatePair("pair-other"), selectedOnly]) !== selectedOnly ||
+      selectedCandidatePair([nominatedOnly, selectedOnly]) !== nominatedOnly ||
+      selectedCandidatePair([selectedOnly, nominatedOnly]) !== selectedOnly ||
+      selectedCandidatePair([failedSelected, nominatedOnly]) !== nominatedOnly) {
+    throw new Error("the fallback must use the first succeeded selected or nominated pair in report order");
+  }
+  if (selectedCandidatePair([transportFor("t-failed", "pair-failed"), failedSelected, selectedOnly]) !== selectedOnly) {
+    throw new Error("a transport pointing at a non-succeeded pair must fall back to a succeeded pair");
+  }
+  if (selectedCandidatePair([selectedOnly, transportFor("t-a", "pair-a"), pairA]) !== pairA) {
+    throw new Error("a transport-selected pair must take precedence over a selected-flag fallback");
+  }
+
+  for (const empty of [[], new Map(), {}, null, undefined]) {
+    if (selectedCandidatePair(empty) !== null || selectedCandidatePairRTT(empty) !== null) {
+      throw new Error("an empty or unrecognized stats report must yield no selected candidate pair");
+    }
+  }
+
+  const entriesFor = () => [transportFor("t-map", "pair-b"), pairA, pairB, nominatedOnly];
+  const mapFallbackEntries = () => [nominatedOnly, selectedOnly];
+  if (selectedCandidatePair(entriesFor()) !== pairB ||
+      selectedCandidatePair(new Map(entriesFor().map((stat) => [stat.id, stat]))) !== pairB ||
+      selectedCandidatePair(mapFallbackEntries()) !== nominatedOnly ||
+      selectedCandidatePair(new Map(mapFallbackEntries().map((stat) => [stat.id, stat]))) !== nominatedOnly) {
+    throw new Error("array and Map stats reports must resolve the same selected candidate pair");
+  }
+}
 for (const invalidRTT of [null, undefined, NaN, Infinity, -0.1]) {
   const pair = { ...selectedPair, currentRoundTripTime: invalidRTT };
   if (selectedCandidatePairRTT([pair]) !== null) {
