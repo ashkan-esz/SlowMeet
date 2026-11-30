@@ -106,10 +106,17 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		return false
 	}
 
-	oversized := frame.oversized
+	oversized, discarded := frame.oversized, frame.discarded
 	packets, _, complete := frame.add(packet)
 	if frame.oversized != oversized {
 		pub.videoDrops.FrameTooLarge()
+	}
+	if frame.discarded != discarded {
+		// A newer frame pushed an incomplete one out before its marker: its
+		// packets were never forwarded, so receivers lost it like any other
+		// dropped frame and need the same keyframe repair.
+		pub.videoDrops.FrameIncomplete()
+		pub.keyFrameAfterDrop.Store(true)
 	}
 	switch {
 	case !complete:

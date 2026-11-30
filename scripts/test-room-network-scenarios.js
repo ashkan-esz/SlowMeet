@@ -19,6 +19,9 @@ const {
   countLadderRecoverySamples,
   shouldRecoverVideo,
   chooseCameraLayer,
+  cameraLayerLossPct,
+  cameraStreamsLossPct,
+  classifyRemoteParticipantQuality,
   classifyNetworkSample,
   createRTTBaseline,
   shouldPauseVideo
@@ -70,7 +73,9 @@ const localBadge = "local";
     "goodSamples = countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor });",
     "climbBackoff.tick();",
     "climbBackoff.threshold()",
-    "senderUplink: (participantID, stream) => senderUplinkForStream(remoteSourceQuality.get(participantID), stream)",
+    "const senderUplink = (participantID, stream) => senderUplinkForStream(remoteSourceQuality.get(participantID), stream);",
+    "const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);",
+    "cameraLayerLossPct(ownLink, cameraDownlinkLossPct),",
     "climbBackoff.noteStepDown(uplinkPoor || networkCondition.sendPathPoor);",
     "climbBackoff.noteClimb();",
     'const atFloorProfile = profile.value === "auto" && adaptationLevel === 0;',
@@ -82,7 +87,9 @@ const localBadge = "local";
     'if (shouldPauseVideo(profile.value === "auto", adaptationLevel, criticalSamples)) {',
     "} else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable)) {",
     "hasData: values.rttMs != null,",
-    "setParticipantQualityFromSample(element, id, classifyParticipantQuality(remoteStats, values.rttMs));"
+    "const remoteQuality = classifyRemoteParticipantQuality(remoteStats);",
+    "if (remoteQuality !== null) setParticipantQualityFromSample(element, id, remoteQuality);",
+    "sending: remoteSending",
   ]) {
     assert.ok(appSource.includes(statement),
       `the ladder harness mirrors app.js wiring that has changed: ${statement}`);
@@ -97,7 +104,7 @@ function inboundWindows(sample) {
   if (Array.isArray(sample.streams)) return sample.streams;
   if (!Number.isFinite(sample.packetLoss)) return [];
   const lost = Math.round(sample.packetLoss * 10);
-  return [{ kind: "camera", lost, received: 1000 - lost, jitterMs: sample.jitterMs }];
+  return [{ kind: "video", role: "camera", lost, received: 1000 - lost, jitterMs: sample.jitterMs }];
 }
 
 // Runs `ticks` diagnostics samples through the Auto ladder exactly as
@@ -160,9 +167,10 @@ function runLadder(ticks, sampleAt, {
         receivedDelta: stream.received,
         jitterMs: stream.jitterMs ?? null,
         participantID: stream.participantID,
-        kind: stream.kind
+        kind: stream.kind,
+        role: stream.role ?? null
       });
-      if (stream.kind === "camera") {
+      if (stream.role === "camera") {
         cameraLostSincePreviousSample += stream.lost;
         cameraReceivedSincePreviousSample += stream.received;
       }
@@ -189,6 +197,8 @@ function runLadder(ticks, sampleAt, {
 
     // sample.serverDownlink is what the server's downlink_quality delivers
     // (its measurement of this receiver's download), fresh at the tick.
+    const senderUplink = (participantID, stream) =>
+      senderUplinkForStream(sample.senderUplinks?.get(participantID), stream);
     const ownLinkEstimate = selectOwnLinkMeasurements(streamLossSamples, {
       pooledLossPct: packetLossPercentFromDeltas(
         lostPacketsSincePreviousSample,
@@ -198,8 +208,7 @@ function runLadder(ticks, sampleAt, {
       // What the server's source_quality relay delivers: each remote
       // sender's own reported uplink (absent for an older server), picked
       // per stream kind exactly as app.js does.
-      senderUplink: (participantID, stream) =>
-        senderUplinkForStream(sample.senderUplinks?.get(participantID), stream)
+      senderUplink
     });
     const ownLink = chooseOwnLinkQuality(sample.serverDownlink ? { ...sample.serverDownlink, at: 0 } : null,
       ownLinkEstimate, sample.serverDownlinkAgeMs ?? 0);
@@ -220,10 +229,15 @@ function runLadder(ticks, sampleAt, {
       { hasData: values.rttMs != null, packetLossPct: null }, values.rttMs
     )]]);
     for (const [participantID, stats] of participantStats) {
-      badgeCandidates.set(participantID, classifyParticipantQuality({
+      // Remote tiles take no round trip; a null candidate is a window that says
+      // nothing about the sender, so the badge and its streaks stay as they are.
+      const candidate = classifyRemoteParticipantQuality({
         hasData: stats.hasData,
-        packetLossPct: packetLossPercentFromDeltas(stats.lostPackets, stats.receivedPackets)
-      }, values.rttMs));
+        lostPackets: stats.lostPackets,
+        receivedPackets: stats.receivedPackets,
+        sending: true
+      });
+      if (candidate !== null) badgeCandidates.set(participantID, candidate);
     }
     for (const [participantID, candidate] of badgeCandidates) {
       const previous = badges.get(participantID) || { quality: "unknown", poorSamples: 0, goodSamples: 0 };
@@ -282,9 +296,12 @@ function runLadder(ticks, sampleAt, {
     recoverySamples = recoverable ? recoverySamples + 1 : 0;
     if (simulcastEnabled) {
       const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0;
+      // As app.js: the camera streams discounted by their senders' reports,
+      // then the server's measurement (cameraLayerLossPct).
+      const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);
       const layerDecision = chooseCameraLayer(
         cameraLayer, cameraLayerPoorSamples, cameraLayerGoodSamples,
-        values.cameraPacketLossPct,
+        cameraLayerLossPct(ownLink, cameraDownlinkLossPct),
         decodeDropsNotNetwork ? 0 : values.cameraDroppedFramesPct
       );
       cameraLayerPoorSamples = layerDecision.poorSamples;
@@ -534,10 +551,13 @@ const poorLink = { rttMs: 400, packetLoss: 8, jitterMs: 20, availableOutgoingKbp
 function remoteSender(participantID, uplinkLossPct, { ownDownlinkLossPct = 0, jitterMs = 3, cameraPaused = false } = {}) {
   const delivered = (1 - uplinkLossPct / 100) * (1 - ownDownlinkLossPct / 100);
   // A sender whose camera is paused sends audio only.
-  const kinds = cameraPaused ? [["audio", 100]] : [["camera", 200], ["audio", 100]];
+  const kinds = cameraPaused ? [["audio", 100]] : [["video", 200], ["audio", 100]];
   return kinds.map(([kind, packets]) => {
     const received = Math.round(packets * delivered);
-    return { participantID, kind, lost: packets - received, received, jitterMs };
+    // The camera is the video stream that carries the camera role (app.js: the
+    // remote track's role); a screen share would carry "screen".
+    const role = kind === "video" ? "camera" : null;
+    return { participantID, kind, role, lost: packets - received, received, jitterMs };
   });
 }
 
@@ -823,6 +843,22 @@ for (const [name, uplinkLossPcts] of [
   assert.equal(lossyDecoder.cameraLayer, "low", "frame drops alongside measured packet loss hold the low camera layer");
 }
 
+// The camera layer is one layer for every tile, so it must not follow the bad
+// senders' uplinks. Two of three remote senders lose 8 % and 12 % upstream
+// with the local download clean: their camera streams carry that loss (6.7 %
+// pooled), which the discount takes off by each sender's report. The layer
+// holds high on every sample, where the raw pool stepped it down.
+{
+  const twoOfThreeBad = runLadder(120, () => goodParticipantSample([0, 8, 12]), {
+    startLevel: topLevel, uplinkLossPct: 0, simulcastEnabled: true, startLayer: "high"
+  });
+  assert.equal(twoOfThreeBad.layers.length, 120, "the layer must be recorded on every sample");
+  assert.ok(twoOfThreeBad.layers.every((layer) => layer === "high"),
+    "2 good / 2 bad senders with a clean local download: the camera layer must stay high");
+  assert.ok(twoOfThreeBad.samples.every((sample) => sample.packetLoss === 0),
+    "the own-link verdict behind the layer must read the clean download");
+}
+
 // 1 good / 3 bad after the bad senders pause their cameras (seen in
 // one-fast-three-bad-uplinks). The impairment reaches the good participant a
 // second or two before the senders' updated reports do, so it steps down
@@ -960,7 +996,7 @@ for (const [name, uplinkLossPcts] of [
   // it by its five packets.
   const luckyVideo = ["remote-1", "remote-2", "remote-3"].flatMap((participantID) => [
     { participantID, kind: "audio", lossPct: 21, receivedDelta: 79, jitterMs: 3 },
-    { participantID, kind: "camera", lossPct: 0, receivedDelta: 5, jitterMs: 3 }
+    { participantID, kind: "video", role: "camera", lossPct: 0, receivedDelta: 5, jitterMs: 3 }
   ]);
   const tenPercentReports = new Map(["remote-1", "remote-2", "remote-3"].map((id) =>
     [id, { videoLossPct: 10, audioLossPct: 10, jitterMs: 0, audioJitterMs: 0 }]));
@@ -1018,7 +1054,7 @@ for (const [name, uplinkLossPcts] of [
   const fewLatePackets = [
     { participantID: "remote-1", kind: "audio", lossPct: 58, receivedDelta: 15, jitterMs: 3 },
     { participantID: "remote-2", kind: "audio", lossPct: 78, receivedDelta: 11, jitterMs: 3 },
-    { participantID: "remote-3", kind: "camera", lossPct: 54, receivedDelta: 6, jitterMs: 3 }
+    { participantID: "remote-3", kind: "video", role: "camera", lossPct: 54, receivedDelta: 6, jitterMs: 3 }
   ];
   const reports = new Map([
     ["remote-1", { videoLossPct: 59, audioLossPct: 59, jitterMs: 0, audioJitterMs: 0 }],

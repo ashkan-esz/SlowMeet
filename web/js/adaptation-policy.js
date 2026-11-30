@@ -47,6 +47,33 @@ function classifyParticipantQuality(stats, rttMs) {
   return "unknown";
 }
 
+// A remote tile is judged on its own sender's packets only. The round trip is
+// the local path's (it is never passed here), and a window of fewer packets
+// than this is noise: one lost packet out of four reads 25 % loss.
+const minimumParticipantPackets = 10;
+
+// classifyRemoteParticipantQuality judges a remote tile from the window's
+// packets for that participant. It returns null when the window says nothing
+// about the sender, and null means the caller keeps the badge and its streaks
+// as they are (the stabilizer would otherwise reset the streak on noise):
+//   - fewer than minimumParticipantPackets in the window;
+//   - no packets at all while the sender is not sending (its microphone and
+//     camera both off or paused: silence is normal).
+// No packets at all while the sender is sending (`sending` is true when its
+// microphone is on, or its camera is on and this client takes video) is a
+// frozen or blacked-out stream, and reads poor.
+function classifyRemoteParticipantQuality(stats) {
+  if (!stats || !stats.hasData) return null;
+  const lost = Number.isFinite(stats.lostPackets) && stats.lostPackets >= 0 ? stats.lostPackets : 0;
+  const received = Number.isFinite(stats.receivedPackets) && stats.receivedPackets >= 0 ? stats.receivedPackets : 0;
+  if (received === 0) return stats.sending === true ? "poor" : null;
+  if (lost + received < minimumParticipantPackets) return null;
+  const loss = packetLossPercentFromDeltas(lost, received);
+  if (loss > 5) return "poor";
+  if (loss >= 2) return "degraded";
+  return "good";
+}
+
 function stabilizeParticipantQuality(current, candidate, poorSamples = 0, goodSamples = 0) {
   const quality = ["good", "degraded", "poor", "unknown"].includes(current) ? current : "unknown";
   if (candidate === "unknown") {
@@ -163,6 +190,10 @@ function shouldRecoverVideo(goodSamples, isGood, threshold = 5) {
 // inbound-rtp counters, as they did for the quality ladder before F4: P3 on a
 // full 700 kbit downlink read at most 3.2 % in its camera stats while the
 // SFU measured 6.3 %, and its layer never stepped down.
+// The camera loss passed here is sender-discounted (cameraStreamsLossPct): a
+// remote sender's uplink loss is not this receiver's download loss, and the
+// server's figure never includes it, so the max stays between two measures of
+// this receiver's own download.
 function cameraLayerLossPct(ownLink, cameraLossPct) {
   const camera = Number.isFinite(cameraLossPct) && cameraLossPct >= 0 ? cameraLossPct : null;
   const server = ownLink?.source === "server" && Number.isFinite(ownLink.lossPct) && ownLink.lossPct >= 0
@@ -170,6 +201,22 @@ function cameraLayerLossPct(ownLink, cameraLossPct) {
     : null;
   if (server === null) return camera;
   return camera === null ? server : Math.max(server, camera);
+}
+
+// cameraStreamsLossPct is the camera's loss on this receiver's download with
+// each camera stream discounted by its sender's reported uplink, through the
+// same own-link estimate that judges the ladder (selectOwnLinkMeasurements).
+// Pooled raw, two senders losing 8 % and 12 % upstream read as 6.7 % here and
+// pushed the good receiver's one camera layer to low for every tile. Only
+// video streams with the camera role count: screen shares and audio are other
+// layers' business. `pooledLossPct` is the raw camera pool, used only when no
+// camera stream can be measured. Null when the camera streams are all
+// unmeasurable (a near-outage sender): the server's figure then decides, as it
+// does for the own-link estimate.
+function cameraStreamsLossPct(streams, senderUplink, pooledLossPct) {
+  const cameraStreams = (Array.isArray(streams) ? streams : [])
+    .filter((stream) => stream && stream.kind === "video" && stream.role === "camera");
+  return selectOwnLinkMeasurements(cameraStreams, { pooledLossPct, senderUplink }).lossPct;
 }
 
 function chooseCameraLayer(layer, poorSamples, goodSamples, packetLossPct, droppedFramesPct) {
@@ -722,8 +769,53 @@ function chooseParticipantLayout({
   return rankedCandidates[0] || fallback;
 }
 
+// A remote camera tile is stalled when the sender says its camera is on, this
+// device is receiving it, and the decoded-frame count has not advanced for the
+// threshold. A null baseline (no frame progress observed yet) is not a stall.
+function videoStalled({ cameraOn, receiving, lastDecodeAdvanceMs, nowMs, thresholdMs = 3000 } = {}) {
+  if (!cameraOn || !receiving) return false;
+  if (!Number.isFinite(lastDecodeAdvanceMs) || !Number.isFinite(nowMs)) return false;
+  return nowMs - lastDecodeAdvanceMs >= thresholdMs;
+}
+
+// Per-tile frame-progress tracker, run once per stats sample. An inactive
+// sample (camera off or paused, not subscribed, local link down) drops the
+// baseline, so turning the camera on or resubscribing starts a fresh window
+// instead of inheriting an old timestamp. A count that changes in either
+// direction, including a reset to a lower value on a new track, is progress.
+function nextDecodeProgress(prev, decoded, nowMs, active, thresholdMs = 3000) {
+  if (!active || !Number.isFinite(decoded)) return { progress: undefined, stalled: false };
+  const progress = !prev || prev.framesDecoded !== decoded
+    ? { framesDecoded: decoded, advancedAtMs: nowMs }
+    : prev;
+  const stalled = videoStalled({
+    cameraOn: true,
+    receiving: true,
+    lastDecodeAdvanceMs: progress.advancedAtMs,
+    nowMs,
+    thresholdMs
+  });
+  return { progress, stalled };
+}
+
+// A remote sender is expected to deliver packets while its microphone is on,
+// or while its camera is on and this client receives that tile's video.
+function remoteSendingExpected({ micOn, cameraOn, subscribed } = {}) {
+  return micOn === true || (cameraOn === true && subscribed === true);
+}
+
+// The local link state drives the connection badge; a missing or default
+// value counts as up.
+function isLinkUp(connectionState) {
+  return (connectionState || "connected") === "connected";
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
+    videoStalled,
+    nextDecodeProgress,
+    remoteSendingExpected,
+    isLinkUp,
     normalizePacketCounter,
     normalizePacketLoss10,
     packetCounterDeltas,
@@ -732,12 +824,14 @@ if (typeof module !== "undefined") {
     chooseOwnLinkQuality,
     senderUplinkForStream,
     classifyParticipantQuality,
+    classifyRemoteParticipantQuality,
     stabilizeParticipantQuality,
     chooseAdaptationLevel,
     createClimbBackoff,
     shouldRecoverVideo,
     chooseCameraLayer,
     cameraLayerLossPct,
+    cameraStreamsLossPct,
     planCameraSimulcast,
     fitCameraSimulcastEncodings,
     applyServerDefaults,

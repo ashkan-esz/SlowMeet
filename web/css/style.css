@@ -677,7 +677,9 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-video video[hidden] { display: none; }
 .participant-avatar { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: linear-gradient(var(--avatar-angle, 135deg), #7c3aed, #ec4899); font-size: 48px; font-weight: 700; letter-spacing: .02em; }
 .participant-avatar[hidden] { display: none; }
-.participant-tile[data-camera="on"] .participant-avatar { display: none; }
+.participant-tile[data-camera="on"]:not([data-video-stalled="true"]) .participant-avatar { display: none; }
+/* A stalled camera keeps decoding (the element is never paused or display:none'd); only its pixels are hidden so the avatar shows. */
+.participant-tile[data-video-stalled="true"] .camera-video { visibility: hidden; }
 .participant-video::after { content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none; background: linear-gradient(to top, rgba(0,0,0,.72), transparent 34%); }
 .participant-mic { position: static; z-index: 4; display: grid; flex: 0 0 auto; width: 16px; height: 16px; min-height: 16px; place-items: center; padding: 0; color: #fff; background: transparent; border: 0; border-radius: 0; }
 .participant-mic[hidden] { display: none; }
@@ -685,9 +687,9 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-mic svg { width: 16px; height: 16px; }
 .participant-meta { position: absolute; left: 12px; bottom: 12px; z-index: 3; display: inline-flex; align-items: center; gap: 8px; max-width: calc(100% - 24px); min-width: 0; padding: 8px; color: #fff; background: rgba(0,0,0,.6); border-radius: 6px; }
 .participant-name { min-width: 0; overflow: hidden; color: #fff; font-size: 14px; font-weight: 500; line-height: 1.2; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0,0,0,.45); white-space: nowrap; }
-.participant-video-paused { position: absolute; inset-block-start: 8px; inset-inline-start: 50%; z-index: 4; display: inline-flex; align-items: center; gap: 5px; padding: 6px; color: #1c1608; background: rgba(251,191,36,.9); border-radius: 6px; font-size: 10px; font-weight: 750; line-height: 1; transform: translateX(-50%); white-space: nowrap; }
-.participant-video-paused[hidden] { display: none; }
-.participant-video-paused svg { width: 13px; height: 13px; }
+.participant-video-paused, .participant-video-stalled { position: absolute; inset-block-start: 8px; inset-inline-start: 50%; z-index: 4; display: inline-flex; align-items: center; gap: 5px; padding: 6px; color: #1c1608; background: rgba(251,191,36,.9); border-radius: 6px; font-size: 10px; font-weight: 750; line-height: 1; transform: translateX(-50%); white-space: nowrap; }
+.participant-video-paused[hidden], .participant-video-stalled[hidden] { display: none; }
+.participant-video-paused svg, .participant-video-stalled svg { width: 13px; height: 13px; }
 .participant-quality { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; z-index: 4; width: 8px; height: 8px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 1px 4px rgba(0,0,0,.45); }
 .participant-quality[hidden] { display: none; }
 .participant-tile[data-quality="good"] .participant-quality { background: #22c55e; }
@@ -865,7 +867,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-grid li.participant-tile.is-speaking[data-sharing="true"] { box-shadow: inset 0 0 0 2px var(--lm-accent); }
 .participant-grid li.participant-tile.is-focused { box-shadow: inset 0 0 0 2px #fff, inset 0 0 0 4px var(--lm-accent); }
 .participant-grid li.participant-tile:focus-visible { outline: 2px solid var(--lm-text); outline-offset: 2px; }
-.participant-video-paused, .participant-quality { pointer-events: none; }
+.participant-video-paused, .participant-video-stalled, .participant-quality { pointer-events: none; }
 .participant-meta .participant-mic { width: 16px; height: 16px; min-height: 16px; opacity: 1; pointer-events: none; }
 
 /* Final meeting surface pass: frame-first sizing, compact tiles, and quiet chrome. */
@@ -1606,7 +1608,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 .participant-you::before { margin-inline-end: 4px; color: var(--lm-text-subtle); content: "·"; }
 .participant-mic { width: 16px; height: 16px; min-height: 16px; color: var(--lm-text); }
 .participant-mic.is-off { color: #fff; background: var(--lm-danger); border-radius: 4px; }
-.participant-video-paused { color: var(--lm-on-warning); background: var(--lm-warning); }
+.participant-video-paused, .participant-video-stalled { color: var(--lm-on-warning); background: var(--lm-warning); }
 .participant-state { z-index: 3; color: var(--lm-text-muted); background: rgba(27, 34, 43, .94); border-color: var(--lm-border); }
 .participant-share-label { color: var(--lm-text); background: rgba(13, 16, 20, .84); border-color: rgba(133, 173, 255, .35); }
 .participant-quality { border-color: var(--lm-stage); }
@@ -3129,7 +3131,8 @@ body { overflow-x: hidden; }
 }
 
 .participant-tile[data-camera="off"] .participant-avatar,
-.participant-tile[data-camera="paused"] .participant-avatar {
+.participant-tile[data-camera="paused"] .participant-avatar,
+.participant-tile[data-video-stalled="true"] .participant-avatar {
   inset: 50% auto auto 50%;
   width: clamp(72px, 13vw, 132px);
   height: clamp(72px, 13vw, 132px);
@@ -3446,7 +3449,8 @@ body { overflow-x: hidden; }
 
 /* Treat the camera-off avatar and its status as one centered vertical group. */
 .meeting-layout-host[data-layout-mode="grid"] > .participant-grid[data-count="1"] > .participant-tile[data-camera="off"] .participant-avatar,
-.meeting-layout-host[data-layout-mode="grid"] > .participant-grid[data-count="1"] > .participant-tile[data-camera="paused"] .participant-avatar {
+.meeting-layout-host[data-layout-mode="grid"] > .participant-grid[data-count="1"] > .participant-tile[data-camera="paused"] .participant-avatar,
+.meeting-layout-host[data-layout-mode="grid"] > .participant-grid[data-count="1"] > .participant-tile[data-video-stalled="true"] .participant-avatar {
   inset-block-start: calc(50% - 18.5px);
 }
 

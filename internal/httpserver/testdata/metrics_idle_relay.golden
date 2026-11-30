@@ -22,6 +22,7 @@ slowmeet_video_publications{codec="h264"} 0
 slowmeet_video_frames_dropped_total{reason="queue_full"} 0
 slowmeet_video_frames_dropped_total{reason="fps_limit"} 0
 slowmeet_video_frames_dropped_total{reason="too_large"} 0
+slowmeet_video_frames_dropped_total{reason="incomplete"} 0
 slowmeet_video_mailbox_drops_total 0
 slowmeet_video_mailbox_peak_packets 0
 slowmeet_video_keyframes_total 0

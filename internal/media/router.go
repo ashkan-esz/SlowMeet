@@ -63,7 +63,15 @@ type publication struct {
 	// new video frame last arrived (noteVideoPacket). Camera layer selection
 	// reads it (hasRecentPacket).
 	lastPacketAt atomic.Int64
-	paused       atomic.Bool
+	// recovering is set when a video layer resumes after a gap longer than
+	// cameraLayerStallWindow; frameRunStart is when that resumed run of
+	// frames began. Until the run has lasted cameraLayerRecoverWindow, the
+	// layer is not live (hasRecentPacket). Both are written by
+	// noteVideoPacket before lastPacketAt, so a reader that sees the new
+	// lastPacketAt sees them too.
+	recovering    atomic.Bool
+	frameRunStart atomic.Int64
+	paused        atomic.Bool
 	// newestTimestamp is the newest RTP timestamp of this video
 	// publication's packets. Only its read loop touches it (noteVideoPacket).
 	newestTimestamp    uint32
@@ -129,6 +137,11 @@ type publicationTarget struct {
 	audio       *audioMailbox
 	done        chan struct{}
 	videoLosses atomic.Pointer[targetVideoLosses]
+	// lastRelayedKeyFrameRequest is when (Unix nanoseconds) a keyframe request
+	// from this receiver was last relayed to the publisher; see
+	// allowRelayedKeyFrameRequest. It lives on the target, one per receiver and
+	// publication, so it goes away with the receiver's track.
+	lastRelayedKeyFrameRequest atomic.Int64
 	// lastSentLayer tracks the camera layer most recently forwarded to this
 	// receiver by the owning publication, so a receiver that starts receiving
 	// the layer mid-GOP triggers a keyframe request. Written only by the
@@ -363,8 +376,29 @@ const (
 	// With room for 4, those were dropped, the picture could not continue
 	// from its own keyframe, and the receiver froze until it asked for the
 	// next one (B19 in docs/network-testing.md). 64 is one second at 60 fps.
-	maxQueuedVideoFrames      = 64
-	cameraLayerActivityWindow = 3 * time.Second
+	maxQueuedVideoFrames = 64
+	// cameraLayerStallWindow is how long a simulcast layer may go without a
+	// new frame before it stops counting as live. A layer of a slow camera
+	// can pause for a few frame intervals without being stopped: 30 frame
+	// intervals at 30 fps and about 5 at 5 fps. One second is safely above
+	// those gaps, and short enough that a viewer on a layer whose publisher
+	// stopped it does not sit on a blank tile for seconds.
+	cameraLayerStallWindow = 1 * time.Second
+	// cameraLayerRecoverWindow is how long a layer that went stale must keep
+	// delivering frames, without a gap longer than cameraLayerStallWindow,
+	// before it counts as live again while another layer is live. Each
+	// switch between layers costs the receiver a keyframe request, so a layer
+	// that resumes briefly must not pull the receiver back and forth. It does
+	// not hold back a receiver with no live layer: then the resumed layer is
+	// selected on its first frame (selectedCameraLayerLocked). A layer that
+	// has never gone stale is live as soon as its first frame arrives.
+	cameraLayerRecoverWindow = 2 * time.Second
+	// cameraLayerFallbackWindow is how long a layer's last frame still counts
+	// when no layer is live under the strict rule. A badly congested publisher
+	// can send its only layer below 1 fps, and with the 1 s stall window the
+	// receiver's tile would go blank between frames. Three seconds is the
+	// window the router used before the stall and recover windows existed.
+	cameraLayerFallbackWindow = 3 * time.Second
 	// maxFramePackets bounds a buffered frame; a frame with more packets is
 	// dropped whole. It must hold a keyframe at the highest bitrate cap: a
 	// 1080p keyframe at the 3 Mbps default reaches ~150 KB, about 130 full
@@ -866,14 +900,27 @@ func (r *Router) writeFirstVideoKeyFrame(pub *publication, onError func(error)) 
 	r.writeVideoKeyFrame(pub, onError)
 }
 
+// requestVideoKeyFrame asks for a keyframe for receiverID after its
+// negotiation completed. Each simulcast layer is its own publication, but the
+// receiver only gets the layer it is selected for (resolveFrameTargets), so
+// only that layer's publisher is asked: asking every layer made each
+// renegotiation of one bad receiver cost a keyframe on all three layers of
+// every good publisher. A layer the receiver is not on is asked for when the
+// receiver switches to it (requestVideoKeyFrameForPublication).
 func (r *Router) requestVideoKeyFrame(receiverID string, onError func(error)) {
 	var requests []*videoKeyFrameRetry
 	r.mu.Lock()
+	now := time.Now()
 	for _, pub := range r.pubs {
 		if (pub.role != SourceRoleCamera && pub.role != SourceRoleScreen) || pub.source == nil || pub.remote == nil || pub.paused.Load() {
 			continue
 		}
 		if pub.senders[receiverID] == nil {
+			continue
+		}
+		// An empty selection means no layer reaches the receiver right now,
+		// so no layer of the publication is asked on its behalf.
+		if pub.layer != "" && r.selectedCameraLayerLocked(pub, receiverID, now) != pub.layer {
 			continue
 		}
 		if request := r.scheduleVideoKeyFrameRetryLocked(pub, receiverID, onError); request != nil {
@@ -1227,6 +1274,59 @@ func (pub *publication) allowKeyFrameRequest(now time.Time) bool {
 	return pub.lastKeyFrameRequest.CompareAndSwap(last, now.UnixNano())
 }
 
+// receiverKeyFrameRequestInterval is the shortest gap between two keyframe
+// requests a single receiver may have relayed to a publisher (PLI or FIR).
+// The shared budget above lets one request through per 200 ms from any
+// receiver, so a receiver whose picture keeps freezing could still cost the
+// publisher about one keyframe every 250 ms on its layer. A receiver that
+// needs a keyframe again within a second is not helped by a faster one: the
+// encoder needs about that long to produce and send the last one. The SFU's
+// own requests (layer switches, drop repair, renegotiation) are not limited
+// by this.
+const receiverKeyFrameRequestInterval = time.Second
+
+// receiverKeyFrameRequestClear reports whether this receiver's last relayed
+// keyframe request is at least receiverKeyFrameRequestInterval old. It does
+// not record anything; the slot is taken by takeRelayedKeyFrameRequest.
+func (t *publicationTarget) receiverKeyFrameRequestClear(now time.Time) bool {
+	last := t.lastRelayedKeyFrameRequest.Load()
+	return last == 0 || now.UnixNano()-last >= int64(receiverKeyFrameRequestInterval)
+}
+
+// takeRelayedKeyFrameRequest records a relayed keyframe request for this
+// receiver at now, unless another request took the slot first.
+func (t *publicationTarget) takeRelayedKeyFrameRequest(now time.Time) bool {
+	last := t.lastRelayedKeyFrameRequest.Load()
+	if last != 0 && now.UnixNano()-last < int64(receiverKeyFrameRequestInterval) {
+		return false
+	}
+	return t.lastRelayedKeyFrameRequest.CompareAndSwap(last, now.UnixNano())
+}
+
+// keyFrameRequestAllowed decides whether a receiver's PLI or FIR is relayed to
+// the publisher. The keyframe must not be in transit already, the receiver's
+// own interval must be clear, and the publication's shared budget must allow
+// a request. The receiver's slot is taken only once the request is granted:
+// a request the shared budget refuses leaves the receiver free to ask again
+// when the shared budget opens, not a full receiver interval later.
+func (route *feedbackRoute) keyFrameRequestAllowed(now time.Time) bool {
+	if route.pub.keyFrameInTransit(now) {
+		return false
+	}
+	if route.videoTarget != nil && !route.videoTarget.receiverKeyFrameRequestClear(now) {
+		return false
+	}
+	if !route.pub.allowKeyFrameRequest(now) {
+		return false
+	}
+	if route.videoTarget != nil && !route.videoTarget.takeRelayedKeyFrameRequest(now) {
+		// Another request took this receiver's slot concurrently; the
+		// shared slot is then spent, which the shared interval absorbs.
+		return false
+	}
+	return true
+}
+
 func newFeedbackRoute(pub *publication, target *publicationTarget) *feedbackRoute {
 	route := &feedbackRoute{source: pub.source, ssrc: uint32(pub.remote.SSRC()), pub: pub}
 	if pub.remote.Kind() == pion.RTPCodecTypeVideo {
@@ -1270,16 +1370,14 @@ func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], rel
 		current := route.Load()
 		if !feedbackConcernsPublisher(packets) {
 			// routeFilteredRTCPFeedback returns nothing for a batch with
-			// no keyframe request, NACK or REMB, so only the metrics see it.
+			// no keyframe request or NACK, so only the metrics see it.
 			relayed.Observe(packets)
 			continue
 		}
 		now := time.Now()
 		var keyFrameAllowed func() bool
 		if current.pub != nil {
-			keyFrameAllowed = func() bool {
-				return !current.pub.keyFrameInTransit(now) && current.pub.allowKeyFrameRequest(now)
-			}
+			keyFrameAllowed = func() bool { return current.keyFrameRequestAllowed(now) }
 		}
 		routed := routeFilteredRTCPFeedback(packets, current.ssrc, current.publisherResendable(now), keyFrameAllowed)
 		relayed.Observe(packets)
@@ -1306,15 +1404,18 @@ func readSenderRTCP(sender interface {
 }
 
 // routeRTCPFeedback keeps only the subscriber feedback a publisher can act on
-// and retargets it at the publisher's own track: keyframe requests (PLI, FIR),
-// retransmission requests (NACK), and REMB.
+// and retargets it at the publisher's own track: keyframe requests (PLI, FIR)
+// and retransmission requests (NACK).
 //
 // Everything else describes the SFU-to-subscriber leg and is dropped. Receiver
 // reports and transport-wide congestion feedback name the subscriber-side SSRC
 // and sequence space, which the publisher does not know, and the SFU already
 // sends the publisher its own reports and transport-cc feedback for the
-// publisher-to-SFU leg (internal/webrtc/peer.go). On a relayed two-person call
-// 99.9% of the forwarded batches were of this kind (see
+// publisher-to-SFU leg (internal/webrtc/peer.go). REMB is dropped too: it is a
+// receiver's bandwidth estimate for the one leg to it, and a publisher applies
+// it as a send-rate cap on every receiver, so one receiver on a bad link would
+// lower the stream for the whole room. On a relayed two-person call 99.9% of
+// the forwarded batches were of this kind (see
 // docs/vps-regression-diagnostics.md), each one an SRTCP encrypt, a send, and
 // bytes on the publisher's downlink.
 func routeRTCPFeedback(packets []rtcp.Packet, sourceSSRC uint32) []rtcp.Packet {
@@ -1361,22 +1462,17 @@ func routeFilteredRTCPFeedback(packets []rtcp.Packet, sourceSSRC uint32, resenda
 				copy.Nacks = append([]rtcp.NackPair(nil), feedback.Nacks...)
 			}
 			routed = append(routed, &copy)
-		case *rtcp.ReceiverEstimatedMaximumBitrate:
-			// Sent only by receivers without transport-cc; a publisher's
-			// browser applies it as a send-rate cap, so it stays forwarded.
-			routed = append(routed, packet)
 		}
 	}
 	return routed
 }
 
 // feedbackConcernsPublisher reports whether a batch holds a packet that
-// routeFilteredRTCPFeedback acts on: a keyframe request, a NACK or a REMB.
+// routeFilteredRTCPFeedback acts on: a keyframe request or a NACK.
 func feedbackConcernsPublisher(packets []rtcp.Packet) bool {
 	for _, packet := range packets {
 		switch packet.(type) {
-		case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest,
-			*rtcp.TransportLayerNack, *rtcp.ReceiverEstimatedMaximumBitrate:
+		case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest, *rtcp.TransportLayerNack:
 			return true
 		}
 	}
@@ -1799,7 +1895,34 @@ func (r *Router) requestVideoKeyFrameForPublication(pub *publication, receiverID
 	r.writeFirstVideoKeyFrame(pub, nil)
 }
 
+// selectedCameraLayerLocked returns the layer the receiver is on at now. It
+// makes three passes, each choosing the layer nearest the receiver's
+// preference among the layers that pass accepts:
+//  1. strict: hasRecentPacket, so a stale layer must finish its recover window;
+//  2. a frame within cameraLayerStallWindow, ignoring the recover window, so a
+//     layer that just resumed is taken over one that has been silent longer;
+//  3. a frame within cameraLayerFallbackWindow, so a sparse layer still counts
+//     while nothing fresher exists.
+//
+// A receiver is therefore never held back by the recover window alone, and
+// never handed a layer silent for longer than a fresher one it could take.
 func (r *Router) selectedCameraLayerLocked(pub *publication, receiverID string, now time.Time) string {
+	for _, live := range [...]func(*publication, time.Time) bool{
+		(*publication).hasRecentPacket,
+		(*publication).hasFrameWithinStall,
+		(*publication).hasFrameWithin,
+	} {
+		if layer := r.nearestCameraLayerLocked(pub, receiverID, now, live); layer != "" {
+			return layer
+		}
+	}
+	return ""
+}
+
+// nearestCameraLayerLocked returns the layer nearest the receiver's preferred
+// one among the publication's layers that live reports as live, or "" when
+// none is.
+func (r *Router) nearestCameraLayerLocked(pub *publication, receiverID string, now time.Time, live func(*publication, time.Time) bool) string {
 	preferred := r.cameraLayers[receiverID]
 	if !validCameraLayer(preferred) {
 		preferred = "medium"
@@ -1810,7 +1933,7 @@ func (r *Router) selectedCameraLayerLocked(pub *publication, receiverID string, 
 	selectedRank := len(cameraLayersByQuality)
 	for rank, layer := range cameraLayersByQuality {
 		candidate := r.pubs[pub.layerKeys[rank]]
-		if candidate == nil || candidate.tracks[receiverID] == nil || !candidate.hasRecentPacket(now) {
+		if candidate == nil || candidate.tracks[receiverID] == nil || !live(candidate, now) {
 			continue
 		}
 		distance := rank - preferredRank
@@ -1858,12 +1981,46 @@ func (pub *publication) noteVideoPacket(packet *rtp.Packet, now time.Time) {
 	}
 	pub.newestTimestamp = packet.Timestamp
 	pub.hasNewestTimestamp = true
+	if last := pub.lastPacketAt.Load(); last != 0 && now.UnixNano()-last > int64(cameraLayerStallWindow) {
+		// The layer had stopped: this frame starts a new run of frames.
+		pub.frameRunStart.Store(now.UnixNano())
+		pub.recovering.Store(true)
+	}
 	pub.lastPacketAt.Store(now.UnixNano())
 }
 
-func (pub *publication) hasRecentPacket(now time.Time) bool {
+// hasFrameWithinStall reports whether a video layer delivered a new frame
+// within cameraLayerStallWindow of now, ignoring the recover window.
+func (pub *publication) hasFrameWithinStall(now time.Time) bool {
+	return pub.frameWithin(now, cameraLayerStallWindow)
+}
+
+// hasFrameWithin reports whether a video layer delivered a new frame within
+// cameraLayerFallbackWindow of now, ignoring the stall and recover windows.
+func (pub *publication) hasFrameWithin(now time.Time) bool {
+	return pub.frameWithin(now, cameraLayerFallbackWindow)
+}
+
+// frameWithin reports whether a video layer delivered a new frame within window
+// of now.
+func (pub *publication) frameWithin(now time.Time, window time.Duration) bool {
 	lastPacketAt := pub.lastPacketAt.Load()
-	return lastPacketAt != 0 && now.UnixNano()-lastPacketAt <= int64(cameraLayerActivityWindow)
+	return lastPacketAt != 0 && now.UnixNano()-lastPacketAt <= int64(window)
+}
+
+// hasRecentPacket reports whether a video layer is live at now under the
+// strict rule: it has a frame within cameraLayerStallWindow, and if it went
+// stale before, its current run of frames has lasted cameraLayerRecoverWindow.
+// Audio and hand-stamped test publications never set recovering, so they are
+// live as soon as lastPacketAt is recent.
+func (pub *publication) hasRecentPacket(now time.Time) bool {
+	if !pub.frameWithin(now, cameraLayerStallWindow) {
+		return false
+	}
+	if !pub.recovering.Load() {
+		return true
+	}
+	return now.UnixNano()-pub.frameRunStart.Load() >= int64(cameraLayerRecoverWindow)
 }
 
 type videoFrameBuffer struct {
@@ -1879,6 +2036,12 @@ type videoFrameBuffer struct {
 	// oversized counts frames given up for exceeding the buffer limits; it
 	// survives the resets between frames.
 	oversized uint32
+	// discarded counts incomplete frames that a newer timestamp pushed out
+	// before their marker arrived (a lost marker or a whole lost frame). Their
+	// packets were never forwarded, so the receivers lost the frame; the
+	// publication answers it as a dropped frame (queueVideoPacket). It survives
+	// the resets between frames too.
+	discarded uint32
 	// lastFramePackets is the packet count of the latest complete frame, used
 	// to size the next frame's packet slice. It survives the resets too.
 	lastFramePackets int
@@ -1894,7 +2057,9 @@ type videoFrame struct {
 }
 
 // add returns a complete video frame only after its marker packet arrives.
-// A timestamp change before the marker discards the previous incomplete frame.
+// A timestamp change before the marker discards the previous incomplete frame
+// and counts it in discarded, so queueVideoPacket can treat it as a dropped
+// frame and ask the publisher for a keyframe.
 func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 	if !f.active {
 		if f.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, f.lastTimestamp) {
@@ -1904,6 +2069,9 @@ func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 	} else if f.timestamp != packet.Timestamp {
 		if !rtpTimestampAfter(packet.Timestamp, f.timestamp) {
 			return nil, 0, false
+		}
+		if !f.dropping && len(f.packets) > 0 {
+			f.discarded++
 		}
 		f.start(packet.Timestamp)
 	}
@@ -1949,7 +2117,7 @@ func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 		lastFramePackets = len(packets)
 	}
 	lastTimestamp, hasLastTimestamp := frameTimestamp, true
-	*f = videoFrameBuffer{lastTimestamp: lastTimestamp, hasLastTimestamp: hasLastTimestamp, oversized: f.oversized, lastFramePackets: lastFramePackets}
+	*f = videoFrameBuffer{lastTimestamp: lastTimestamp, hasLastTimestamp: hasLastTimestamp, oversized: f.oversized, discarded: f.discarded, lastFramePackets: lastFramePackets}
 	if !complete {
 		return nil, 0, false
 	}
@@ -1989,6 +2157,7 @@ func (f *videoFrameBuffer) start(timestamp uint32) {
 	lastTimestamp, hasLastTimestamp := f.lastTimestamp, f.hasLastTimestamp
 	*f = videoFrameBuffer{
 		oversized:        f.oversized,
+		discarded:        f.discarded,
 		lastFramePackets: f.lastFramePackets,
 		timestamp:        timestamp,
 		lastTimestamp:    lastTimestamp,
