@@ -2594,10 +2594,10 @@ func TestApplyPendingCandidatesRequeuesRemainderOnError(t *testing.T) {
 	c.writerDone = make(chan struct{})
 	peer := &restartSignalingPeer{}
 
-	first := Message{Version: ProtocolVersion, Type: TypeCandidate, Candidate: "candidate:first"}
-	broken := Message{Version: ProtocolVersion, Type: TypeCandidate, Candidate: "candidate:broken"}
-	third := Message{Version: ProtocolVersion, Type: TypeCandidate, Candidate: "candidate:third"}
-	c.pendingCandidates = []Message{first, broken, third}
+	first := queuedICECandidate{candidate: "candidate:first"}
+	broken := queuedICECandidate{candidate: "candidate:broken"}
+	third := queuedICECandidate{candidate: "candidate:third"}
+	c.pendingCandidates = []queuedICECandidate{first, broken, third}
 	peer.remoteAnswer = "restart answer"
 
 	peer.failCandidates = map[string]bool{"candidate:broken": true}
@@ -2605,10 +2605,10 @@ func TestApplyPendingCandidatesRequeuesRemainderOnError(t *testing.T) {
 	if err == nil {
 		t.Fatal("the failing candidate error was not surfaced")
 	}
-	if len(peer.candidates) != 1 || peer.candidates[0] != first.Candidate {
+	if len(peer.candidates) != 1 || peer.candidates[0] != first.candidate {
 		t.Fatalf("applied candidates = %v, want only the first", peer.candidates)
 	}
-	if len(c.pendingCandidates) != 1 || c.pendingCandidates[0].Candidate != third.Candidate {
+	if len(c.pendingCandidates) != 1 || c.pendingCandidates[0].candidate != third.candidate {
 		t.Fatalf("queued candidates = %v, want the third preserved for retry", c.pendingCandidates)
 	}
 }

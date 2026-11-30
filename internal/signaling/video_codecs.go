@@ -64,6 +64,14 @@ func (h *Hub) setVideoCodecClaimLocked(participantID string, claim []string) {
 // the list changed, the room (except excluded, which learns it another way)
 // is told with video_codec_state. h.mu must be held.
 func (h *Hub) refreshRoomVideoCodecsLocked(allowed []string, excluded *client) []string {
+	h.updateRoomVideoCodecsLocked(allowed, excluded)
+	return slices.Clone(h.roomVideoCodecs)
+}
+
+// updateRoomVideoCodecsLocked is refreshRoomVideoCodecsLocked without the
+// returned copy, for callers that only need the room told of the change.
+// h.mu must be held.
+func (h *Hub) updateRoomVideoCodecsLocked(allowed []string, excluded *client) {
 	room := make([]string, 0, len(allowed))
 	for _, codec := range allowed {
 		supportedByAll := true
@@ -83,5 +91,4 @@ func (h *Hub) refreshRoomVideoCodecsLocked(allowed []string, excluded *client) [
 			Version: ProtocolVersion, Type: TypeVideoCodecState, RoomVideoCodecs: room,
 		})
 	}
-	return slices.Clone(room)
 }
