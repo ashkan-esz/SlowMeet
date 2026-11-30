@@ -5661,8 +5661,10 @@ function setTextIfChanged(node, text) {
 }
 
 function updateConnectionMetrics(values) {
+  // Only the changed fields are built; every field here reads its own old
+  // value (or `values`) before the single assign, so the result matches a
+  // full copy of connectionMetrics with these fields overwritten.
   const next = {
-    ...connectionMetrics,
     iceState: values.ice || connectionMetrics.iceState,
     lastSampleAt: values.timestamp || Date.now(),
     rttMs: values.rttMs === undefined ? connectionMetrics.rttMs : values.rttMs,
@@ -5762,17 +5764,20 @@ async function updateDiagnostics() {
 function audioUplinkJitterFromReport(report) {
   if (!report || typeof report.forEach !== "function") return null;
   let outbound;
+  const remoteInbounds = [];
   report.forEach((stat) => {
     if (stat.type === "outbound-rtp" && (stat.kind === "audio" || stat.mediaType === "audio")) outbound = stat;
+    if (stat.type === "remote-inbound-rtp") remoteInbounds.push(stat);
   });
   if (!outbound) return null;
+  // The match depends on the final outbound stat, so it is resolved after the
+  // single collection pass; the last matching entry still wins.
   let remoteInbound;
-  report.forEach((stat) => {
-    if (stat.type === "remote-inbound-rtp" &&
-        (stat.localId === outbound.id || (stat.ssrc != null && stat.ssrc === outbound.ssrc))) {
+  for (const stat of remoteInbounds) {
+    if (stat.localId === outbound.id || (stat.ssrc != null && stat.ssrc === outbound.ssrc)) {
       remoteInbound = stat;
     }
-  });
+  }
   if (!Number.isFinite(remoteInbound?.jitter)) return null;
   if (Number.isFinite(outbound.timestamp) && Number.isFinite(remoteInbound.timestamp) &&
       outbound.timestamp - remoteInbound.timestamp > cameraUplinkReportMaxAgeMs) {
@@ -5901,7 +5906,9 @@ async function runDiagnosticsUpdate() {
   const trackStatsOwners = new Map();
   const participantStats = new Map();
   const packetCounters = new Map();
-  const videoPlayoutSamples = new Map(previousStats?.videoPlayoutSamples || []);
+  // Reuses the previous tick's Map in place: nothing reads the old entries
+  // after this tick writes to it, and previousStats is replaced at the end.
+  const videoPlayoutSamples = previousStats?.videoPlayoutSamples ?? new Map();
   let lostPacketsSincePreviousSample = 0;
   let receivedPacketsSincePreviousSample = 0;
   // Per-stream window measurements for the own-link loss estimate; the
@@ -6323,6 +6330,23 @@ async function runDiagnosticsUpdate() {
     };
   }
   values.audioProcessing = audioProcessingSettings(localStream?.getAudioTracks()[0]);
+  const historyTiles = [];
+  for (const [participantID, element] of participantElements) {
+    const participantStat = participantStats.get(participantID);
+    historyTiles.push({
+      local: participantID === localParticipantID,
+      quality: element.item.dataset.quality || "unknown",
+      rttMs: values.rttMs,
+      packetLossPct: participantID === localParticipantID
+        ? values.packetLoss
+        : participantStat
+          ? packetLossPercentFromDeltas(participantStat.lostPackets, participantStat.receivedPackets)
+          : values.packetLoss,
+      connection: element.item.dataset.connection || "connected",
+      mic: element.item.dataset.mic || "unknown",
+      camera: element.item.dataset.camera || "unknown"
+    });
+  }
   connectionDiagnosticHistory.push({
     timestamp: new Date(values.timestamp).toISOString(),
     micEnabled: Boolean(localStream?.getAudioTracks().some((track) =>
@@ -6343,26 +6367,12 @@ async function runDiagnosticsUpdate() {
       audioBytesReceived: receivedAudioBytes,
       audioBytesSent: sentAudioBytes
     },
-    tiles: [...participantElements.entries()].map(([participantID, element]) => ({
-      local: participantID === localParticipantID,
-      quality: element.item.dataset.quality || "unknown",
-      rttMs: values.rttMs,
-      packetLossPct: participantID === localParticipantID
-        ? values.packetLoss
-        : participantStats.has(participantID)
-          ? packetLossPercentFromDeltas(
-            participantStats.get(participantID).lostPackets,
-            participantStats.get(participantID).receivedPackets
-          )
-          : values.packetLoss,
-      connection: element.item.dataset.connection || "connected",
-      mic: element.item.dataset.mic || "unknown",
-      camera: element.item.dataset.camera || "unknown"
-    }))
+    tiles: historyTiles
   });
+  // Exactly one entry is pushed per call and the cap is enforced on every
+  // call, so at most one entry exceeds it.
   if (connectionDiagnosticHistory.length > maxConnectionDiagnosticSamples) {
-    connectionDiagnosticHistory.splice(0,
-      connectionDiagnosticHistory.length - maxConnectionDiagnosticSamples);
+    connectionDiagnosticHistory.shift();
   }
   // The pretty-printed diagnostics dump is only consumed by the settings
   // panel; skip the serialization when it cannot be seen. The network_state
