@@ -3829,7 +3829,7 @@ function runSpeakerDetection(timestamp) {
     : speakerDetectionIntervalMs;
   lastSpeakerDetectionAt = now;
   const levelAlpha = 1 - Math.exp(-sampleInterval / speakerLevelTimeConstantMs);
-  speakerAnalyzers.forEach((entry, participantID) => {
+  for (const [participantID, entry] of speakerAnalyzers) {
     entry.analyser.getByteTimeDomainData(entry.data);
     let total = 0;
     const data = entry.data;
@@ -3882,7 +3882,7 @@ function runSpeakerDetection(timestamp) {
       entry.quietSince = 0;
       setSpeakerState(participantID, false);
     }
-  });
+  }
   speakerAnimationFrame = speakerAnalyzers.size > 0
     ? requestAnimationFrame(runSpeakerDetection) : undefined;
 }
