@@ -61,6 +61,13 @@ func (s *Server) SetTURNStats(stats func() TURNStats) {
 	s.turnStats = stats
 }
 
+// The probe bodies are constant, so they are encoded once here. Each equals
+// what json.Encoder wrote for the map, including its trailing newline.
+var (
+	healthResponseBody = []byte("{\"status\":\"ok\"}\n")
+	readyResponseBody  = []byte("{\"status\":\"ready\"}\n")
+)
+
 type participantPreviewRequest struct {
 	Password string `json:"password"`
 }
@@ -98,7 +105,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		_, _ = w.Write(healthResponseBody)
 	})
 	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodGet) {
@@ -109,13 +116,13 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ready"})
+		_, _ = w.Write(readyResponseBody)
 	})
 	mux.HandleFunc("/config", func(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
-		cfg := store.Snapshot()
+		cfg := store.Current()
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -192,8 +199,8 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
-		cfg := store.Snapshot()
-		writeICEConfig(w, cfg, browserICEServers(cfg, time.Now(), false))
+		cfg := store.Current()
+		writeICEConfig(w, *cfg, browserICEServers(*cfg, time.Now(), false))
 	})
 	mux.HandleFunc("/ice-config/credentials", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -211,58 +218,59 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		cfg := store.Snapshot()
-		writeICEConfig(w, cfg, browserICEServers(cfg, time.Now(), true))
+		cfg := store.Current()
+		writeICEConfig(w, *cfg, browserICEServers(*cfg, time.Now(), true))
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
-		cfg := store.Snapshot()
+		cfg := store.Current()
 		snapshot := hub.Metrics().Snapshot()
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, _ = fmt.Fprintf(w, "slowmeet_active_participants %d\n", meetingState.Count())
-		_, _ = fmt.Fprintf(w, "slowmeet_peer_connections %d\n", snapshot.PeerConnections)
+		var buf bytes.Buffer
+		_, _ = fmt.Fprintf(&buf, "slowmeet_active_participants %d\n", meetingState.Count())
+		_, _ = fmt.Fprintf(&buf, "slowmeet_peer_connections %d\n", snapshot.PeerConnections)
 		if app.turnStats != nil {
 			stats := app.turnStats()
 			// One per relay candidate a browser (or a relay-only SFU peer)
 			// currently holds; a rotating method holds several at a time.
-			_, _ = fmt.Fprintf(w, "slowmeet_turn_allocations %d\n", stats.Allocations)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_turn_allocations %d\n", stats.Allocations)
 			// Each transport's listener holds a limited number of connections
 			// and makes further clients wait once it is full.
-			_, _ = fmt.Fprintf(w, "slowmeet_turn_stream_connections{transport=\"tcp\"} %d\n", stats.TCPConnections)
-			_, _ = fmt.Fprintf(w, "slowmeet_turn_stream_connections{transport=\"tls\"} %d\n", stats.TLSConnections)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_turn_stream_connections{transport=\"tcp\"} %d\n", stats.TCPConnections)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_turn_stream_connections{transport=\"tls\"} %d\n", stats.TLSConnections)
 		}
-		_, _ = fmt.Fprintf(w, "slowmeet_connection_failures_total %d\n", snapshot.ConnectionFailures)
-		_, _ = fmt.Fprintf(w, "slowmeet_reconnects_total %d\n", snapshot.Reconnects)
-		_, _ = fmt.Fprintf(w, "slowmeet_ice_restarts_total{reason=\"recovery\"} %d\n", snapshot.ICERestartsRecovery)
-		_, _ = fmt.Fprintf(w, "slowmeet_ice_restarts_total{reason=\"rotate\"} %d\n", snapshot.ICERestartsRotate)
-		_, _ = fmt.Fprintf(w, "slowmeet_ice_restarts_total{reason=\"switch\"} %d\n", snapshot.ICERestartsSwitch)
-		_, _ = fmt.Fprintf(w, "slowmeet_network_samples_total %d\n", snapshot.NetworkSamples)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_connection_failures_total %d\n", snapshot.ConnectionFailures)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_reconnects_total %d\n", snapshot.Reconnects)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_ice_restarts_total{reason=\"recovery\"} %d\n", snapshot.ICERestartsRecovery)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_ice_restarts_total{reason=\"rotate\"} %d\n", snapshot.ICERestartsRotate)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_ice_restarts_total{reason=\"switch\"} %d\n", snapshot.ICERestartsSwitch)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_network_samples_total %d\n", snapshot.NetworkSamples)
 		audioDrops := hub.AudioDrops()
-		_, _ = fmt.Fprintf(w, "slowmeet_audio_admission_drops_total %d\n", audioDrops.Admission)
-		_, _ = fmt.Fprintf(w, "slowmeet_audio_queue_overflow_drops_total %d\n", audioDrops.QueueOverflow)
-		_, _ = fmt.Fprintf(w, "slowmeet_audio_queue_expired_drops_total %d\n", audioDrops.QueueExpired)
-		_, _ = fmt.Fprintf(w, "slowmeet_audio_write_failures_total %d\n", audioDrops.WriteFailures)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_audio_admission_drops_total %d\n", audioDrops.Admission)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_audio_queue_overflow_drops_total %d\n", audioDrops.QueueOverflow)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_audio_queue_expired_drops_total %d\n", audioDrops.QueueExpired)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_audio_write_failures_total %d\n", audioDrops.WriteFailures)
 		videoCodecs := hub.VideoCodecs()
-		_, _ = fmt.Fprintf(w, "slowmeet_video_codec_switches_total %d\n", videoCodecs.Switches)
-		_, _ = fmt.Fprintf(w, "slowmeet_video_subscriptions_withheld %d\n", videoCodecs.Withheld)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_codec_switches_total %d\n", videoCodecs.Switches)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_subscriptions_withheld %d\n", videoCodecs.Withheld)
 		for _, codec := range config.SupportedVideoCodecs() {
-			_, _ = fmt.Fprintf(w, "slowmeet_video_publications{codec=%q} %d\n", codec, videoCodecs.Publications[codec])
+			_, _ = fmt.Fprintf(&buf, "slowmeet_video_publications{codec=%q} %d\n", codec, videoCodecs.Publications[codec])
 		}
 		videoDrops := hub.VideoDrops()
-		_, _ = fmt.Fprintf(w, "slowmeet_video_frames_dropped_total{reason=\"queue_full\"} %d\n", videoDrops.FramesQueueFull)
-		_, _ = fmt.Fprintf(w, "slowmeet_video_frames_dropped_total{reason=\"fps_limit\"} %d\n", videoDrops.FramesFPSLimit)
-		_, _ = fmt.Fprintf(w, "slowmeet_video_frames_dropped_total{reason=\"too_large\"} %d\n", videoDrops.FramesTooLarge)
-		_, _ = fmt.Fprintf(w, "slowmeet_video_mailbox_drops_total %d\n", videoDrops.MailboxPackets)
-		_, _ = fmt.Fprintf(w, "slowmeet_video_mailbox_peak_packets %d\n", videoDrops.MailboxPeak)
-		_, _ = fmt.Fprintf(w, "slowmeet_video_keyframes_total %d\n", videoDrops.KeyFrames)
-		_, _ = fmt.Fprintf(w, "slowmeet_video_frame_queue_peak_frames %d\n", videoDrops.FrameQueuePeak)
-		_, _ = fmt.Fprintf(w, "slowmeet_video_frame_wait_max_ms %d\n", videoDrops.FrameWaitMax.Milliseconds())
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frames_dropped_total{reason=\"queue_full\"} %d\n", videoDrops.FramesQueueFull)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frames_dropped_total{reason=\"fps_limit\"} %d\n", videoDrops.FramesFPSLimit)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frames_dropped_total{reason=\"too_large\"} %d\n", videoDrops.FramesTooLarge)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_mailbox_drops_total %d\n", videoDrops.MailboxPackets)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_mailbox_peak_packets %d\n", videoDrops.MailboxPeak)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_keyframes_total %d\n", videoDrops.KeyFrames)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frame_queue_peak_frames %d\n", videoDrops.FrameQueuePeak)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_video_frame_wait_max_ms %d\n", videoDrops.FrameWaitMax.Milliseconds())
 		relayed := hub.RTCPRelay()
-		_, _ = fmt.Fprintf(w, "slowmeet_rtcp_relayed_batches_total %d\n", relayed.Batches)
-		_, _ = fmt.Fprintf(w, "slowmeet_rtcp_forwarded_batches_total %d\n", relayed.ForwardedBatches)
-		_, _ = fmt.Fprintf(w, "slowmeet_rtcp_relayed_report_only_batches_total %d\n", relayed.ReportOnlyBatches)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_rtcp_relayed_batches_total %d\n", relayed.Batches)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_rtcp_forwarded_batches_total %d\n", relayed.ForwardedBatches)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_rtcp_relayed_report_only_batches_total %d\n", relayed.ReportOnlyBatches)
 		for _, entry := range []struct {
 			kind  string
 			count uint64
@@ -271,34 +279,35 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			{"receiver_report", relayed.ReceiverReport}, {"sender_report", relayed.SenderReport},
 			{"transport_cc", relayed.TransportCC}, {"remb", relayed.REMB}, {"other", relayed.Other},
 		} {
-			_, _ = fmt.Fprintf(w, "slowmeet_rtcp_relayed_total{type=%q} %d\n", entry.kind, entry.count)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_rtcp_relayed_total{type=%q} %d\n", entry.kind, entry.count)
 		}
-		_, _ = fmt.Fprintf(w, "slowmeet_network_sample_available %d\n", boolMetric(snapshot.HasNetworkSample))
+		_, _ = fmt.Fprintf(&buf, "slowmeet_network_sample_available %d\n", boolMetric(snapshot.HasNetworkSample))
 		if snapshot.HasNetworkSample {
-			_, _ = fmt.Fprintf(w, "slowmeet_last_network_sample_timestamp_seconds %d\n", snapshot.LastNetworkSample)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_last_network_sample_timestamp_seconds %d\n", snapshot.LastNetworkSample)
 		}
 		if snapshot.HasRTT {
-			_, _ = fmt.Fprintf(w, "slowmeet_average_rtt_ms %.1f\n", snapshot.AverageRTTMs)
-			_, _ = fmt.Fprintf(w, "slowmeet_last_rtt_ms %d\n", snapshot.LastRTTMs)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_average_rtt_ms %.1f\n", snapshot.AverageRTTMs)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_last_rtt_ms %d\n", snapshot.LastRTTMs)
 		}
 		if snapshot.HasPacketLoss {
-			_, _ = fmt.Fprintf(w, "slowmeet_last_packet_loss_percent %.1f\n", float64(snapshot.LastPacketLoss10)/10)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_last_packet_loss_percent %.1f\n", float64(snapshot.LastPacketLoss10)/10)
 		}
 		if snapshot.HasJitter {
-			_, _ = fmt.Fprintf(w, "slowmeet_last_jitter_ms %d\n", snapshot.LastJitterMs)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_last_jitter_ms %d\n", snapshot.LastJitterMs)
 		}
 		if snapshot.HasVideo {
-			_, _ = fmt.Fprintf(w, "slowmeet_last_video_kbps %d\n", snapshot.LastVideoKbps)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_last_video_kbps %d\n", snapshot.LastVideoKbps)
 		}
 		if snapshot.HasAudio {
-			_, _ = fmt.Fprintf(w, "slowmeet_last_audio_kbps %d\n", snapshot.LastAudioKbps)
+			_, _ = fmt.Fprintf(&buf, "slowmeet_last_audio_kbps %d\n", snapshot.LastAudioKbps)
 		}
-		_, _ = fmt.Fprintf(w, "slowmeet_max_participants %d\n", cfg.MaxParticipants)
-		_, _ = fmt.Fprintf(w, "slowmeet_max_video_bitrate %d\n", cfg.MaxVideoBitrate)
-		_, _ = fmt.Fprintf(w, "slowmeet_max_audio_bitrate %d\n", cfg.MaxAudioBitrate)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_max_participants %d\n", cfg.MaxParticipants)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_max_video_bitrate %d\n", cfg.MaxVideoBitrate)
+		_, _ = fmt.Fprintf(&buf, "slowmeet_max_audio_bitrate %d\n", cfg.MaxAudioBitrate)
+		_, _ = w.Write(buf.Bytes())
 	})
 	mux.HandleFunc("/admin/config", func(w http.ResponseWriter, r *http.Request) {
-		cfg := store.Snapshot()
+		cfg := store.Current()
 		if cfg.AdminPassword == "" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -350,7 +359,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	// the shared admin limiter bounds password guessing on this surface too.
 	adminProfiling := func(target http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			cfg := store.Snapshot()
+			cfg := store.Current()
 			if cfg.AdminPassword == "" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return

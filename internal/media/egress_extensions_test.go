@@ -92,3 +92,29 @@ func TestEgressHeaderExtensionsRewriteForEachReceiver(t *testing.T) {
 		t.Fatal("a packet with nothing to rewrite was copied")
 	}
 }
+
+// The TWCC stamper appends its extension to the reused packet's extension
+// slice. egress.ext has room for the mid plus that one extension, so the
+// append writes into ext instead of allocating, and the next packet() still
+// carries the receiver's mid with its length reset to 1.
+func TestEgressStamperAppendDoesNotAllocate(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun panics in a parallel test.
+	e, pkt := egressReuseFixture(100, []byte{1, 2, 3})
+	stamp := []byte{1, 2}
+	allocs := testing.AllocsPerRun(100, func() {
+		p := e.packet(pkt)
+		h := p.Header
+		_ = h.SetExtension(5, stamp)
+	})
+	if allocs != 0 {
+		t.Fatalf("stamper append allocated %v times per packet, want 0", allocs)
+	}
+
+	next := e.packet(pkt)
+	if n := len(next.Header.Extensions); n != 1 {
+		t.Fatalf("next packet has %d extensions, want only the mid", n)
+	}
+	if got := string(next.Header.GetExtension(e.midID)); got != "4" {
+		t.Fatalf("next packet's mid = %q, want %q", got, "4")
+	}
+}

@@ -145,7 +145,7 @@ func (s *Store) Current() *Config {
 }
 
 func (s *Store) CheckAdminPassword(candidate string) bool {
-	return s.Snapshot().checkAdminPassword(candidate)
+	return s.Current().checkAdminPassword(candidate)
 }
 
 func (c Config) checkAdminPassword(candidate string) bool {

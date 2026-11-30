@@ -441,6 +441,21 @@ function setStageFocusParticipant(participantID, trigger) {
     `${element.name.textContent || "Participant"} expanded.`;
 }
 
+// Cached once like reducedMotionQuery; the layout pass read the media query on
+// every call. A missing matchMedia still yields a falsy result.
+const mobileLayoutQuery = typeof window.matchMedia === "function"
+  ? window.matchMedia("(max-width: 720px)") : undefined;
+
+// True when the last list.length children of container are exactly list, in
+// order, so appending them again would not change the DOM.
+function isTailInOrder(container, list) {
+  if (!container) return false;
+  const children = container.children;
+  const start = children.length - list.length;
+  if (start < 0) return false;
+  return list.every((element, index) => children[start + index] === element.item);
+}
+
 function renderMeetingLayout() {
   if (!meetingLayoutHost) return;
   const mode = currentMeetingLayoutMode();
@@ -457,18 +472,21 @@ function renderMeetingLayout() {
   const excluded = participantOrder
     .map((id) => participantElements.get(id))
     .filter((element) => element && !visibleSet.has(element));
-  const append = (container, element, className = "") => {
+  // reorder=false skips the DOM move when the container already holds these
+  // tiles in order; class toggles and video visibility still run per element.
+  const append = (container, element, className = "", reorder = true) => {
     if (!container || !element) return;
     element.item.classList.toggle("is-layout-main", className === "main");
     element.item.classList.toggle("is-screen-main", className === "screen-main" || element.item.dataset.sharing === "true");
     // Re-appending a node that is already the container's last child is a
     // DOM move that invalidates layout; skip it. This render fires on every
     // speaker change, and each moved tile costs a layout pass.
-    if (container.lastElementChild !== element.item) container.append(element.item);
+    if (reorder && container.lastElementChild !== element.item) container.append(element.item);
     updateParticipantVideoVisibility(element);
   };
   if (mode === "grid") {
-    visible.forEach((element) => append(participants, element));
+    const gridInOrder = isTailInOrder(participants, visible);
+    visible.forEach((element) => append(participants, element, "", !gridInOrder));
   } else if (mode === "pinned") {
     const pinned = pinnedParticipantIDs
       .map((participantID) => participantElements.get(participantID))
@@ -476,11 +494,15 @@ function renderMeetingLayout() {
     setStylePropertyIfChanged(pinnedMain, "--pinned-count", String(Math.max(1, pinned.length)));
     pinnedLayout.dataset.pinnedCount = String(pinned.length);
     pinnedLayout.dataset.unpinnedCount = String(Math.max(0, visible.length - pinned.length));
-    pinned.forEach((element) => append(pinnedMain, element, "main"));
+    const pinnedMainInOrder = isTailInOrder(pinnedMain, pinned);
+    pinned.forEach((element) => append(pinnedMain, element, "main", !pinnedMainInOrder));
     const pinnedSet = new Set(pinned);
-    visible.filter((element) => !pinnedSet.has(element)).forEach((element) => append(pinnedFilmstrip, element));
+    const filmstrip = visible.filter((element) => !pinnedSet.has(element));
+    const filmstripInOrder = isTailInOrder(pinnedFilmstrip, filmstrip);
+    filmstrip.forEach((element) => append(pinnedFilmstrip, element, "", !filmstripInOrder));
   }
-  excluded.forEach((element) => append(layoutParking, element));
+  const parkingInOrder = isTailInOrder(layoutParking, excluded);
+  excluded.forEach((element) => append(layoutParking, element, "", !parkingInOrder));
   updateStageFocusState();
   positionParticipantMenu();
   requestParticipantLayout();
@@ -515,7 +537,7 @@ function updateParticipantLayout() {
 
   if (filmstripContainer && typeof chooseParticipantLayout === "function") {
     const filmstripBounds = filmstripContainer.getBoundingClientRect();
-    const isMobilePinned = mode === "pinned" && window.matchMedia?.("(max-width: 720px)").matches;
+    const isMobilePinned = mode === "pinned" && Boolean(mobileLayoutQuery?.matches);
     if (mode === "pinned" && typeof chooseParticipantLayout === "function") {
       const gridLayout = chooseParticipantLayout({
         width: filmstripBounds.width,
@@ -4823,16 +4845,18 @@ function popoverStatRefs(sourceID, targetID) {
   return popoverStatRefCache.get(sourceID);
 }
 
+const popoverStatMap = {
+  "stat-rtt": "popover-stat-rtt",
+  "stat-jitter": "popover-stat-jitter",
+  "stat-loss": "popover-stat-loss",
+  "stat-resolution": "popover-stat-resolution"
+};
+const popoverStatEntries = Object.entries(popoverStatMap);
+
 function syncConnectionPopoverStats() {
   if (!connectionPopover || connectionPopover.hidden) return;
-  const statMap = {
-    "stat-rtt": "popover-stat-rtt",
-    "stat-jitter": "popover-stat-jitter",
-    "stat-loss": "popover-stat-loss",
-    "stat-resolution": "popover-stat-resolution"
-  };
   let available = false;
-  Object.entries(statMap).forEach(([sourceID, targetID]) => {
+  popoverStatEntries.forEach(([sourceID, targetID]) => {
     const {source, sourceRow, target, targetRow} = popoverStatRefs(sourceID, targetID);
     const visible = Boolean(source && target && sourceRow && !sourceRow.hidden);
     if (target) target.textContent = source?.textContent || "";
@@ -4841,10 +4865,10 @@ function syncConnectionPopoverStats() {
   });
 
   const renderMetric = (key, value) => {
-    const target = document.querySelector(`#popover-stat-${key}`);
+    const target = metricElement(`popover-stat-${key}`);
     const row = target?.closest("[data-popover-stat]");
     const visible = value !== null && value !== undefined && value !== "";
-    if (target && visible) target.textContent = value;
+    if (target && visible) setTextIfChanged(target, value);
     if (row) row.hidden = !visible;
     available ||= visible;
   };
@@ -5606,12 +5630,21 @@ function setMeasuredConnection(level, label) {
   if (pendingConnectionSamples >= 2) setConnection(level, label);
 }
 
+// Each stat's enclosing row is fixed in the markup, so the closest("div")
+// lookup runs once per element instead of on every stats tick.
+const statRowCache = new WeakMap();
+
+function statRowFor(element) {
+  if (!statRowCache.has(element)) statRowCache.set(element, element.closest("div"));
+  return statRowCache.get(element);
+}
+
 function setStatValue(element, value) {
   if (!element) return;
   const available = value !== null && value !== undefined && value !== "";
-  const row = element.closest("div");
+  const row = statRowFor(element);
   if (row && row.hidden !== !available) row.hidden = !available;
-  if (available) element.textContent = value;
+  if (available) setTextIfChanged(element, value);
 }
 
 // The settings panel's metric rows are queried once and cached: the
@@ -5633,8 +5666,10 @@ function setTextIfChanged(node, text) {
 }
 
 function updateConnectionMetrics(values) {
+  // Only the changed fields are built; every field here reads its own old
+  // value (or `values`) before the single assign, so the result matches a
+  // full copy of connectionMetrics with these fields overwritten.
   const next = {
-    ...connectionMetrics,
     iceState: values.ice || connectionMetrics.iceState,
     lastSampleAt: values.timestamp || Date.now(),
     rttMs: values.rttMs === undefined ? connectionMetrics.rttMs : values.rttMs,
@@ -5734,17 +5769,20 @@ async function updateDiagnostics() {
 function audioUplinkJitterFromReport(report) {
   if (!report || typeof report.forEach !== "function") return null;
   let outbound;
+  const remoteInbounds = [];
   report.forEach((stat) => {
     if (stat.type === "outbound-rtp" && (stat.kind === "audio" || stat.mediaType === "audio")) outbound = stat;
+    if (stat.type === "remote-inbound-rtp") remoteInbounds.push(stat);
   });
   if (!outbound) return null;
+  // The match depends on the final outbound stat, so it is resolved after the
+  // single collection pass; the last matching entry still wins.
   let remoteInbound;
-  report.forEach((stat) => {
-    if (stat.type === "remote-inbound-rtp" &&
-        (stat.localId === outbound.id || (stat.ssrc != null && stat.ssrc === outbound.ssrc))) {
+  for (const stat of remoteInbounds) {
+    if (stat.localId === outbound.id || (stat.ssrc != null && stat.ssrc === outbound.ssrc)) {
       remoteInbound = stat;
     }
-  });
+  }
   if (!Number.isFinite(remoteInbound?.jitter)) return null;
   if (Number.isFinite(outbound.timestamp) && Number.isFinite(remoteInbound.timestamp) &&
       outbound.timestamp - remoteInbound.timestamp > cameraUplinkReportMaxAgeMs) {
@@ -5873,7 +5911,9 @@ async function runDiagnosticsUpdate() {
   const trackStatsOwners = new Map();
   const participantStats = new Map();
   const packetCounters = new Map();
-  const videoPlayoutSamples = new Map(previousStats?.videoPlayoutSamples || []);
+  // Reuses the previous tick's Map in place: nothing reads the old entries
+  // after this tick writes to it, and previousStats is replaced at the end.
+  const videoPlayoutSamples = previousStats?.videoPlayoutSamples ?? new Map();
   let lostPacketsSincePreviousSample = 0;
   let receivedPacketsSincePreviousSample = 0;
   // Per-stream window measurements for the own-link loss estimate; the
@@ -6154,9 +6194,12 @@ async function runDiagnosticsUpdate() {
     setParticipantQualityFromSample(element, id, classifyParticipantQuality(remoteStats, values.rttMs));
   });
   const packetLoss = values.packetLoss ?? 0;
-  // With the camera off and no screen shared the send estimate says nothing
-  // about the link (sendEstimateForVerdict).
-  const sendEstimateKbps = sendEstimateForVerdict(values.availableOutgoingKbps, values.encodedVideoFrames, videoSuspended);
+  // With the camera off and no screen shared, or in audio-only mode, the
+  // send estimate says nothing about the link (sendEstimateForVerdict). An
+  // automatic pause keeps it: videoSuspended alone is also set by
+  // audio-only mode.
+  const sendEstimateKbps = sendEstimateForVerdict(
+    values.availableOutgoingKbps, values.encodedVideoFrames, videoSuspendedAutomatically);
   const networkCondition = classifyNetworkSample({
     rttMs: values.rttMs,
     rttBaselineMs: rttBaseline.observe(values.rttMs),
@@ -6295,6 +6338,23 @@ async function runDiagnosticsUpdate() {
     };
   }
   values.audioProcessing = audioProcessingSettings(localStream?.getAudioTracks()[0]);
+  const historyTiles = [];
+  for (const [participantID, element] of participantElements) {
+    const participantStat = participantStats.get(participantID);
+    historyTiles.push({
+      local: participantID === localParticipantID,
+      quality: element.item.dataset.quality || "unknown",
+      rttMs: values.rttMs,
+      packetLossPct: participantID === localParticipantID
+        ? values.packetLoss
+        : participantStat
+          ? packetLossPercentFromDeltas(participantStat.lostPackets, participantStat.receivedPackets)
+          : values.packetLoss,
+      connection: element.item.dataset.connection || "connected",
+      mic: element.item.dataset.mic || "unknown",
+      camera: element.item.dataset.camera || "unknown"
+    });
+  }
   connectionDiagnosticHistory.push({
     timestamp: new Date(values.timestamp).toISOString(),
     micEnabled: Boolean(localStream?.getAudioTracks().some((track) =>
@@ -6315,26 +6375,12 @@ async function runDiagnosticsUpdate() {
       audioBytesReceived: receivedAudioBytes,
       audioBytesSent: sentAudioBytes
     },
-    tiles: [...participantElements.entries()].map(([participantID, element]) => ({
-      local: participantID === localParticipantID,
-      quality: element.item.dataset.quality || "unknown",
-      rttMs: values.rttMs,
-      packetLossPct: participantID === localParticipantID
-        ? values.packetLoss
-        : participantStats.has(participantID)
-          ? packetLossPercentFromDeltas(
-            participantStats.get(participantID).lostPackets,
-            participantStats.get(participantID).receivedPackets
-          )
-          : values.packetLoss,
-      connection: element.item.dataset.connection || "connected",
-      mic: element.item.dataset.mic || "unknown",
-      camera: element.item.dataset.camera || "unknown"
-    }))
+    tiles: historyTiles
   });
+  // Exactly one entry is pushed per call and the cap is enforced on every
+  // call, so at most one entry exceeds it.
   if (connectionDiagnosticHistory.length > maxConnectionDiagnosticSamples) {
-    connectionDiagnosticHistory.splice(0,
-      connectionDiagnosticHistory.length - maxConnectionDiagnosticSamples);
+    connectionDiagnosticHistory.shift();
   }
   // The pretty-printed diagnostics dump is only consumed by the settings
   // panel; skip the serialization when it cannot be seen. The network_state

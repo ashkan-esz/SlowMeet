@@ -35,11 +35,13 @@ type egressHeaderExtensions struct {
 
 	// out and ext are reused for every packet this target writes: only the
 	// target's single writer goroutine calls packet(), and WriteRTP copies the
-	// packet before returning (see the enqueue note in router.go). The ext
-	// slice has capacity 1, so an interceptor that appends another extension
-	// (the TWCC stamper) reallocates instead of writing into ext.
+	// packet before returning (see the enqueue note in router.go). ext has
+	// room for two extensions: the mid, plus the one the TWCC stamper appends
+	// after packet() returns. That append writes into ext[1] instead of
+	// allocating, which is safe for the same reason out is reused. packet()
+	// resets the length to 1 on every call.
 	out rtp.Packet
-	ext [1]rtp.Extension
+	ext [2]rtp.Extension
 }
 
 func newEgressHeaderExtensions(peer *webrtc.Peer, sender *pion.RTPSender) *egressHeaderExtensions {
@@ -101,7 +103,7 @@ func (e *egressHeaderExtensions) packet(packet *rtp.Packet) *rtp.Packet {
 	if setMid {
 		// One-byte extensions carry up to 16 bytes; a longer mid would need
 		// the two-byte form, and pion's mids are short decimal strings.
-		e.out.Header.Extensions = e.ext[:0:1]
+		e.out.Header.Extensions = e.ext[:0:2]
 		_ = e.out.Header.SetExtension(e.midID, e.mid)
 	}
 	return &e.out

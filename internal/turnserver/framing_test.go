@@ -24,7 +24,7 @@ func framedPipe(t *testing.T) (*framedConn, net.Conn) {
 		_ = client.Close()
 		_ = server.Close()
 	})
-	return newFramedConn(server), client
+	return newFramedConn(server, streamIdleTimeouts{}), client
 }
 
 func readFrame(t *testing.T, conn net.Conn) []byte {

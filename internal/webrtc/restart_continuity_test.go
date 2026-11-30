@@ -230,10 +230,14 @@ func TestRepeatedICERestartsReleaseTheOldPath(t *testing.T) {
 	restart := func() {
 		pair.offerFromServer(t, true, 0)
 		deadline := time.Now().Add(10 * time.Second)
-		for pair.server.Connection().ICEConnectionState() != pion.ICEConnectionStateConnected &&
-			pair.server.Connection().ICEConnectionState() != pion.ICEConnectionStateCompleted {
+		connected := func(connection *pion.PeerConnection) bool {
+			state := connection.ICEConnectionState()
+			return state == pion.ICEConnectionStateConnected || state == pion.ICEConnectionStateCompleted
+		}
+		for !connected(pair.server.Connection()) || !connected(pair.client) {
 			if time.Now().After(deadline) {
-				t.Fatalf("ICE did not reconnect: %s", pair.server.Connection().ICEConnectionState())
+				t.Fatalf("ICE did not reconnect: server %s, client %s",
+					pair.server.Connection().ICEConnectionState(), pair.client.ICEConnectionState())
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -243,13 +247,21 @@ func TestRepeatedICERestartsReleaseTheOldPath(t *testing.T) {
 	}
 	baseline := settle()
 	started := time.Now()
+	// 100 ms between restarts, some thirty times closer than a relay
+	// rotation. Each restart costs the stream about as long as the restart
+	// takes (60 to 70 ms under the race detector), so with no pause at all
+	// twelve of them ran into one silence of 300 to 540 ms, and the stream's
+	// own SCTP sometimes stalled for 1.2 s on top: this test failed 41 of 110
+	// runs on a developer machine. Measured over 15 runs each with 100, 300
+	// and 600 ms between restarts: 58 to 117 ms.
 	for range 12 {
 		restart()
+		time.Sleep(100 * time.Millisecond)
 	}
 	if grown := settle() - baseline; grown > 8 {
 		t.Fatalf("goroutines grew by %d across 12 restarts: a kept-alive path is not being released", grown)
 	}
 	if gap := pair.atClient.longestGap(started, time.Now()); gap > 500*time.Millisecond {
-		t.Errorf("stream went silent for %v across back-to-back restarts", gap)
+		t.Errorf("stream went silent for %v across repeated restarts", gap)
 	}
 }

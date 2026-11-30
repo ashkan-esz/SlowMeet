@@ -299,19 +299,27 @@ function selectedCandidatePair(report) {
 }
 
 function findSelectedCandidatePair(report) {
-  const stats = Array.isArray(report) ? report : Array.from(report?.values?.() || []);
-  const pairs = new Map(stats
-    .filter((stat) => stat.type === "candidate-pair" && stat.state === "succeeded")
-    .map((stat) => [stat.id, stat]));
+  // One pass: succeeded pairs by id (a repeated id keeps the last entry), transports
+  // that name a selected pair, and the first selected-or-nominated pair as fallback.
+  const pairs = new Map();
+  const transports = [];
+  let fallback = null;
+  for (const stat of Array.isArray(report) ? report : (report?.values?.() || [])) {
+    if (stat.type === "candidate-pair") {
+      if (stat.state !== "succeeded") continue;
+      pairs.set(stat.id, stat);
+      if (fallback === null && (stat.selected === true || stat.nominated === true)) fallback = stat;
+    } else if (stat.type === "transport" && stat.selectedCandidatePairId) {
+      transports.push(stat);
+    }
+  }
 
-  for (const stat of stats) {
-    if (stat.type !== "transport" || !stat.selectedCandidatePairId) continue;
-    const selected = pairs.get(stat.selectedCandidatePairId);
+  for (const transport of transports) {
+    const selected = pairs.get(transport.selectedCandidatePairId);
     if (selected) return selected;
   }
 
-  return stats.find((stat) => stat.type === "candidate-pair" && stat.state === "succeeded" &&
-    (stat.selected === true || stat.nominated === true)) || null;
+  return fallback;
 }
 
 function selectedCandidatePairRTT(report) {
@@ -459,14 +467,20 @@ function createRTTBaseline(bucketSamples = 60) {
 // An automatic pause is not such a case: its own recovery rules already
 // allow for a starved estimate and stay as they were. A frame count that is
 // not measured (null) keeps the estimate.
+// Audio-only mode ("Protect audio") is such a case, the one that matters
+// most: it sets videoSuspended as an automatic pause does, and while the
+// rule looked at that flag a participant in it was "poor" for the 36 s
+// watched, at level 0 with the audio cut from about 95 to 40 kbps, 2 of 2
+// runs, beside a camera-off participant in the same room who was not. Hence
+// the automatic pause, and only that, as the third argument.
 // Left as it is: a camera turned on while the estimate is still starved. A
 // participant with the microphone on had the estimate back within 2 s and
 // kept level 3 (18 of 18 starts). A muted one sent about 43 kbps for 6 to
 // 9 s before it came back, and went from 3 to 2 for 7 to 9 s (12 of 14).
 // Leaving the first 4 s of video out as well only moved that step 4 s later
 // (6 of 6, once to level 1), so it was taken out again.
-function sendEstimateForVerdict(availableOutgoingKbps, encodedVideoFrames, videoSuspended) {
-  if (encodedVideoFrames === 0 && !videoSuspended) return undefined;
+function sendEstimateForVerdict(availableOutgoingKbps, encodedVideoFrames, pausedAutomatically) {
+  if (encodedVideoFrames === 0 && !pausedAutomatically) return undefined;
   return availableOutgoingKbps;
 }
 

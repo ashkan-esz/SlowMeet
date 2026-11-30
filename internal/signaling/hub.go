@@ -127,8 +127,8 @@ type client struct {
 	negotiationReady       bool
 	remoteDescription      bool
 	iceFailureTimer        *time.Timer // guarded by negotiationMu
-	pendingCandidates      []Message
-	pendingLocalCandidates []Message
+	pendingCandidates      []queuedICECandidate
+	pendingLocalCandidates []queuedICECandidate
 	offerInFlight          bool
 	offerICERestart        bool
 	pendingOffer           bool
@@ -186,6 +186,16 @@ type candidatePeer interface {
 	AddICECandidate(candidate string, mid *string, mlineIndex *uint16) error
 }
 
+// queuedICECandidate holds the only fields of a candidate Message that are
+// needed once it is queued: applying it to a peer, or rebuilding the
+// candidate message to send. The queues hold many of these, so the rest of
+// the Message is not kept.
+type queuedICECandidate struct {
+	candidate     string
+	sdpMid        *string
+	sdpMLineIndex *uint16
+}
+
 type pendingReconnect struct {
 	participant meeting.Participant
 	token       string
@@ -226,6 +236,9 @@ type Hub struct {
 	// sourceQualityRefresh re-relays the SFU's own measurements on the hub's
 	// clock (refreshSourceQuality); nil while disarmed.
 	sourceQualityRefresh *time.Timer
+	// refreshSourceQualityFn is h.refreshSourceQuality, bound once in NewHub so
+	// each re-arm does not allocate a method value.
+	refreshSourceQualityFn func()
 	// forwardQualityForTest replaces the router's measurements in tests.
 	forwardQualityForTest func(participantID string) (audioLoss10, videoLoss10, audioJitterMs, videoJitterMs int)
 	// downlinkQualityForTest replaces the router's downlink measurement in
@@ -343,7 +356,7 @@ func (h *Hub) BroadcastConfig(cfg config.Config) {
 	}
 	// Publishers hear the new room list before the router starts refusing a
 	// codec the administrator just removed, so they switch first.
-	h.refreshRoomVideoCodecsLocked(videoCodecs, nil)
+	h.updateRoomVideoCodecsLocked(videoCodecs, nil)
 	h.mu.Unlock()
 	h.router.SetAllowedVideoCodecs(videoCodecs)
 	h.router.SetLimits(media.Limits{
@@ -373,7 +386,7 @@ func (h *Hub) BroadcastConfig(cfg config.Config) {
 
 func NewHub(m *meeting.Meeting, cfg *config.Store, logger *slog.Logger) *Hub {
 	snapshot := cfg.Snapshot()
-	return &Hub{
+	h := &Hub{
 		Meeting: m, Config: cfg, Logger: logger,
 		maxPendingConnections: 128,
 		joinTimeout:           15 * time.Second,
@@ -402,6 +415,8 @@ func NewHub(m *meeting.Meeting, cfg *config.Store, logger *slog.Logger) *Hub {
 			MaxVideoFPS:     snapshot.MaxVideoFPS,
 		}),
 	}
+	h.refreshSourceQualityFn = h.refreshSourceQuality
+	return h
 }
 
 func (h *Hub) clearChatHistory() {
@@ -672,8 +687,7 @@ func (h *Hub) requestScreenShare(c *client, active bool, mediaIDs ...string) err
 	if len(mediaIDs) > 1 {
 		mediaTrackID = mediaIDs[1]
 	}
-	cfg := h.Config.Snapshot()
-	if active && !cfg.EnableScreenShare {
+	if active && !h.Config.Current().EnableScreenShare {
 		return fmt.Errorf("screen sharing is disabled")
 	}
 	h.mu.Lock()
@@ -785,6 +799,13 @@ func (h *Hub) reclaim(c *client, token string) (meeting.Participant, bool, bool)
 		if previous.conn != nil {
 			_ = previous.conn.Close()
 		}
+		// previous.peer is written by the previous connection's own join flow
+		// (NewPeer), which may still be running when an active takeover starts.
+		// Its goroutine closes finished only after it has returned, so the
+		// field is read after that, never concurrently with the write.
+		if previous.finished != nil {
+			<-previous.finished
+		}
 		if previous.peer != nil {
 			// Closing the superseded peer right away would error the forward
 			// loops of the publications this resume is about to re-bind via
@@ -794,9 +815,6 @@ func (h *Hub) reclaim(c *client, token string) (meeting.Participant, bool, bool)
 			// cleaned up by that close.
 			previousPeer := previous.peer
 			time.AfterFunc(h.supersededCloseDelay, func() { _ = previousPeer.Close() })
-		}
-		if previous.finished != nil {
-			<-previous.finished
 		}
 	}
 	return c.participant, true, activeTakeover
@@ -819,8 +837,14 @@ func (h *Hub) removeParticipant(participant meeting.Participant) {
 // removeClientParticipant releases a disconnected client's meeting slot. A
 // client whose join failed before the room was told about it never produced a
 // join event, so its departure must not broadcast a phantom left event either.
+// A takeover that fails before its own admission still inherits the room's
+// knowledge of the participant: the superseded connection announced it and
+// never broadcast a departure, so h.announced decides, not just c.announced.
 func (h *Hub) removeClientParticipant(c *client) {
-	if !c.announced {
+	h.mu.RLock()
+	_, roomKnows := h.announced[c.participant.ID]
+	h.mu.RUnlock()
+	if !c.announced && !roomKnows {
 		h.forgetMediaState(c.participant.ID)
 		_ = h.Meeting.Leave(c.participant.ID)
 		return
@@ -834,7 +858,7 @@ func (h *Hub) forgetMediaState(participantID string) {
 	delete(h.sourceQuality, participantID)
 	if _, claimed := h.videoCodecClaims[participantID]; claimed {
 		delete(h.videoCodecClaims, participantID)
-		h.refreshRoomVideoCodecsLocked(h.allowedVideoCodecs(), nil)
+		h.updateRoomVideoCodecsLocked(h.allowedVideoCodecs(), nil)
 	}
 	h.mu.Unlock()
 }
@@ -982,7 +1006,11 @@ func (h *Hub) armSourceQualityRefreshLocked() {
 	if h.closed || h.sourceQualityRefresh != nil || (len(h.sourceQuality) == 0 && len(h.roomMembers) == 0) {
 		return
 	}
-	h.sourceQualityRefresh = time.AfterFunc(sourceQualityRefreshInterval, h.refreshSourceQuality)
+	fn := h.refreshSourceQualityFn
+	if fn == nil {
+		fn = h.refreshSourceQuality
+	}
+	h.sourceQualityRefresh = time.AfterFunc(sourceQualityRefreshInterval, fn)
 }
 
 // refreshSourceQuality re-reads the SFU's measurements for every participant
@@ -1792,7 +1820,9 @@ func addOrQueueCandidate(c *client, peer candidatePeer, candidate Message) error
 		if len(c.pendingCandidates) >= maxPendingCandidates {
 			return fmt.Errorf("too many queued ICE candidates")
 		}
-		c.pendingCandidates = append(c.pendingCandidates, candidate)
+		c.pendingCandidates = append(c.pendingCandidates, queuedICECandidate{
+			candidate: candidate.Candidate, sdpMid: candidate.SDPMid, sdpMLineIndex: candidate.SDPMLineIndex,
+		})
 		return nil
 	}
 	return peer.AddICECandidate(candidate.Candidate, candidate.SDPMid, candidate.SDPMLineIndex)
@@ -1802,10 +1832,10 @@ func applyPendingCandidates(c *client, peer candidatePeer) error {
 	pending := c.pendingCandidates
 	c.pendingCandidates = nil
 	for index, candidate := range pending {
-		if err := peer.AddICECandidate(candidate.Candidate, candidate.SDPMid, candidate.SDPMLineIndex); err != nil {
+		if err := peer.AddICECandidate(candidate.candidate, candidate.sdpMid, candidate.sdpMLineIndex); err != nil {
 			// Keep the not-yet-applied candidates queued so one malformed
 			// candidate does not discard the valid ones behind it.
-			c.pendingCandidates = append(append([]Message(nil), pending[index+1:]...), c.pendingCandidates...)
+			c.pendingCandidates = append(append([]queuedICECandidate(nil), pending[index+1:]...), c.pendingCandidates...)
 			return err
 		}
 	}
@@ -1992,17 +2022,25 @@ func (c *client) sendOrQueueLocalCandidate(candidate Message) error {
 	c.negotiationMu.Lock()
 	defer c.negotiationMu.Unlock()
 	if !c.negotiationReady {
-		c.pendingLocalCandidates = append(c.pendingLocalCandidates, candidate)
+		c.pendingLocalCandidates = append(c.pendingLocalCandidates, queuedICECandidate{
+			candidate: candidate.Candidate, sdpMid: candidate.SDPMid, sdpMLineIndex: candidate.SDPMLineIndex,
+		})
 		return nil
 	}
 	return c.write(candidate)
 }
 
-// flushPendingLocalCandidates must be called with negotiationMu held.
+// flushPendingLocalCandidates must be called with negotiationMu held. Each
+// queued candidate is rebuilt into the same TypeCandidate message that
+// sendOrQueueLocalCandidate would have written directly.
 func (c *client) flushPendingLocalCandidates() error {
 	pending := c.pendingLocalCandidates
 	c.pendingLocalCandidates = nil
-	for index, candidate := range pending {
+	for index, queued := range pending {
+		candidate := Message{
+			Version: ProtocolVersion, Type: TypeCandidate,
+			Candidate: queued.candidate, SDPMid: queued.sdpMid, SDPMLineIndex: queued.sdpMLineIndex,
+		}
 		if err := c.write(candidate); err != nil {
 			c.pendingLocalCandidates = append(pending[index:], c.pendingLocalCandidates...)
 			return err
