@@ -140,7 +140,7 @@ func TestRouterRepairsMailboxDropThroughReceiverNACK(t *testing.T) {
 	}
 	awaitNackProbeSequence(t, ctx, healthyPackets, nackIntegrationLostSequence, "healthy original")
 	lost := &rtp.Packet{Header: rtp.Header{Timestamp: uint32(nackIntegrationLostSequence) * 3000, SequenceNumber: nackIntegrationLostSequence}}
-	for !slow.hasVideoLoss(lost) {
+	for !slow.hasVideoLoss(lost, time.Now()) {
 		select {
 		case <-ctx.Done():
 			t.Fatal("target mailbox did not record the loss")

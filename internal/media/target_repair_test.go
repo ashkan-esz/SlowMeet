@@ -12,19 +12,19 @@ func TestTargetVideoLossBoundaries(t *testing.T) {
 	target := newPublicationTarget(nil, 1)
 	packet := &rtp.Packet{Header: rtp.Header{Timestamp: 5, SequenceNumber: 65535}}
 	target.enqueue(&rtp.Packet{})
-	if target.enqueueVideo(packet) || !target.hasVideoLoss(packet) {
+	if target.enqueueVideo(packet) || !target.hasVideoLoss(packet, time.Now()) {
 		t.Fatal("a full mailbox must record the dropped packet")
 	}
 	otherTime := &rtp.Packet{Header: rtp.Header{Timestamp: 6, SequenceNumber: 65535}}
 	otherSequence := &rtp.Packet{Header: rtp.Header{Timestamp: 5, SequenceNumber: 0}}
-	if target.hasVideoLoss(otherTime) || target.hasVideoLoss(otherSequence) {
+	if target.hasVideoLoss(otherTime, time.Now()) || target.hasVideoLoss(otherSequence, time.Now()) {
 		t.Fatal("a different timestamp or wrapped sequence must not match")
 	}
 	losses := target.videoLosses.Load()
 	losses.mu.Lock()
 	losses.slots[int(packet.SequenceNumber)%len(losses.slots)].expires = time.Now().Add(-time.Second)
 	losses.mu.Unlock()
-	if target.hasVideoLoss(packet) {
+	if target.hasVideoLoss(packet, time.Now()) {
 		t.Fatal("an expired loss must not match")
 	}
 }
@@ -62,7 +62,7 @@ func TestVideoPacerRepairsOnlyDroppedTarget(t *testing.T) {
 	}
 	firstBarrier := &rtp.Packet{Header: rtp.Header{Timestamp: 150, SequenceNumber: 0, Marker: true}}
 	queue <- videoFrame{packets: []*rtp.Packet{firstBarrier}}
-	if receive(healthy) != firstBarrier || !slow.hasVideoLoss(packet) {
+	if receive(healthy) != firstBarrier || !slow.hasVideoLoss(packet, time.Now()) {
 		t.Fatal("the slow target must record the original loss")
 	}
 	if !queueVideoPacket(pub, &buffer, &history, queue, packet) {
@@ -73,7 +73,7 @@ func TestVideoPacerRepairsOnlyDroppedTarget(t *testing.T) {
 	// target, the preceding repair attempt has run while slow is still full.
 	barrier := &rtp.Packet{Header: rtp.Header{Timestamp: 200, SequenceNumber: 0, Marker: true}}
 	queue <- videoFrame{packets: []*rtp.Packet{barrier}}
-	if receive(healthy) != barrier || !slow.hasVideoLoss(packet) {
+	if receive(healthy) != barrier || !slow.hasVideoLoss(packet, time.Now()) {
 		t.Fatal("a repair rejected by a full mailbox must remain eligible")
 	}
 	<-slow.pending
@@ -87,7 +87,7 @@ func TestVideoPacerRepairsOnlyDroppedTarget(t *testing.T) {
 	if receive(healthy) != barrier2 {
 		t.Fatal("healthy target must not receive the targeted repair")
 	}
-	if slow.hasVideoLoss(packet) {
+	if slow.hasVideoLoss(packet, time.Now()) {
 		t.Fatal("an accepted repair must clear the loss")
 	}
 	if receive(slow) != barrier2 {

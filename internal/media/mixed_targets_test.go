@@ -71,10 +71,10 @@ func TestMixedRateTargetsIsolateLossUnderPacing(t *testing.T) {
 		}
 	}
 	for _, packet := range packets[1:] {
-		if !saturated.hasVideoLoss(packet) {
+		if !saturated.hasVideoLoss(packet, time.Now()) {
 			t.Fatalf("saturated target did not record the loss of packet %d", packet.SequenceNumber)
 		}
-		if healthy.hasVideoLoss(packet) || slow.hasVideoLoss(packet) {
+		if healthy.hasVideoLoss(packet, time.Now()) || slow.hasVideoLoss(packet, time.Now()) {
 			t.Fatal("a loss recorded by the saturated target leaked into another receiver")
 		}
 	}
@@ -96,7 +96,7 @@ func TestMixedRateTargetsIsolateLossUnderPacing(t *testing.T) {
 	if got := receive(saturated, "saturated"); got != lost {
 		t.Fatalf("repair reached the saturated target as %+v, want the lost packet", got.Header)
 	}
-	if saturated.hasVideoLoss(lost) {
+	if saturated.hasVideoLoss(lost, time.Now()) {
 		t.Fatal("an accepted repair must clear the loss")
 	}
 	select {

@@ -157,7 +157,7 @@ func TestThreeSaturatedTargetsDoNotDelayHealthyTarget(t *testing.T) {
 			}
 			for index, target := range saturated {
 				for _, packet := range packets {
-					if !target.hasVideoLoss(packet) {
+					if !target.hasVideoLoss(packet, time.Now()) {
 						t.Fatalf("saturated target %d did not record the loss of seq %d", index, packet.SequenceNumber)
 					}
 				}
@@ -231,7 +231,7 @@ func TestRetransmitRepairsForThreeLossyTargetsKeepHealthyOriginals(t *testing.T)
 				lost[index] = true
 			}
 			for index, packet := range originals {
-				if got := target.hasVideoLoss(packet); got != lost[index] {
+				if got := target.hasVideoLoss(packet, time.Now()); got != lost[index] {
 					t.Fatalf("%s: %s loss of original %d = %t, want %t", phase, names[target], index, got, lost[index])
 				}
 			}

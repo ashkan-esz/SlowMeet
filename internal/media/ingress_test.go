@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"reflect"
 	"testing"
 
 	"github.com/pion/rtp"
@@ -41,5 +42,53 @@ func TestDecodeIngressPacketPreservesWireVariants(t *testing.T) {
 	}
 	if _, err := decodeIngressPacket([]byte{0x80}); err == nil {
 		t.Fatal("malformed packets must be rejected")
+	}
+}
+
+func TestDecodeIngressPacketNoExtensionsHasNilSlice(t *testing.T) {
+	t.Parallel()
+	packet := &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 21, Timestamp: 99}, Payload: []byte{1, 2, 3}}
+	wire, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeIngressPacket(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Header.Extensions != nil {
+		t.Fatalf("Extensions = %#v; want nil for a packet without extensions", got.Header.Extensions)
+	}
+}
+
+func TestDecodeIngressPacketMatchesUnmarshalWithExtensions(t *testing.T) {
+	t.Parallel()
+	packet := &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 30, Timestamp: 7000}, Payload: []byte{9, 8, 7, 6}}
+	if err := packet.SetExtension(1, []byte{1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := packet.SetExtension(2, []byte{4, 5}); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want rtp.Packet
+	if err := want.Unmarshal(bytes.Clone(wire)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeIngressPacket(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Header.Extensions) != 2 {
+		t.Fatalf("got %d extensions; want 2", len(got.Header.Extensions))
+	}
+	if !reflect.DeepEqual(got.Header, want.Header) {
+		t.Fatalf("Header = %+v; want %+v", got.Header, want.Header)
+	}
+	if !bytes.Equal(got.Payload, want.Payload) {
+		t.Fatalf("Payload = %x; want %x", got.Payload, want.Payload)
 	}
 }

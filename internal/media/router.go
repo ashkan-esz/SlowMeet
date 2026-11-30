@@ -1535,16 +1535,34 @@ func readIngressPacket(pub *publication) (*rtp.Packet, error) {
 	return decodeIngressPacket(pub.readBuf[:n])
 }
 
+// ingressPacket keeps a packet and room for its first header extensions in one
+// allocation. pion's Header.Unmarshal reuses Extensions capacity
+// (h.Extensions = h.Extensions[:0]), so the extensions of a typical packet
+// need no separate slice growth.
+type ingressPacket struct {
+	pkt rtp.Packet
+	ext [4]rtp.Extension
+}
+
 // decodeIngressPacket copies the wire bytes before parsing because Unmarshal
 // aliases its input for the payload and header extensions. The returned packet
 // remains valid when the next read overwrites the publication's buffer.
+//
+// The packet and its first extensions share one allocation with the copy. A
+// packet without extensions gets a nil Extensions slice, matching a plain
+// Unmarshal, because packets without extensions are forwarded shared to every
+// receiver and spare capacity would let an appending interceptor race on ext.
 func decodeIngressPacket(wire []byte) (*rtp.Packet, error) {
-	packet := &rtp.Packet{}
+	ip := &ingressPacket{}
+	ip.pkt.Header.Extensions = ip.ext[:0]
 	owned := append([]byte(nil), wire...)
-	if err := packet.Unmarshal(owned); err != nil {
+	if err := ip.pkt.Unmarshal(owned); err != nil {
 		return nil, err
 	}
-	return packet, nil
+	if len(ip.pkt.Header.Extensions) == 0 {
+		ip.pkt.Header.Extensions = nil
+	}
+	return &ip.pkt, nil
 }
 
 func (r *Router) reportPublicationReadStop(pub *publication, err error) {
@@ -1586,10 +1604,11 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				// A duplicate source packet is useful only to receivers whose
 				// mailbox dropped it. Recheck current subscriptions and losses:
 				// a prior queued repair may already have reached the mailbox.
+				now := time.Now()
 				eligible := targets[:0]
 				for _, target := range targets {
 					for _, repairTarget := range frame.repairTargets {
-						if target == repairTarget && target.hasVideoLoss(frame.packets[0]) {
+						if target == repairTarget && target.hasVideoLoss(frame.packets[0], now) {
 							eligible = append(eligible, target)
 							break
 						}
@@ -1618,18 +1637,18 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				if !pub.limiter.waitForBytes(pacedVideoBytes(packet.MarshalSize(), frame.queuedAt), stop) {
 					return
 				}
+				now := time.Now()
 				if frame.repairTargets == nil {
 					// Repairs go to the few receivers whose mailbox dropped the
 					// packet; only the main forward path describes the stream
 					// every receiver gets.
-					now := time.Now()
 					pub.forwardLoss.observe(packet.SequenceNumber, now)
 					pub.forwardJitter.observe(packet.Timestamp, pub.codec.ClockRate, now)
 				}
 				peak := 0
 				observed := false
 				for _, target := range targets {
-					if frame.repairTargets == nil || target.hasVideoLoss(packet) {
+					if frame.repairTargets == nil || target.hasVideoLoss(packet, now) {
 						if !target.enqueueVideo(packet) {
 							pub.videoDrops.MailboxDrop()
 						}

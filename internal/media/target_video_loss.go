@@ -48,14 +48,14 @@ func (t *publicationTarget) enqueueVideo(packet *rtp.Packet) bool {
 	return accepted
 }
 
-func (t *publicationTarget) hasVideoLoss(packet *rtp.Packet) bool {
+func (t *publicationTarget) hasVideoLoss(packet *rtp.Packet, now time.Time) bool {
 	losses := t.videoLosses.Load()
 	if losses == nil {
 		return false
 	}
 	losses.mu.Lock()
 	slot := &losses.slots[int(packet.SequenceNumber)%len(losses.slots)]
-	match := slot.sequence == packet.SequenceNumber && slot.timestamp == packet.Timestamp && time.Now().Before(slot.expires)
+	match := slot.sequence == packet.SequenceNumber && slot.timestamp == packet.Timestamp && now.Before(slot.expires)
 	losses.mu.Unlock()
 	return match
 }
@@ -79,8 +79,9 @@ func (r *Router) videoLossTargets(pub *publication, packet *rtp.Packet) []*publi
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var targets []*publicationTarget
+	now := time.Now()
 	for _, target := range pub.tracks {
-		if target.hasVideoLoss(packet) {
+		if target.hasVideoLoss(packet, now) {
 			targets = append(targets, target)
 		}
 	}
