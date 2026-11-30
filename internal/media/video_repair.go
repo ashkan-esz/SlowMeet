@@ -112,7 +112,7 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 			if prior.hasSeen(packet.SequenceNumber) {
 				return true
 			}
-			if enqueueVideoFrame(frames, videoFrame{packets: []*rtp.Packet{packet}}) {
+			if enqueueVideoFrame(frames, videoFrame{single: packet}) {
 				prior.markSeen(packet.SequenceNumber)
 			}
 		}

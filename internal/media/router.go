@@ -1658,7 +1658,7 @@ func (r *Router) forwardVideo(pub *publication) {
 		wasPaused = false
 		if queueVideoPacket(pub, &frame, &history, frames, packet) {
 			if targets := r.videoLossTargets(pub, packet); len(targets) > 0 {
-				enqueueVideoFrame(frames, videoFrame{packets: []*rtp.Packet{packet}, repairTargets: targets})
+				enqueueVideoFrame(frames, videoFrame{single: packet, repairTargets: targets})
 			}
 		}
 		if pub.keyFrameAfterDrop.Load() && pub.keyFrameAfterDropDue(time.Now()) {
@@ -1807,6 +1807,8 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 			// The camera-layer selection can only change per frame, not per
 			// packet; resolve the target list and any layer transitions once.
 			targets, layerStarts := r.resolveFrameTargets(pub)
+			var one [1]*rtp.Packet
+			packets := frame.packetList(&one)
 			if frame.repairTargets != nil {
 				// A duplicate source packet is useful only to receivers whose
 				// mailbox dropped it. Recheck current subscriptions and losses:
@@ -1815,7 +1817,7 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				eligible := targets[:0]
 				for _, target := range targets {
 					for _, repairTarget := range frame.repairTargets {
-						if target == repairTarget && target.hasVideoLoss(frame.packets[0], now) {
+						if target == repairTarget && target.hasVideoLoss(packets[0], now) {
 							eligible = append(eligible, target)
 							break
 						}
@@ -1835,7 +1837,7 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 			if frame.keyFrame && frame.repairTargets == nil {
 				pub.lastKeyFrameForward.Store(time.Now().UnixNano())
 			}
-			for _, packet := range frame.packets {
+			for _, packet := range packets {
 				if pub.paused.Load() {
 					break
 				}
@@ -2202,7 +2204,11 @@ func (p framePacketPool) put(packets []*rtp.Packet) {
 }
 
 type videoFrame struct {
-	packets       []*rtp.Packet
+	packets []*rtp.Packet
+	// single is the packet of a one-packet repair frame that has no packets
+	// slice. Storing the pointer here avoids allocating a slice per repair;
+	// packetList builds the slice on the caller's stack.
+	single        *rtp.Packet
 	repairTargets []*publicationTarget
 	// queuedAt is when the frame entered the pacing queue (enqueueVideoFrame).
 	queuedAt time.Time
@@ -2211,6 +2217,17 @@ type videoFrame struct {
 	// recycle marks packets as a slice from the frame buffer's pool, which the
 	// pacer returns once the frame has been forwarded.
 	recycle bool
+}
+
+// packetList returns the frame's packets. A frame built with single has no
+// packets slice; its one packet is placed in one, so the caller's array holds
+// the slice and nothing escapes to the heap.
+func (f videoFrame) packetList(one *[1]*rtp.Packet) []*rtp.Packet {
+	if f.packets != nil || f.single == nil {
+		return f.packets
+	}
+	one[0] = f.single
+	return one[:]
 }
 
 // add returns a complete video frame only after its marker packet arrives.
