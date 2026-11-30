@@ -2504,16 +2504,20 @@ setInterval(() => {
     videoCodecStalledSince = 0;
     return;
   }
+  // encoderSilenceCounts is a pure conjunction, so a camera that is not live
+  // already yields false; the && guards skip the getParameters and
+  // getTransceivers reads unless the camera is live.
+  const cameraLive = camera?.readyState === "live" && camera.enabled && !camera.muted;
   const expecting = window.SlowMeetVideoCodec.encoderSilenceCounts({
     onTime,
     connected: peer?.connectionState === "connected",
     signalingStable: peer?.signalingState === "stable",
     codec: videoCodecApplied,
     proven: videoCodecsProven.has(videoCodecApplied),
-    cameraLive: camera?.readyState === "live" && camera.enabled && !camera.muted,
-    encodingActive: Boolean(camera) &&
+    cameraLive,
+    encodingActive: cameraLive &&
       cameraSender.getParameters().encodings.some((encoding) => encoding.active !== false),
-    lineNegotiated: Boolean(peer) && peer.getTransceivers().some((transceiver) =>
+    lineNegotiated: cameraLive && Boolean(peer) && peer.getTransceivers().some((transceiver) =>
       transceiver.sender === cameraSender && /send/.test(transceiver.currentDirection || ""))
   });
   if (!expecting || encodedRecently) {
