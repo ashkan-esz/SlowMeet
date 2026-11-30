@@ -222,14 +222,17 @@ jobs:
 
       # A failure that only shows on the loaded runner cannot be read from the
       # log alone: keep what each page showed, its signaling messages, the
-      # screenshots, the traces and the end of the server log. The room, its
-      # password and its server exist only inside the job's namespace.
+      # screenshots and the end of the server log. The room, its password and
+      # its server exist only inside the job's namespace. The browser traces
+      # stay behind: with them one failed shard uploaded 215 to 360 MB.
       - name: Keep what the pages showed when a scenario failed
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: four-person-failure-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/four-person-failure
+          path: |
+            ${{ runner.temp }}/four-person-failure
+            !${{ runner.temp }}/four-person-failure/**/trace-*.zip
           if-no-files-found: ignore
           retention-days: 7
 

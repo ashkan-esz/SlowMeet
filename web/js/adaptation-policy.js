@@ -467,14 +467,20 @@ function createRTTBaseline(bucketSamples = 60) {
 // An automatic pause is not such a case: its own recovery rules already
 // allow for a starved estimate and stay as they were. A frame count that is
 // not measured (null) keeps the estimate.
+// Audio-only mode ("Protect audio") is such a case, the one that matters
+// most: it sets videoSuspended as an automatic pause does, and while the
+// rule looked at that flag a participant in it was "poor" for the 36 s
+// watched, at level 0 with the audio cut from about 95 to 40 kbps, 2 of 2
+// runs, beside a camera-off participant in the same room who was not. Hence
+// the automatic pause, and only that, as the third argument.
 // Left as it is: a camera turned on while the estimate is still starved. A
 // participant with the microphone on had the estimate back within 2 s and
 // kept level 3 (18 of 18 starts). A muted one sent about 43 kbps for 6 to
 // 9 s before it came back, and went from 3 to 2 for 7 to 9 s (12 of 14).
 // Leaving the first 4 s of video out as well only moved that step 4 s later
 // (6 of 6, once to level 1), so it was taken out again.
-function sendEstimateForVerdict(availableOutgoingKbps, encodedVideoFrames, videoSuspended) {
-  if (encodedVideoFrames === 0 && !videoSuspended) return undefined;
+function sendEstimateForVerdict(availableOutgoingKbps, encodedVideoFrames, pausedAutomatically) {
+  if (encodedVideoFrames === 0 && !pausedAutomatically) return undefined;
   return availableOutgoingKbps;
 }
 
