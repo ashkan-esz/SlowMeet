@@ -6149,9 +6149,12 @@ async function runDiagnosticsUpdate() {
     setParticipantQualityFromSample(element, id, classifyParticipantQuality(remoteStats, values.rttMs));
   });
   const packetLoss = values.packetLoss ?? 0;
-  // With the camera off and no screen shared the send estimate says nothing
-  // about the link (sendEstimateForVerdict).
-  const sendEstimateKbps = sendEstimateForVerdict(values.availableOutgoingKbps, values.encodedVideoFrames, videoSuspended);
+  // With the camera off and no screen shared, or in audio-only mode, the
+  // send estimate says nothing about the link (sendEstimateForVerdict). An
+  // automatic pause keeps it: videoSuspended alone is also set by
+  // audio-only mode.
+  const sendEstimateKbps = sendEstimateForVerdict(
+    values.availableOutgoingKbps, values.encodedVideoFrames, videoSuspendedAutomatically);
   const networkCondition = classifyNetworkSample({
     rttMs: values.rttMs,
     rttBaselineMs: rttBaseline.observe(values.rttMs),

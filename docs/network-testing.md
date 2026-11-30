@@ -325,6 +325,13 @@ what should change. Fixing an issue means flipping that assertion.
   detector, the last 30 and 5 of them on a machine busy with other test
   runs. Nothing changed for it.
 
+- **Open: `TestRepeatedICERestartsReleaseTheOldPath` fails on a developer
+  machine** ("stream went silent for 830-980 ms across back-to-back
+  restarts", 500 ms tolerated): once in a `make check` and in 6 of 15 runs
+  alone with the race detector, on `b04cacc`. CI is green on the same
+  commit, and `internal/webrtc` has not changed since `c12c4f5`. Not looked
+  into.
+
 - **Fixed: B1–B9 and B11–B24.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
@@ -723,10 +730,14 @@ what should change. Fixing an issue means flipping that assertion.
     two camera-on rows of the table: with video flowing, a cut estimate and
     a thin link read the same, and the step lasts seconds. A real camera at
     the top level sends about 650 kbps, and 0.85 of that stays over the bar.
-    (3) "Audio only" mode: it sets the flag an automatic pause sets
-    (`videoSuspended`), for which the rule keeps the estimate, so a
-    participant who chose it is probably still called "poor" after a
-    disturbance. Not measured.
+    Audio-only mode ("Protect audio") was left out at first: it sets the
+    flag an automatic pause sets (`videoSuspended`), for which the rule kept
+    the estimate. Measured beside the others in the same room (the scenario's
+    third participant, in place of the fixed "slow" camera), 2 of 2 runs:
+    "poor" for the 36 s watched, ladder 3 -> 0, 93-96 -> 39-40 kbps on the
+    wire, video back at level 0 and 23.9 s to the top, while the camera-off
+    participant next to it was untouched. The rule now makes its exception
+    for an automatic pause only (`videoSuspendedAutomatically`).
     The test camera is not a real camera, and none of this was run in
     Firefox or Safari.
   - B2, keyframe requests not coalesced: one retry series per publication

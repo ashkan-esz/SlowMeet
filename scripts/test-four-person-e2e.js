@@ -3333,7 +3333,7 @@ function startSendEstimateSampler(roleList, intervalMs = 1000) {
 
 // What does one short disturbance on a clean 20 mbit link do to a participant
 // with little to send? It prints the measurement for all four and, with the
-// default disturbance, checks the two with the camera off: they stay at the
+// default disturbance, checks the three that send no video: they stay at the
 // top level, their audio is not cut, and their camera starts at the top
 // level. A browser answers a disturbance by cutting its send
 // estimate to about 0.85 of what it is sending, and an estimate under
@@ -3341,15 +3341,16 @@ function startSendEstimateSampler(roleList, intervalMs = 1000) {
 // sender needs. Four kinds of sender share the room:
 //   P1 camera on, Automatic at the top level (the heavy sender)
 //   P2 camera off, microphone on
-//   P3 camera on at the fixed "slow" profile (180 kbps, what Automatic sends
-//      at level 1)
+//   P3 "Protect audio" (audio-only mode) on, microphone on. Until B24 was
+//      extended to it this was a camera at the fixed "slow" profile, whose
+//      numbers are in docs/network-testing.md.
 //   P4 camera off, microphone muted (a listener)
 // MEDIA_E2E_LIGHT_DISTURBANCE names the tier each participant's own traffic
 // is moved to (default latency: 175 ms more each way, no loss) and
 // MEDIA_E2E_LIGHT_DISTURBANCE_MS for how long (default 1500). Nobody else's
-// queue is touched (override filters). After 40 s the two camera-off
-// participants turn their cameras on, and the scenario prints the level each
-// starts at and how long it takes to reach the top.
+// queue is touched (override filters). After 40 s the three bring their
+// video back (camera on, audio-only mode off), and the scenario prints the
+// level each starts at and how long it takes to reach the top.
 async function scenarioLightSendersAfterDisturbance() {
   await setupRoom();
   await unmuteAllForAudioGuarantee();
@@ -3358,7 +3359,16 @@ async function scenarioLightSendersAfterDisturbance() {
   const disturbanceMs = Number(process.env.MEDIA_E2E_LIGHT_DISTURBANCE_MS || 1500);
   const kinds = {
     P1: "camera on, top level", P2: "camera off, microphone on",
-    P3: "camera on, fixed slow profile", P4: "camera off, microphone muted"
+    P3: "audio-only mode, microphone on", P4: "camera off, microphone muted"
+  };
+  // The participants that send no video while the disturbance happens.
+  const videoless = ["P2", "P3", "P4"];
+  const setAudioOnly = async (role, on) => {
+    const page = pages.get(role);
+    await openSettingsPanel(page);
+    if (on) await page.locator("#audio-only").check(); else await page.locator("#audio-only").uncheck();
+    await page.waitForFunction((expected) =>
+      window.__slowMeetTest?.adaptationState?.videoSuspended === expected, on, { timeout: 15000 });
   };
   const fastTierByRole = { P1: "fast", P2: "fast-2", P3: "fast-3", P4: "fast-4" };
   const setControl = async (role, control, pressed) => {
@@ -3381,8 +3391,7 @@ async function scenarioLightSendersAfterDisturbance() {
     await setControl("P2", "camera", false);
     await setControl("P4", "camera", false);
     await setControl("P4", "mic", false);
-    await openSettingsPanel(pages.get("P3"));
-    await pages.get("P3").selectOption("#profile", "slow");
+    await setAudioOnly("P3", true);
     // The estimate of a sender that has just started sending less needs a
     // while to show what it does on its own, before anything disturbs it.
     await delay(15000);
@@ -3391,10 +3400,10 @@ async function scenarioLightSendersAfterDisturbance() {
     const disturbedAt = sampler.elapsed();
     // A browser does not cut its estimate on every disturbance (the
     // camera-off, microphone-on participant's came back within 2 s in 2 of 7
-    // runs), so it is repeated, up to three times, until a camera-off
-    // participant's estimate is still under the bar 6 s later.
+    // runs), so it is repeated, up to three times, until the estimate of a
+    // participant without video is still under the bar 6 s later.
     const starvedCameraOff = async () => {
-      for (const role of ["P2", "P4"]) {
+      for (const role of videoless) {
         const estimate = await pages.get(role).evaluate(() => window.__slowMeetTest?.networkQuality?.estimatedOutgoingKbps);
         if (Number.isFinite(estimate) && estimate > 0 && estimate < 220) return true;
       }
@@ -3417,12 +3426,12 @@ async function scenarioLightSendersAfterDisturbance() {
     await delay(34000);
     const cameraOnAt = sampler.elapsed();
     const levelAtCameraOn = {};
-    for (const role of ["P2", "P4"]) {
+    for (const role of videoless) {
       levelAtCameraOn[role] = await pages.get(role).evaluate(() => window.__slowMeetTest?.adaptationState?.profileLevel);
-      await setControl(role, "camera", true);
+      if (role === "P3") await setAudioOnly(role, false); else await setControl(role, "camera", true);
     }
     const secondsToTop = {};
-    await Promise.all(["P2", "P4"].map(async (role) => {
+    await Promise.all(videoless.map(async (role) => {
       const started = Date.now();
       try {
         await waitForTopAutomaticLevel(role, 90000, "after turning the camera on");
@@ -3500,11 +3509,11 @@ async function scenarioLightSendersAfterDisturbance() {
     // cut its estimate. In a fresh room it then sits under the bar for the
     // whole 40 s; in a room with some history the browser pads the idle
     // video stream and has it back after about 10 s.
-    assert.ok(Math.max(report.P2.starvedOnQuietLink, report.P4.starvedOnQuietLink) >= 3,
-      `${disturbances} disturbance(s) starved neither camera-off participant's send estimate (under 220 kbps for ${report.P2.starvedOnQuietLink} s and ${report.P4.starvedOnQuietLink} s once the link was quiet), so this run checked nothing`);
+    assert.ok(Math.max(...videoless.map((role) => report[role].starvedOnQuietLink)) >= 3,
+      `${disturbances} disturbance(s) starved no video-less participant's send estimate (under 220 kbps for ${videoless.map((role) => `${report[role].starvedOnQuietLink} s`).join(", ")} once the link was quiet), so this run checked nothing`);
     const timelineOf = (role) => sampler.timeline.get(role).map((sample) =>
       `${Math.round(sample.t)}:L${sample.level}${sample.poor ? "~" : ""}${sample.estimateKbps ?? "?"}/${sample.sentKbps ?? "?"}`).join(" ");
-    for (const role of ["P2", "P4"]) {
+    for (const role of videoless) {
       // The rule itself. Before, every second under the bar was "poor".
       assert.equal(report[role].poorOnQuietLink, 0,
         `${role} (${kinds[role]}) read as a poor link for ${report[role].poorOnQuietLink} s on a clean link after the disturbance was over: ${timelineOf(role)}`);
@@ -3520,15 +3529,17 @@ async function scenarioLightSendersAfterDisturbance() {
     // for 7 to 9 s in 12 of 14 starts (see sendEstimateForVerdict).
     // The ladder also sets the audio bitrate: at level 0 P2 sent about
     // 40 kbps in all, against about 95 at the top.
-    assert.ok(report.P2.sentAfterKbps >= 70,
-      `P2's audio was cut on a clean link: it sent ${report.P2.sentAfterKbps} kbps after the disturbance, ${report.P2.sentBeforeKbps} before`);
+    for (const role of ["P2", "P3"]) {
+      assert.ok(report[role].sentAfterKbps >= 70,
+        `${role}'s audio was cut on a clean link: it sent ${report[role].sentAfterKbps} kbps after the disturbance, ${report[role].sentBeforeKbps} before`);
+    }
   } finally {
     if (sampler) await sampler.stop();
     if (armer) armer.stopped = true;
     netemTiers.liftTierOverrides();
     clearRoomProfiles();
     // Leave the shared pages as the other scenarios expect them.
-    await openSettingsPanel(pages.get("P3")).then(() => pages.get("P3").selectOption("#profile", "auto")).catch(() => {});
+    await setAudioOnly("P3", false).catch(() => {});
     for (const role of ["P2", "P4"]) await setControl(role, "camera", true).catch(() => {});
     await setControl("P4", "mic", true).catch(() => {});
   }
