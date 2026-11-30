@@ -325,12 +325,27 @@ what should change. Fixing an issue means flipping that assertion.
   detector, the last 30 and 5 of them on a machine busy with other test
   runs. Nothing changed for it.
 
-- **Open: `TestRepeatedICERestartsReleaseTheOldPath` fails on a developer
-  machine** ("stream went silent for 830-980 ms across back-to-back
-  restarts", 500 ms tolerated): once in a `make check` and in 6 of 15 runs
-  alone with the race detector, on `b04cacc`. CI is green on the same
-  commit, and `internal/webrtc` has not changed since `c12c4f5`. Not looked
-  into.
+- **Closed, a fault of the test: `TestRepeatedICERestartsReleaseTheOldPath`
+  failed on a developer machine** ("stream went silent for 830-980 ms across
+  back-to-back restarts", 500 ms tolerated): 41 of 110 runs with the race
+  detector, 1 of 40 without, CI green on the same code. It ran twelve ICE
+  restarts with no pause between them. No single restart is slow (130 ms at
+  most), but each costs the stream about as long as it takes, 60 to 70 ms
+  under the race detector, so twelve in a row ran into one silence of 300 to
+  540 ms, and the test's own SCTP stream sometimes stalled for 1.2 s on top
+  (it was still silent 600 ms after the last restart had finished). With
+  100, 300 or 600 ms between restarts the longest silence was 58 to 117 ms
+  in 45 of 45 runs. A relay rotation restarts every few seconds, so the
+  test now leaves 100 ms between restarts and waits for both ends: 40 of 40
+  alone, 10 of 10 with its package.
+  Seen on the way and left as it is: a restart that begins while the one
+  before it has not selected a pair releases the kept-alive pair and has
+  nothing to put in its place (`retainSelectedPairAsLegacy` in
+  `third_party/pion-ice/legacy_pair.go`). In the test that was the
+  answering side, which in production is a browser and keeps its old path;
+  the server cannot replace an offer that was not answered. Keeping the
+  best pair instead took the failures from 37 % to 20 % and was taken out
+  again: no test could show it, and nothing in production asks for it.
 
 - **Fixed: B1–B9 and B11–B24.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
@@ -720,7 +735,19 @@ what should change. Fixing an issue means flipping that assertion.
     it is at level 3 after the 40 s and when its camera comes on, and that
     its audio is not cut. It repeats the disturbance up to three times when
     no camera-off estimate was cut (the microphone-on participant's came
-    back by itself within 2 s in 2 of 7 runs).
+    back by itself within 2 s in 2 of 7 runs). It starts in a fresh room
+    and says whether the rule was exercised instead of failing when it was
+    not: in CI it first ran after three other scenarios, the camera-off and
+    the audio-only participant were padding 236 and 635 kbps, no estimate
+    starved, and a check that demanded a starved estimate failed the job
+    with every other check holding.
+    Open, not looked into: that padding. A participant with the camera off
+    or in audio-only mode, in a room it has been in for a while, sent 70 to
+    635 kbps of video-stream bytes with no frame in them (770 kbps in all
+    for the audio-only one in CI, against about 95 kbps of audio). It is
+    the browser probing the link, and it is what brings a starved estimate
+    back; it is also several times the audio of a participant who asked to
+    send audio only.
     Left as it is: (1) the camera turned on while the estimate is still
     starved. With the microphone on the estimate was back over 400 kbps
     within 2 s and the level stayed 3 (18 of 18 starts). A muted participant
