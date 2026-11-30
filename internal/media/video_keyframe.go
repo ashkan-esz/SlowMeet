@@ -65,6 +65,11 @@ func startsKeyFrameOfKind(kind keyFrameCodec, payload []byte) bool {
 		// RFC 7741: the first packet of the first partition (reserved bits
 		// clear), a payload header whose P bit is clear, and the start code
 		// every VP8 keyframe carries after its three-byte frame tag.
+		// Precheck: reserved bits (R, and the 0x08 bit) clear and S set are
+		// necessary for the return below, so other first bytes skip the parse.
+		if payload[0]&0x58 != 0x10 {
+			return false
+		}
 		var packet codecs.VP8Packet
 		picture, err := packet.Unmarshal(payload)
 		return err == nil && payload[0]&0x48 == 0 && packet.S == 1 && packet.PID == 0 &&
@@ -73,6 +78,11 @@ func startsKeyFrameOfKind(kind keyFrameCodec, payload []byte) bool {
 	case keyFrameCodecVP9:
 		// RFC 9628: the beginning of a frame that is not predicted from
 		// another picture, in the lowest spatial layer.
+		// Precheck: B set and P clear are necessary for the return below, so
+		// other first bytes skip the parse.
+		if payload[0]&0x48 != 0x08 {
+			return false
+		}
 		var packet codecs.VP9Packet
 		if _, err := packet.Unmarshal(payload); err != nil {
 			return false
