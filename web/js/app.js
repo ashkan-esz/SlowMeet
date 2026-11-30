@@ -5479,8 +5479,11 @@ async function checkRelayRotation() {
         ? shared.report
         : await targetPeer.getStats();
       if (!isCurrentWebRTC(generation, targetPeer, targetSocket)) return;
-      relayProtocol = window.SlowMeetRelayRotation.rotatableRelayProtocol(report);
-      relayServerURL = window.SlowMeetRelayRotation.selectedRelayServerURL(report);
+      // One pass over the report; the result is a shared scratch object, so
+      // copy its fields out before the next call.
+      const relayInfo = window.SlowMeetRelayRotation.selectedRelayInfo(report);
+      relayProtocol = relayInfo.protocol;
+      relayServerURL = relayInfo.url;
       rttMs = selectedCandidatePairRTT(report);
     }
     const nowMs = Date.now();
