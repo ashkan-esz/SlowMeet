@@ -1702,34 +1702,70 @@ func readIngressPacket(pub *publication) (*rtp.Packet, error) {
 	return decodeIngressPacket(pub.readBuf[:n])
 }
 
-// ingressPacket keeps a packet and room for its first header extensions in one
-// allocation. pion's Header.Unmarshal reuses Extensions capacity
-// (h.Extensions = h.Extensions[:0]), so the extensions of a typical packet
-// need no separate slice growth.
-type ingressPacket struct {
-	pkt rtp.Packet
-	ext [4]rtp.Extension
+// ingressSmallWire and ingressLargeWire are the wire capacities of the two
+// merged ingress size classes. Audio packets use the small class so they do not
+// pay for a receive-MTU-sized buffer. The large class is sized for the common
+// ~1200-byte video payload plus RTP header and extensions: with the packet
+// struct it lands in the 1536-byte allocation class. The struct costs ~290 B,
+// so a full receiveMTU array would round up to 1792 B and add ~14% bytes/op for
+// those packets. Longer packets fall back to separate allocations.
+const (
+	ingressSmallWire = 192
+	ingressLargeWire = 1232
+)
+
+// ingressPacketSmall and ingressPacketLarge keep a packet, room for its first
+// header extensions, and a copy of its wire bytes in one allocation. pion's
+// Header.Unmarshal reuses Extensions capacity (h.Extensions = h.Extensions[:0]),
+// so the extensions of a typical packet need no separate slice growth.
+type ingressPacketSmall struct {
+	pkt  rtp.Packet
+	ext  [4]rtp.Extension
+	wire [ingressSmallWire]byte
+}
+
+type ingressPacketLarge struct {
+	pkt  rtp.Packet
+	ext  [4]rtp.Extension
+	wire [ingressLargeWire]byte
 }
 
 // decodeIngressPacket copies the wire bytes before parsing because Unmarshal
 // aliases its input for the payload and header extensions. The returned packet
 // remains valid when the next read overwrites the publication's buffer.
 //
-// The packet and its first extensions share one allocation with the copy. A
-// packet without extensions gets a nil Extensions slice, matching a plain
-// Unmarshal, because packets without extensions are forwarded shared to every
-// receiver and spare capacity would let an appending interceptor race on ext.
+// The packet, its first extensions, and the copy share one allocation for any
+// packet that fits a size class; larger input falls back to separate
+// allocations. The copy is capped at its length so an append to a payload can
+// never write into the spare bytes of the shared allocation. A packet without
+// extensions gets a nil Extensions slice, matching a plain Unmarshal, because
+// packets without extensions are forwarded shared to every receiver and spare
+// capacity would let an appending interceptor race on ext.
 func decodeIngressPacket(wire []byte) (*rtp.Packet, error) {
-	ip := &ingressPacket{}
-	ip.pkt.Header.Extensions = ip.ext[:0]
-	owned := append([]byte(nil), wire...)
-	if err := ip.pkt.Unmarshal(owned); err != nil {
+	var (
+		pkt   *rtp.Packet
+		ext   []rtp.Extension
+		owned []byte
+	)
+	switch {
+	case len(wire) <= ingressSmallWire:
+		ip := &ingressPacketSmall{}
+		pkt, ext, owned = &ip.pkt, ip.ext[:0], ip.wire[:len(wire):len(wire)]
+	case len(wire) <= ingressLargeWire:
+		ip := &ingressPacketLarge{}
+		pkt, ext, owned = &ip.pkt, ip.ext[:0], ip.wire[:len(wire):len(wire)]
+	default:
+		pkt, ext, owned = &rtp.Packet{}, nil, make([]byte, len(wire))
+	}
+	copy(owned, wire)
+	pkt.Header.Extensions = ext
+	if err := pkt.Unmarshal(owned); err != nil {
 		return nil, err
 	}
-	if len(ip.pkt.Header.Extensions) == 0 {
-		ip.pkt.Header.Extensions = nil
+	if len(pkt.Header.Extensions) == 0 {
+		pkt.Header.Extensions = nil
 	}
-	return &ip.pkt, nil
+	return pkt, nil
 }
 
 func (r *Router) reportPublicationReadStop(pub *publication, err error) {
