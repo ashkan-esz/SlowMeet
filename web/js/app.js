@@ -441,6 +441,21 @@ function setStageFocusParticipant(participantID, trigger) {
     `${element.name.textContent || "Participant"} expanded.`;
 }
 
+// Cached once like reducedMotionQuery; the layout pass read the media query on
+// every call. A missing matchMedia still yields a falsy result.
+const mobileLayoutQuery = typeof window.matchMedia === "function"
+  ? window.matchMedia("(max-width: 720px)") : undefined;
+
+// True when the last list.length children of container are exactly list, in
+// order, so appending them again would not change the DOM.
+function isTailInOrder(container, list) {
+  if (!container) return false;
+  const children = container.children;
+  const start = children.length - list.length;
+  if (start < 0) return false;
+  return list.every((element, index) => children[start + index] === element.item);
+}
+
 function renderMeetingLayout() {
   if (!meetingLayoutHost) return;
   const mode = currentMeetingLayoutMode();
@@ -457,18 +472,21 @@ function renderMeetingLayout() {
   const excluded = participantOrder
     .map((id) => participantElements.get(id))
     .filter((element) => element && !visibleSet.has(element));
-  const append = (container, element, className = "") => {
+  // reorder=false skips the DOM move when the container already holds these
+  // tiles in order; class toggles and video visibility still run per element.
+  const append = (container, element, className = "", reorder = true) => {
     if (!container || !element) return;
     element.item.classList.toggle("is-layout-main", className === "main");
     element.item.classList.toggle("is-screen-main", className === "screen-main" || element.item.dataset.sharing === "true");
     // Re-appending a node that is already the container's last child is a
     // DOM move that invalidates layout; skip it. This render fires on every
     // speaker change, and each moved tile costs a layout pass.
-    if (container.lastElementChild !== element.item) container.append(element.item);
+    if (reorder && container.lastElementChild !== element.item) container.append(element.item);
     updateParticipantVideoVisibility(element);
   };
   if (mode === "grid") {
-    visible.forEach((element) => append(participants, element));
+    const gridInOrder = isTailInOrder(participants, visible);
+    visible.forEach((element) => append(participants, element, "", !gridInOrder));
   } else if (mode === "pinned") {
     const pinned = pinnedParticipantIDs
       .map((participantID) => participantElements.get(participantID))
@@ -476,11 +494,15 @@ function renderMeetingLayout() {
     setStylePropertyIfChanged(pinnedMain, "--pinned-count", String(Math.max(1, pinned.length)));
     pinnedLayout.dataset.pinnedCount = String(pinned.length);
     pinnedLayout.dataset.unpinnedCount = String(Math.max(0, visible.length - pinned.length));
-    pinned.forEach((element) => append(pinnedMain, element, "main"));
+    const pinnedMainInOrder = isTailInOrder(pinnedMain, pinned);
+    pinned.forEach((element) => append(pinnedMain, element, "main", !pinnedMainInOrder));
     const pinnedSet = new Set(pinned);
-    visible.filter((element) => !pinnedSet.has(element)).forEach((element) => append(pinnedFilmstrip, element));
+    const filmstrip = visible.filter((element) => !pinnedSet.has(element));
+    const filmstripInOrder = isTailInOrder(pinnedFilmstrip, filmstrip);
+    filmstrip.forEach((element) => append(pinnedFilmstrip, element, "", !filmstripInOrder));
   }
-  excluded.forEach((element) => append(layoutParking, element));
+  const parkingInOrder = isTailInOrder(layoutParking, excluded);
+  excluded.forEach((element) => append(layoutParking, element, "", !parkingInOrder));
   updateStageFocusState();
   positionParticipantMenu();
   requestParticipantLayout();
@@ -515,7 +537,7 @@ function updateParticipantLayout() {
 
   if (filmstripContainer && typeof chooseParticipantLayout === "function") {
     const filmstripBounds = filmstripContainer.getBoundingClientRect();
-    const isMobilePinned = mode === "pinned" && window.matchMedia?.("(max-width: 720px)").matches;
+    const isMobilePinned = mode === "pinned" && Boolean(mobileLayoutQuery?.matches);
     if (mode === "pinned" && typeof chooseParticipantLayout === "function") {
       const gridLayout = chooseParticipantLayout({
         width: filmstripBounds.width,
@@ -4818,16 +4840,18 @@ function popoverStatRefs(sourceID, targetID) {
   return popoverStatRefCache.get(sourceID);
 }
 
+const popoverStatMap = {
+  "stat-rtt": "popover-stat-rtt",
+  "stat-jitter": "popover-stat-jitter",
+  "stat-loss": "popover-stat-loss",
+  "stat-resolution": "popover-stat-resolution"
+};
+const popoverStatEntries = Object.entries(popoverStatMap);
+
 function syncConnectionPopoverStats() {
   if (!connectionPopover || connectionPopover.hidden) return;
-  const statMap = {
-    "stat-rtt": "popover-stat-rtt",
-    "stat-jitter": "popover-stat-jitter",
-    "stat-loss": "popover-stat-loss",
-    "stat-resolution": "popover-stat-resolution"
-  };
   let available = false;
-  Object.entries(statMap).forEach(([sourceID, targetID]) => {
+  popoverStatEntries.forEach(([sourceID, targetID]) => {
     const {source, sourceRow, target, targetRow} = popoverStatRefs(sourceID, targetID);
     const visible = Boolean(source && target && sourceRow && !sourceRow.hidden);
     if (target) target.textContent = source?.textContent || "";
@@ -4836,10 +4860,10 @@ function syncConnectionPopoverStats() {
   });
 
   const renderMetric = (key, value) => {
-    const target = document.querySelector(`#popover-stat-${key}`);
+    const target = metricElement(`popover-stat-${key}`);
     const row = target?.closest("[data-popover-stat]");
     const visible = value !== null && value !== undefined && value !== "";
-    if (target && visible) target.textContent = value;
+    if (target && visible) setTextIfChanged(target, value);
     if (row) row.hidden = !visible;
     available ||= visible;
   };
@@ -5601,12 +5625,21 @@ function setMeasuredConnection(level, label) {
   if (pendingConnectionSamples >= 2) setConnection(level, label);
 }
 
+// Each stat's enclosing row is fixed in the markup, so the closest("div")
+// lookup runs once per element instead of on every stats tick.
+const statRowCache = new WeakMap();
+
+function statRowFor(element) {
+  if (!statRowCache.has(element)) statRowCache.set(element, element.closest("div"));
+  return statRowCache.get(element);
+}
+
 function setStatValue(element, value) {
   if (!element) return;
   const available = value !== null && value !== undefined && value !== "";
-  const row = element.closest("div");
+  const row = statRowFor(element);
   if (row && row.hidden !== !available) row.hidden = !available;
-  if (available) element.textContent = value;
+  if (available) setTextIfChanged(element, value);
 }
 
 // The settings panel's metric rows are queried once and cached: the

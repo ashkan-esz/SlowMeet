@@ -108,8 +108,10 @@ assert.match(appSource.slice(appSource.indexOf("rejoin?.addEventListener")),
 // must be skipped.
 const renderMeetingLayout = slice(appSource, "function renderMeetingLayout() {",
   "\nfunction requestParticipantLayout()");
-assert.match(renderMeetingLayout, /if \(container\.lastElementChild !== element\.item\) container\.append\(element\.item\);/,
+assert.match(renderMeetingLayout, /if \(reorder && container\.lastElementChild !== element\.item\) container\.append\(element\.item\);/,
   "layout rendering must skip re-appending tiles already in place");
+assert.match(renderMeetingLayout, /const gridInOrder = isTailInOrder\(participants, visible\);/,
+  "layout rendering must skip the whole re-append when the grid is already in order");
 const videoVisibility = slice(appSource, "function updateParticipantVideoVisibility(",
   "\nfunction updateParticipantPagination()");
 assert.match(videoVisibility, /if \(element\.cameraVideo\.paused\) element\.cameraVideo\.play\(\)/,
