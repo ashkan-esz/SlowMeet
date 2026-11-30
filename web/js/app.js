@@ -5931,6 +5931,28 @@ async function sampleCameraUplinkLoss() {
   return lossPct;
 }
 
+// Lookup tables for runDiagnosticsUpdate, hoisted so the 1 Hz pass does not
+// allocate them every tick. diagnosticsUpdateRunning serializes the passes, so
+// they are only used by one tick at a time. flowingVideoTrackIDs (kept as
+// flowingRemoteVideoTrackIDs) and packetCounters (kept as previousStats) are
+// read after the tick ends, so they alternate between two buffers and the
+// pick never writes the one still referenced.
+const diagnosticsCodecById = new Map();
+const diagnosticsCandidatesById = new Map();
+const diagnosticsVideoReceiversByTrackID = new Map();
+const diagnosticsTrackStatsOwners = new Map();
+const diagnosticsParticipantStats = new Map();
+const diagnosticsCameraFramesDecodedByParticipant = new Map();
+const diagnosticsStreamLossSamples = [];
+const diagnosticsFlowingTrackBuffers = [new Set(), new Set()];
+const diagnosticsPacketCounterBuffers = [new Map(), new Map()];
+
+function pickScratchBuffer(buffers, inUse) {
+  const buffer = buffers[0] === inUse ? buffers[1] : buffers[0];
+  buffer.clear();
+  return buffer;
+}
+
 async function runDiagnosticsUpdate() {
   const currentPeer = peer;
   if (!currentPeer) return;
@@ -5983,11 +6005,15 @@ async function runDiagnosticsUpdate() {
   let hasCameraFrameStats = false;
   let timestamp = 0;
   let hasInboundVideo = false;
-  const flowingVideoTrackIDs = new Set();
-  const cameraFramesDecodedByParticipant = new Map();
-  const codecById = new Map();
-  const candidatesById = new Map();
-  const videoReceiversByTrackID = new Map();
+  const flowingVideoTrackIDs = pickScratchBuffer(diagnosticsFlowingTrackBuffers, flowingRemoteVideoTrackIDs);
+  const cameraFramesDecodedByParticipant = diagnosticsCameraFramesDecodedByParticipant;
+  cameraFramesDecodedByParticipant.clear();
+  const codecById = diagnosticsCodecById;
+  codecById.clear();
+  const candidatesById = diagnosticsCandidatesById;
+  candidatesById.clear();
+  const videoReceiversByTrackID = diagnosticsVideoReceiversByTrackID;
+  videoReceiversByTrackID.clear();
   try {
     for (const receiver of currentPeer.getReceivers()) {
       if (receiver.track?.kind === "video" && receiver.track.id) {
@@ -5997,9 +6023,11 @@ async function runDiagnosticsUpdate() {
   } catch (_) {
     // Keep diagnostics available on implementations without receiver enumeration.
   }
-  const trackStatsOwners = new Map();
-  const participantStats = new Map();
-  const packetCounters = new Map();
+  const trackStatsOwners = diagnosticsTrackStatsOwners;
+  trackStatsOwners.clear();
+  const participantStats = diagnosticsParticipantStats;
+  participantStats.clear();
+  const packetCounters = pickScratchBuffer(diagnosticsPacketCounterBuffers, previousStats?.packetCounters);
   // Reuses the previous tick's Map in place: nothing reads the old entries
   // after this tick writes to it, and previousStats is replaced at the end.
   const videoPlayoutSamples = previousStats?.videoPlayoutSamples ?? new Map();
@@ -6007,7 +6035,8 @@ async function runDiagnosticsUpdate() {
   let receivedPacketsSincePreviousSample = 0;
   // Per-stream window measurements for the own-link loss estimate; the
   // pooled totals stay as the fallback when no stream is measurable.
-  const streamLossSamples = [];
+  const streamLossSamples = diagnosticsStreamLossSamples;
+  streamLossSamples.length = 0;
   const recordPacketCounters = (stat, lostPackets, receivedPackets) => {
     const previous = previousStats?.packetCounters?.get(stat.id);
     const current = { lost: lostPackets, received: receivedPackets };
@@ -6044,7 +6073,7 @@ async function runDiagnosticsUpdate() {
   values.availableOutgoingKbps = Number.isFinite(selectedPair?.availableOutgoingBitrate)
     ? Math.round(selectedPair.availableOutgoingBitrate / 1000)
     : null;
-  report.forEach((stat) => {
+  for (const stat of report.values()) {
     if (stat.type === "codec" && stat.id && stat.mimeType) {
       codecById.set(stat.id, stat.mimeType);
     }
@@ -6056,8 +6085,8 @@ async function runDiagnosticsUpdate() {
         remoteReceiverOwners.get(stat.receiverId);
       if (owner) trackStatsOwners.set(stat.id, owner);
     }
-  });
-  report.forEach((stat) => {
+  }
+  for (const stat of report.values()) {
     timestamp = Math.max(timestamp, stat.timestamp || 0);
     if (stat.type === "outbound-rtp" && stat.kind === "video") {
       sentBytes += stat.bytesSent || 0;
@@ -6135,7 +6164,7 @@ async function runDiagnosticsUpdate() {
       const participantID = participantForInboundStat(stat, trackStatsOwners);
       recordParticipantPacketDeltas(participantID, packetDeltas);
     }
-  });
+  }
   updateCameraStallState(cameraFramesDecodedByParticipant, Date.now());
   if (previousStats) updateFlowingCameraLayers(flowingVideoTrackIDs);
   if (selectedPair) {
