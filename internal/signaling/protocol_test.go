@@ -324,12 +324,21 @@ func TestReadMessageRejectsUnknownAndTrailingJSON(t *testing.T) {
 	cases := []string{
 		`{"version":1,"type":"join","name":"Ashkan","unexpected":true}`,
 		`{"version":1,"type":"join","name":"Ashkan"}{"version":1,"type":"join","name":"Ali"}`,
+		`{"version":1,"type":"join","name":"Ashkan"}}`,
+		`{"version":1,"type":"join","name":"Ashkan"} garbage`,
+		`{"version":1,"type":"join","name":"Ashkan"}x`,
+		`{"version":1,"type":"join","name":"Ashkan"}]`,
 	}
 	for _, payload := range cases {
 		var message Message
 		if err := decodeMessage([]byte(payload), &message); err == nil {
 			t.Fatalf("decodeMessage(%s) succeeded, want error", payload)
 		}
+	}
+	// Trailing JSON whitespace is not data.
+	var message Message
+	if err := decodeMessage([]byte("{\"version\":1,\"type\":\"join\",\"name\":\"Ashkan\"} \t\r\n"), &message); err != nil {
+		t.Fatalf("decodeMessage with trailing whitespace: %v", err)
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -1232,9 +1231,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	var frame bytes.Buffer
 	for {
 		var msg Message
-		if err := readMessage(conn, &msg); err != nil {
+		if err := readMessage(conn, &frame, &msg); err != nil {
 			return
 		}
 		// A live client keeps exchanging data frames even when its pong
@@ -1568,7 +1568,10 @@ func (c *client) allowVideoSubscriptions() bool {
 	return true
 }
 
-func readMessage(conn *websocket.Conn, message *Message) error {
+// readMessage reads one text frame into frame, a per-connection buffer that
+// is reused across frames, and decodes it. The decoded strings are copies, so
+// the buffer can be overwritten by the next frame.
+func readMessage(conn *websocket.Conn, frame *bytes.Buffer, message *Message) error {
 	messageType, reader, err := conn.NextReader()
 	if err != nil {
 		return err
@@ -1576,25 +1579,26 @@ func readMessage(conn *websocket.Conn, message *Message) error {
 	if messageType != websocket.TextMessage {
 		return fmt.Errorf("signaling messages must be text")
 	}
-	return decodeMessageFrom(reader, message)
+	frame.Reset()
+	if _, err := frame.ReadFrom(reader); err != nil {
+		return err
+	}
+	return decodeMessage(frame.Bytes(), message)
 }
 
 func decodeMessage(payload []byte, message *Message) error {
-	return decodeMessageFrom(bytes.NewReader(payload), message)
-}
-
-func decodeMessageFrom(reader io.Reader, message *Message) error {
-	decoder := json.NewDecoder(reader)
+	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(message); err != nil {
 		return err
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
+	// Decode stops after the one object; only JSON whitespace may follow it.
+	for _, b := range payload[decoder.InputOffset():] {
+		switch b {
+		case ' ', '\t', '\r', '\n':
+		default:
 			return fmt.Errorf("signaling message must contain one JSON object")
 		}
-		return err
 	}
 	return nil
 }
