@@ -219,8 +219,10 @@ type Hub struct {
 	// jitter, relayed to the room as source_quality (see noteSourceQuality).
 	sourceQuality map[string]*sourceQualityState
 	// sourceQualityRefresh re-relays the SFU's own measurements on the hub's
-	// clock (refreshSourceQuality); nil while disarmed.
-	sourceQualityRefresh *time.Timer
+	// clock (refreshSourceQuality). It is created once, lazily, and re-armed
+	// with Reset; sourceQualityRefreshArmed says whether a tick is pending.
+	sourceQualityRefresh      *time.Timer
+	sourceQualityRefreshArmed bool
 	// refreshSourceQualityFn is h.refreshSourceQuality, bound once in NewHub so
 	// each re-arm does not allocate a method value.
 	refreshSourceQualityFn func()
@@ -289,6 +291,7 @@ func (h *Hub) Close() {
 		h.sourceQualityRefresh.Stop()
 		h.sourceQualityRefresh = nil
 	}
+	h.sourceQualityRefreshArmed = false
 	for _, history := range h.chatHistory {
 		if history.expiry != nil {
 			history.expiry.Stop()
@@ -970,7 +973,12 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 // reached receivers a second or two after it reached their own samples: long
 // enough for a participant on a fast link to step down on it.
 func (h *Hub) armSourceQualityRefreshLocked() {
-	if h.closed || h.sourceQualityRefresh != nil || (len(h.sourceQuality) == 0 && len(h.roomMembers) == 0) {
+	if h.closed || h.sourceQualityRefreshArmed || (len(h.sourceQuality) == 0 && len(h.roomMembers) == 0) {
+		return
+	}
+	h.sourceQualityRefreshArmed = true
+	if h.sourceQualityRefresh != nil {
+		h.sourceQualityRefresh.Reset(sourceQualityRefreshInterval)
 		return
 	}
 	fn := h.refreshSourceQualityFn
@@ -985,7 +993,7 @@ func (h *Hub) armSourceQualityRefreshLocked() {
 // member its own downlink, then re-arms.
 func (h *Hub) refreshSourceQuality() {
 	h.mu.Lock()
-	h.sourceQualityRefresh = nil
+	h.sourceQualityRefreshArmed = false
 	if h.closed {
 		h.mu.Unlock()
 		return

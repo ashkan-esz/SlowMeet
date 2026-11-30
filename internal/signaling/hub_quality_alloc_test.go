@@ -32,8 +32,26 @@ func TestRelayDownlinkQualityNoMeasurementAllocatesNothing(t *testing.T) {
 	}
 }
 
+// Each 250 ms tick re-arms the refresh timer; it must reuse one timer rather
+// than allocating a new AfterFunc per tick.
+func TestRefreshSourceQualityTickAllocatesNothing(t *testing.T) {
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	defer h.Close()
+	h.refreshSourceQualityFn = func() {}
+	h.forwardQualityForTest = func(string) (int, int, int, int) { return 0, 0, 0, 0 }
+	h.downlinkQualityForTest = func(string) (int, int) { return -1, -1 }
+	h.mu.Lock()
+	h.sourceQuality["p0"] = &sourceQualityState{}
+	h.mu.Unlock()
+	h.refreshSourceQuality()
+	allocs := testing.AllocsPerRun(200, func() { h.refreshSourceQuality() })
+	if allocs != 0 {
+		t.Fatalf("refreshSourceQuality tick allocated %v times, want 0", allocs)
+	}
+}
+
 // refreshSourceQuality can overlap with another timer arm (it clears
-// sourceQualityRefresh first), and noteSourceQuality runs from the client
+// sourceQualityRefreshArmed first), and noteSourceQuality runs from the client
 // goroutines, so concurrent ticks and reports must be race-free.
 func TestRefreshSourceQualityConcurrentTicksAreRaceFree(t *testing.T) {
 	t.Parallel()
