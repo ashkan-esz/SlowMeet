@@ -142,13 +142,22 @@ func (m *downlinkMeter) sentAt(sequence uint16) (int64, bool) {
 // are parsed through the attributes, which cache them for the NACK
 // interceptor and the router's relay.
 func (m *downlinkMeter) BindRTCPReader(reader interceptor.RTCPReader) interceptor.RTCPReader {
+	// One map per bound reader. The sender's relay reads one batch at a time
+	// and is done with its packets before the next read, so the map is
+	// cleared and reused for every read that passes nil attributes.
+	reused := make(interceptor.Attributes)
 	return interceptor.RTCPReaderFunc(func(buf []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
+		if attributes == nil {
+			clear(reused)
+			attributes = reused
+		}
 		n, attributes, err := reader.Read(buf, attributes)
 		if err != nil {
 			return n, attributes, err
 		}
 		if attributes == nil {
-			attributes = make(interceptor.Attributes)
+			clear(reused)
+			attributes = reused
 		}
 		packets, parseErr := attributes.GetRTCPPackets(buf[:n])
 		if parseErr != nil {
