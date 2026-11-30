@@ -152,6 +152,44 @@ function countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor 
   return 0;
 }
 
+// One diagnostics tick of the Auto ladder, as a decision. Pure apart from
+// `options.climbBackoff`, the in-memory back-off object from
+// createClimbBackoff(), which this advances in the same order the app always
+// has: tick, then noteStepDown or noteClimb on a level change.
+//   state:   { level, poorSamples, goodSamples } before this sample.
+//   sample:  { poor, transportHealthy, sendPathPoor, uplinkLossPct } from the
+//            classified network sample and the camera's outbound loss.
+//   options: { profileCount, climbBackoff }.
+// Returns { level, poorSamples, goodSamples, reset } where reset is "poor"
+// (stepped down), "good" (climbed) or null (no change). A caller that sees a
+// non-null reset applies the profile for `level`; the streaks are already
+// cleared on a change.
+function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
+  const uplinkPoor = sample.uplinkLossPct != null && sample.uplinkLossPct > 5;
+  const poorSamples = sample.poor || uplinkPoor ? state.poorSamples + 1 : 0;
+  const goodSamples = countLadderRecoverySamples(state.goodSamples, {
+    transportHealthy: sample.transportHealthy,
+    uplinkPoor
+  });
+  climbBackoff.tick();
+  const transition = chooseAdaptationLevel(
+    state.level,
+    poorSamples,
+    goodSamples,
+    profileCount,
+    climbBackoff.threshold()
+  );
+  if (transition.reset === "poor") {
+    climbBackoff.noteStepDown(uplinkPoor || sample.sendPathPoor);
+    return { level: transition.level, poorSamples: 0, goodSamples: 0, reset: "poor" };
+  }
+  if (transition.reset === "good") {
+    climbBackoff.noteClimb();
+    return { level: transition.level, poorSamples: 0, goodSamples: 0, reset: "good" };
+  }
+  return { level: state.level, poorSamples, goodSamples, reset: null };
+}
+
 function shouldRecoverVideo(goodSamples, isGood, threshold = 5) {
   return isGood && goodSamples >= threshold;
 }
@@ -754,6 +792,7 @@ if (typeof module !== "undefined") {
     rttThresholds,
     createRTTBaseline,
     countLadderRecoverySamples,
+    stepAdaptationLadder,
     shouldPauseVideo,
     chooseParticipantLayout
   };

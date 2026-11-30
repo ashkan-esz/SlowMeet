@@ -465,7 +465,12 @@ func TestHubSimultaneousReconnect(t *testing.T) {
 					}
 				}
 				// Survivors see each returning participant come back after a
-				// grace drop, and see no departure at all for a takeover.
+				// grace drop, and see no departure at all for a takeover. A
+				// takeover's wrong "left" could arrive late, so let the events
+				// settle before asserting none came (as the subtest below does).
+				if mode == "takeover" {
+					time.Sleep(300 * time.Millisecond)
+				}
 				for _, p := range survivors {
 					for _, back := range resumed {
 						if mode == "grace" {

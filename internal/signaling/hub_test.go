@@ -2889,7 +2889,9 @@ func TestAdmissionFailureAfterReclaimReleasesSlotImmediately(t *testing.T) {
 
 func TestChatHistoryReArmSurvivesRoomRefill(t *testing.T) {
 	oldExpiry := chatHistoryExpiry
-	chatHistoryExpiry = 40 * time.Millisecond
+	// The expiry is wide so the refill below always lands before the first
+	// timer fires, even on a slow CI runner.
+	chatHistoryExpiry = 300 * time.Millisecond
 	t.Cleanup(func() { chatHistoryExpiry = oldExpiry })
 
 	hub := NewHub(meeting.New(4), config.NewStore(config.Config{RetainChatHistory: true}), slog.Default())
@@ -2898,13 +2900,13 @@ func TestChatHistoryReArmSurvivesRoomRefill(t *testing.T) {
 	hub.recordChatMessage("default", ChatHistoryEntry{ID: "m1", Text: "kept"})
 	hub.scheduleChatHistoryExpiry("default")
 
-	// The room refills just before the first expiry fires; the re-armed timer
+	// The room refills before the first expiry fires; the re-armed timer
 	// must not delete the history while the room is occupied.
-	time.Sleep(20 * time.Millisecond)
 	if _, err := hub.Meeting.Join("Late"); err != nil {
 		t.Fatalf("refill join: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
+	// Long enough for the first expiry to fire and re-arm at least once.
+	time.Sleep(700 * time.Millisecond)
 
 	hub.mu.RLock()
 	history := hub.chatHistory["default"]

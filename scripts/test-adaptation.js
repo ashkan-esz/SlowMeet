@@ -9,6 +9,7 @@ const {
   chooseAdaptationLevel,
   createClimbBackoff,
   countLadderRecoverySamples,
+  stepAdaptationLadder,
   shouldRecoverVideo,
   chooseCameraLayer,
   planCameraSimulcast,
@@ -365,19 +366,10 @@ if (!shouldRecoverVideo(5, true) || shouldRecoverVideo(4, true) || shouldRecover
   throw new Error("video recovery requires five consecutive good samples");
 }
 
-// One diagnostics tick, mirroring the app's sample loop: streaks accumulate
-// per sample and chooseAdaptationLevel consumes a satisfied streak once.
-function stepAdaptationLadder(state, sample) {
-  let poorSamples = sample.poor || sample.critical ? state.poorSamples + 1 : 0;
-  let goodSamples = countLadderRecoverySamples(state.goodSamples, {
-    poor: Boolean(sample.poor),
-    critical: Boolean(sample.critical),
-    transportHealthy: Boolean(sample.transportHealthy)
-  });
-  const next = chooseAdaptationLevel(state.level, poorSamples, goodSamples, 4);
-  if (next.reset === "poor") poorSamples = 0;
-  if (next.reset === "good") goodSamples = 0;
-  return { level: next.level, poorSamples, goodSamples };
+// The Auto ladder of four levels, stepped tick by tick through the app's real
+// decision with one climb backoff kept for the run, as the app keeps it.
+function ladderFor(climbBackoff) {
+  return (state, sample) => stepAdaptationLadder(state, sample, { profileCount: 4, climbBackoff });
 }
 
 // Climb backoff: the threshold doubles after each climb that is stepped back
@@ -428,33 +420,16 @@ function stepAdaptationLadder(state, sample) {
 }
 
 // A link whose capacity sits between the two lowest levels: healthy at level
-// 0 (the sender does not saturate it) and capacity-poor at level 1. The loop
-// mirrors the app's ladder block. Climbs must thin out instead of flipping
-// every few seconds.
+// 0 (the sender does not saturate it) and capacity-poor at level 1. Climbs
+// must thin out instead of flipping every few seconds.
 {
-  const backoff = createClimbBackoff();
-  let level = 0;
-  let poorSamples = 0;
-  let goodSamples = 0;
+  const stepLadder = ladderFor(createClimbBackoff());
+  let state = { level: 0, poorSamples: 0, goodSamples: 0 };
   const climbTimes = [];
   for (let second = 1; second <= 240; second += 1) {
-    const poor = level >= 1;
-    poorSamples = poor ? poorSamples + 1 : 0;
-    goodSamples = countLadderRecoverySamples(goodSamples, { transportHealthy: !poor, uplinkPoor: false });
-    backoff.tick();
-    const next = chooseAdaptationLevel(level, poorSamples, goodSamples, 4, backoff.threshold());
-    if (next.reset === "poor") {
-      level = next.level;
-      poorSamples = 0;
-      goodSamples = 0;
-      backoff.noteStepDown();
-    } else if (next.reset === "good") {
-      level = next.level;
-      poorSamples = 0;
-      goodSamples = 0;
-      backoff.noteClimb();
-      climbTimes.push(second);
-    }
+    const poor = state.level >= 1;
+    state = stepLadder(state, { poor, transportHealthy: !poor });
+    if (state.reset === "good") climbTimes.push(second);
   }
   const gaps = climbTimes.slice(1).map((time, index) => time - climbTimes[index]);
   if (climbTimes.length > 7 || gaps[0] < 10 || gaps[1] < 20 || gaps[2] < 40 || gaps.slice(3).some((gap) => gap < 60)) {
@@ -467,39 +442,44 @@ function stepAdaptationLadder(state, sample) {
 // recovery is one level, and the next impaired window steps down again
 // without ever double-stepping.
 let fluctuating = { level: 2, poorSamples: 0, goodSamples: 0 };
-const fluctuationPoorSample = { poor: true };
+const stepFluctuating = ladderFor(createClimbBackoff());
+// Poor but not on the send path: a step-down on it is not a failed climb, so
+// the climb backoff stays at its base threshold in these ladder sections
+// (the backoff has its own checks above and in the climb-spacing loop).
+const fluctuationPoorSample = { poor: true, sendPathPoor: false };
 // A real good sample carries healthy transport metrics (good ⇒
 // transportHealthy), which the ladder's recovery counter now requires.
 const fluctuationGoodSample = { good: true, transportHealthy: true };
-fluctuating = stepAdaptationLadder(fluctuating, fluctuationPoorSample);
-fluctuating = stepAdaptationLadder(fluctuating, fluctuationPoorSample);
+fluctuating = stepFluctuating(fluctuating,fluctuationPoorSample);
+fluctuating = stepFluctuating(fluctuating,fluctuationPoorSample);
 if (fluctuating.level !== 1) {
   throw new Error("a fluctuating link should step down one level after two poor samples");
 }
 for (let sample = 0; sample < 4; sample += 1) {
-  fluctuating = stepAdaptationLadder(fluctuating, fluctuationGoodSample);
+  fluctuating = stepFluctuating(fluctuating,fluctuationGoodSample);
 }
 if (fluctuating.level !== 1) {
   throw new Error("four clean samples inside a fluctuating link must not recover the ladder");
 }
-fluctuating = stepAdaptationLadder(fluctuating, fluctuationGoodSample);
+fluctuating = stepFluctuating(fluctuating,fluctuationGoodSample);
 if (fluctuating.level !== 2) {
   throw new Error("five consecutive clean samples should recover exactly one ladder level");
 }
-fluctuating = stepAdaptationLadder(fluctuating, fluctuationPoorSample);
-fluctuating = stepAdaptationLadder(fluctuating, fluctuationPoorSample);
+fluctuating = stepFluctuating(fluctuating,fluctuationPoorSample);
+fluctuating = stepFluctuating(fluctuating,fluctuationPoorSample);
 if (fluctuating.level !== 1) {
   throw new Error("a second impaired window should step down again from the recovered level");
 }
 for (let sample = 0; sample < 20; sample += 1) {
-  fluctuating = stepAdaptationLadder(fluctuating, sample % 2 ? fluctuationGoodSample : fluctuationPoorSample);
+  fluctuating = stepFluctuating(fluctuating,sample % 2 ? fluctuationGoodSample : fluctuationPoorSample);
 }
 if (fluctuating.level !== 1) {
   throw new Error("alternating poor and good samples must hold the ladder steady without double-stepping");
 }
 let floorWalk = { level: 0, poorSamples: 0, goodSamples: 0 };
+const stepFloorWalk = ladderFor(createClimbBackoff());
 for (let sample = 0; sample < 10; sample += 1) {
-  floorWalk = stepAdaptationLadder(floorWalk, fluctuationPoorSample);
+  floorWalk = stepFloorWalk(floorWalk, fluctuationPoorSample);
 }
 if (floorWalk.level !== 0) {
   throw new Error("sustained poor samples must hold the ladder at the very-slow floor");
@@ -534,32 +514,34 @@ if (!starvedSample.poor || !starvedSample.transportHealthy ||
   throw new Error(`a transport-healthy sample must climb even when the chip reads poor through a starved estimate (${JSON.stringify(starvedSample)})`);
 }
 let floorClimb = { level: 0, poorSamples: 0, goodSamples: 0 };
+const stepFloorClimb = ladderFor(createClimbBackoff());
 const neutralHealthySample = { transportHealthy: true };
 for (let sample = 0; sample < 15; sample += 1) {
-  floorClimb = stepAdaptationLadder(floorClimb, neutralHealthySample);
+  floorClimb = stepFloorClimb(floorClimb, neutralHealthySample);
 }
 if (floorClimb.level !== 3) {
   throw new Error(`sustained transport-healthy samples must climb the healed ladder to the ceiling (level=${floorClimb.level})`);
 }
-floorClimb = stepAdaptationLadder(floorClimb, fluctuationPoorSample);
-floorClimb = stepAdaptationLadder(floorClimb, fluctuationPoorSample);
+floorClimb = stepFloorClimb(floorClimb, fluctuationPoorSample);
+floorClimb = stepFloorClimb(floorClimb, fluctuationPoorSample);
 if (floorClimb.level !== 2) {
   throw new Error(`a poor excursion should step the ceiling ladder down one level (level=${floorClimb.level})`);
 }
 for (let sample = 0; sample < 4; sample += 1) {
-  floorClimb = stepAdaptationLadder(floorClimb, neutralHealthySample);
+  floorClimb = stepFloorClimb(floorClimb, neutralHealthySample);
 }
 if (floorClimb.level !== 2) {
   throw new Error(`four neutral samples must not complete the climb back (level=${floorClimb.level})`);
 }
-floorClimb = stepAdaptationLadder(floorClimb, neutralHealthySample);
+floorClimb = stepFloorClimb(floorClimb, neutralHealthySample);
 if (floorClimb.level !== 3) {
   throw new Error(`the fifth neutral sample should complete the climb back to the ceiling (level=${floorClimb.level})`);
 }
 const signalLessSample = { transportHealthy: false };
 let signalLessWalk = { level: 2, poorSamples: 0, goodSamples: 0 };
+const stepSignalLessWalk = ladderFor(createClimbBackoff());
 for (let sample = 0; sample < 8; sample += 1) {
-  signalLessWalk = stepAdaptationLadder(signalLessWalk, signalLessSample);
+  signalLessWalk = stepSignalLessWalk(signalLessWalk, signalLessSample);
 }
 if (signalLessWalk.level !== 2 || signalLessWalk.goodSamples !== 0) {
   throw new Error("signal-less samples must neither climb the ladder nor count as recovery");
@@ -1099,8 +1081,10 @@ if (!appSource.includes("const selectedPair = selectedCandidatePair(report);") |
     appSource.includes("!selectedCandidatePair")) {
   throw new Error("connection metrics must derive RTT and capacity from selected ICE pair stats only");
 }
-if (!appSource.includes("countLadderRecoverySamples(goodSamples") ||
-    !appSource.includes("{ transportHealthy, uplinkPoor }")) {
+const policySource = fs.readFileSync(path.join(__dirname, "..", "web/js/adaptation-policy.js"), "utf8");
+if (!appSource.includes("stepAdaptationLadder(") ||
+    !policySource.includes("countLadderRecoverySamples(state.goodSamples") ||
+    !policySource.includes("countLadderRecoverySamples(state.goodSamples, {\n    transportHealthy: sample.transportHealthy,\n    uplinkPoor\n  });")) {
   throw new Error("the ladder climb must count transport-healthy samples and hold during uplink degradation: a starved bandwidth estimate would otherwise strand users at a degraded level, and a saturated uplink would otherwise never step the camera down");
 }
 // The sender's own uplink loss must be sampled from the camera sender's
@@ -1120,9 +1104,12 @@ if (!appSource.includes('stat.type === "remote-inbound-rtp"') ||
     appSource.includes("outbound.packetsLost")) {
   throw new Error("uplink loss must come from the remote-inbound-rtp entry paired with the camera's outbound stream");
 }
-if (!/climbBackoff\.tick\(\);\s*const transition = chooseAdaptationLevel\([\s\S]{0,160}climbBackoff\.threshold\(\)\s*\);/.test(appSource) ||
-    !/transition\.reset === "poor"\) \{[\s\S]{0,120}poorSamples = 0;\s*goodSamples = 0;\s*climbBackoff\.noteStepDown\(uplinkPoor \|\| networkCondition\.sendPathPoor\);/.test(appSource) ||
-    !/transition\.reset === "good"\) \{[\s\S]{0,120}poorSamples = 0;\s*goodSamples = 0;\s*climbBackoff\.noteClimb\(\);/.test(appSource)) {
+const ladderFunction = /function stepAdaptationLadder[\s\S]*?\n\}\n/.exec(policySource);
+if (!ladderFunction ||
+    !/climbBackoff\.tick\(\);\s*const transition = chooseAdaptationLevel\([\s\S]{0,160}climbBackoff\.threshold\(\)\s*\);/.test(ladderFunction[0]) ||
+    !/transition\.reset === "poor"\) \{\s*climbBackoff\.noteStepDown\(uplinkPoor \|\| sample\.sendPathPoor\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, reset: "poor" \};/.test(ladderFunction[0]) ||
+    !/transition\.reset === "good"\) \{\s*climbBackoff\.noteClimb\(\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, reset: "good" \};/.test(ladderFunction[0]) ||
+    !/ladder\.reset !== null\) \{\s*adaptationLevel = ladder\.level;\s*await applyProfile/.test(appSource)) {
   throw new Error("every ladder transition must clear both streaks and feed the climb backoff");
 }
 if (!appSource.includes("rttBaselineMs: rttBaseline.observe(values.rttMs)") ||

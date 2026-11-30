@@ -72,6 +72,19 @@ const (
 	// ErrorCodeICERestartRateLimited marks the error sent when an ice_restart
 	// request exceeds the per-client burst limit.
 	ErrorCodeICERestartRateLimited = "ice_restart_rate_limited"
+
+	// ErrorCodeRoomStateRateLimited marks the error sent when a room-wide
+	// state update (media, network, screen share, and similar) is rate limited.
+	ErrorCodeRoomStateRateLimited = "room_state_rate_limited"
+	// ErrorCodeChatRateLimited marks the error sent when a chat message is
+	// rate limited and was not delivered.
+	ErrorCodeChatRateLimited = "chat_rate_limited"
+	// ErrorCodeOfferRateLimited marks the error sent when an offer exceeds the
+	// per-client offer limit.
+	ErrorCodeOfferRateLimited = "offer_rate_limited"
+	// ErrorCodeOfferRejected marks the error sent when the server cannot apply
+	// or answer a client offer.
+	ErrorCodeOfferRejected = "offer_rejected"
 )
 
 type Message struct {
@@ -88,6 +101,9 @@ type Message struct {
 	Error                string   `json:"error,omitempty"`
 	// Code is a stable machine-readable identifier for selected errors.
 	Code string `json:"code,omitempty"`
+	// RequestType is set on an error to the type of the client message that
+	// failed, so clients can tell which pending request the error answers.
+	RequestType string `json:"request_type,omitempty"`
 	// Reason qualifies an ice_restart request: empty for recovery, or one of
 	// the ICERestartReason values for planned restarts.
 	Reason             string               `json:"reason,omitempty"`

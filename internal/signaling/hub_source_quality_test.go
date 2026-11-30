@@ -56,6 +56,7 @@ func TestHubRelaysReportedUplinkQuality(t *testing.T) {
 
 	// A worsening is relayed at once, even inside the minimum interval: until
 	// it arrives the receiver charges it to its own link.
+	worseningStarted := time.Now() // no later than the hub's send of the worsening
 	report(300, 30)
 	waitWithin(t, 500*time.Millisecond, "a worsening is relayed at once", func() bool {
 		messages := receiver.sourceQualityFor(sender.id)
@@ -66,11 +67,18 @@ func TestHubRelaysReportedUplinkQuality(t *testing.T) {
 	}
 
 	// An easing inside the interval waits, then the hub's own refresh relays
-	// it without another report.
+	// it without another report. The hub cannot relay it before the interval
+	// has run from its send of the worsening, which is no earlier than
+	// worseningStarted; so while we are still inside that window the easing
+	// must not be out yet. A CI stall past the window skips the check.
 	report(100, 30)
-	time.Sleep(300 * time.Millisecond)
-	if got := len(receiver.sourceQualityFor(sender.id)); got != 2 {
-		t.Fatalf("receiver got %d source_quality messages, want 2 (an easing waits for the interval)", got)
+	time.Sleep(sourceQualityMinInterval / 4)
+	if time.Since(worseningStarted) < sourceQualityMinInterval {
+		if got := len(receiver.sourceQualityFor(sender.id)); got != 2 {
+			t.Fatalf("receiver got %d source_quality messages, want 2 (an easing waits for the interval)", got)
+		}
+	} else {
+		t.Logf("a stall outran the minimum interval; the easing-waits check was skipped")
 	}
 	waitWithin(t, 3*time.Second, "the easing is relayed after the interval", func() bool {
 		messages := receiver.sourceQualityFor(sender.id)
@@ -190,6 +198,7 @@ func TestHubPushesForwardMeasurementWithoutSenderReport(t *testing.T) {
 
 	// The SFU measures the sender's uplink getting worse; no further report
 	// arrives. The hub relays it within a refresh or two.
+	worseningStarted := time.Now() // no later than the hub's send of the worsening
 	set(150, 300, 45, 60)
 	waitWithin(t, 4*sourceQualityRefreshInterval, "a worse measurement is pushed without a report", func() bool {
 		messages := receiver.sourceQualityFor(sender.id)
@@ -200,11 +209,18 @@ func TestHubPushesForwardMeasurementWithoutSenderReport(t *testing.T) {
 		return got.UplinkLoss10 == 300 && got.AudioLoss10 == 150 && got.UplinkJitterMs == 60 && got.AudioUplinkJitterMs == 45
 	})
 
-	// An easing waits for the minimum interval, then is pushed too.
+	// An easing waits for the minimum interval, then is pushed too. The hub
+	// cannot push it before the interval has run from its send of the
+	// worsening (no earlier than worseningStarted), so the early check only
+	// applies while we are still inside that window; a CI stall past it skips it.
 	set(0, 0, 3, 3)
-	time.Sleep(2 * sourceQualityRefreshInterval)
-	if got := len(receiver.sourceQualityFor(sender.id)); got != 2 {
-		t.Fatalf("receiver got %d source_quality messages, want 2 (an easing waits for the interval)", got)
+	time.Sleep(sourceQualityMinInterval / 4)
+	if time.Since(worseningStarted) < sourceQualityMinInterval {
+		if got := len(receiver.sourceQualityFor(sender.id)); got != 2 {
+			t.Fatalf("receiver got %d source_quality messages, want 2 (an easing waits for the interval)", got)
+		}
+	} else {
+		t.Logf("a stall outran the minimum interval; the easing-waits check was skipped")
 	}
 	waitWithin(t, sourceQualityMinInterval+4*sourceQualityRefreshInterval, "the easing is pushed after the interval", func() bool {
 		messages := receiver.sourceQualityFor(sender.id)

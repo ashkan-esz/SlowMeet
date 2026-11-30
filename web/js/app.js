@@ -4319,27 +4319,49 @@ function connectSocket(name, password) {
       return;
     }
     if (message.type === "error") {
+      const routing = errorAffects(message);
       if (relayRotation?.isPending() && message.code === "ice_restart_rate_limited") {
         relayRotation.rotationFailed(Date.now());
       }
-      if (restartRequested && peer && socket) {
+      // A rejected offer can be the restart's own offer (a method switch), so
+      // it retries the restart too instead of leaving restartRequested stuck.
+      if (restartRequested && peer && socket && (routing.legacy || routing.iceRestart || routing.offerRejected)) {
         restartRequested = false;
         directDisconnectCounted = false;
         scheduleIceRestartRetry(peer, socket, generation);
       }
-      if (screenShareRequest) {
+      if (screenShareRequest && routing.screenShare) {
         clearTimeout(screenShareRequest.timer);
         screenShareRequest.reject(new Error(message.error || "screen share request failed"));
         screenShareRequest = undefined;
       }
-      if (pendingHandState !== undefined) {
+      if (pendingHandState !== undefined && routing.handState) {
         pendingHandState = undefined;
         updateRaisedHandsUI();
       }
-      status.textContent = message.error === "meeting is full"
-        ? "This room is full. Try again after someone leaves."
-        : message.error;
-      if (meeting.hidden) joinButton.disabled = false;
+      if (routing.offerRejected && peer && socket) {
+        // The server refused our offer, so no answer will come. Roll back the
+        // local offer and fail the in-flight renegotiation now instead of
+        // waiting for the 15s watchdog.
+        const rejectedPeer = peer;
+        const rejectedSocket = socket;
+        const rejectedQueue = renegotiationQueue;
+        enqueuePeerNegotiation(async () => {
+          if (!isCurrentWebRTC(generation, rejectedPeer, rejectedSocket)) return;
+          if (rejectedPeer.signalingState === "have-local-offer") {
+            await rejectedPeer.setLocalDescription({ type: "rollback" }).catch(() => {});
+          }
+          rejectedQueue?.fail(new Error(message.error || "renegotiation offer was rejected"));
+        }).catch(() => {});
+      }
+      if (!routing.statusText) {
+        console.warn("Server rate-limited background update", message.request_type, message.error);
+      } else {
+        status.textContent = message.error === "meeting is full"
+          ? "This room is full. Try again after someone leaves."
+          : message.error;
+      }
+      if (meeting.hidden && routing.joinReset) joinButton.disabled = false;
       return;
     }
     if (message.type === "video_codec_state") {
@@ -6228,8 +6250,9 @@ async function runDiagnosticsUpdate() {
     // camera's outbound loss is the direct evidence, and the ladder is the
     // actuator: step the camera's maxBitrate down before the queue starves
     // everything else sharing the path.
-    const uplinkPoor = uplinkLossPct != null && uplinkLossPct > 5;
-    poorSamples = poor || uplinkPoor ? poorSamples + 1 : 0;
+    // The camera's outbound loss (uplinkLossPct) is the uplink evidence: the
+    // sender's own saturated uplink is invisible to inbound-rtp, and the
+    // ladder is the actuator for it.
     // The climb counts transport-healthy samples: the sender starves its
     // own bandwidth estimate below the 350 kbps `good` bar at every profile
     // under it — and below the 220 kbps poor bar once the estimate dips low
@@ -6237,30 +6260,20 @@ async function runDiagnosticsUpdate() {
     // link at a degraded level. Samples with no measurable signal, with
     // real transport damage, or with a degraded uplink count as nothing,
     // and a congesting upgrade steps straight back down through the poor
-    // hysteresis.
-    goodSamples = countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor });
-    climbBackoff.tick();
-    const transition = chooseAdaptationLevel(
-      adaptationLevel,
-      poorSamples,
-      goodSamples,
-      automaticProfileCount,
-      climbBackoff.threshold()
+    // hysteresis. The decision lives in stepAdaptationLadder (adaptation-policy.js).
+    const ladder = stepAdaptationLadder(
+      { level: adaptationLevel, poorSamples, goodSamples },
+      { poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct },
+      { profileCount: automaticProfileCount, climbBackoff }
     );
-    // Every transition starts both streaks over at the new level: a streak
-    // earned at the old level says nothing about the new one, and a stale
-    // poor streak used to step a fresh climb straight back down.
-    if (transition.reset === "poor") {
-      adaptationLevel = transition.level;
-      poorSamples = 0;
-      goodSamples = 0;
-      climbBackoff.noteStepDown(uplinkPoor || networkCondition.sendPathPoor);
-      await applyProfile(profiles[adaptationLevel].name);
-    } else if (transition.reset === "good") {
-      adaptationLevel = transition.level;
-      poorSamples = 0;
-      goodSamples = 0;
-      climbBackoff.noteClimb();
+    poorSamples = ladder.poorSamples;
+    goodSamples = ladder.goodSamples;
+    // A level change starts both streaks over at the new level (done in
+    // stepAdaptationLadder): a streak earned at the old level says nothing
+    // about the new one, and a stale poor streak used to step a fresh climb
+    // straight back down.
+    if (ladder.reset !== null) {
+      adaptationLevel = ladder.level;
       await applyProfile(profiles[adaptationLevel].name);
     }
   }

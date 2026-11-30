@@ -1270,7 +1270,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.joinAttempts++
 			if c.joinAttempts > maxJoinAttempts {
 				c.writeAndFlush(Message{
-					Version: ProtocolVersion, Type: TypeError,
+					Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type,
 					Error: "too many join attempts",
 				})
 				return
@@ -1282,17 +1282,17 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// new validation (for example network_state bounds).
 			h.Logger.Warn("invalid_message", "participant_id", c.participant.ID,
 				"msg_type", msg.Type, "error", err.Error())
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 			continue
 		}
 		if msg.Type != TypeJoin {
 			if c.participant.ID == "" {
-				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "join is required before this message"})
+				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "join is required before this message"})
 				continue
 			}
 			if msg.Type == TypeLeave {
 				if msg.ParticipantID != c.participant.ID {
-					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "participant_id does not belong to this connection"})
+					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "participant_id does not belong to this connection"})
 					continue
 				}
 				c.intentionalLeave = true
@@ -1303,7 +1303,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// Room-wide state is not self-correcting, so the sender is told
 				// its update did not go through, as with chat.
 				h.Logger.Warn("room_state_rate_limited", "participant_id", c.participant.ID, "msg_type", msg.Type)
-				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "room state rate limit exceeded"})
+				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "room state rate limit exceeded", Code: ErrorCodeRoomStateRateLimited})
 				continue
 			}
 			if msg.Type == TypeMediaState {
@@ -1336,12 +1336,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if msg.Type == TypeHandState {
 				if msg.ParticipantID != c.participant.ID {
-					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "participant_id does not belong to this connection"})
+					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "participant_id does not belong to this connection"})
 					continue
 				}
 				changed, err := h.Meeting.SetRaisedHand(c.participant.ID, *msg.HandRaised)
 				if err != nil {
-					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 					continue
 				}
 				for _, participant := range changed {
@@ -1368,7 +1368,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if msg.Type == TypeScreenShare {
 				msg.ParticipantID = c.participant.ID
 				if err := h.requestScreenShare(c, *msg.ScreenShareActive, msg.MediaStreamID, msg.MediaTrackID); err != nil {
-					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 				}
 				continue
 			}
@@ -1377,7 +1377,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					// Unlike reactions (silently dropped), a dropped chat
 					// message is user-meaningful, so the sender is told it
 					// did not go through. The text is not echoed back.
-					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "chat message rate limit exceeded"})
+					_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "chat message rate limit exceeded", Code: ErrorCodeChatRateLimited})
 					continue
 				}
 				msg = roomMessage(c, msg)
@@ -1403,16 +1403,16 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if c.participant.ID != "" {
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "already joined"})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "already joined"})
 			continue
 		}
 		cfg := h.Config.Snapshot()
 		if cfg.MeetingPassword != "" && !h.passwordLimiter.AllowAttempt(c.remoteIP) {
-			c.writeAndFlush(Message{Version: ProtocolVersion, Type: TypeError, Error: "too many password attempts"})
+			c.writeAndFlush(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "too many password attempts"})
 			return
 		}
 		if !cfg.CheckMeetingPassword(msg.Password) {
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "invalid meeting password"})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "invalid meeting password"})
 			continue
 		}
 		if cfg.MeetingPassword != "" {
@@ -1426,7 +1426,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if errors.Is(err, meeting.ErrMeetingFull) {
 					h.broadcastToRoom(Message{Version: ProtocolVersion, Type: TypeRoomFull})
 				}
-				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 				continue
 			}
 			h.mu.Lock()
@@ -1456,7 +1456,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// for the whole reconnect grace window. Drop the resume intent so
 			// the disconnect treats this as a fresh, announced departure.
 			c.resumed = false
-			c.writeAndFlush(Message{Version: ProtocolVersion, Type: TypeError, Error: "unable to initialize WebRTC"})
+			c.writeAndFlush(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "unable to initialize WebRTC"})
 			return
 		}
 		c.peer.OnICECandidate(func(candidate pion.ICECandidateInit) {
@@ -1663,7 +1663,7 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 	case TypeOffer:
 		if !c.allowOffer() {
 			h.Logger.Warn("offer_rate_limited", "participant_id", c.participant.ID)
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "offer rate limit exceeded"})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "offer rate limit exceeded", Code: ErrorCodeOfferRateLimited})
 			return
 		}
 		c.negotiationMu.Lock()
@@ -1676,12 +1676,12 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 		}
 		if err := c.peer.SetRemoteOffer(msg.SDP); err != nil {
 			c.negotiationMu.Unlock()
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error(), Code: ErrorCodeOfferRejected})
 			return
 		}
 		if err := applyPendingCandidates(c, c.peer); err != nil {
 			c.negotiationMu.Unlock()
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error(), Code: ErrorCodeOfferRejected})
 			return
 		}
 		c.remoteDescription = true
@@ -1691,7 +1691,7 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 		if err != nil {
 			c.negotiationReady = wasNegotiationReady
 			c.negotiationMu.Unlock()
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error(), Code: ErrorCodeOfferRejected})
 			return
 		}
 		c.negotiationMu.Unlock()
@@ -1718,7 +1718,7 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 		c.negotiationMu.Lock()
 		if !c.offerInFlight {
 			c.negotiationMu.Unlock()
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "no offer in flight"})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "no offer in flight"})
 			return
 		}
 		err := applyRemoteAnswer(c, c.peer, msg.SDP)
@@ -1742,7 +1742,7 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 		c.pendingICERestart = false
 		c.negotiationMu.Unlock()
 		if err != nil {
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 		} else if !rotationOnly {
 			h.router.RequestVideoKeyFrame(c.participant.ID, func(err error) {
 				h.Logger.Error("video_keyframe_request_failed", "participant_id", c.participant.ID, "error", err)
@@ -1761,14 +1761,14 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 		err := addOrQueueCandidate(c, c.peer, msg)
 		c.negotiationMu.Unlock()
 		if err != nil {
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 		}
 	case TypeICERestart:
 		if !c.allowICERestart() {
 			// The browser's generic error path rearms its bounded recovery retry;
 			// silently dropping would leave restartRequested latched.
 			h.Logger.Warn("ice_restart_rate_limited", "participant_id", c.participant.ID)
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError,
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type,
 				Error: "ice restart rate limit exceeded", Code: ErrorCodeICERestartRateLimited})
 			return
 		}
@@ -1783,7 +1783,7 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 			h.Logger.Debug("ice_restart_planned", "participant_id", c.participant.ID, "reason", msg.Reason)
 		}
 		if err := h.sendOffer(c, true); err != nil {
-			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: err.Error()})
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 		}
 	}
 }

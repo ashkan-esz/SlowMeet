@@ -14,9 +14,8 @@ const {
   senderUplinkForStream,
   classifyParticipantQuality,
   stabilizeParticipantQuality,
-  chooseAdaptationLevel,
   createClimbBackoff,
-  countLadderRecoverySamples,
+  stepAdaptationLadder,
   shouldRecoverVideo,
   chooseCameraLayer,
   classifyNetworkSample,
@@ -65,14 +64,10 @@ const localBadge = "local";
     "rttBaselineMs: rttBaseline.observe(values.rttMs),",
     "packetLoss: lossKnown ? packetLoss : undefined,",
     "criticalSamples = critical ? criticalSamples + 1 : 0;",
-    "const uplinkPoor = uplinkLossPct != null && uplinkLossPct > 5;",
-    "poorSamples = poor || uplinkPoor ? poorSamples + 1 : 0;",
-    "goodSamples = countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor });",
-    "climbBackoff.tick();",
-    "climbBackoff.threshold()",
+    "const ladder = stepAdaptationLadder(",
+    "{ poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct },",
+    "{ profileCount: automaticProfileCount, climbBackoff }",
     "senderUplink: (participantID, stream) => senderUplinkForStream(remoteSourceQuality.get(participantID), stream)",
-    "climbBackoff.noteStepDown(uplinkPoor || networkCondition.sendPathPoor);",
-    "climbBackoff.noteClimb();",
     'const atFloorProfile = profile.value === "auto" && adaptationLevel === 0;',
     "const suspendedHealthy = videoSuspended && pauseCondition.transportHealthy && !critical;",
     "const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy;",
@@ -251,29 +246,19 @@ function runLadder(ticks, sampleAt, {
     const { critical } = pauseCondition;
     criticalSamples = critical ? criticalSamples + 1 : 0;
 
-    const uplinkPoor = uplinkLossPct != null && uplinkLossPct > 5;
-    poorSamples = poor || uplinkPoor ? poorSamples + 1 : 0;
-    goodSamples = countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor });
-    climbBackoff.tick();
-    const transition = chooseAdaptationLevel(
-      adaptationLevel,
-      poorSamples,
-      goodSamples,
-      automaticProfileCount,
-      climbBackoff.threshold()
+    const ladder = stepAdaptationLadder(
+      { level: adaptationLevel, poorSamples, goodSamples },
+      { poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct },
+      { profileCount: automaticProfileCount, climbBackoff }
     );
-    if (transition.reset === "poor") {
-      result.stepDowns.push({ tick, from: adaptationLevel, to: transition.level });
-      adaptationLevel = transition.level;
-      poorSamples = 0;
-      goodSamples = 0;
-      climbBackoff.noteStepDown(uplinkPoor || networkCondition.sendPathPoor);
-    } else if (transition.reset === "good") {
-      result.climbs.push({ tick, from: adaptationLevel, to: transition.level });
-      adaptationLevel = transition.level;
-      poorSamples = 0;
-      goodSamples = 0;
-      climbBackoff.noteClimb();
+    poorSamples = ladder.poorSamples;
+    goodSamples = ladder.goodSamples;
+    if (ladder.reset === "poor") {
+      result.stepDowns.push({ tick, from: adaptationLevel, to: ladder.level });
+      adaptationLevel = ladder.level;
+    } else if (ladder.reset === "good") {
+      result.climbs.push({ tick, from: adaptationLevel, to: ladder.level });
+      adaptationLevel = ladder.level;
     }
 
     const atFloorProfile = adaptationLevel === 0;
