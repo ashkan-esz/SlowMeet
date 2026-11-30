@@ -446,6 +446,24 @@ function setStageFocusParticipant(participantID, trigger) {
 const mobileLayoutQuery = typeof window.matchMedia === "function"
   ? window.matchMedia("(max-width: 720px)") : undefined;
 
+// Scratch collections reused by every layout pass so the per-pass tile lists
+// and pinned set are not reallocated on each speaker change.
+const pinnedFilmstripScratch = [];
+const pinnedSetScratch = new Set();
+const gridTileScratch = [];
+const filmstripTileScratch = [];
+
+// Fills out with the visible participant tiles that are direct children of
+// container (an absent container yields an empty list).
+function collectVisibleTiles(container, out) {
+  out.length = 0;
+  if (!container) return out;
+  for (const child of container.children) {
+    if (child.classList.contains("participant-tile") && !child.hidden) out.push(child);
+  }
+  return out;
+}
+
 // True when the last list.length children of container are exactly list, in
 // order, so appending them again would not change the DOM.
 function isTailInOrder(container, list) {
@@ -496,10 +514,18 @@ function renderMeetingLayout() {
     pinnedLayout.dataset.unpinnedCount = String(Math.max(0, visible.length - pinned.length));
     const pinnedMainInOrder = isTailInOrder(pinnedMain, pinned);
     pinned.forEach((element) => append(pinnedMain, element, "main", !pinnedMainInOrder));
-    const pinnedSet = new Set(pinned);
-    const filmstrip = visible.filter((element) => !pinnedSet.has(element));
+    const pinnedSet = pinnedSetScratch;
+    pinnedSet.clear();
+    for (const element of pinned) pinnedSet.add(element);
+    const filmstrip = pinnedFilmstripScratch;
+    filmstrip.length = 0;
+    for (const element of visible) {
+      if (!pinnedSet.has(element)) filmstrip.push(element);
+    }
+    pinnedSet.clear();
     const filmstripInOrder = isTailInOrder(pinnedFilmstrip, filmstrip);
     filmstrip.forEach((element) => append(pinnedFilmstrip, element, "", !filmstripInOrder));
+    filmstrip.length = 0;
   }
   const parkingInOrder = isTailInOrder(layoutParking, excluded);
   excluded.forEach((element) => append(layoutParking, element, "", !parkingInOrder));
@@ -529,11 +555,9 @@ function updateParticipantLayout() {
   const mode = currentMeetingLayoutMode();
   const layoutContainer = mode === "grid" ? participants : pinnedMain;
   if (!layoutContainer || layoutContainer.hidden) return;
-  const visibleItems = [...layoutContainer.querySelectorAll(":scope > .participant-tile")].filter((item) => !item.hidden);
+  const visibleItems = collectVisibleTiles(layoutContainer, gridTileScratch);
   const filmstripContainer = mode === "pinned" ? pinnedFilmstrip : null;
-  const filmstripItems = filmstripContainer
-    ? [...filmstripContainer.querySelectorAll(":scope > .participant-tile")].filter((item) => !item.hidden)
-    : [];
+  const filmstripItems = collectVisibleTiles(filmstripContainer, filmstripTileScratch);
 
   if (filmstripContainer && typeof chooseParticipantLayout === "function") {
     const filmstripBounds = filmstripContainer.getBoundingClientRect();
