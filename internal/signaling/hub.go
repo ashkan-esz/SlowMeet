@@ -776,6 +776,13 @@ func (h *Hub) reclaim(c *client, token string) (meeting.Participant, bool, bool)
 		if previous.conn != nil {
 			_ = previous.conn.Close()
 		}
+		// previous.peer is written by the previous connection's own join flow
+		// (NewPeer), which may still be running when an active takeover starts.
+		// Its goroutine closes finished only after it has returned, so the
+		// field is read after that, never concurrently with the write.
+		if previous.finished != nil {
+			<-previous.finished
+		}
 		if previous.peer != nil {
 			// Closing the superseded peer right away would error the forward
 			// loops of the publications this resume is about to re-bind via
@@ -785,9 +792,6 @@ func (h *Hub) reclaim(c *client, token string) (meeting.Participant, bool, bool)
 			// cleaned up by that close.
 			previousPeer := previous.peer
 			time.AfterFunc(h.supersededCloseDelay, func() { _ = previousPeer.Close() })
-		}
-		if previous.finished != nil {
-			<-previous.finished
 		}
 	}
 	return c.participant, true, activeTakeover
@@ -810,8 +814,14 @@ func (h *Hub) removeParticipant(participant meeting.Participant) {
 // removeClientParticipant releases a disconnected client's meeting slot. A
 // client whose join failed before the room was told about it never produced a
 // join event, so its departure must not broadcast a phantom left event either.
+// A takeover that fails before its own admission still inherits the room's
+// knowledge of the participant: the superseded connection announced it and
+// never broadcast a departure, so h.announced decides, not just c.announced.
 func (h *Hub) removeClientParticipant(c *client) {
-	if !c.announced {
+	h.mu.RLock()
+	_, roomKnows := h.announced[c.participant.ID]
+	h.mu.RUnlock()
+	if !c.announced && !roomKnows {
 		h.forgetMediaState(c.participant.ID)
 		_ = h.Meeting.Leave(c.participant.ID)
 		return

@@ -1,9 +1,12 @@
 package media
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/pion/rtp"
+	pion "github.com/pion/webrtc/v4"
 
 	"SlowMeet/internal/webrtc"
 )
@@ -86,5 +89,89 @@ func TestKeepStoppedPublicationAcrossResume(t *testing.T) {
 	router.Unregister("p")
 	if keep() {
 		t.Fatal("an unregistered publisher's publications must not be kept")
+	}
+}
+
+// A publication kept for a resume is removed when the resumed publisher does
+// not re-publish its key within the kept-publication timeout, whether its
+// media ended during the grace window or after the resume; a re-published key
+// replaces it and is left alone.
+func TestKeptPublicationExpiresWithoutRepublish(t *testing.T) {
+	t.Parallel()
+	const timeout = 30 * time.Millisecond
+	registered := func(router *Router, pub *publication) bool {
+		router.mu.RLock()
+		defer router.mu.RUnlock()
+		return router.pubs[pub.key] == pub
+	}
+	newKept := func(router *Router, key string, source *webrtc.Peer) *publication {
+		pub := &publication{key: key, sourceID: "p", role: SourceRoleCamera, source: source,
+			tracks: map[string]*publicationTarget{}, senders: map[string]*pion.RTPSender{}}
+		router.mu.Lock()
+		router.pubs[key] = pub
+		router.mu.Unlock()
+		return pub
+	}
+	stopped := errors.New("peer closed")
+
+	t.Run("media ended during the grace window", func(t *testing.T) {
+		t.Parallel()
+		router := NewRouter()
+		router.keptPublicationTimeout = timeout
+		oldPeer, newPeer := &webrtc.Peer{}, &webrtc.Peer{}
+		router.Register("p", oldPeer, nil)
+		pub := newKept(router, "p/camera", oldPeer)
+		router.HoldPublications("p")
+		router.reportPublicationReadStop(pub, stopped)
+		time.Sleep(3 * timeout)
+		if !registered(router, pub) {
+			t.Fatal("a held publication expired before the publisher resumed")
+		}
+		router.Register("p", newPeer, nil)
+		waitKeptPublicationRemoved(t, func() bool { return !registered(router, pub) })
+	})
+
+	t.Run("media ended after the resume", func(t *testing.T) {
+		t.Parallel()
+		router := NewRouter()
+		router.keptPublicationTimeout = timeout
+		oldPeer, newPeer := &webrtc.Peer{}, &webrtc.Peer{}
+		router.Register("p", oldPeer, nil)
+		pub := newKept(router, "p/camera", oldPeer)
+		router.HoldPublications("p")
+		router.Register("p", newPeer, nil)
+		router.reportPublicationReadStop(pub, stopped)
+		if !registered(router, pub) {
+			t.Fatal("the predecessor's publication must be kept for the resume to swap into")
+		}
+		waitKeptPublicationRemoved(t, func() bool { return !registered(router, pub) })
+	})
+
+	t.Run("re-published key is not removed", func(t *testing.T) {
+		t.Parallel()
+		router := NewRouter()
+		router.keptPublicationTimeout = timeout
+		oldPeer, newPeer := &webrtc.Peer{}, &webrtc.Peer{}
+		router.Register("p", oldPeer, nil)
+		pub := newKept(router, "p/camera", oldPeer)
+		router.HoldPublications("p")
+		router.reportPublicationReadStop(pub, stopped)
+		router.Register("p", newPeer, nil)
+		republished := newKept(router, "p/camera", newPeer)
+		time.Sleep(4 * timeout)
+		if !registered(router, republished) {
+			t.Fatal("the expiry of the kept publication removed the re-published one")
+		}
+	})
+}
+
+func waitKeptPublicationRemoved(t *testing.T, removed func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !removed() {
+		if time.Now().After(deadline) {
+			t.Fatal("kept publication was not removed after a resume without re-publish")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

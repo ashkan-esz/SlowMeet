@@ -113,7 +113,18 @@ type publication struct {
 	stopped     chan struct{}
 	stopOnce    sync.Once
 	forwardDone chan struct{}
+	// readStopped is set when the publication's ingress read ended (its
+	// forwarding goroutine reported the stop), so a kept publication can be
+	// told apart from a live one when its publisher resumes.
+	readStopped atomic.Bool
 }
+
+// keptPublicationResumeTimeout bounds how long a publication kept for a
+// resume (keepStoppedPublicationLocked) waits for the resumed publisher to
+// re-publish the same key. A resumed browser re-publishes within seconds; one
+// that never does (its camera or screen share ended during the outage) would
+// otherwise leave receivers subscribed to a dead track until it leaves.
+const keptPublicationResumeTimeout = 30 * time.Second
 
 // publicationTarget is one receiver's negotiated egress track for a
 // publication. Forwarded packets are handed to the target's writer goroutine
@@ -395,6 +406,9 @@ type Router struct {
 	// heldSources are publishers inside their reconnect grace window: their
 	// publications outlive the end of their media (see keepStoppedPublication).
 	heldSources map[string]struct{}
+	// keptPublicationTimeout is keptPublicationResumeTimeout; a field so tests
+	// can shorten it.
+	keptPublicationTimeout time.Duration
 	// receiverVideoCodecs is the video codecs each receiver's browser supports
 	// and allowedVideoCodecs the ones the server allows (video_codecs.go). A
 	// receiver without an entry, or a nil allowed set, is not filtered.
@@ -415,17 +429,37 @@ func NewRouter(config ...Limits) *Router {
 		limits = config[0]
 	}
 	return &Router{
-		peers:                 make(map[string]*webrtc.Peer),
-		offerers:              make(map[string]Offerer),
-		pubs:                  make(map[string]*publication),
-		videoSubscriptions:    make(map[string]map[string]struct{}),
-		videoSubscriptionsSet: make(map[string]bool),
-		cameraLayers:          make(map[string]string),
-		videoKeyFrameRetries:  make(map[videoKeyFrameRequestKey]*videoKeyFrameRetry),
-		senderFeedback:        make(map[*pion.RTPSender]*atomic.Pointer[feedbackRoute]),
-		heldSources:           make(map[string]struct{}),
-		limits:                limits,
+		peers:                  make(map[string]*webrtc.Peer),
+		offerers:               make(map[string]Offerer),
+		pubs:                   make(map[string]*publication),
+		videoSubscriptions:     make(map[string]map[string]struct{}),
+		videoSubscriptionsSet:  make(map[string]bool),
+		cameraLayers:           make(map[string]string),
+		videoKeyFrameRetries:   make(map[videoKeyFrameRequestKey]*videoKeyFrameRetry),
+		senderFeedback:         make(map[*pion.RTPSender]*atomic.Pointer[feedbackRoute]),
+		heldSources:            make(map[string]struct{}),
+		keptPublicationTimeout: keptPublicationResumeTimeout,
+		limits:                 limits,
 	}
+}
+
+// expireKeptPublicationLocked removes pub after keptPublicationTimeout unless
+// the resumed publisher re-published its key (which replaces pub in r.pubs)
+// or went back into a grace window (the next Register re-arms the expiry).
+// The caller must hold r.mu.
+func (r *Router) expireKeptPublicationLocked(pub *publication) {
+	time.AfterFunc(r.keptPublicationTimeout, func() {
+		r.mu.RLock()
+		_, held := r.heldSources[pub.sourceID]
+		current := r.pubs[pub.key] == pub && !held && r.peers[pub.sourceID] != pub.source
+		r.mu.RUnlock()
+		if !current {
+			return
+		}
+		slog.Default().Info("media_publication_kept_expired",
+			"source_id", pub.sourceID, "role", pub.role, "layer", pub.layer)
+		r.removePublication(pub)
+	})
 }
 
 // HoldPublications keeps sourceID's publications registered when their media
@@ -539,6 +573,11 @@ func (r *Router) Register(id string, peer *webrtc.Peer, offerer Offerer) {
 	// rebuilt peer would otherwise receive zero audio for the rest of the
 	// meeting while ICE stays connected.
 	for _, pub := range r.pubs {
+		if pub.sourceID == id && pub.source != peer && pub.readStopped.Load() {
+			// Media that ended while the publisher was held is kept for this
+			// resume; it must not outlive a resume that never re-publishes it.
+			r.expireKeptPublicationLocked(pub)
+		}
 		if pub.tracks[id] != nil {
 			r.removeTargetLocked(pub, id)
 		}
@@ -1566,9 +1605,19 @@ func decodeIngressPacket(wire []byte) (*rtp.Packet, error) {
 }
 
 func (r *Router) reportPublicationReadStop(pub *publication, err error) {
+	// Set before the check below so that either this report or a concurrent
+	// Register of the resumed peer arms the kept publication's expiry.
+	pub.readStopped.Store(true)
 	r.mu.RLock()
 	stillRegistered := r.pubs[pub.key] == pub
 	keep := stillRegistered && r.keepStoppedPublicationLocked(pub)
+	if keep {
+		if _, held := r.heldSources[pub.sourceID]; !held {
+			// Already resumed onto a new peer: wait for the re-publish only so
+			// long. While held, the resume's Register arms it instead.
+			r.expireKeptPublicationLocked(pub)
+		}
+	}
 	r.mu.RUnlock()
 	if keep {
 		slog.Default().Info("media_publication_kept_for_resume",

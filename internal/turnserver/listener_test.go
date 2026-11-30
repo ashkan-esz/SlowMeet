@@ -101,7 +101,7 @@ func TestTLSListenerClosesAClientThatNeverHandshakes(t *testing.T) {
 	certFile, keyFile := writeCertificate(t, t.TempDir(), "relay.test")
 	certificates := newCertReloader(certFile, keyFile, quietLogger())
 	listener := newTLSListener(inner, &tls.Config{GetCertificate: certificates.GetCertificate},
-		200*time.Millisecond, quietLogger())
+		200*time.Millisecond, streamIdleTimeouts{}, quietLogger())
 	defer listener.Close()
 
 	// Connected and silent: closed once the handshake time is up.
@@ -246,5 +246,122 @@ func TestCloseDisconnectsStreamClients(t *testing.T) {
 	}
 	if got := server.Stats().TCPConnections; got != 0 {
 		t.Fatalf("Stats().TCPConnections = %d after Close, want 0", got)
+	}
+}
+
+// waitClosedByRelay reads from conn until the relay closes it, and fails the
+// test when that does not happen within testTimeout.
+func waitClosedByRelay(t *testing.T, conn net.Conn, what string) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(testTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := io.Copy(io.Discard, conn)
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		t.Fatalf("the relay kept %s open", what)
+	}
+}
+
+func TestStreamConnectionsWithoutAnAllocationAreClosed(t *testing.T) {
+	// The TURN library never times out a stream connection, so connections
+	// that never allocate would hold every slot of the connection limit and
+	// lock browsers out of TURN over TCP and TLS. Frames alone, such as
+	// Binding requests, must not keep such a connection open.
+	cfg := testConfig(t, 4)
+	cfg.TURNServerTLSPort = freeTCPPort(t)
+	cfg.TURNServerTLSCertFile, cfg.TURNServerTLSKeyFile = writeCertificate(t, t.TempDir(), "relay.test")
+	server, err := startWith(cfg, quietLogger(), startOptions{
+		listenHost: "127.0.0.1", streamClients: 2,
+		streamIdle: streamIdleTimeouts{allocate: 300 * time.Millisecond, allocated: time.Hour},
+	})
+	if err != nil {
+		t.Fatalf("start relay: %v", err)
+	}
+	defer server.Close()
+
+	silent, err := net.DialTimeout("tcp", server.tcp.Addr().String(), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	chatty, err := net.DialTimeout("tcp", server.tcp.Addr().String(), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chatty.Close()
+	start := time.Now()
+	for time.Since(start) < 600*time.Millisecond {
+		if !stunBinding(t, chatty, testTimeout) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	waitClosedByRelay(t, silent, "a silent TCP connection")
+	waitClosedByRelay(t, chatty, "a TCP connection that only sends Binding requests")
+
+	tlsDialer := &net.Dialer{Timeout: testTimeout}
+	silentTLS, err := tls.DialWithDialer(tlsDialer, "tcp", server.tls.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatalf("connect over TLS: %v", err)
+	}
+	defer silentTLS.Close()
+	waitClosedByRelay(t, silentTLS, "a silent TLS connection")
+
+	// Their slots are free again: a browser can allocate.
+	username, password := browserCredentials(t, cfg)
+	for _, transport := range []string{"tcp", "tls"} {
+		relay, err := newTURNClient(t, server, transport, username, password).Allocate()
+		if err != nil {
+			t.Fatalf("allocate over %s after idle connections: %v", transport, err)
+		}
+		_ = relay.Close()
+	}
+}
+
+func TestStreamConnectionWithAnAllocationOutlivesTheAllocateTimeout(t *testing.T) {
+	cfg := testConfig(t, 4)
+	server, err := startWith(cfg, quietLogger(), startOptions{
+		listenHost: "127.0.0.1",
+		streamIdle: streamIdleTimeouts{allocate: 200 * time.Millisecond, allocated: time.Hour},
+	})
+	if err != nil {
+		t.Fatalf("start relay: %v", err)
+	}
+	defer server.Close()
+	username, password := browserCredentials(t, cfg)
+	relay, err := newTURNClient(t, server, "tcp", username, password).Allocate()
+	if err != nil {
+		t.Fatalf("allocate over TCP: %v", err)
+	}
+	defer relay.Close()
+	time.Sleep(600 * time.Millisecond)
+	if stats := server.Stats(); stats.TCPConnections != 1 || stats.Allocations != 1 {
+		t.Fatalf("Stats() = %+v past the allocate timeout, want the allocated connection kept", stats)
+	}
+}
+
+func TestSilentAllocatedStreamConnectionIsClosed(t *testing.T) {
+	cfg := testConfig(t, 4)
+	server, err := startWith(cfg, quietLogger(), startOptions{
+		listenHost: "127.0.0.1",
+		streamIdle: streamIdleTimeouts{allocate: time.Hour, allocated: 300 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatalf("start relay: %v", err)
+	}
+	defer server.Close()
+	username, password := browserCredentials(t, cfg)
+	relay, err := newTURNClient(t, server, "tcp", username, password).Allocate()
+	if err != nil {
+		t.Fatalf("allocate over TCP: %v", err)
+	}
+	defer relay.Close()
+	deadline := time.Now().Add(testTimeout)
+	for stats := server.Stats(); stats.TCPConnections != 0 || stats.Allocations != 0; stats = server.Stats() {
+		if time.Now().After(deadline) {
+			t.Fatalf("Stats() = %+v, want the silent allocated connection and its allocation gone", stats)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

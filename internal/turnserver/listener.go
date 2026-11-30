@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -149,6 +150,8 @@ type streamListener struct {
 	net.Listener
 	conns  *streamConns
 	framed bool
+	// idle bounds how long a framed connection may stay silent.
+	idle streamIdleTimeouts
 }
 
 func (l *streamListener) Accept() (net.Conn, error) {
@@ -162,7 +165,7 @@ func (l *streamListener) Accept() (net.Conn, error) {
 		return nil, net.ErrClosed
 	}
 	if l.framed {
-		return newFramedConn(tracked), nil
+		return newFramedConn(tracked, l.idle), nil
 	}
 	return tracked, nil
 }
@@ -209,6 +212,11 @@ var errNotATURNFrame = errors.New("stream data is neither a STUN message nor TUR
 //
 // A frame of turnFrameLimit bytes or more is read past without being stored,
 // and Read goes on with the frame after it.
+//
+// It also closes idle connections, through a read deadline (see
+// streamIdleTimeouts): the TURN library never times out a stream connection,
+// so connections that send nothing would hold every slot of the listener's
+// connection limit for good.
 type framedConn struct {
 	net.Conn
 	reader *bufio.Reader
@@ -216,10 +224,83 @@ type framedConn struct {
 	// current one Read has not returned yet.
 	frame   [turnFrameLimit]byte
 	pending []byte
+
+	idle streamIdleTimeouts
+	// allocateBy is when a connection that has no allocation yet is closed.
+	allocateBy time.Time
+	// allocated is set once the relay answered an Allocate request with
+	// success on this connection. Written by whichever goroutine writes the
+	// response, read by the read loop.
+	allocated atomic.Bool
 }
 
-func newFramedConn(conn net.Conn) *framedConn {
-	return &framedConn{Conn: conn, reader: bufio.NewReaderSize(conn, framedReadSize)}
+// streamIdleTimeouts are how long a TURN stream connection may go without
+// sending a frame before the relay closes it.
+type streamIdleTimeouts struct {
+	// allocate is how long after it is accepted (after the handshake, for
+	// TLS) a connection has to obtain an allocation. Frames do not extend it:
+	// a browser allocates within its first round trips, and a client that
+	// only sends Binding requests must not hold a slot.
+	allocate time.Duration
+	// allocated is how long a connection holding an allocation may stay
+	// silent. A client refreshes its allocation within the allocation's
+	// lifetime, at most maximumAllocationLifetime, or loses it; consent checks
+	// and media over a relay in use come far more often.
+	allocated time.Duration
+}
+
+const (
+	// streamAllocateTimeout is streamIdleTimeouts.allocate in production.
+	streamAllocateTimeout = 30 * time.Second
+	// maximumAllocationLifetime is the longest allocation lifetime the TURN
+	// library grants (its internal/server maximumAllocationLifetime).
+	maximumAllocationLifetime = time.Hour
+	// streamAllocatedIdleTimeout is streamIdleTimeouts.allocated in
+	// production, a minute past the longest lifetime a refresh can ask for.
+	streamAllocatedIdleTimeout = maximumAllocationLifetime + time.Minute
+)
+
+var defaultStreamIdleTimeouts = streamIdleTimeouts{
+	allocate:  streamAllocateTimeout,
+	allocated: streamAllocatedIdleTimeout,
+}
+
+// stunAllocateSuccess is the STUN message type of an Allocate success
+// response (method 0x003, success class).
+const stunAllocateSuccess = 0x0103
+
+func newFramedConn(conn net.Conn, idle streamIdleTimeouts) *framedConn {
+	c := &framedConn{Conn: conn, reader: bufio.NewReaderSize(conn, framedReadSize), idle: idle}
+	if idle.allocate > 0 {
+		c.allocateBy = time.Now().Add(idle.allocate)
+	}
+	return c
+}
+
+// Write passes data to the connection and notes a successful Allocate. The
+// TURN library writes every message to a stream connection with one Write.
+func (c *framedConn) Write(data []byte) (int, error) {
+	n, err := c.Conn.Write(data)
+	if err == nil && !c.allocated.Load() && len(data) >= stunCookieEnd &&
+		binary.BigEndian.Uint16(data) == stunAllocateSuccess &&
+		binary.BigEndian.Uint32(data[turnFrameHeaderSize:stunCookieEnd]) == stunMagicCookie {
+		c.allocated.Store(true)
+	}
+	return n, err
+}
+
+// armReadDeadline sets the read deadline for the next frame.
+func (c *framedConn) armReadDeadline() error {
+	var deadline time.Time
+	switch {
+	case c.allocated.Load():
+		if c.idle.allocated > 0 {
+			deadline = time.Now().Add(c.idle.allocated)
+		}
+	default:
+		deadline = c.allocateBy
+	}
+	return c.Conn.SetReadDeadline(deadline)
 }
 
 // Read returns one whole frame, or as much of it as buffer holds; the rest
@@ -229,6 +310,9 @@ func (c *framedConn) Read(buffer []byte) (int, error) {
 		return 0, nil
 	}
 	if len(c.pending) == 0 {
+		if err := c.armReadDeadline(); err != nil {
+			return 0, err
+		}
 		if err := c.readFrame(); err != nil {
 			return 0, err
 		}
@@ -299,7 +383,9 @@ type tlsListener struct {
 	inner   net.Listener
 	config  *tls.Config
 	timeout time.Duration
-	logger  *slog.Logger
+	// idle is passed to the framedConn of every handshaken connection.
+	idle   streamIdleTimeouts
+	logger *slog.Logger
 
 	ready     chan net.Conn
 	done      chan struct{}
@@ -308,11 +394,12 @@ type tlsListener struct {
 
 // newTLSListener starts accepting from inner, which is expected to bound the
 // number of open connections and so the number of handshakes in progress.
-func newTLSListener(inner net.Listener, config *tls.Config, timeout time.Duration, logger *slog.Logger) *tlsListener {
+func newTLSListener(inner net.Listener, config *tls.Config, timeout time.Duration, idle streamIdleTimeouts, logger *slog.Logger) *tlsListener {
 	listener := &tlsListener{
 		inner:   inner,
 		config:  config,
 		timeout: timeout,
+		idle:    idle,
 		logger:  logger,
 		ready:   make(chan net.Conn),
 		done:    make(chan struct{}),
@@ -343,7 +430,7 @@ func (l *tlsListener) handshake(conn net.Conn) {
 		return
 	}
 	select {
-	case l.ready <- newFramedConn(secured):
+	case l.ready <- newFramedConn(secured, l.idle):
 	case <-l.done:
 		_ = secured.Close()
 	}

@@ -75,6 +75,8 @@ type startOptions struct {
 	streamClients int
 	// now is the clock credentials expire by; time.Now when nil.
 	now func() time.Time
+	// streamIdle replaces defaultStreamIdleTimeouts when it is not zero.
+	streamIdle streamIdleTimeouts
 }
 
 // start binds the listeners on listenHost (empty for every address) and runs
@@ -89,6 +91,7 @@ func startWith(cfg config.Config, logger *slog.Logger, options startOptions) (_ 
 	}
 	listenHost := options.listenHost
 	streamClients := cmp.Or(options.streamClients, maxStreamClients)
+	streamIdle := cmp.Or(options.streamIdle, defaultStreamIdleTimeouts)
 	now := options.now
 	if now == nil {
 		now = time.Now
@@ -116,6 +119,7 @@ func startWith(cfg config.Config, logger *slog.Logger, options startOptions) (_ 
 		Listener: &retryListener{Listener: netutil.LimitListener(server.tcp, streamClients), name: "tcp", logger: logger},
 		conns:    server.tcpConns,
 		framed:   true,
+		idle:     streamIdle,
 	}
 	listeners := []net.Listener{server.tcp}
 	if cfg.TURNServerTLSEnabled() {
@@ -136,7 +140,7 @@ func startWith(cfg config.Config, logger *slog.Logger, options startOptions) (_ 
 		server.tls = newTLSListener(capped, &tls.Config{
 			MinVersion:     tls.VersionTLS12,
 			GetCertificate: certificates.GetCertificate,
-		}, tlsHandshakeTimeout, logger)
+		}, tlsHandshakeTimeout, streamIdle, logger)
 		listeners = append(listeners, server.tls)
 	}
 
