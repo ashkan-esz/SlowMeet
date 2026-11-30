@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"SlowMeet/internal/config"
 	"SlowMeet/internal/meeting"
 )
@@ -29,6 +31,32 @@ func TestRelayDownlinkQualityNoMeasurementAllocatesNothing(t *testing.T) {
 	allocs := testing.AllocsPerRun(100, func() { h.relayDownlinkQuality(now) })
 	if allocs != 0 {
 		t.Fatalf("relayDownlinkQuality with no measurement allocated %v times per tick, want 0", allocs)
+	}
+}
+
+// A downlink measurement that changed enough is encoded and queued without
+// building a Message: the only allocation is the encoded frame itself.
+func TestRelayDownlinkQualityMeasuredAllocs(t *testing.T) {
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	defer h.Close()
+	h.downlinkQualityForTest = func(string) (int, int) { return 30, 20 }
+	c := &client{
+		conn:        &websocket.Conn{},
+		outbound:    make(chan outFrame, 4),
+		participant: meeting.Participant{ID: "p0"},
+	}
+	h.mu.Lock()
+	h.roomMembers[c] = struct{}{}
+	h.mu.Unlock()
+	now := time.Now()
+	allocs := testing.AllocsPerRun(100, func() {
+		// Two seconds apart, so each run sends a new measurement.
+		now = now.Add(2 * sourceQualityMinInterval)
+		h.relayDownlinkQuality(now)
+		<-c.outbound
+	})
+	if allocs > 1 {
+		t.Fatalf("relayDownlinkQuality with a measurement allocated %v times per send, want at most 1", allocs)
 	}
 }
 

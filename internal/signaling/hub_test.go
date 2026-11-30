@@ -458,7 +458,7 @@ func TestRouterOfferWaitsUntilBrowserAnswerIsWritten(t *testing.T) {
 	c := &client{
 		conn:             serverConn,
 		finished:         make(chan struct{}),
-		outbound:         make(chan *Message, outboundQueueSize),
+		outbound:         make(chan outFrame, outboundQueueSize),
 		writerDone:       make(chan struct{}),
 		peer:             serverPeer,
 		negotiationReady: true,
@@ -641,7 +641,7 @@ func TestCompletedNegotiationsRequestCameraKeyFrames(t *testing.T) {
 		participant:      meeting.Participant{ID: "receiver"},
 		negotiationReady: true,
 	}
-	c.outbound = make(chan *Message, outboundQueueSize)
+	c.outbound = make(chan outFrame, outboundQueueSize)
 	c.writerDone = make(chan struct{})
 	startTestWriter(t, c)
 	hub.handleWebRTCMessage(c, Message{
@@ -724,7 +724,7 @@ func TestICERestartBuffersCandidatesUntilAnswer(t *testing.T) {
 		negotiationReady:  true,
 		remoteDescription: true,
 	}
-	c.outbound = make(chan *Message, outboundQueueSize)
+	c.outbound = make(chan outFrame, outboundQueueSize)
 	c.writerDone = make(chan struct{})
 	startTestWriter(t, c)
 	peer := &restartSignalingPeer{}
@@ -801,7 +801,7 @@ func TestServerOfferIsWrittenBeforeGatheredCandidates(t *testing.T) {
 	defer serverConn.Close()
 
 	c := &client{conn: serverConn, negotiationReady: true, remoteDescription: true}
-	c.outbound = make(chan *Message, outboundQueueSize)
+	c.outbound = make(chan outFrame, outboundQueueSize)
 	c.writerDone = make(chan struct{})
 	startTestWriter(t, c)
 	candidate := Message{
@@ -1013,7 +1013,7 @@ func TestICERestartRateLimitReportsErrorWithoutQueueingOffer(t *testing.T) {
 	t.Parallel()
 	c := &client{
 		conn:                  &websocket.Conn{},
-		outbound:              make(chan *Message, 1),
+		outbound:              make(chan outFrame, 1),
 		iceRestartWindowStart: time.Now(),
 		iceRestartCount:       iceRestartBurstLimit,
 	}
@@ -1022,7 +1022,8 @@ func TestICERestartRateLimitReportsErrorWithoutQueueingOffer(t *testing.T) {
 	h.handleWebRTCMessage(c, Message{Version: ProtocolVersion, Type: TypeICERestart})
 
 	select {
-	case response := <-c.outbound:
+	case frame := <-c.outbound:
+		response := frame.msg
 		if response.Type != TypeError || response.Error != "ice restart rate limit exceeded" ||
 			response.Code != ErrorCodeICERestartRateLimited {
 			t.Fatalf("rate-limit response = %+v", response)
@@ -1985,7 +1986,7 @@ func TestHubBroadcastDoesNotBlockOnStalledClient(t *testing.T) {
 	healthy := &client{
 		conn:       <-serverConnections,
 		finished:   make(chan struct{}),
-		outbound:   make(chan *Message, outboundQueueSize),
+		outbound:   make(chan outFrame, outboundQueueSize),
 		writerDone: make(chan struct{}),
 	}
 	defer healthy.conn.Close()
@@ -1998,7 +1999,7 @@ func TestHubBroadcastDoesNotBlockOnStalledClient(t *testing.T) {
 	stalled := &client{
 		conn:       <-serverConnections,
 		finished:   make(chan struct{}),
-		outbound:   make(chan *Message, outboundQueueSize),
+		outbound:   make(chan outFrame, outboundQueueSize),
 		writerDone: make(chan struct{}),
 	}
 	defer stalled.conn.Close()
@@ -2078,7 +2079,7 @@ func TestHubBroadcastDeliversIdenticalFramesToAllMembers(t *testing.T) {
 		member := &client{
 			conn:       <-serverConnections,
 			finished:   make(chan struct{}),
-			outbound:   make(chan *Message, outboundQueueSize),
+			outbound:   make(chan outFrame, outboundQueueSize),
 			writerDone: make(chan struct{}),
 		}
 		defer member.conn.Close()
@@ -2318,7 +2319,7 @@ func TestHubAnswerWithoutOfferReturnsError(t *testing.T) {
 	defer serverConn.Close()
 
 	c := &client{conn: serverConn, finished: make(chan struct{})}
-	c.outbound = make(chan *Message, outboundQueueSize)
+	c.outbound = make(chan outFrame, outboundQueueSize)
 	c.writerDone = make(chan struct{})
 	startTestWriter(t, c)
 
@@ -2457,7 +2458,7 @@ func TestDisconnectBeforeAnnouncementDoesNotBroadcastLeft(t *testing.T) {
 func TestAddOrQueueCandidateCapsPendingQueue(t *testing.T) {
 	t.Parallel()
 	c := &client{}
-	c.outbound = make(chan *Message, outboundQueueSize)
+	c.outbound = make(chan outFrame, outboundQueueSize)
 	c.writerDone = make(chan struct{})
 	peer := &restartSignalingPeer{}
 
@@ -2590,7 +2591,7 @@ func TestHubScreenShareStateCorrectedAfterActiveTakeover(t *testing.T) {
 func TestApplyPendingCandidatesRequeuesRemainderOnError(t *testing.T) {
 	t.Parallel()
 	c := &client{}
-	c.outbound = make(chan *Message, outboundQueueSize)
+	c.outbound = make(chan outFrame, outboundQueueSize)
 	c.writerDone = make(chan struct{})
 	peer := &restartSignalingPeer{}
 
@@ -2864,7 +2865,7 @@ func TestAdmissionFailureAfterReclaimReleasesSlotImmediately(t *testing.T) {
 	// join flow drops the resume intent (c.resumed = false), and the ensuing
 	// disconnect must release the slot and media immediately.
 	resumed := &client{
-		outbound:   make(chan *Message, outboundQueueSize),
+		outbound:   make(chan outFrame, outboundQueueSize),
 		writerDone: make(chan struct{}),
 		finished:   make(chan struct{}),
 	}
