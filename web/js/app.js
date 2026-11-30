@@ -3852,7 +3852,7 @@ function runSpeakerDetection(timestamp) {
     const muted = participantElements.get(participantID)?.item.dataset.mic === "off";
     const aboveThreshold = levelDb > speakerThresholdDb;
     if (participantID === localParticipantID) {
-      const warning = MutedSpeechWarning.advance(
+      const shouldWarn = MutedSpeechWarning.advance(
         entry.mutedSpeechWarning,
         muted && aboveThreshold,
         now,
@@ -3860,8 +3860,7 @@ function runSpeakerDetection(timestamp) {
         speakerDeactivationHoldMs,
         mutedSpeechWarningRepeatIntervalMs
       );
-      entry.mutedSpeechWarning = warning.state;
-      if (warning.shouldWarn) showToast("You're speaking, but your microphone is muted.", "warning");
+      if (shouldWarn) showToast("You're speaking, but your microphone is muted.", "warning");
     }
     if (aboveThreshold && !muted) {
       entry.quietSince = 0;
@@ -3921,6 +3920,7 @@ function attachSpeakerAnalyzer(participantID, source, preserveOutput = false) {
       speaking: false,
       speakingSince: 0,
       quietSince: 0,
+      mutedSpeechWarning: MutedSpeechWarning.createState(),
       sourceNode
     });
     if (!speakerAnimationFrame) speakerAnimationFrame = requestAnimationFrame(runSpeakerDetection);
