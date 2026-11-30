@@ -810,7 +810,8 @@ function syncAutomaticParticipantPin() {
 
 function updateParticipantAriaLabel(element) {
   if (!element?.item) return;
-  const cameraState = participantCameraLabel(element);
+  const cameraState = participantCameraLabel(element) +
+    (element.item.dataset.videoStalled === "true" ? ", video stalled" : "");
   const microphoneState = element.item.dataset.mic || "unknown";
   const qualityState = participantQualityLabels[element.item.dataset.quality] || "unknown";
   const pinnedState = element.item.classList.contains("is-pinned") ? " Pinned." : "";
@@ -837,12 +838,16 @@ function updateParticipantVideoVisibility(element) {
   const hasCameraTrack = Boolean(element.cameraVideo?.srcObject?.getVideoTracks?.()
     .some((track) => track.readyState !== "ended"));
   const visible = videoOn && hasCameraTrack && (isLocal || receiveVideoEnabled);
+  // A stalled remote camera keeps playing (pausing it could stop decoding, and
+  // the stall would never clear). It is only hidden visually via CSS, with the
+  // avatar shown over it, so the avatar's hidden state ignores the video.
+  const stalled = videoOn && element.item.dataset.videoStalled === "true";
   const hasScreen = Boolean(element.screenVideo?.srcObject) && element.item.dataset.sharing === "true";
   const screenMain = hasScreen;
   element.item.classList.toggle("is-screen-main", screenMain);
   const receiveVideo = String(visible);
   if (element.item.dataset.receiveVideo !== receiveVideo) element.item.dataset.receiveVideo = receiveVideo;
-  const avatarHidden = Boolean(visible || hasScreen);
+  const avatarHidden = Boolean((visible && !stalled) || hasScreen);
   if (element.avatar.hidden !== avatarHidden) element.avatar.hidden = avatarHidden;
   const cameraHidden = Boolean(!visible || screenMain);
   if (element.cameraVideo.hidden !== cameraHidden) element.cameraVideo.hidden = cameraHidden;
@@ -856,6 +861,56 @@ function updateParticipantVideoVisibility(element) {
     if (element.screenVideo.paused) element.screenVideo.play().catch(() => {});
   } else if (!element.screenVideo.paused) element.screenVideo.pause();
   updateParticipantTileState(element);
+}
+
+// Per remote participant: the camera frames decoded at the last stats sample
+// and when that count last moved. Feeds the "Video stalled" flag.
+const cameraDecodeProgress = new Map();
+
+function setVideoStalled(element, stalled) {
+  if (!element?.item) return;
+  const value = String(stalled);
+  if (element.item.dataset.videoStalled === value) return;
+  element.item.dataset.videoStalled = value;
+  if (element.stalledChip) element.stalledChip.hidden = !stalled;
+  updateParticipantVideoVisibility(element);
+  updateParticipantAriaLabel(element);
+}
+
+// This client's own link state (the local tile's connection badge). Remote
+// windows are not judged while it is down.
+function localConnectionIsUp() {
+  return isLinkUp(participantElements.get(localParticipantID)?.item.dataset.connection);
+}
+
+// Whether this client takes a remote tile's video: the same predicate that
+// builds the subscription list (not paged out, or hidden by the user but still
+// subscribed) and the incoming-video toggle.
+function remoteVideoSubscribed(element, participantID) {
+  return receiveVideoEnabled && (!element.item.hidden || hiddenParticipantIDs.has(participantID));
+}
+
+// Runs once per stats sample. framesDecodedByParticipant maps each remote
+// participant to the sum of framesDecoded over its inbound camera tracks; a
+// count that changes in either direction (a new track starts over) counts as
+// progress.
+function updateCameraStallState(framesDecodedByParticipant, nowMs) {
+  const linkUp = localConnectionIsUp();
+  participantElements.forEach((element, participantID) => {
+    if (participantID === localParticipantID) return;
+    // While this client's own link is down nobody's frames decode, so no
+    // remote camera can be judged stalled.
+    const active = linkUp && element.item.dataset.camera === "on" &&
+      element.item.dataset.receiveVideo === "true" && remoteVideoSubscribed(element, participantID);
+    const { progress, stalled } = nextDecodeProgress(cameraDecodeProgress.get(participantID),
+      framesDecodedByParticipant.get(participantID), nowMs, active);
+    if (progress) cameraDecodeProgress.set(participantID, progress);
+    else cameraDecodeProgress.delete(participantID);
+    setVideoStalled(element, stalled);
+  });
+  for (const participantID of cameraDecodeProgress.keys()) {
+    if (!participantElements.has(participantID)) cameraDecodeProgress.delete(participantID);
+  }
 }
 
 function updateParticipantPagination() {
@@ -3717,31 +3772,41 @@ function setSpeakerState(participantID, speaking, immediate = false) {
   }
 }
 
+// The connection state is this client's own (its one peer connection to the SFU),
+// so it belongs on the local side: the local tile carries "Reconnecting…" and the
+// local people-list row says so, next to the connection indicator in the top bar.
+// Remote tiles do not take it: a local drop says nothing about a remote sender's
+// link, so their badges go neutral (unknown) rather than poor, and their state
+// is left as the media stream reports it.
 function setParticipantConnectionState(state) {
+  const disconnected = state === "disconnected";
   participantElements.forEach((element, participantID) => {
-    if (participantID === localParticipantID) return;
-    const disconnected = state === "disconnected";
-    element.item.dataset.connection = state;
-    element.item.classList.toggle("is-disconnected", disconnected);
+    if (participantID === localParticipantID) {
+      element.item.dataset.connection = state;
+      element.item.classList.toggle("is-disconnected", disconnected);
+      updateParticipantTileState(element);
+      updateParticipantAriaLabel(element);
+      return;
+    }
     if (disconnected) {
       participantQualitySamples.delete(participantID);
-      setParticipantQuality(element, "poor");
-      element.micIndicator.setAttribute("aria-label", `${element.name.textContent} disconnected`);
-      updateParticipantAriaLabel(element);
+      setParticipantQuality(element, "unknown");
+      return;
+    }
+    element.item.dataset.connection = state;
+    element.item.classList.toggle("is-disconnected", disconnected);
+    participantQualitySamples.delete(participantID);
+    setParticipantQuality(element, element.item.dataset.debugPoorConnection === "true" ? "poor" : "unknown");
+    if (element.item.dataset.camera !== "unknown" || element.item.dataset.mic !== "unknown") {
+      updateMediaState({
+        participant_id: participantID,
+        audio_enabled: element.item.dataset.mic !== "off",
+        video_enabled: element.item.dataset.camera === "on",
+        video_paused: element.item.dataset.camera === "paused"
+      });
     } else {
-      participantQualitySamples.delete(participantID);
-      setParticipantQuality(element, element.item.dataset.debugPoorConnection === "true" ? "poor" : "unknown");
-      if (element.item.dataset.camera !== "unknown" || element.item.dataset.mic !== "unknown") {
-        updateMediaState({
-          participant_id: participantID,
-          audio_enabled: element.item.dataset.mic !== "off",
-          video_enabled: element.item.dataset.camera === "on",
-          video_paused: element.item.dataset.camera === "paused"
-        });
-      } else {
-        updateParticipantTileState(element);
-        updateParticipantAriaLabel(element);
-      }
+      updateParticipantTileState(element);
+      updateParticipantAriaLabel(element);
     }
     updateParticipantTileState(element);
   });
@@ -5918,6 +5983,7 @@ async function runDiagnosticsUpdate() {
   let timestamp = 0;
   let hasInboundVideo = false;
   const flowingVideoTrackIDs = new Set();
+  const cameraFramesDecodedByParticipant = new Map();
   const codecById = new Map();
   const candidatesById = new Map();
   const videoReceiversByTrackID = new Map();
@@ -5954,7 +6020,10 @@ async function runDiagnosticsUpdate() {
         receivedDelta: deltas.received,
         jitterMs: stat.jitter != null ? Math.round(stat.jitter * 1000) : null,
         participantID: participantForInboundStat(stat, trackStatsOwners),
-        kind: stat.kind
+        kind: stat.kind,
+        // The track's media role (camera, screen): the camera layer is judged
+        // on the camera streams alone (cameraStreamsLossPct).
+        role: remoteTrackRoles.get(stat.trackIdentifier) || null
       });
     }
     return deltas;
@@ -6051,6 +6120,10 @@ async function runDiagnosticsUpdate() {
       }
       const participantID = participantForInboundStat(stat, trackStatsOwners);
       recordParticipantPacketDeltas(participantID, packetDeltas);
+      if (role === "camera" && participantID && Number.isFinite(stat.framesDecoded)) {
+        cameraFramesDecodedByParticipant.set(participantID,
+          (cameraFramesDecodedByParticipant.get(participantID) || 0) + stat.framesDecoded);
+      }
     }
     if (stat.type === "inbound-rtp" && stat.kind === "audio") {
       const lostPackets = normalizePacketCounter(stat.packetsLost);
@@ -6062,6 +6135,7 @@ async function runDiagnosticsUpdate() {
       recordParticipantPacketDeltas(participantID, packetDeltas);
     }
   });
+  updateCameraStallState(cameraFramesDecodedByParticipant, Date.now());
   if (previousStats) updateFlowingCameraLayers(flowingVideoTrackIDs);
   if (selectedPair) {
     const localCandidate = candidatesById.get(selectedPair.localCandidateId);
@@ -6111,13 +6185,14 @@ async function runDiagnosticsUpdate() {
   }
   // The SFU's measurement of this download (downlink_quality) when it is
   // recent; the estimate from the inbound streams otherwise.
+  const senderUplink = (participantID, stream) => senderUplinkForStream(remoteSourceQuality.get(participantID), stream);
   const ownLinkEstimate = selectOwnLinkMeasurements(streamLossSamples, {
     pooledLossPct: packetLossPercentFromDeltas(
       lostPacketsSincePreviousSample,
       receivedPacketsSincePreviousSample
     ),
     fallbackJitterMs: values.jitterMs,
-    senderUplink: (participantID, stream) => senderUplinkForStream(remoteSourceQuality.get(participantID), stream)
+    senderUplink
   });
   const ownLink = chooseOwnLinkQuality(serverDownlink, ownLinkEstimate, Date.now());
   // The video pause is judged on the estimate even while the server's
@@ -6204,16 +6279,30 @@ async function runDiagnosticsUpdate() {
     const participantLossStats = participantStats.get(id);
     // Connection-wide loss can include other participants' streams. When receiver ownership
     // is unavailable, leave this tile unknown instead of assigning that loss to its participant.
+    // The round trip is the local path's, not this sender's, so a remote tile is judged on
+    // its own packets alone (classifyRemoteParticipantQuality takes no RTT). A sender is
+    // expected to deliver packets while its microphone is on, or its camera is on and this
+    // client takes video; with neither, an empty window is silence, not a frozen stream.
+    // A local drop empties every remote window for a reason that is not the
+    // sender's; the badges stay as setParticipantConnectionState set them.
+    if (!localConnectionIsUp()) return;
+    const remoteSending = remoteSendingExpected({
+      micOn: element.item.dataset.mic === "on",
+      cameraOn: element.item.dataset.camera === "on",
+      subscribed: remoteVideoSubscribed(element, id)
+    });
     const remoteStats = participantLossStats
       ? {
         hasData: participantLossStats.hasData,
-        packetLossPct: packetLossPercentFromDeltas(
-          participantLossStats.lostPackets,
-          participantLossStats.receivedPackets
-        )
+        lostPackets: participantLossStats.lostPackets,
+        receivedPackets: participantLossStats.receivedPackets,
+        sending: remoteSending
       }
-      : { hasData: false, packetLossPct: null };
-    setParticipantQualityFromSample(element, id, classifyParticipantQuality(remoteStats, values.rttMs));
+      : { hasData: false, lostPackets: 0, receivedPackets: 0, sending: false };
+    // null: this window says nothing about the sender (too few packets, or silence from
+    // a sender that is not sending). The badge and its streaks stay as they were.
+    const remoteQuality = classifyRemoteParticipantQuality(remoteStats);
+    if (remoteQuality !== null) setParticipantQualityFromSample(element, id, remoteQuality);
   });
   const packetLoss = values.packetLoss ?? 0;
   // With the camera off and no screen shared, or in audio-only mode, the
@@ -6295,10 +6384,14 @@ async function runDiagnosticsUpdate() {
     // the SFU layer.
     const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0;
     // The SFU's measurement of this download counts as well as the camera's
-    // own stats (cameraLayerLossPct).
+    // own stats (cameraLayerLossPct). The camera's own stats are discounted
+    // by each sender's reported uplink first (cameraStreamsLossPct): a bad
+    // sender's upstream loss is not this download's loss, and the raw pool
+    // would move the one layer every tile shares for every other sender too.
+    const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);
     const layerDecision = chooseCameraLayer(
       cameraLayer, cameraLayerPoorSamples, cameraLayerGoodSamples,
-      cameraLayerLossPct(ownLink, values.cameraPacketLossPct),
+      cameraLayerLossPct(ownLink, cameraDownlinkLossPct),
       decodeDropsNotNetwork ? 0 : values.cameraDroppedFramesPct
     );
     cameraLayerPoorSamples = layerDecision.poorSamples;
@@ -6633,6 +6726,11 @@ function addParticipant(participant) {
   pausedChip.hidden = true;
   pausedChip.setAttribute("role", "status");
   pausedChip.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 8v8M15 8v8"/></svg><span>Low bandwidth</span>';
+  const stalledChip = document.createElement("span");
+  stalledChip.className = "participant-video-stalled";
+  stalledChip.hidden = true;
+  stalledChip.setAttribute("role", "status");
+  stalledChip.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><span>Video stalled</span>';
   const quality = document.createElement("span");
   quality.className = "participant-quality";
   quality.hidden = true;
@@ -6673,7 +6771,7 @@ function addParticipant(participant) {
   screenVideo.className = "screen-video";
   meta.append(name, youBadge, micIndicator);
   handIndicator.append(handOrder);
-  videoStage.append(avatar, video, pausedChip, quality, handIndicator);
+  videoStage.append(avatar, video, pausedChip, stalledChip, quality, handIndicator);
   videoStage.insertBefore(screenVideo, pausedChip);
   videoStage.append(state, shareLabel, meta);
   videoStage.append(menuTrigger);
@@ -6681,7 +6779,7 @@ function addParticipant(participant) {
   participants.append(item);
   participantOrder.push(participant.id);
   participantElements.set(participant.id, {
-    item, name, youBadge, video, cameraVideo: video, screenVideo, audio, micIndicator, avatar, pausedChip, quality, state, shareLabel, menuTrigger, handIndicator, handOrder,
+    item, name, youBadge, video, cameraVideo: video, screenVideo, audio, micIndicator, avatar, pausedChip, stalledChip, quality, state, shareLabel, menuTrigger, handIndicator, handOrder,
     trackIDs: new Set()
   });
   item.dataset.mic = "unknown";
@@ -6712,6 +6810,7 @@ function updateMediaState(message) {
   const videoPaused = !videoOn && message.video_paused === true;
   element.item.dataset.mic = audioOn ? "on" : "off";
   element.item.dataset.camera = videoOn ? "on" : (videoPaused ? "paused" : "off");
+  if (!videoOn) setVideoStalled(element, false);
   updateParticipantVideoVisibility(element);
   element.pausedChip.hidden = !videoPaused;
   element.micIndicator.hidden = audioOn;

@@ -13,6 +13,7 @@ type VideoDrops struct {
 	queueFull   atomic.Uint64
 	fpsLimit    atomic.Uint64
 	tooLarge    atomic.Uint64
+	incomplete  atomic.Uint64
 	mailbox     atomic.Uint64
 	mailboxPeak atomic.Int64
 	queuePeak   atomic.Int64
@@ -27,6 +28,9 @@ type VideoDropSnapshot struct {
 	FramesFPSLimit uint64
 	// FramesTooLarge: the frame had more packets or bytes than the SFU buffers.
 	FramesTooLarge uint64
+	// FramesIncomplete: a newer frame arrived before this frame's marker, so
+	// the frame was discarded unforwarded.
+	FramesIncomplete uint64
 	// MailboxPackets: packets a receiver's full mailbox refused.
 	MailboxPackets uint64
 	// MailboxPeak: the fullest any receiver's video mailbox has been.
@@ -62,6 +66,13 @@ func (m *VideoDrops) FrameFPSLimit() {
 func (m *VideoDrops) FrameTooLarge() {
 	if m != nil {
 		m.tooLarge.Add(1)
+	}
+}
+
+// FrameIncomplete records an incomplete frame discarded by a newer timestamp.
+func (m *VideoDrops) FrameIncomplete() {
+	if m != nil {
+		m.incomplete.Add(1)
 	}
 }
 
@@ -109,13 +120,14 @@ func (m *VideoDrops) Snapshot() VideoDropSnapshot {
 		return VideoDropSnapshot{}
 	}
 	return VideoDropSnapshot{
-		KeyFrames:       m.keyFrames.Load(),
-		FrameQueuePeak:  m.queuePeak.Load(),
-		FrameWaitMax:    time.Duration(m.waitMax.Load()),
-		FramesQueueFull: m.queueFull.Load(),
-		FramesFPSLimit:  m.fpsLimit.Load(),
-		FramesTooLarge:  m.tooLarge.Load(),
-		MailboxPackets:  m.mailbox.Load(),
-		MailboxPeak:     m.mailboxPeak.Load(),
+		KeyFrames:        m.keyFrames.Load(),
+		FrameQueuePeak:   m.queuePeak.Load(),
+		FrameWaitMax:     time.Duration(m.waitMax.Load()),
+		FramesQueueFull:  m.queueFull.Load(),
+		FramesFPSLimit:   m.fpsLimit.Load(),
+		FramesTooLarge:   m.tooLarge.Load(),
+		FramesIncomplete: m.incomplete.Load(),
+		MailboxPackets:   m.mailbox.Load(),
+		MailboxPeak:      m.mailboxPeak.Load(),
 	}
 }
