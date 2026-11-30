@@ -15,12 +15,17 @@ func BenchmarkVideoFrameBuffer(b *testing.B) {
 				packets[i].SequenceNumber = uint16(i)
 				packets[i].Marker = i == count-1
 			}
+			// The pool stands in for the pacer, which returns each forwarded
+			// frame's slice.
+			pool := make(framePacketPool, framePacketPoolSize)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				var frame videoFrameBuffer
+				frame := videoFrameBuffer{packetPool: pool}
 				for i := range packets {
-					frame.add(&packets[i])
+					if done, _, complete := frame.add(&packets[i]); complete {
+						pool.put(done)
+					}
 				}
 			}
 		})
