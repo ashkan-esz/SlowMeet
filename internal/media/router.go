@@ -1335,7 +1335,25 @@ func newFeedbackRoute(pub *publication, target *publicationTarget) *feedbackRout
 	return route
 }
 
-// publisherResendable reports, for a receiver's NACK, the packets only the
+// rtcpRelayScratch is the reusable state of one relayRTCP goroutine. It is
+// created once when the goroutine starts and never shared: the packets a
+// batch builds are read only by WriteRTCP, which serialises them before it
+// returns, and the goroutine reads its next batch only after that, so the
+// next batch may overwrite them.
+type rtcpRelayScratch struct {
+	routed    []rtcp.Packet
+	routedBuf [8]rtcp.Packet
+	plis      []rtcp.PictureLossIndication
+	firs      []rtcp.FullIntraRequest
+	nacks     []rtcp.TransportLayerNack
+	kept      []uint16
+	// resendTarget and resendNow are the receiver's video target and the
+	// batch time isResendable judges NACKed sequence numbers by.
+	resendTarget *publicationTarget
+	resendNow    time.Time
+}
+
+// isResendable reports, for a receiver's NACK, the packets only the
 // publisher can resend: those this receiver's mailbox dropped, which the
 // SFU never wrote to the receiver and repairs from the publisher's
 // retransmission (target_video_loss.go). Every other NACKed packet is
@@ -1346,11 +1364,22 @@ func newFeedbackRoute(pub *publication, target *publicationTarget) *feedbackRout
 // publisher's retransmissions by the number of receivers. On a thin lossy
 // uplink that multiplication filled the link and starved the publisher's
 // own audio (B8 in docs/network-testing.md).
-func (route *feedbackRoute) publisherResendable(now time.Time) func(uint16) bool {
-	if route.videoTarget == nil {
-		return nil
+func (s *rtcpRelayScratch) isResendable(sequence uint16) bool {
+	return s.resendTarget.hasVideoLossSequence(sequence, s.resendNow)
+}
+
+// nextSlot returns a pointer to the next unused element of slots in this
+// batch, growing the slice only when an earlier batch needed fewer elements.
+// Elements keep their buffers from earlier batches, which the caller reuses.
+func nextSlot[T any](slots *[]T) *T {
+	n := len(*slots)
+	if n < cap(*slots) {
+		*slots = (*slots)[:n+1]
+	} else {
+		var zero T
+		*slots = append(*slots, zero)
 	}
-	return func(sequence uint16) bool { return route.videoTarget.hasVideoLossSequence(sequence, now) }
+	return &(*slots)[n]
 }
 
 // relayRTCP forwards receiver feedback to the publication's source. The route
@@ -1362,6 +1391,7 @@ func (route *feedbackRoute) publisherResendable(now time.Time) func(uint16) bool
 // sender itself stops.
 func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], relayed *metrics.RTCPRelay) {
 	buf := make([]byte, receiveMTU)
+	scratch := new(rtcpRelayScratch)
 	for {
 		packets, err := readSenderRTCP(sender, buf)
 		if err != nil {
@@ -1379,7 +1409,13 @@ func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], rel
 		if current.pub != nil {
 			keyFrameAllowed = func() bool { return current.keyFrameRequestAllowed(now) }
 		}
-		routed := routeFilteredRTCPFeedback(packets, current.ssrc, current.publisherResendable(now), keyFrameAllowed)
+		var resendable func(uint16) bool
+		if current.videoTarget != nil {
+			scratch.resendTarget = current.videoTarget
+			scratch.resendNow = now
+			resendable = scratch.isResendable
+		}
+		routed := scratch.route(packets, current.ssrc, resendable, keyFrameAllowed)
 		relayed.Observe(packets)
 		if len(routed) == 0 || current.source == nil {
 			// Nothing in the batch concerns the publisher; skip the
@@ -1429,41 +1465,65 @@ func routeRTCPFeedback(packets []rtcp.Packet, sourceSSRC uint32) []rtcp.Packet {
 func routeFilteredRTCPFeedback(packets []rtcp.Packet, sourceSSRC uint32, resendable func(uint16) bool,
 	keyFrameAllowed func() bool,
 ) []rtcp.Packet {
-	var routed []rtcp.Packet
+	var scratch rtcpRelayScratch
+	return scratch.route(packets, sourceSSRC, resendable, keyFrameAllowed)
+}
+
+// route is routeFilteredRTCPFeedback on the scratch's reused packets. The
+// returned slice and the packets in it stay valid until the next call.
+func (s *rtcpRelayScratch) route(packets []rtcp.Packet, sourceSSRC uint32, resendable func(uint16) bool,
+	keyFrameAllowed func() bool,
+) []rtcp.Packet {
+	routed := s.routed[:0]
+	if cap(routed) == 0 {
+		routed = s.routedBuf[:0]
+	}
+	s.plis = s.plis[:0]
+	s.firs = s.firs[:0]
+	s.nacks = s.nacks[:0]
 	for _, packet := range packets {
 		switch feedback := packet.(type) {
 		case *rtcp.PictureLossIndication:
 			if keyFrameAllowed != nil && !keyFrameAllowed() {
 				continue
 			}
-			copy := *feedback
-			copy.MediaSSRC = sourceSSRC
-			routed = append(routed, &copy)
+			pli := nextSlot(&s.plis)
+			*pli = *feedback
+			pli.MediaSSRC = sourceSSRC
+			routed = append(routed, pli)
 		case *rtcp.FullIntraRequest:
 			if keyFrameAllowed != nil && !keyFrameAllowed() {
 				continue
 			}
-			copy := *feedback
-			copy.MediaSSRC = sourceSSRC
-			copy.FIR = append([]rtcp.FIREntry(nil), feedback.FIR...)
-			for index := range copy.FIR {
-				copy.FIR[index].SSRC = sourceSSRC
+			fir := nextSlot(&s.firs)
+			entries := fir.FIR[:0]
+			*fir = *feedback
+			fir.MediaSSRC = sourceSSRC
+			fir.FIR = append(entries, feedback.FIR...)
+			for index := range fir.FIR {
+				fir.FIR[index].SSRC = sourceSSRC
 			}
-			routed = append(routed, &copy)
+			routed = append(routed, fir)
 		case *rtcp.TransportLayerNack:
-			copy := *feedback
-			copy.MediaSSRC = sourceSSRC
 			if resendable != nil {
-				copy.Nacks = filterNackPairs(feedback.Nacks, resendable)
-				if len(copy.Nacks) == 0 {
+				s.keepResendable(feedback.Nacks, resendable)
+				if len(s.kept) == 0 {
 					continue
 				}
-			} else {
-				copy.Nacks = append([]rtcp.NackPair(nil), feedback.Nacks...)
 			}
-			routed = append(routed, &copy)
+			nack := nextSlot(&s.nacks)
+			pairs := nack.Nacks[:0]
+			*nack = *feedback
+			nack.MediaSSRC = sourceSSRC
+			if resendable != nil {
+				nack.Nacks = appendNackPairs(pairs, s.kept)
+			} else {
+				nack.Nacks = append(pairs, feedback.Nacks...)
+			}
+			routed = append(routed, nack)
 		}
 	}
+	s.routed = routed
 	return routed
 }
 
@@ -1479,23 +1539,34 @@ func feedbackConcernsPublisher(packets []rtcp.Packet) bool {
 	return false
 }
 
-// filterNackPairs rebuilds NACK pairs from the sequence numbers keep accepts,
-// returning nil when none is left. The receiver's pairs are never modified.
-func filterNackPairs(pairs []rtcp.NackPair, keep func(uint16) bool) []rtcp.NackPair {
-	var buf [64]uint16
-	kept := buf[:0]
+// keepResendable collects into s.kept the sequence numbers of pairs that
+// resendable accepts, in order. The receiver's pairs are never modified.
+func (s *rtcpRelayScratch) keepResendable(pairs []rtcp.NackPair, resendable func(uint16) bool) {
+	s.kept = s.kept[:0]
 	for _, pair := range pairs {
 		pair.Range(func(sequence uint16) bool {
-			if keep(sequence) {
-				kept = append(kept, sequence)
+			if resendable(sequence) {
+				s.kept = append(s.kept, sequence)
 			}
 			return true
 		})
 	}
-	if len(kept) == 0 {
-		return nil
+}
+
+// appendNackPairs appends to dst the NACK pairs that name seqs, which must be
+// non-empty and ascending. It packs them exactly as
+// rtcp.NackPairsFromSequenceNumbers does, without allocating a new slice.
+func appendNackPairs(dst []rtcp.NackPair, seqs []uint16) []rtcp.NackPair {
+	pair := rtcp.NackPair{PacketID: seqs[0]}
+	for _, sequence := range seqs[1:] {
+		if sequence-pair.PacketID > 16 {
+			dst = append(dst, pair)
+			pair = rtcp.NackPair{PacketID: sequence}
+			continue
+		}
+		pair.LostPackets |= 1 << (sequence - pair.PacketID - 1)
 	}
-	return rtcp.NackPairsFromSequenceNumbers(kept)
+	return append(dst, pair)
 }
 
 func (r *Router) forward(pub *publication) {
