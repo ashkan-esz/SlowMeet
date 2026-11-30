@@ -2,6 +2,7 @@ package turnserver
 
 import (
 	"bytes"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,6 +40,26 @@ func TestAuthHandlerChecksExpiryOnlyForNewAllocations(t *testing.T) {
 	for _, method := range []stun.Method{stun.MethodAllocate, stun.MethodRefresh} {
 		if _, _, ok := handler(&turn.RequestAttributes{Username: "browser", Realm: testRealm, Method: method}); ok {
 			t.Fatalf("%v: a username without an expiry time was accepted", method)
+		}
+	}
+}
+
+// The handler reuses HMAC state across requests, so interleaved credentials
+// must each still get the key their own username was signed with.
+func TestAuthHandlerKeysMatchTheirOwnUsername(t *testing.T) {
+	clock := &fakeNow{}
+	clock.unix.Store(1_800_000_000)
+	handler := newAuthHandler(testSecret, clock.now, quietLogger())
+	cfg := testConfig(t, 1)
+	for i := range 64 {
+		subject := "subject-" + strconv.Itoa(i%7)
+		username, password, ok := cfg.TURNCredentials(subject, clock.now())
+		if !ok {
+			t.Fatal("test credentials were not issued")
+		}
+		_, key, ok := handler(&turn.RequestAttributes{Username: username, Realm: testRealm, Method: stun.MethodAllocate})
+		if !ok || !bytes.Equal(key, turn.GenerateAuthKey(username, testRealm, password)) {
+			t.Fatalf("request %d: key does not match the credential's own signature", i)
 		}
 	}
 }

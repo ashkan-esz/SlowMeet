@@ -4,9 +4,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/base64"
+	"hash"
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/stun/v4"
@@ -28,6 +30,9 @@ import (
 // expired credential could not already use.
 func newAuthHandler(sharedSecret string, now func() time.Time, logger *slog.Logger) turn.AuthHandler {
 	key := []byte(sharedSecret)
+	// The key never changes for this handler, so HMAC states are pooled
+	// instead of rebuilt for every request.
+	macs := &sync.Pool{New: func() any { return hmac.New(sha1.New, key) }}
 	return func(request *turn.RequestAttributes) (string, []byte, bool) {
 		expiry, _, _ := strings.Cut(request.Username, ":")
 		expiresAt, err := strconv.ParseInt(expiry, 10, 64)
@@ -41,9 +46,12 @@ func newAuthHandler(sharedSecret string, now func() time.Time, logger *slog.Logg
 				"expiry", expiresAt, "remote", addrString(request.SrcAddr))
 			return "", nil, false
 		}
-		mac := hmac.New(sha1.New, key)
+		mac := macs.Get().(hash.Hash)
+		mac.Reset()
 		_, _ = mac.Write([]byte(request.Username))
-		password := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+		sum := mac.Sum(nil)
+		macs.Put(mac)
+		password := base64.StdEncoding.EncodeToString(sum)
 		// The whole username identifies the user, so an allocation answers only
 		// to the credential that made it.
 		return request.Username, turn.GenerateAuthKey(request.Username, request.Realm, password), true
