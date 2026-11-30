@@ -8,9 +8,9 @@ import (
 
 // RTCPRelay counts the RTCP subscribers send the SFU about its tracks, by
 // packet type, and how many of those batches the SFU forwards to the
-// publisher. Only keyframe requests, NACKs, and REMB are forwarded (see
-// routeRTCPFeedback in internal/media); the per-type counters cover everything
-// received so the dropped share stays visible.
+// publisher. Only keyframe requests and NACKs are forwarded; REMB is counted
+// but dropped (see routeRTCPFeedback in internal/media). The per-type counters
+// cover everything received so the dropped share stays visible.
 type RTCPRelay struct {
 	Batches atomic.Uint64
 	// ForwardedBatches counts the batches that carried something for the

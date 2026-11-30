@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"SlowMeet/internal/metrics"
 	"SlowMeet/internal/webrtc"
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
@@ -165,15 +166,98 @@ func TestRouteRTCPFeedbackDropsSubscriberLegReports(t *testing.T) {
 	if routed := routeRTCPFeedback(subscriberLeg, 1234); len(routed) != 0 {
 		t.Fatalf("routed %d subscriber-leg packets, want none: %v", len(routed), routed)
 	}
+	// REMB is a receiver's bandwidth estimate and is not relayed (see
+	// TestReceiverREMBIsNotRelayedToPublisher).
 	remb := &rtcp.ReceiverEstimatedMaximumBitrate{SenderSSRC: 10, Bitrate: 300_000, SSRCs: []uint32{20}}
 	pli := &rtcp.PictureLossIndication{SenderSSRC: 10, MediaSSRC: 20}
 	mixed := append(append([]rtcp.Packet{}, subscriberLeg...), remb, pli)
 	routed := routeRTCPFeedback(mixed, 1234)
-	if len(routed) != 2 || routed[0] != rtcp.Packet(remb) {
-		t.Fatalf("routed = %v, want the REMB and the PLI only", routed)
+	if len(routed) != 1 {
+		t.Fatalf("routed = %v, want the PLI only", routed)
 	}
-	if routedPLI, ok := routed[1].(*rtcp.PictureLossIndication); !ok || routedPLI.MediaSSRC != 1234 {
-		t.Fatalf("routed PLI = %+v, want source SSRC 1234", routed[1])
+	if routedPLI, ok := routed[0].(*rtcp.PictureLossIndication); !ok || routedPLI.MediaSSRC != 1234 {
+		t.Fatalf("routed PLI = %+v, want source SSRC 1234", routed[0])
+	}
+}
+
+// TestReceiverREMBIsNotRelayedToPublisher: a receiver's REMB caps the send
+// rate of whoever it is sent to, and the publisher is the source of every
+// receiver's copy of the stream. Relaying one receiver's REMB would hold the
+// whole room to that receiver's link, so a REMB alone is neither routed nor
+// a reason to relay a batch.
+func TestReceiverREMBIsNotRelayedToPublisher(t *testing.T) {
+	t.Parallel()
+	remb := &rtcp.ReceiverEstimatedMaximumBitrate{SenderSSRC: 10, Bitrate: 150_000, SSRCs: []uint32{20}}
+	batch := []rtcp.Packet{remb}
+	if feedbackConcernsPublisher(batch) {
+		t.Fatal("a batch holding only a REMB concerns the publisher")
+	}
+	if routed := routeFilteredRTCPFeedback(batch, 1234, nil, nil); len(routed) != 0 {
+		t.Fatalf("routed = %v, want no REMB relayed to the publisher", routed)
+	}
+}
+
+// TestReceiverKeyFrameRequestsAreLimitedPerReceiver: a receiver that keeps
+// asking for keyframes relays at most one request a second, whatever the
+// shared publication budget allows, and that does not hold back another
+// receiver's request.
+func TestReceiverKeyFrameRequestsAreLimitedPerReceiver(t *testing.T) {
+	t.Parallel()
+	pub := &publication{}
+	lossy := &feedbackRoute{pub: pub, videoTarget: newTestPublicationTarget(nil)}
+	healthy := &feedbackRoute{pub: pub, videoTarget: newTestPublicationTarget(nil)}
+	pli := []rtcp.Packet{&rtcp.PictureLossIndication{SenderSSRC: 10, MediaSSRC: 20}}
+	relayed := func(route *feedbackRoute, now time.Time) int {
+		return len(routeFilteredRTCPFeedback(pli, 1234, nil, func() bool { return route.keyFrameRequestAllowed(now) }))
+	}
+	start := time.Unix(1_000, 0)
+
+	count := 0
+	for i := range 10 {
+		count += relayed(lossy, start.Add(time.Duration(i)*90*time.Millisecond))
+	}
+	if count != 1 {
+		t.Fatalf("ten PLIs from one receiver within a second relayed %d, want 1", count)
+	}
+
+	// Four requests 250 ms apart: the shared budget (200 ms) would pass each
+	// of them, so only the receiver's own interval holds them to one.
+	spaced := &feedbackRoute{pub: &publication{}, videoTarget: newTestPublicationTarget(nil)}
+	count = 0
+	for i := range 4 {
+		count += relayed(spaced, start.Add(time.Duration(i)*250*time.Millisecond))
+	}
+	if count != 1 {
+		t.Fatalf("four PLIs 250 ms apart from one receiver relayed %d, want 1", count)
+	}
+
+	if got := relayed(healthy, start.Add(300*time.Millisecond)); got != 1 {
+		t.Fatalf("another receiver's PLI within the same second relayed %d, want 1", got)
+	}
+	if got := relayed(healthy, start.Add(350*time.Millisecond)); got != 0 {
+		t.Fatalf("the second receiver's own repeat relayed %d, want 0", got)
+	}
+	if got := relayed(lossy, start.Add(time.Second)); got != 1 {
+		t.Fatalf("the lossy receiver's request one second later relayed %d, want 1", got)
+	}
+
+	// A receiver whose request the shared budget refuses keeps its own slot:
+	// B asks 100 ms after A's relayed request (refused by the 200 ms shared
+	// budget) and can ask again 250 ms after A, when the shared budget is
+	// open. Taking B's slot on the refused request would hold it back until
+	// B's receiver interval ends, a second after its first request.
+	shared := &publication{}
+	routeA := &feedbackRoute{pub: shared, videoTarget: newTestPublicationTarget(nil)}
+	routeB := &feedbackRoute{pub: shared, videoTarget: newTestPublicationTarget(nil)}
+	a0 := start.Add(2 * time.Second)
+	if got := relayed(routeA, a0); got != 1 {
+		t.Fatalf("receiver A's request relayed %d, want 1", got)
+	}
+	if got := relayed(routeB, a0.Add(100*time.Millisecond)); got != 0 {
+		t.Fatalf("receiver B's request inside the shared budget relayed %d, want 0", got)
+	}
+	if got := relayed(routeB, a0.Add(250*time.Millisecond)); got != 1 {
+		t.Fatalf("receiver B's request 250 ms after A, once the shared budget opened, relayed %d, want 1", got)
 	}
 }
 
@@ -348,6 +432,56 @@ func TestVideoFrameBufferWaitsForCompleteFrame(t *testing.T) {
 	packets, _, complete = frame.add(currentMarker)
 	if !complete || len(packets) != 2 || packets[0] != current || packets[1] != currentMarker {
 		t.Fatal("late older frame should not discard the active newer frame")
+	}
+}
+
+// TestLateMarkerFrameIsCountedAndAsksForAKeyFrame: frame A loses its marker, so
+// a newer frame B pushes it out unforwarded. Receivers lost A like any dropped
+// frame, so the drop is counted and the publication is marked for the same
+// keyframe repair as a frame the SFU dropped itself.
+func TestLateMarkerFrameIsCountedAndAsksForAKeyFrame(t *testing.T) {
+	t.Parallel()
+	var drops metrics.VideoDrops
+	pub := &publication{limiter: newBitrateLimiterAt(0, time.Now), videoDrops: &drops}
+	var frame videoFrameBuffer
+	var history videoFrameHistory
+	frames := make(chan videoFrame, 4)
+	queue := func(timestamp uint32, sequence uint16, marker bool) {
+		t.Helper()
+		queueVideoPacket(pub, &frame, &history, frames, &rtp.Packet{
+			Header:  rtp.Header{Timestamp: timestamp, SequenceNumber: sequence, Marker: marker},
+			Payload: []byte{byte(sequence)},
+		})
+	}
+
+	queue(10, 1, false)
+	queue(10, 2, false)
+	if len(frames) != 0 || pub.keyFrameAfterDrop.Load() {
+		t.Fatal("an incomplete frame was forwarded or marked for repair before a newer frame arrived")
+	}
+
+	queue(20, 3, false)
+	if got := drops.Snapshot().FramesIncomplete; got != 1 {
+		t.Fatalf("incomplete frames counted = %d, want 1", got)
+	}
+	if !pub.keyFrameAfterDrop.Load() {
+		t.Fatal("the discarded frame did not mark a keyframe after drop")
+	}
+	if !pub.keyFrameAfterDropDue(time.Now()) {
+		t.Fatal("the keyframe repair for the discarded frame is not due")
+	}
+
+	queue(20, 4, true)
+	select {
+	case got := <-frames:
+		if len(got.packets) != 2 || got.packets[0].SequenceNumber != 3 || got.packets[1].SequenceNumber != 4 {
+			t.Fatalf("forwarded frame has %d packets, want only the newer frame's two", len(got.packets))
+		}
+	default:
+		t.Fatal("the newer complete frame was not forwarded")
+	}
+	if got := drops.Snapshot(); got.FramesIncomplete != 1 || got.FramesTooLarge != 0 || got.FramesQueueFull != 0 {
+		t.Fatalf("drops = %+v, want only the one incomplete frame", got)
 	}
 }
 
@@ -1140,6 +1274,74 @@ func TestPublisherKeyFrameRetryStopsWithoutSubscribers(t *testing.T) {
 	}
 }
 
+// TestRenegotiationKeyFrameRequestOnlyReachesTheReceiversLayer: one receiver
+// renegotiates repeatedly while it receives the low layer of a simulcast
+// publisher. Only the low layer's publisher may be asked for a keyframe, and
+// the throttle keeps the repeated renegotiations to one series.
+//
+// The publisher's sender is not a real peer here, so "a PLI reached the
+// publisher" is read from the layer's request budget, which writeVideoKeyFrame
+// stamps on every request it writes.
+func TestRenegotiationKeyFrameRequestOnlyReachesTheReceiversLayer(t *testing.T) {
+	t.Parallel()
+	router := NewRouter()
+	layers := make(map[string]*publication, len(cameraLayersByQuality))
+	now := time.Now().UnixNano()
+	for _, layer := range cameraLayersByQuality {
+		pub := rtcpFanInLayerPublication(t, router, layer, "receiver")
+		source, err := webrtc.NewPeer(nil)
+		if err != nil {
+			t.Fatalf("create %s layer source peer: %v", layer, err)
+		}
+		t.Cleanup(func() { _ = source.Close() })
+		pub.source = source
+		pub.remote = &pion.TrackRemote{}
+		pub.senders = map[string]*pion.RTPSender{"receiver": {}}
+		pub.lastPacketAt.Store(now)
+		layers[layer] = pub
+	}
+	router.SetVideoSubscriptionsWithLayer("receiver", []string{"publisher"}, "low")
+
+	requested := func() []string {
+		var got []string
+		for _, layer := range cameraLayersByQuality {
+			if layers[layer].lastKeyFrameRequest.Load() != 0 {
+				got = append(got, layer)
+			}
+		}
+		return got
+	}
+	series := rtcpFanInBeforeRetryTimer(t, func() map[videoKeyFrameRequestKey]*videoKeyFrameRetry {
+		for range 10 {
+			router.RequestVideoKeyFrame("receiver")
+		}
+		return rtcpFanInTakeKeyFrameRetries(router)
+	})
+	if got := requested(); len(got) != 1 || got[0] != "low" {
+		t.Fatalf("ten renegotiations asked layers %v, want only the receiver's low layer", got)
+	}
+	if len(series) != 1 {
+		t.Fatalf("ten renegotiations started %d keyframe series, want 1", len(series))
+	}
+	if request := series[videoKeyFrameRequestKey{publicationKey: layers["low"].key}]; request == nil || request.remaining != videoKeyFrameRequestCount-1 {
+		t.Fatalf("the low layer's series = %+v, want one series with %d repeats left", series, videoKeyFrameRequestCount-1)
+	}
+
+	// Once the receiver moves to medium, a renegotiation asks medium instead.
+	for _, pub := range layers {
+		pub.lastKeyFrameRequest.Store(0)
+	}
+	router.SetVideoSubscriptionsWithLayer("receiver", []string{"publisher"}, "medium")
+	rtcpFanInBeforeRetryTimer(t, func() struct{} {
+		router.RequestVideoKeyFrame("receiver")
+		return struct{}{}
+	})
+	if got := requested(); len(got) != 1 || got[0] != "medium" {
+		t.Fatalf("a renegotiation on the medium layer asked layers %v, want only medium", got)
+	}
+	rtcpFanInTakeKeyFrameRetries(router)
+}
+
 func TestPublisherKeyFrameRetryIsCancelledByPublicationReplacement(t *testing.T) {
 	t.Parallel()
 	router, pub := newVideoKeyFrameRetryPublication(t, "receiver")
@@ -1417,15 +1619,322 @@ func TestResentPacketsDoNotKeepAStoppedCameraLayerSelected(t *testing.T) {
 		t.Fatalf("selected %q after medium made no new frame for 4 s, want low", got)
 	}
 
-	medium.noteVideoPacket(packet(2000000), stopped)
-	if got := selected(stopped); got != "medium" {
-		t.Fatalf("selected %q once medium made a new frame, want medium", got)
+	// Medium resumes at 20 fps while low keeps going. A layer that went stale
+	// counts again only after two seconds of unbroken frames (see
+	// TestResumedCameraLayerWaitsForRecoverWindow), so low stays selected for
+	// the first 2 s.
+	lowTS := uint32(500000)
+	mediumTS := uint32(2000000)
+	for tick := 0; tick <= 60; tick++ {
+		now := stopped.Add(time.Duration(tick) * layerTick)
+		mediumTS += layerFrameStep
+		lowTS += layerFrameStep
+		medium.noteVideoPacket(packet(mediumTS), now)
+		low.noteVideoPacket(packet(lowTS), now)
+		want := "low"
+		if tick >= 40 {
+			want = "medium"
+		}
+		if got := selected(now); got != want {
+			t.Fatalf("selected %q %v after medium resumed, want %q", got, time.Duration(tick)*layerTick, want)
+		}
+	}
+
+	// Medium stops again for longer than the stall window while low keeps
+	// going, so the receiver is on low.
+	silentFrom := stopped.Add(3 * time.Second)
+	for tick := 1; tick <= 60; tick++ {
+		now := silentFrom.Add(time.Duration(tick) * layerTick)
+		lowTS += layerFrameStep
+		low.noteVideoPacket(packet(lowTS), now)
+	}
+	restart := stopped.Add(6 * time.Second)
+	if got := selected(restart); got != "low" {
+		t.Fatalf("selected %q while medium was silent for 3 s, want low", got)
 	}
 
 	// A step back of more than the resend window (10 s at 90 kHz) is a new
-	// timestamp base, not a resend.
-	medium.noteVideoPacket(packet(1000), stopped.Add(4*time.Second))
-	if got := selected(stopped.Add(4 * time.Second)); got != "medium" {
-		t.Fatalf("selected %q after medium restarted its timestamps, want medium", got)
+	// timestamp base, not a resend, so it starts medium's new run. Medium
+	// counts again 2 s after that.
+	for tick := 0; tick <= 40; tick++ {
+		now := restart.Add(time.Duration(tick) * layerTick)
+		if tick == 0 {
+			mediumTS = 1000
+		} else {
+			mediumTS += layerFrameStep
+		}
+		lowTS += layerFrameStep
+		medium.noteVideoPacket(packet(mediumTS), now)
+		low.noteVideoPacket(packet(lowTS), now)
+		want := "low"
+		if tick >= 40 {
+			want = "medium"
+		}
+		if got := selected(now); got != want {
+			t.Fatalf("selected %q %v after medium restarted its timestamps, want %q", got, time.Duration(tick)*layerTick, want)
+		}
+	}
+}
+
+// layerTick is the frame interval of the simulated layers in these tests
+// (20 fps), and layerFrameStep the RTP timestamp step of one such frame at the
+// 90 kHz video clock.
+const (
+	layerTick      = 50 * time.Millisecond
+	layerFrameStep = 4500
+)
+
+// layerFrame is a one-packet video frame with an RTP timestamp.
+func layerFrame(timestamp uint32) *rtp.Packet {
+	return &rtp.Packet{Header: rtp.Header{Timestamp: timestamp}, Payload: make([]byte, 658)}
+}
+
+// newCameraLayerSelectionTest returns a router whose receiver prefers the
+// high layer, with its high and medium publications, and a func reading the
+// layer the receiver is selected on at a given time.
+func newCameraLayerSelectionTest(t *testing.T) (*publication, *publication, func(time.Time) string) {
+	t.Helper()
+	router := NewRouter()
+	router.cameraLayers["receiver"] = "high"
+	high := newTestLayerPublication(t, router, "high")
+	medium := newTestLayerPublication(t, router, "medium")
+	selected := func(now time.Time) string {
+		router.mu.RLock()
+		defer router.mu.RUnlock()
+		return router.selectedCameraLayerLocked(high, "receiver", now)
+	}
+	return high, medium, selected
+}
+
+// A preferred high layer that stops for 1.1 s (longer than the 1 s stall
+// window) hands the receiver to medium, which keeps making frames.
+func TestPreferredCameraLayerFallsBackAfterStallWindow(t *testing.T) {
+	t.Parallel()
+	high, medium, selected := newCameraLayerSelectionTest(t)
+	start := time.Now()
+	var highTS, mediumTS uint32
+	for tick := 0; tick <= 40; tick++ {
+		now := start.Add(time.Duration(tick) * layerTick)
+		highTS += layerFrameStep
+		mediumTS += layerFrameStep
+		high.noteVideoPacket(layerFrame(highTS), now)
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+	}
+	lastHigh := start.Add(2 * time.Second)
+	if got := selected(lastHigh); got != "high" {
+		t.Fatalf("selected %q with high making frames, want high", got)
+	}
+
+	for tick := 1; tick <= 22; tick++ {
+		now := lastHigh.Add(time.Duration(tick) * layerTick)
+		mediumTS += layerFrameStep
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+	}
+	if got := selected(lastHigh.Add(1100 * time.Millisecond)); got != "medium" {
+		t.Fatalf("selected %q 1.1 s after high stopped, want medium", got)
+	}
+}
+
+// A layer that went stale is not live again on its first new frame: it must
+// deliver frames continuously for 2 s. Until then the receiver stays on medium,
+// and the switch to high happens exactly when the 2 s are up.
+func TestResumedCameraLayerWaitsForRecoverWindow(t *testing.T) {
+	t.Parallel()
+	high, medium, selected := newCameraLayerSelectionTest(t)
+	start := time.Now()
+	var highTS, mediumTS uint32
+	for tick := 0; tick <= 20; tick++ {
+		now := start.Add(time.Duration(tick) * layerTick)
+		highTS += layerFrameStep
+		mediumTS += layerFrameStep
+		high.noteVideoPacket(layerFrame(highTS), now)
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+	}
+
+	// High is silent for 3 s while medium keeps going.
+	lastHigh := start.Add(time.Second)
+	resume := lastHigh.Add(3 * time.Second)
+	for now := lastHigh.Add(layerTick); !now.After(resume); now = now.Add(layerTick) {
+		mediumTS += layerFrameStep
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+	}
+
+	for tick := 0; tick <= 40; tick++ {
+		now := resume.Add(time.Duration(tick) * layerTick)
+		highTS += layerFrameStep
+		mediumTS += layerFrameStep
+		high.noteVideoPacket(layerFrame(highTS), now)
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+		want := "medium"
+		if tick >= 40 {
+			want = "high"
+		}
+		if got := selected(now); got != want {
+			t.Fatalf("selected %q %v after high resumed, want %q", got, time.Duration(tick)*layerTick, want)
+		}
+	}
+}
+
+// A brand-new publication is selectable on its first frame: the recover window
+// only applies to a layer that went stale.
+func TestNewCameraLayerIsSelectableAtOnce(t *testing.T) {
+	t.Parallel()
+	high, medium, selected := newCameraLayerSelectionTest(t)
+	start := time.Now()
+	medium.noteVideoPacket(layerFrame(1000), start)
+	if got := selected(start); got != "medium" {
+		t.Fatalf("selected %q before high sent a frame, want medium", got)
+	}
+
+	first := start.Add(100 * time.Millisecond)
+	high.noteVideoPacket(layerFrame(1000), first)
+	if got := selected(first); got != "high" {
+		t.Fatalf("selected %q on the first frame of a new high layer, want high", got)
+	}
+}
+
+// A preferred layer with a 0.8 s gap (inside the 1 s stall window) is not
+// abandoned: the receiver stays on high through the gap and after it.
+func TestShortCameraLayerGapDoesNotAbandonLayer(t *testing.T) {
+	t.Parallel()
+	high, medium, selected := newCameraLayerSelectionTest(t)
+	start := time.Now()
+	var highTS, mediumTS uint32
+	for tick := 0; tick <= 20; tick++ {
+		now := start.Add(time.Duration(tick) * layerTick)
+		highTS += layerFrameStep
+		mediumTS += layerFrameStep
+		high.noteVideoPacket(layerFrame(highTS), now)
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+	}
+
+	lastHigh := start.Add(time.Second)
+	for tick := 1; tick <= 16; tick++ {
+		now := lastHigh.Add(time.Duration(tick) * layerTick)
+		mediumTS += layerFrameStep
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+	}
+	if got := selected(lastHigh.Add(800 * time.Millisecond)); got != "high" {
+		t.Fatalf("selected %q 0.8 s after the last high frame, want high", got)
+	}
+
+	for tick := 0; tick <= 40; tick++ {
+		now := lastHigh.Add(800*time.Millisecond + time.Duration(tick)*layerTick)
+		highTS += layerFrameStep
+		mediumTS += layerFrameStep
+		high.noteVideoPacket(layerFrame(highTS), now)
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+		if got := selected(now); got != "high" {
+			t.Fatalf("selected %q after high resumed from a 0.8 s gap, want high", got)
+		}
+	}
+}
+
+// A receiver with no live layer is not held back by the recover window: a
+// layer that stopped for 1.5 s is selected on its first new frame.
+func TestSoleCameraLayerIsSelectedOnFirstFrameAfterStop(t *testing.T) {
+	t.Parallel()
+	high, _, selected := newCameraLayerSelectionTest(t)
+	start := time.Now()
+	var highTS uint32
+	for tick := 0; tick <= 20; tick++ {
+		highTS += layerFrameStep
+		high.noteVideoPacket(layerFrame(highTS), start.Add(time.Duration(tick)*layerTick))
+	}
+	lastFrame := start.Add(time.Second)
+	// Within the 3 s fallback window the only layer is still selected: the
+	// 1.5 s stop is a sparse layer, not a gone one (see the sparse test).
+	if got := selected(lastFrame.Add(1500 * time.Millisecond)); got != "high" {
+		t.Fatalf("selected %q 1.5 s after the only layer's last frame, want high", got)
+	}
+	if got := selected(lastFrame.Add(3100 * time.Millisecond)); got != "" {
+		t.Fatalf("selected %q 3.1 s after the only layer's last frame, want none", got)
+	}
+
+	stopped := lastFrame.Add(1500 * time.Millisecond)
+	highTS += layerFrameStep
+	high.noteVideoPacket(layerFrame(highTS), stopped)
+	if got := selected(stopped); got != "high" {
+		t.Fatalf("selected %q on the first frame after a 1.5 s stop, want high", got)
+	}
+}
+
+// A badly congested publisher can send its only layer at one frame every
+// 1.5 s. The layer stays selected throughout, so the receiver's tile does not
+// go blank between frames.
+func TestSparseSoleCameraLayerStaysSelected(t *testing.T) {
+	t.Parallel()
+	high, _, selected := newCameraLayerSelectionTest(t)
+	start := time.Now()
+	var highTS uint32
+	for frame := 0; frame <= 6; frame++ {
+		highTS += layerFrameStep
+		high.noteVideoPacket(layerFrame(highTS), start.Add(time.Duration(frame)*1500*time.Millisecond))
+	}
+	for now := start; !now.After(start.Add(9 * time.Second)); now = now.Add(100 * time.Millisecond) {
+		if got := selected(now); got != "high" {
+			t.Fatalf("selected %q %v after start with one frame every 1.5 s, want high", got, now.Sub(start))
+		}
+	}
+}
+
+// When both layers stopped, the one that resumes first is selected at once.
+// The higher layer resuming later does not take over until its own 2 s run
+// is complete, while the medium layer keeps going.
+func TestMediumResumesFirstThenHighWaitsForItsRecoverWindow(t *testing.T) {
+	t.Parallel()
+	// 2.5 s: high's last frame is still inside the 3 s fallback window, so
+	// only the one-second pass keeps the freshly resumed medium on top.
+	// 4 s: high has no frame left at all.
+	for _, silence := range []time.Duration{2500 * time.Millisecond, 4 * time.Second} {
+		t.Run(silence.String(), func(t *testing.T) {
+			checkMediumResumesFirstAfter(t, silence)
+		})
+	}
+}
+
+// checkMediumResumesFirstAfter stops both layers after one second of frames,
+// lets them be silent for silence, resumes medium, then resumes high after
+// medium has run 2.5 s.
+func checkMediumResumesFirstAfter(t *testing.T, silence time.Duration) {
+	high, medium, selected := newCameraLayerSelectionTest(t)
+	start := time.Now()
+	var highTS, mediumTS uint32
+	for tick := 0; tick <= 20; tick++ {
+		now := start.Add(time.Duration(tick) * layerTick)
+		highTS += layerFrameStep
+		mediumTS += layerFrameStep
+		high.noteVideoPacket(layerFrame(highTS), now)
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+	}
+
+	// Both layers were last heard at start+1s and are silent for silence.
+	// Medium resumes first and must be selected on its first frame.
+	resumeMedium := start.Add(time.Second + silence)
+	mediumTS += layerFrameStep
+	medium.noteVideoPacket(layerFrame(mediumTS), resumeMedium)
+	if got := selected(resumeMedium); got != "medium" {
+		t.Fatalf("selected %q on medium's first frame after both layers stopped, want medium", got)
+	}
+
+	// Medium keeps going for 2.5 s; high resumes at that point.
+	resumeHigh := resumeMedium.Add(2500 * time.Millisecond)
+	for now := resumeMedium.Add(layerTick); !now.After(resumeHigh); now = now.Add(layerTick) {
+		mediumTS += layerFrameStep
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+	}
+	for tick := 0; tick <= 40; tick++ {
+		now := resumeHigh.Add(time.Duration(tick) * layerTick)
+		highTS += layerFrameStep
+		mediumTS += layerFrameStep
+		high.noteVideoPacket(layerFrame(highTS), now)
+		medium.noteVideoPacket(layerFrame(mediumTS), now)
+		want := "medium"
+		if tick >= 40 {
+			want = "high"
+		}
+		if got := selected(now); got != want {
+			t.Fatalf("selected %q %v after high resumed while medium was live, want %q", got, time.Duration(tick)*layerTick, want)
+		}
 	}
 }
