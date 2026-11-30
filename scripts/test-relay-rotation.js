@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {createRelayRotation, rotatableRelayProtocol, selectedRelayServerURL} = require("../web/js/relay-rotation.js");
+const {createRelayRotation, selectedRelayInfo, rotatableRelayProtocol, selectedRelayServerURL} = require("../web/js/relay-rotation.js");
 
 // rotatableRelayProtocol: only a selected TURN relay over TCP or TLS rotates.
 function report(localCandidate, pairState = "succeeded") {
@@ -36,6 +36,46 @@ assert.equal(rotatableRelayProtocol(new Map([
   ["P1", {id: "P1", type: "candidate-pair", localCandidateId: "L1", state: "succeeded", nominated: true}],
   ["L1", {id: "L1", type: "local-candidate", candidateType: "relay", relayProtocol: "tcp"}]
 ])), "tcp", "a nominated pair stands in when no transport reports a selection");
+
+// selectedRelayInfo: one pass must agree with the two single-field helpers on
+// every fixture above, and with the expected values asserted there.
+{
+  const fixtures = [
+    [report({candidateType: "relay", relayProtocol: "tcp", url: "turn:192.0.2.1:3478?transport=tcp"}),
+      "tcp", "turn:192.0.2.1:3478?transport=tcp"],
+    [report({candidateType: "relay", relayProtocol: "TLS", url: "turns:turn.example.com:443?transport=tcp"}),
+      "tls", "turns:turn.example.com:443?transport=tcp"],
+    [report({candidateType: "relay", relayProtocol: "udp", url: "turn:192.0.2.1:3478"}), null, "turn:192.0.2.1:3478"],
+    [report({candidateType: "host", protocol: "udp"}), null, null],
+    [report({candidateType: "srflx", url: "stun:stun.example.com:3478"}), null, null],
+    [new Map(), null, null],
+    [undefined, null, null],
+    [new Map([
+      ["P1", {id: "P1", type: "candidate-pair", localCandidateId: "L1", state: "succeeded", nominated: true}],
+      ["L1", {id: "L1", type: "local-candidate", candidateType: "relay", relayProtocol: "tcp", url: "turn:a:1"}]
+    ]), "tcp", "turn:a:1"],
+  ];
+  for (const [fixture, protocol, url] of fixtures) {
+    const info = selectedRelayInfo(fixture);
+    assert.equal(info.protocol, protocol);
+    assert.equal(info.url, url);
+    assert.equal(rotatableRelayProtocol(fixture), protocol, "helper agrees with selectedRelayInfo");
+    assert.equal(selectedRelayServerURL(fixture), url, "helper agrees with selectedRelayInfo");
+  }
+  // A resolvable transport pair wins over an earlier-listed fallback pair.
+  const mixed = new Map([
+    ["P0", {id: "P0", type: "candidate-pair", localCandidateId: "L0", state: "succeeded", selected: true}],
+    ["L0", {id: "L0", type: "local-candidate", candidateType: "relay", relayProtocol: "udp", url: "turn:udp"}],
+    ["T1", {id: "T1", type: "transport", selectedCandidatePairId: "P1"}],
+    ["P1", {id: "P1", type: "candidate-pair", localCandidateId: "L1", state: "succeeded"}],
+    ["L1", {id: "L1", type: "local-candidate", candidateType: "relay", relayProtocol: "tcp", url: "turn:tcp"}],
+  ]);
+  assert.deepEqual({...selectedRelayInfo(mixed)}, {protocol: "tcp", url: "turn:tcp"});
+  // The shared object is overwritten on the next call.
+  const first = selectedRelayInfo(report({candidateType: "relay", relayProtocol: "tcp", url: "turn:x"}));
+  selectedRelayInfo(new Map());
+  assert.deepEqual({...first}, {protocol: null, url: null}, "scratch result is overwritten by the next call");
+}
 
 // Scheduling: one rotation per interval while on a TCP/TLS relay.
 const live = {rotatable: true, connected: true, busy: false};
