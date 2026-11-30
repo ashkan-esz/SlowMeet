@@ -324,11 +324,41 @@ func TestReadMessageRejectsUnknownAndTrailingJSON(t *testing.T) {
 	cases := []string{
 		`{"version":1,"type":"join","name":"Ashkan","unexpected":true}`,
 		`{"version":1,"type":"join","name":"Ashkan"}{"version":1,"type":"join","name":"Ali"}`,
+		`{"version":1,"type":"join","name":"Ashkan"}}`,
+		`{"version":1,"type":"join","name":"Ashkan"} garbage`,
+		`{"version":1,"type":"join","name":"Ashkan"}x`,
+		`{"version":1,"type":"join","name":"Ashkan"}]`,
 	}
 	for _, payload := range cases {
 		var message Message
 		if err := decodeMessage([]byte(payload), &message); err == nil {
 			t.Fatalf("decodeMessage(%s) succeeded, want error", payload)
+		}
+	}
+	// Trailing JSON whitespace is not data.
+	var message Message
+	if err := decodeMessage([]byte("{\"version\":1,\"type\":\"join\",\"name\":\"Ashkan\"} \t\r\n"), &message); err != nil {
+		t.Fatalf("decodeMessage with trailing whitespace: %v", err)
+	}
+}
+
+func TestAppendDownlinkQualityMatchesJSONMarshal(t *testing.T) {
+	t.Parallel()
+	ids := []string{"", "p1", "participant-with-dashes_1", `quote"and\slash`, "<b>&amp;</b>", "tab\there", "naïve", "line sep", "\xff\xfe"}
+	values := []struct{ loss, jitter int }{{0, 0}, {1, 0}, {0, 1}, {10, 25}, {1000, 0}, {0, 123456}, {-3, -4}}
+	for _, id := range ids {
+		for _, v := range values {
+			want, err := json.Marshal(Message{
+				Version: ProtocolVersion, Type: TypeDownlinkQuality, ParticipantID: id,
+				PacketLoss10: v.loss, JitterMs: v.jitter,
+			})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			got := appendDownlinkQuality(nil, id, v.loss, v.jitter)
+			if string(got) != string(want) {
+				t.Errorf("appendDownlinkQuality(%q, %d, %d) = %s, json.Marshal = %s", id, v.loss, v.jitter, got, want)
+			}
 		}
 	}
 }

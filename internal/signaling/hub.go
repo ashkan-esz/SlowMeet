@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -93,7 +92,7 @@ type roomChatHistory struct {
 type client struct {
 	conn           *websocket.Conn
 	finished       chan struct{}
-	outbound       chan *Message
+	outbound       chan outFrame
 	writerDone     chan struct{}
 	remoteIP       string
 	participant    meeting.Participant
@@ -219,8 +218,10 @@ type Hub struct {
 	// jitter, relayed to the room as source_quality (see noteSourceQuality).
 	sourceQuality map[string]*sourceQualityState
 	// sourceQualityRefresh re-relays the SFU's own measurements on the hub's
-	// clock (refreshSourceQuality); nil while disarmed.
-	sourceQualityRefresh *time.Timer
+	// clock (refreshSourceQuality). It is created once, lazily, and re-armed
+	// with Reset; sourceQualityRefreshArmed says whether a tick is pending.
+	sourceQualityRefresh      *time.Timer
+	sourceQualityRefreshArmed bool
 	// refreshSourceQualityFn is h.refreshSourceQuality, bound once in NewHub so
 	// each re-arm does not allocate a method value.
 	refreshSourceQualityFn func()
@@ -289,6 +290,7 @@ func (h *Hub) Close() {
 		h.sourceQualityRefresh.Stop()
 		h.sourceQualityRefresh = nil
 	}
+	h.sourceQualityRefreshArmed = false
 	for _, history := range h.chatHistory {
 		if history.expiry != nil {
 			history.expiry.Stop()
@@ -970,7 +972,12 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 // reached receivers a second or two after it reached their own samples: long
 // enough for a participant on a fast link to step down on it.
 func (h *Hub) armSourceQualityRefreshLocked() {
-	if h.closed || h.sourceQualityRefresh != nil || (len(h.sourceQuality) == 0 && len(h.roomMembers) == 0) {
+	if h.closed || h.sourceQualityRefreshArmed || (len(h.sourceQuality) == 0 && len(h.roomMembers) == 0) {
+		return
+	}
+	h.sourceQualityRefreshArmed = true
+	if h.sourceQualityRefresh != nil {
+		h.sourceQualityRefresh.Reset(sourceQualityRefreshInterval)
 		return
 	}
 	fn := h.refreshSourceQualityFn
@@ -985,7 +992,7 @@ func (h *Hub) armSourceQualityRefreshLocked() {
 // member its own downlink, then re-arms.
 func (h *Hub) refreshSourceQuality() {
 	h.mu.Lock()
-	h.sourceQualityRefresh = nil
+	h.sourceQualityRefreshArmed = false
 	if h.closed {
 		h.mu.Unlock()
 		return
@@ -1069,10 +1076,10 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 			continue
 		}
 		c.downlinkSentAt, c.downlinkSentLoss10, c.downlinkSentJitterMs = now, read.loss10, read.jitterMs
-		msg := Message{Version: ProtocolVersion, Type: TypeDownlinkQuality, ParticipantID: c.participant.ID,
-			PacketLoss10: read.loss10, JitterMs: read.jitterMs}
-		msg.prepare()
-		_ = c.writePrepared(&msg)
+		// Encoded directly, byte-for-byte as json.Marshal would encode the
+		// Message (see appendDownlinkQuality); no Message is built or escapes.
+		frame := appendDownlinkQuality(make([]byte, 0, 128), c.participant.ID, read.loss10, read.jitterMs)
+		_ = c.writeRaw(frame)
 	}
 }
 
@@ -1174,7 +1181,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := &client{
 		conn:       conn,
 		finished:   make(chan struct{}),
-		outbound:   make(chan *Message, outboundQueueSize),
+		outbound:   make(chan outFrame, outboundQueueSize),
 		writerDone: make(chan struct{}),
 		writeWait:  h.writeWait,
 		remoteIP:   ratelimit.ClientIPWithTrustedProxyCIDRs(r, h.Config.Current().TrustedProxyCIDRs),
@@ -1224,9 +1231,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	var frame bytes.Buffer
 	for {
 		var msg Message
-		if err := readMessage(conn, &msg); err != nil {
+		if err := readMessage(conn, &frame, &msg); err != nil {
 			return
 		}
 		// A live client keeps exchanging data frames even when its pong
@@ -1560,7 +1568,10 @@ func (c *client) allowVideoSubscriptions() bool {
 	return true
 }
 
-func readMessage(conn *websocket.Conn, message *Message) error {
+// readMessage reads one text frame into frame, a per-connection buffer that
+// is reused across frames, and decodes it. The decoded strings are copies, so
+// the buffer can be overwritten by the next frame.
+func readMessage(conn *websocket.Conn, frame *bytes.Buffer, message *Message) error {
 	messageType, reader, err := conn.NextReader()
 	if err != nil {
 		return err
@@ -1568,25 +1579,26 @@ func readMessage(conn *websocket.Conn, message *Message) error {
 	if messageType != websocket.TextMessage {
 		return fmt.Errorf("signaling messages must be text")
 	}
-	return decodeMessageFrom(reader, message)
+	frame.Reset()
+	if _, err := frame.ReadFrom(reader); err != nil {
+		return err
+	}
+	return decodeMessage(frame.Bytes(), message)
 }
 
 func decodeMessage(payload []byte, message *Message) error {
-	return decodeMessageFrom(bytes.NewReader(payload), message)
-}
-
-func decodeMessageFrom(reader io.Reader, message *Message) error {
-	decoder := json.NewDecoder(reader)
+	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(message); err != nil {
 		return err
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
+	// Decode stops after the one object; only JSON whitespace may follow it.
+	for _, b := range payload[decoder.InputOffset():] {
+		switch b {
+		case ' ', '\t', '\r', '\n':
+		default:
 			return fmt.Errorf("signaling message must contain one JSON object")
 		}
-		return err
 	}
 	return nil
 }
@@ -1845,6 +1857,15 @@ func (c *client) write(msg Message) error {
 	return c.writePrepared(&msg)
 }
 
+// outFrame is one entry in a client's outbound queue. Exactly one of raw and
+// msg is set: raw is a payload already encoded by the sender (a downlink
+// measurement), and msg is a Message the writer encodes, or a flush sentinel.
+// Queueing pre-encoded bytes keeps a Message off the heap for that send.
+type outFrame struct {
+	raw []byte
+	msg *Message
+}
+
 // writePrepared enqueues a message pointer for the client's writer goroutine.
 // Broadcast fan-out passes the same *Message to every member: the writers only
 // read msg.raw and msg.flush (WriteMessage copies the payload onto the wire
@@ -1853,11 +1874,21 @@ func (c *client) write(msg Message) error {
 // Message after passing it here. Like write, it never blocks: a full queue
 // closes the connection.
 func (c *client) writePrepared(msg *Message) error {
+	return c.enqueue(outFrame{msg: msg})
+}
+
+// writeRaw enqueues a payload that is already encoded as a JSON message.
+// It has the same non-blocking, close-on-full behavior as writePrepared.
+func (c *client) writeRaw(raw []byte) error {
+	return c.enqueue(outFrame{raw: raw})
+}
+
+func (c *client) enqueue(frame outFrame) error {
 	if c.conn == nil || c.outbound == nil {
 		return errors.New("client connection is not initialized")
 	}
 	select {
-	case c.outbound <- msg:
+	case c.outbound <- frame:
 		return nil
 	default:
 		_ = c.conn.Close()
@@ -1865,14 +1896,14 @@ func (c *client) writePrepared(msg *Message) error {
 	}
 }
 
-// writeFrame serializes one message onto the connection. Called only from the
-// writer goroutine, so no additional locking is required alongside the
+// writeFrame serializes one queued frame onto the connection. Called only from
+// the writer goroutine, so no additional locking is required alongside the
 // concurrent WriteControl pings.
-func (c *client) writeFrame(msg *Message) error {
-	if msg.flush != nil {
+func (c *client) writeFrame(frame outFrame) error {
+	if frame.msg != nil && frame.msg.flush != nil {
 		// A bare flush sentinel carries no payload and must not reach the
 		// wire; it only signals that everything queued before it was written.
-		close(msg.flush)
+		close(frame.msg.flush)
 		return nil
 	}
 	writeWait := c.writeWait
@@ -1884,10 +1915,13 @@ func (c *client) writeFrame(msg *Message) error {
 	}
 	// Broadcasts serialize once and share the encoded bytes; WriteMessage
 	// copies the payload onto the wire before returning.
-	payload := msg.raw
+	payload := frame.raw
+	if payload == nil {
+		payload = frame.msg.raw
+	}
 	if payload == nil {
 		var err error
-		if payload, err = json.Marshal(msg); err != nil {
+		if payload, err = json.Marshal(frame.msg); err != nil {
 			return err
 		}
 	}
@@ -1910,7 +1944,7 @@ func (c *client) flushOutbound() {
 	}
 	sentinel := &Message{flush: make(chan struct{})}
 	select {
-	case c.outbound <- sentinel:
+	case c.outbound <- outFrame{msg: sentinel}:
 		select {
 		case <-sentinel.flush:
 		case <-c.writerDone:
@@ -1936,8 +1970,8 @@ func (c *client) startWriter(stop <-chan struct{}) {
 			select {
 			case <-stop:
 				return
-			case msg := <-c.outbound:
-				if err := c.writeFrame(msg); err != nil {
+			case frame := <-c.outbound:
+				if err := c.writeFrame(frame); err != nil {
 					_ = c.conn.Close()
 					return
 				}

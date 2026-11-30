@@ -22,41 +22,57 @@
   // restarts the rotation clock.
   const offRelayGraceMs = 3000;
 
-  // The transport's selected pair in any check state, else a nominated pair.
-  function selectedPairAnyState(report) {
+  // One scratch object shared by every selectedRelayInfo() call. It is
+  // overwritten on the next call, so copy the fields out before calling again.
+  const relayInfoScratch = {protocol: null, url: null};
+
+  // One pass over the report. The selected pair is the transport's
+  // selectedCandidatePairId resolved in any check state; failing that, the
+  // first candidate-pair that is selected or nominated and succeeded.
+  // Returns the shared scratch object {protocol, url}: protocol is "tcp" or
+  // "tls" for a TURN relay over TCP/TLS (else null); url is the TURN server
+  // URL of the selected relay candidate (else null). The pair's check state is
+  // deliberately ignored: see offRelayGraceMs.
+  function selectedRelayInfo(report) {
+    const info = relayInfoScratch;
+    info.protocol = null;
+    info.url = null;
+    let pair = null;
+    let fallback = null;
     for (const stat of report?.values?.() || []) {
-      if (stat.type !== "transport" || !stat.selectedCandidatePairId) continue;
-      const pair = report.get(stat.selectedCandidatePairId);
-      if (pair) return pair;
+      if (stat.type === "transport") {
+        if (!stat.selectedCandidatePairId) continue;
+        const resolved = report.get(stat.selectedCandidatePairId);
+        if (resolved) {
+          pair = resolved;
+          break;
+        }
+      } else if (fallback === null && stat.type === "candidate-pair" &&
+        (stat.selected === true || (stat.nominated === true && stat.state === "succeeded"))) {
+        fallback = stat;
+      }
     }
-    for (const stat of report?.values?.() || []) {
-      if (stat.type === "candidate-pair" &&
-        (stat.selected === true || (stat.nominated === true && stat.state === "succeeded"))) return stat;
-    }
-    return null;
+    pair = pair || fallback;
+    if (!pair) return info;
+    const local = report.get(pair.localCandidateId);
+    if (!local || local.candidateType !== "relay") return info;
+    const protocol = String(local.relayProtocol || "").toLowerCase();
+    info.protocol = rotatingRelayProtocols.has(protocol) ? protocol : null;
+    info.url = typeof local.url === "string" && local.url !== "" ? local.url : null;
+    return info;
   }
 
   // Returns "tcp"/"tls" when the report's selected pair (an RTCStatsReport or
-  // Map) is a TURN relay over TCP or TLS, otherwise null. The pair's check
-  // state is deliberately ignored: see offRelayGraceMs.
+  // Map) is a TURN relay over TCP or TLS, otherwise null.
   function rotatableRelayProtocol(report) {
-    const pair = selectedPairAnyState(report);
-    if (!pair) return null;
-    const local = report.get(pair.localCandidateId);
-    if (!local || local.candidateType !== "relay") return null;
-    const protocol = String(local.relayProtocol || "").toLowerCase();
-    return rotatingRelayProtocols.has(protocol) ? protocol : null;
+    return selectedRelayInfo(report).protocol;
   }
 
   // The TURN server URL of the selected local relay candidate, as the browser
   // reports it, or null. A rotation only needs a fresh connection to the
   // server that already works, not one to every configured server.
   function selectedRelayServerURL(report) {
-    const pair = selectedPairAnyState(report);
-    if (!pair) return null;
-    const local = report.get(pair.localCandidateId);
-    if (!local || local.candidateType !== "relay") return null;
-    return typeof local.url === "string" && local.url !== "" ? local.url : null;
+    return selectedRelayInfo(report).url;
   }
 
   function createRelayRotation() {
@@ -148,7 +164,7 @@
     });
   }
 
-  const utilities = Object.freeze({createRelayRotation, rotatableRelayProtocol, selectedRelayServerURL});
+  const utilities = Object.freeze({createRelayRotation, selectedRelayInfo, rotatableRelayProtocol, selectedRelayServerURL});
   root.SlowMeetRelayRotation = utilities;
   if (typeof module !== "undefined" && module.exports) module.exports = utilities;
 })(globalThis);

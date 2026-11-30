@@ -26,6 +26,14 @@ type videoFrameHistory struct {
 }
 
 func (h *videoFrameHistory) remember(packets []*rtp.Packet, now time.Time) {
+	if frame, ok := newVideoRepairFrame(packets); ok {
+		h.store(frame, now)
+	}
+}
+
+// newVideoRepairFrame summarizes a frame for repair. It reports false for a
+// frame without a marker packet, which can never be repaired.
+func newVideoRepairFrame(packets []*rtp.Packet) (videoRepairFrame, bool) {
 	var marker *rtp.Packet
 	for _, packet := range packets {
 		if packet.Marker {
@@ -34,16 +42,21 @@ func (h *videoFrameHistory) remember(packets []*rtp.Packet, now time.Time) {
 		}
 	}
 	if marker == nil {
-		return
+		return videoRepairFrame{}, false
 	}
 	frame := videoRepairFrame{
 		timestamp: marker.Timestamp,
 		marker:    marker.SequenceNumber,
-		forwarded: now,
 	}
 	for _, packet := range packets {
 		frame.markSeen(packet.SequenceNumber)
 	}
+	return frame, true
+}
+
+// store records a summarized frame as forwarded at now.
+func (h *videoFrameHistory) store(frame videoRepairFrame, now time.Time) {
+	frame.forwarded = now
 	h.frames[h.next] = frame
 	h.next = (h.next + 1) % len(h.frames)
 }
@@ -99,7 +112,7 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 			if prior.hasSeen(packet.SequenceNumber) {
 				return true
 			}
-			if enqueueVideoFrame(frames, videoFrame{packets: []*rtp.Packet{packet}}) {
+			if enqueueVideoFrame(frames, videoFrame{single: packet}) {
 				prior.markSeen(packet.SequenceNumber)
 			}
 		}
@@ -121,16 +134,25 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	switch {
 	case !complete:
 	case !pub.limiter.allowFrame(packets[0].Timestamp):
+		frame.packetPool.put(packets)
 		pub.videoDrops.FrameFPSLimit()
 		pub.keyFrameAfterDrop.Store(true)
-	case !enqueueVideoFrame(frames, videoFrame{
-		packets:  packets,
-		keyFrame: pub.keyFrameTimestamp.Load() == keyFrameStamp(packets[0].Timestamp),
-	}):
-		pub.videoDrops.FrameQueueFull()
-		pub.keyFrameAfterDrop.Store(true)
 	default:
-		history.remember(packets, time.Now())
+		// The repair record is built before the send: once the pacer has the
+		// frame it may recycle packets, so the slice must not be read after.
+		now := time.Now()
+		repair, hasRepair := newVideoRepairFrame(packets)
+		if !enqueueVideoFrame(frames, videoFrame{
+			packets:  packets,
+			keyFrame: pub.keyFrameTimestamp.Load() == keyFrameStamp(packets[0].Timestamp),
+			recycle:  true,
+		}) {
+			frame.packetPool.put(packets)
+			pub.videoDrops.FrameQueueFull()
+			pub.keyFrameAfterDrop.Store(true)
+		} else if hasRepair {
+			history.store(repair, now)
+		}
 	}
 	return false
 }

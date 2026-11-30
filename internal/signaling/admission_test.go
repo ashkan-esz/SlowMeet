@@ -318,7 +318,7 @@ func TestExpiredAdmissionCannotCommitAfterPeerSetup(t *testing.T) {
 	t.Parallel()
 	h := NewHub(meeting.New(1), config.NewStore(config.Config{}), slog.Default())
 	defer h.Close()
-	c := &client{outbound: make(chan *Message, 1)}
+	c := &client{outbound: make(chan outFrame, 1)}
 	h.activeTokens["token"] = c
 	// The deadline wins while the handler is preparing the participant/peer.
 	h.expireAdmission(c)
