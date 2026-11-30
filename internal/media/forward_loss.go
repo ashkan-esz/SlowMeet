@@ -42,6 +42,9 @@ type forwardLoss struct {
 	// with completed windows only, the first second of a sender's new loss
 	// was under-reported and the receiver charged the rest to its own link.
 	partial atomic.Int64
+	// lastObserved is the UnixNano time of the last observe, 0 before the
+	// first; a layer silent for forwardStaleAfter is no longer reported.
+	lastObserved atomic.Int64
 }
 
 const (
@@ -51,6 +54,18 @@ const (
 	forwardPartialInterval   = 250 * time.Millisecond
 	forwardPartialMinPackets = 10
 )
+
+// forwardStaleAfter is how long a layer may go without a forwarded packet
+// before its windows stop describing it. A browser that pauses a simulcast
+// layer leaves that layer's last window behind, and it must not be reported.
+const forwardStaleAfter = 2 * forwardLossWindow
+
+// forwardLayerLive reports whether a layer whose last observe was at
+// lastObserved (UnixNano, 0 before the first) still describes its stream at
+// now. A layer with no observe on record is not judged stale.
+func forwardLayerLive(lastObserved int64, now time.Time) bool {
+	return lastObserved == 0 || now.UnixNano()-lastObserved <= int64(forwardStaleAfter)
+}
 
 // The reported loss is the higher of the window in progress and the last
 // complete window. A receiver samples its own streams on its own one-second
@@ -64,6 +79,7 @@ const (
 
 // observe records one packet forwarded to the publication's receivers.
 func (f *forwardLoss) observe(sequence uint16, now time.Time) {
+	f.lastObserved.Store(now.UnixNano())
 	if !f.started {
 		f.started = true
 		f.lastSeq = sequence
@@ -159,6 +175,11 @@ func (f *forwardLoss) lossTenths() (loss10 int, packets int64, ok bool) {
 // -1 when it has no measurement for that kind. For a simulcast camera it is
 // the layer that forwarded the most packets, the one most receivers get.
 func (r *Router) ForwardLoss(sourceID string) (audioLoss10, videoLoss10 int) {
+	return r.forwardLossAt(sourceID, time.Now())
+}
+
+// forwardLossAt is ForwardLoss as of now, skipping layers that have gone stale.
+func (r *Router) forwardLossAt(sourceID string, now time.Time) (audioLoss10, videoLoss10 int) {
 	audioLoss10, videoLoss10 = -1, -1
 	var videoPackets int64
 	r.mu.RLock()
@@ -168,7 +189,7 @@ func (r *Router) ForwardLoss(sourceID string) (audioLoss10, videoLoss10 int) {
 			continue
 		}
 		loss10, packets, ok := pub.forwardLoss.lossTenths()
-		if !ok {
+		if !ok || !forwardLayerLive(pub.forwardLoss.lastObserved.Load(), now) {
 			continue
 		}
 		switch pub.role {

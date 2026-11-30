@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -66,60 +67,51 @@ func TestReportFailureIsolatesKeys(t *testing.T) {
 	}
 }
 
-func TestReportFailureBoundsBucketCount(t *testing.T) {
-	limiter := New(60, 1)
+func TestAllowAttemptEvictsLeastRecentlyUsedBucketWhenFull(t *testing.T) {
+	current := time.Unix(1000, 0)
+	limiter := NewWithClock(60, 1, func() time.Time { return current })
 	for i := 0; i < maxBuckets; i++ {
-		limiter.ReportFailure("10.0.0." + string(rune('a'+i%26)) + "-" + time.Unix(0, int64(i)).String())
+		current = current.Add(time.Millisecond)
+		limiter.AllowAttempt(fmt.Sprintf("key-%d", i))
 	}
-	// Map is full: an unseen key is rejected until idle entries are swept.
-	if limiter.ReportFailure("unseen-key") {
-		t.Fatal("unseen key was admitted while the bucket map was full")
+	// Using key-0 again makes key-1 the least recently used bucket.
+	current = current.Add(time.Millisecond)
+	limiter.RefundAttempt("key-0")
+
+	current = current.Add(time.Millisecond)
+	if !limiter.AllowAttempt("new-key") {
+		t.Fatal("new key was rejected while the bucket map was full")
 	}
-	current := time.Now().Add(time.Hour)
-	limiter.now = func() time.Time { return current }
-	if !limiter.ReportFailure("unseen-key") {
-		t.Fatal("idle sweep did not make room for a new key")
+	if len(limiter.buckets) != maxBuckets {
+		t.Fatalf("bucket count = %d, want %d", len(limiter.buckets), maxBuckets)
+	}
+	if _, ok := limiter.buckets["key-1"]; ok {
+		t.Fatal("least recently used bucket was not evicted")
+	}
+	if _, ok := limiter.buckets["key-0"]; !ok {
+		t.Fatal("recently used bucket was evicted")
 	}
 }
 
-func TestClientIPStripsPort(t *testing.T) {
-	request := httptest.NewRequest("POST", "/room/participants", nil)
-	request.RemoteAddr = "203.0.113.7:54321"
-	if got := ClientIP(request); got != "203.0.113.7" {
-		t.Fatalf("client IP = %q, want 203.0.113.7", got)
+func TestClientKeyByAddressFamily(t *testing.T) {
+	tests := []struct {
+		name       string
+		remoteAddr string
+		want       string
+	}{
+		{name: "IPv4 keeps its address", remoteAddr: "203.0.113.7:54321", want: "203.0.113.7"},
+		{name: "IPv4-mapped IPv6 is IPv4", remoteAddr: "[::ffff:203.0.113.7]:443", want: "203.0.113.7"},
+		{name: "IPv6 uses its /64 prefix", remoteAddr: "[2001:db8:1:2:3:4:5:6]:443", want: "2001:db8:1:2::/64"},
+		{name: "same /64 gives same key", remoteAddr: "[2001:db8:1:2:ffff::1]:443", want: "2001:db8:1:2::/64"},
+		{name: "different /64 gives different key", remoteAddr: "[2001:db8:1:3::1]:443", want: "2001:db8:1:3::/64"},
 	}
-	request.RemoteAddr = "[2001:db8::1]:443"
-	if got := ClientIP(request); got != "2001:db8::1" {
-		t.Fatalf("IPv6 client IP = %q, want 2001:db8::1", got)
-	}
-}
-
-func TestClientIPWithTrustedProxyCIDRs(t *testing.T) {
-	request := httptest.NewRequest("GET", "/", nil)
-	request.RemoteAddr = "10.0.0.2:443"
-	request.Header.Set("X-Forwarded-For", "198.51.100.42, 10.0.0.1")
-	if got := ClientIPWithTrustedProxyCIDRs(request, []string{"10.0.0.0/8"}); got != "198.51.100.42" {
-		t.Fatalf("trusted proxy client IP = %q, want 198.51.100.42", got)
-	}
-
-	request.RemoteAddr = "203.0.113.8:443"
-	request.Header.Set("X-Forwarded-For", "198.51.100.7")
-	if got := ClientIPWithTrustedProxyCIDRs(request, []string{"10.0.0.0/8"}); got != "203.0.113.8" {
-		t.Fatalf("untrusted peer spoofed client IP = %q, want socket peer 203.0.113.8", got)
-	}
-
-	request.RemoteAddr = "10.0.0.2:443"
-	request.Header.Set("X-Forwarded-For", "198.51.100.42, invalid")
-	if got := ClientIPWithTrustedProxyCIDRs(request, []string{"10.0.0.0/8"}); got != "10.0.0.2" {
-		t.Fatalf("malformed forwarded chain IP = %q, want socket peer 10.0.0.2", got)
-	}
-}
-
-func TestClientIPWithTrustedProxyCIDRsSupportsIPv6(t *testing.T) {
-	request := httptest.NewRequest("GET", "/", nil)
-	request.RemoteAddr = "[2001:db8:1::2]:443"
-	request.Header.Set("X-Forwarded-For", "2001:db8:2::42")
-	if got := ClientIPWithTrustedProxyCIDRs(request, []string{"2001:db8:1::/48"}); got != "2001:db8:2::42" {
-		t.Fatalf("IPv6 forwarded client IP = %q, want 2001:db8:2::42", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest("POST", "/", nil)
+			request.RemoteAddr = tt.remoteAddr
+			if got := ClientIP(request); got != tt.want {
+				t.Fatalf("ClientIP() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

@@ -68,25 +68,27 @@ func TestMainExitsNonzeroOnListenFailure(t *testing.T) {
 func relayChildEnv(t *testing.T, testName, httpAddr string, turnPort int) []string {
 	t.Helper()
 	overrides := map[string]string{
-		"SLOWMEET_MAIN_CHILD":         testName,
-		"HTTP_ADDR":                   httpAddr,
-		"CONFIG_FILE":                 filepath.Join(t.TempDir(), "config.json"),
-		"TURN_SERVER_ENABLED":         "true",
-		"TURN_SERVER_PORT":            strconv.Itoa(turnPort),
-		"TURN_SERVER_TLS_PORT":        "0",
-		"TURN_SERVER_TLS_CERT_FILE":   "",
-		"TURN_SERVER_TLS_KEY_FILE":    "",
-		"TURN_SERVER_REALM":           "",
-		"TURN_SERVER_RELAY_PORT_MIN":  "",
-		"TURN_SERVER_RELAY_PORT_MAX":  "",
+		"SLOWMEET_MAIN_CHILD":       testName,
+		"HTTP_ADDR":                 httpAddr,
+		"CONFIG_FILE":               filepath.Join(t.TempDir(), "config.json"),
+		"TURN_SERVER_ENABLED":       "true",
+		"TURN_SERVER_PORT":          strconv.Itoa(turnPort),
+		"TURN_SERVER_TLS_PORT":      "0",
+		"TURN_SERVER_TLS_CERT_FILE": "",
+		"TURN_SERVER_TLS_KEY_FILE":  "",
+		"TURN_SERVER_REALM":         "",
+		// Below the default Linux ephemeral range (32768+), which turnPort
+		// comes from via ":0" binds, so these cannot collide with it.
+		"TURN_SERVER_RELAY_PORT_MIN":  "20000",
+		"TURN_SERVER_RELAY_PORT_MAX":  "20099",
 		"TURN_SERVER_RELAY_IP":        "",
 		"TURN_SHARED_SECRET":          "main-test-secret",
 		"TURN_CREDENTIAL_TTL_SECONDS": "",
 		"TURN_URLS":                   "turn:127.0.0.1:" + strconv.Itoa(turnPort) + "?transport=udp",
 		"TURN_URL":                    "",
 		"ICE_PUBLIC_IP":               "127.0.0.1",
-		"ICE_UDP_PORT_MIN":            "",
-		"ICE_UDP_PORT_MAX":            "",
+		"ICE_UDP_PORT_MIN":            "20100",
+		"ICE_UDP_PORT_MAX":            "20199",
 		"ICE_TRANSPORT_POLICY":        "",
 	}
 	env := make([]string, 0, len(os.Environ())+len(overrides))

@@ -1178,8 +1178,9 @@ wait_for_updated_service() {
     for _ in $(seq 1 60); do
         # The app's port is 8080 on the bridge network and whatever HTTP_ADDR
         # says with the host-network override; read it inside the container.
+        # The probe uses the bind host from HTTP_ADDR (127.0.0.1 when empty or 0.0.0.0).
         # shellcheck disable=SC2016
-        if compose exec -T slowmeet sh -c 'wget -qO- "http://127.0.0.1:${HTTP_ADDR##*:}/ready"' >/dev/null 2>&1; then
+        if compose exec -T slowmeet sh -c 'h="${HTTP_ADDR%:*}"; case "$h" in ""|0.0.0.0) h=127.0.0.1;; esac; wget -qO- "http://$h:${HTTP_ADDR##*:}/ready"' >/dev/null 2>&1; then
             healthy=yes
             break
         fi
@@ -1258,6 +1259,8 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
 
     set_env_if_empty HTTP_PUBLISH_ADDRESS 127.0.0.1
     set_env_if_empty HTTP_PUBLISH_PORT "$app_port"
+    # The reverse proxy connects from loopback; keep an operator's own value.
+    set_env_if_empty TRUSTED_PROXY_CIDRS 127.0.0.1/32,::1/128
     if [[ -z "$existing_ice" ]]; then
         set_env ICE_PUBLIC_IP "$public_ipv4"
     fi
@@ -2877,6 +2880,8 @@ set_admin_password "$admin_password"
 set_env MEETING_PASSWORD "$meeting_password"
 set_env HTTP_PUBLISH_ADDRESS 127.0.0.1
 set_env HTTP_PUBLISH_PORT "$app_port"
+# The reverse proxy connects from loopback; keep an operator's own value.
+set_env_if_empty TRUSTED_PROXY_CIDRS 127.0.0.1/32,::1/128
 # Camera simulcast stays off on a fresh install: each publisher would upload
 # three encodings, which hurts weak uplinks. Operators opt in after staging.
 set_env SIMULCAST_ENABLED false

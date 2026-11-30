@@ -292,6 +292,12 @@ func (c Config) Validate() error {
 	if c.ICETransportPolicy != "" && c.ICETransportPolicy != "all" && c.ICETransportPolicy != "relay" {
 		return fmt.Errorf("ICE_TRANSPORT_POLICY must be all or relay")
 	}
+	// Browsers receive TURN servers only with TURN_SHARED_SECRET (static
+	// TURN_USERNAME/TURN_PASSWORD are never sent to them), so a relay-only
+	// policy without both would leave clients with no route at all.
+	if c.ICETransportPolicy == "relay" && (len(c.EffectiveTURNURLs()) == 0 || c.TURNSharedSecret == "") {
+		return fmt.Errorf("ICE_TRANSPORT_POLICY=relay requires TURN_URLS and TURN_SHARED_SECRET")
+	}
 	seenConnectionMethods := make(map[string]struct{}, len(c.EnabledConnectionMethods))
 	for _, method := range c.EnabledConnectionMethods {
 		switch method {

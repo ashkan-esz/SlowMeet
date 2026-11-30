@@ -231,13 +231,16 @@ create_env_file() {
     printf '\n' >&2
     [[ "$admin_password" == "$confirm_admin_password" ]] || fail 'Admin password confirmation did not match.'
 
-    meeting_password=$(prompt 'Meeting password (blank disables it)' '')
+    IFS= read -r -s -p 'Meeting password (blank disables it): ' meeting_password <&3
+    printf '\n' >&2
     ice_public_ip=$(prompt 'ICE public IP (blank for automatic discovery)' '')
     stun_servers=$(prompt 'STUN servers (comma-separated, optional)' '')
     # A refused answer ends the installation here, before anything is written.
     turn_settings=$(turn_env_settings "$ice_public_ip") || exit 1
 
     install -d -m 0750 "$INSTALL_DIR"
+    # Create the file owner-only before any secret is written into it.
+    install -m 0600 /dev/null "$ENV_FILE"
     cat > "$ENV_FILE" <<EOF
 APP_ENV=production
 HTTP_ADDR=:8080
@@ -251,6 +254,8 @@ ICE_UDP_PORT_MAX=50100
 ICE_PUBLIC_IP=$ice_public_ip
 STUN_SERVERS=$stun_servers
 SIMULCAST_ENABLED=false
+# Set TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128 when a reverse proxy on this host
+# forwards to SlowMeet, so per-visitor rate limits see the real client address.
 $turn_settings
 EOF
     chmod 0600 "$ENV_FILE"

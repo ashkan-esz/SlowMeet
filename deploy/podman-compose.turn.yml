@@ -13,6 +13,6 @@ services:
     ports:
       - "${TURN_SERVER_PORT:-3478}:${TURN_SERVER_PORT:-3478}/udp"
       - "${TURN_SERVER_PORT:-3478}:${TURN_SERVER_PORT:-3478}/tcp"
-      - "${TURN_SERVER_TLS_PORT:-5349}:${TURN_SERVER_TLS_PORT:-5349}/tcp"
+      - "${TURN_TLS_PUBLISH:-${TURN_SERVER_TLS_PORT:-5349}}:${TURN_SERVER_TLS_PORT:-5349}/tcp"
     volumes:
       - "${TURN_CERT_DIR:-./deploy/turn-certs}:/etc/slowmeet/turn-certs:ro,Z"

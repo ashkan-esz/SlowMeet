@@ -13,8 +13,9 @@ import (
 	"time"
 )
 
-// maxBuckets bounds memory under address-spoofing floods; unseen keys are
-// rejected while the map is full until idle entries are swept.
+// maxBuckets bounds memory under address-spoofing floods. When the map is full
+// the least recently used bucket is evicted to admit a new key, so a flood
+// cannot lock out legitimate clients by filling the map.
 const maxBuckets = 4096
 
 type bucket struct {
@@ -72,7 +73,7 @@ func (l *Limiter) AllowAttempt(key string) bool {
 	b := l.buckets[key]
 	if b == nil {
 		if len(l.buckets) >= maxBuckets {
-			return false
+			l.evictLeastRecentLocked()
 		}
 		b = &bucket{tokens: l.burst, last: now}
 		l.buckets[key] = b
@@ -129,6 +130,22 @@ func (l *Limiter) sweepLocked(now time.Time) {
 	}
 }
 
+// evictLeastRecentLocked drops the bucket whose last use is oldest. Every
+// access stamps last, so this is the least recently used key.
+func (l *Limiter) evictLeastRecentLocked() {
+	var oldestKey string
+	var oldest time.Time
+	first := true
+	for key, b := range l.buckets {
+		if first || b.last.Before(oldest) {
+			oldestKey, oldest, first = key, b.last, false
+		}
+	}
+	if !first {
+		delete(l.buckets, oldestKey)
+	}
+}
+
 // ClientIP returns the socket peer address without trusting proxy headers.
 func ClientIP(r *http.Request) string {
 	return ClientIPWithTrustedProxyCIDRs(r, nil)
@@ -137,7 +154,8 @@ func ClientIP(r *http.Request) string {
 // ClientIPWithTrustedProxyCIDRs resolves an X-Forwarded-For chain only when
 // the immediate socket peer matches one of trustedProxyCIDRs. It walks from
 // the nearest hop toward the client, stopping at the first untrusted address.
-// Invalid proxy CIDRs or forwarded values are ignored safely.
+// Invalid proxy CIDRs or forwarded values are ignored safely. The result is the
+// rate-limit key: IPv4 addresses as-is, IPv6 addresses as their /64 prefix.
 func ClientIPWithTrustedProxyCIDRs(r *http.Request, trustedProxyCIDRs []string) string {
 	peer := socketPeerIP(r.RemoteAddr)
 	if peer == nil {
@@ -145,19 +163,19 @@ func ClientIPWithTrustedProxyCIDRs(r *http.Request, trustedProxyCIDRs []string) 
 	}
 	trusted := parseTrustedProxyCIDRs(trustedProxyCIDRs)
 	if !isTrusted(peer, trusted) {
-		return peer.String()
+		return limitKey(peer)
 	}
 
 	forwarded := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
 	if len(forwarded) == 0 || len(forwarded) > 8192 {
-		return peer.String()
+		return limitKey(peer)
 	}
 	parts := strings.Split(forwarded, ",")
 	chain := make([]net.IP, 0, len(parts))
 	for _, part := range parts {
 		ip := net.ParseIP(strings.TrimSpace(part))
 		if ip == nil {
-			return peer.String()
+			return limitKey(peer)
 		}
 		chain = append(chain, ip)
 	}
@@ -166,7 +184,19 @@ func ClientIPWithTrustedProxyCIDRs(r *http.Request, trustedProxyCIDRs []string) 
 	for i := len(chain) - 1; i >= 0 && isTrusted(client, trusted); i-- {
 		client = chain[i]
 	}
-	return client.String()
+	return limitKey(client)
+}
+
+// limitKey maps a client address to the key its rate-limit budget is charged
+// to. One IPv6 host usually owns a whole /64, so per-address keys would let it
+// multiply its budget by rotating within that prefix. IPv4-mapped IPv6
+// addresses are IPv4 and keep the IPv4 form.
+func limitKey(ip net.IP) string {
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	prefix := ip.Mask(net.CIDRMask(64, 8*net.IPv6len))
+	return prefix.String() + "/64"
 }
 
 func socketPeerIP(remoteAddr string) net.IP {

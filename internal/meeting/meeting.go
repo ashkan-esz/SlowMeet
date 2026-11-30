@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -149,6 +150,13 @@ func (m *Meeting) List() []Participant {
 	for _, participant := range m.participants {
 		result = append(result, participant)
 	}
+	// Map iteration is random; order by join time so roster replays are stable.
+	sort.Slice(result, func(i, j int) bool {
+		if !result[i].JoinedAt.Equal(result[j].JoinedAt) {
+			return result[i].JoinedAt.Before(result[j].JoinedAt)
+		}
+		return result[i].ID < result[j].ID
+	})
 	return result
 }
 

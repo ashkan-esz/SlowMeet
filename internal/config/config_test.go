@@ -155,6 +155,34 @@ func TestLoadFromEnvRejectsInvalidTrustedProxyCIDRs(t *testing.T) {
 	}
 }
 
+func TestLoadFromEnvRequiresTURNForRelayPolicy(t *testing.T) {
+	tests := []struct {
+		name    string
+		policy  string
+		urls    string
+		secret  string
+		wantErr bool
+	}{
+		{name: "all policy needs no TURN", policy: "all", wantErr: false},
+		{name: "relay without URLs or secret", policy: "relay", wantErr: true},
+		{name: "relay with URLs but no secret", policy: "relay", urls: "turn:turn.example.com:3478?transport=tcp", wantErr: true},
+		{name: "relay with secret but no URLs", policy: "relay", secret: "shared-secret", wantErr: true},
+		{name: "relay with URLs and secret", policy: "relay", urls: "turn:turn.example.com:3478?transport=tcp", secret: "shared-secret", wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ICE_TRANSPORT_POLICY", tt.policy)
+			t.Setenv("TURN_URL", "")
+			t.Setenv("TURN_URLS", tt.urls)
+			t.Setenv("TURN_SHARED_SECRET", tt.secret)
+			_, err := LoadFromEnv()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("LoadFromEnv() error = %v, wantErr %t", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestLoadFromEnvRejectsInvalidICETransportPolicy(t *testing.T) {
 	t.Setenv("ICE_TRANSPORT_POLICY", "udp")
 	if _, err := LoadFromEnv(); err == nil {

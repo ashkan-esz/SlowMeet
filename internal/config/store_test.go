@@ -87,13 +87,12 @@ func TestStoreUpdateValidatesAndHidesAdminPassword(t *testing.T) {
 	}
 }
 
-func TestEmptyAdminPasswordOnlyAcceptsEmptyCandidate(t *testing.T) {
+func TestUnsetAdminPasswordRejectsEveryCandidate(t *testing.T) {
 	store := NewStore(Config{})
-	if store.CheckAdminPassword("unexpected") {
-		t.Fatal("empty admin password accepted a non-empty candidate")
-	}
-	if !store.CheckAdminPassword("") {
-		t.Fatal("empty admin password rejected an empty candidate")
+	for _, candidate := range []string{"", "unexpected", "admin"} {
+		if store.CheckAdminPassword(candidate) {
+			t.Fatalf("unset admin password accepted candidate %q", candidate)
+		}
 	}
 }
 

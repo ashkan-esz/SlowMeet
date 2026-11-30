@@ -5,13 +5,14 @@ port="${SLOWMEET_SMOKE_PORT:-18080}"
 config_dir="$(mktemp -d)"
 server_pid=""
 binary="${config_dir}/slowmeet-smoke"
+log_file="${config_dir}/smoke.log"
 
 cleanup() {
   if [ -n "$server_pid" ]; then
     kill "$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
   fi
-  rmdir "$config_dir" 2>/dev/null || true
+  rm -rf -- "$config_dir"
 }
 trap cleanup EXIT INT TERM
 
@@ -22,7 +23,7 @@ GOCACHE="${GOCACHE:-/tmp/slowmeet-gocache}" go build -o "$binary" .
 HTTP_ADDR="127.0.0.1:${port}" \
 CONFIG_FILE="${config_dir}/config.json" \
 ADMIN_PASSWORD= \
-"$binary" >/tmp/slowmeet-smoke.log 2>&1 &
+"$binary" >"$log_file" 2>&1 &
 server_pid=$!
 
 ready=0
@@ -35,7 +36,7 @@ for _ in $(seq 1 50); do
 done
 if [ "$ready" -ne 1 ]; then
   echo "SlowMeet did not become healthy"
-  cat /tmp/slowmeet-smoke.log
+  cat "$log_file"
   exit 1
 fi
 

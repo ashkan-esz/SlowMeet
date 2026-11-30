@@ -35,6 +35,9 @@ type forwardJitter struct {
 	// partial is the window in progress, like forwardLoss.partial: a sender's
 	// new queueing reaches receivers' samples before its window completes.
 	partial atomic.Int64
+	// lastObserved is the UnixNano time of the last observe, 0 before the
+	// first; see forwardLayerLive.
+	lastObserved atomic.Int64
 }
 
 // observe records one packet forwarded to the publication's receivers, with
@@ -43,6 +46,7 @@ func (j *forwardJitter) observe(timestamp uint32, clockRate uint32, now time.Tim
 	if clockRate == 0 {
 		return
 	}
+	j.lastObserved.Store(now.UnixNano())
 	if !j.started {
 		j.started = true
 		j.lastTimestamp, j.lastArrival = timestamp, now
@@ -97,6 +101,11 @@ func (j *forwardJitter) jitterMs() (int, bool) {
 // for that kind. For a simulcast camera it is the layer that forwarded the
 // most packets, the one most receivers get (as ForwardLoss picks it).
 func (r *Router) ForwardJitter(sourceID string) (audioJitterMs, videoJitterMs int) {
+	return r.forwardJitterAt(sourceID, time.Now())
+}
+
+// forwardJitterAt is ForwardJitter as of now, skipping layers that have gone stale.
+func (r *Router) forwardJitterAt(sourceID string, now time.Time) (audioJitterMs, videoJitterMs int) {
 	audioJitterMs, videoJitterMs = -1, -1
 	var videoPackets int64 = -1
 	r.mu.RLock()
@@ -106,7 +115,7 @@ func (r *Router) ForwardJitter(sourceID string) (audioJitterMs, videoJitterMs in
 			continue
 		}
 		jitterMs, ok := pub.forwardJitter.jitterMs()
-		if !ok {
+		if !ok || !forwardLayerLive(pub.forwardJitter.lastObserved.Load(), now) {
 			continue
 		}
 		switch pub.role {

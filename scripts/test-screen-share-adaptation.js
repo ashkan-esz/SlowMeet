@@ -167,12 +167,29 @@ async function main() {
       harness.report = { bytesSent: 100_000, timestamp: 1_000 };
       await harness.adaptation.sample();
 
-      // Cut to 200 kbps: measured share saturates the cap, so the frame rate
-      // seeds at the new maximum rather than staying at 30.
+      // Cut to 200 kbps against an 800 kbps share: the share is 4x the cap,
+      // so the frame rate is cut to ceil(15 × 200/800) = 4, floored at the
+      // 5 fps minimum.
       await harness.adaptation.update(200_000, 15);
-      assert.equal(harness.adaptation.state().frameRate, 15, "a saturated budget cut seeds the frame rate at the new cap");
-      assert.equal(harness.parameters.encodings[0].maxFramerate, 15);
+      assert.equal(harness.adaptation.state().frameRate, Math.max(5, Math.ceil(15 * 200_000 / 800_000)), "an over-cap share is cut proportionally, floored at 5 fps");
+      assert.equal(harness.parameters.encodings[0].maxFramerate, 5);
       assert.equal(harness.parameters.encodings[0].maxBitrate, 200_000);
+    } finally {
+      harness.adaptation.stop();
+    }
+  }
+  {
+    // Over-cap share: 800 kbps measured, cut to 400 kbps. Expected
+    // ceil(15 × 400/800) = 8.
+    const harness = makeSenderHarness();
+    try {
+      await harness.adaptation.update(500_000, 30);
+      await harness.adaptation.sample();
+      harness.report = { bytesSent: 100_000, timestamp: 1_000 };
+      await harness.adaptation.sample();
+      await harness.adaptation.update(400_000, 15);
+      assert.equal(harness.adaptation.state().frameRate, Math.max(5, Math.ceil(15 * 400_000 / 800_000)), "an over-cap share is cut in proportion to the overshoot");
+      assert.equal(harness.parameters.encodings[0].maxFramerate, 8);
     } finally {
       harness.adaptation.stop();
     }
@@ -185,9 +202,12 @@ async function main() {
       // 50 kB over 4 s = 100 kbps measured: well under the new 200 kbps cap.
       harness.report = { bytesSent: 50_000, timestamp: 4_000 };
       await harness.adaptation.sample();
+      const beforeCut = harness.adaptation.state().frameRate;
       await harness.adaptation.update(200_000, 15);
-      // ceil(15 × 100/200) = 8, floored at the 5 fps minimum by the ladder.
-      assert.equal(harness.adaptation.state().frameRate, 8, "a cut below the measured bitrate seeds proportionally");
+      // An under-cap share is not cut: it keeps its frame rate, clamped to
+      // the new 15 fps maximum.
+      assert.equal(harness.adaptation.state().frameRate, Math.min(beforeCut, 15), "an under-cap share keeps its frame rate");
+      assert.equal(harness.parameters.encodings[0].maxFramerate, Math.min(beforeCut, 15));
     } finally {
       harness.adaptation.stop();
     }

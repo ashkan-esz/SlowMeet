@@ -52,7 +52,11 @@ func run() error {
 		Addr:              cfg.HTTPAddr,
 		Handler:           app,
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
+		// The hub resets the read deadline on every upgraded WebSocket after
+		// the handshake (internal/signaling/hub.go), so this only bounds
+		// ordinary request reads.
+		ReadTimeout: 15 * time.Second,
+		IdleTimeout: 2 * time.Minute,
 	}
 	logger.Info("server_starting", "addr", cfg.HTTPAddr)
 	// Container-aware runtime defaults (Go >= 1.25 derives GOMAXPROCS from the
@@ -74,6 +78,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	closeApp := func() {
+		// Shutdown has begun: restore default signal handling so a second
+		// SIGINT/SIGTERM force-quits instead of being swallowed.
+		stop()
 		app.Close()
 		if err := relay.Close(); err != nil {
 			logger.Warn("turn_server_close_failed", "error", err)

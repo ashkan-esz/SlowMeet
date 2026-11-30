@@ -63,6 +63,17 @@ const (
 	videoSubscriptionsBurstLimit  = 30
 	videoSubscriptionsBurstWindow = 10 * time.Second
 
+	// Media, hand, network and screen-share state fan out to every member, so
+	// a flooding client could fill the queues of the others until they are
+	// disconnected. Normal clients send network state about once a second.
+	roomStateBurstLimit  = 20
+	roomStateBurstWindow = 5 * time.Second
+
+	// A browser renegotiates only a few times per session; this bounds the
+	// SetRemoteOffer and CreateAnswer work a flood of client offers can cause.
+	offerBurstLimit  = 20
+	offerBurstWindow = 10 * time.Second
+
 	// maxPendingCandidates bounds the ICE candidates queued before a remote
 	// description exists, so a misbehaving client cannot queue without bound.
 	maxPendingCandidates = 512
@@ -156,6 +167,10 @@ type client struct {
 	iceRestartCount               int
 	videoSubscriptionsWindowStart time.Time
 	videoSubscriptionsCount       int
+	roomStateWindowStart          time.Time
+	roomStateCount                int
+	offerWindowStart              time.Time
+	offerCount                    int
 }
 
 type offerPeer interface {
@@ -526,9 +541,6 @@ func (h *Hub) disconnect(c *client) {
 
 	h.mu.Lock()
 	superseded := c.reconnectToken != "" && h.activeTokens[c.reconnectToken] != c
-	if c.reconnectToken != "" && !superseded {
-		delete(h.activeTokens, c.reconnectToken)
-	}
 	timeout := h.Config.Current().ReconnectTimeout
 	// The reconnect grace window defers media teardown: publications and the
 	// peer connection stay alive so a resumed client re-binds its streams
@@ -537,6 +549,12 @@ func (h *Hub) disconnect(c *client) {
 	// renegotiation cycle on weak connections.
 	graceEligible := !superseded && !c.intentionalLeave && !h.closed &&
 		c.reconnectToken != "" && (c.joined || c.resumed) && timeout > 0
+	// Without a grace window no resume can follow, so the token is released
+	// now. With one, the active mapping stays until the pending entry replaces
+	// it under the same lock, so a rejoin never finds the token in neither map.
+	if c.reconnectToken != "" && !superseded && !graceEligible {
+		delete(h.activeTokens, c.reconnectToken)
+	}
 	clients := make([]*client, 0, len(h.roomMembers))
 	for client := range h.roomMembers {
 		if client.participant.ID != "" && client.participant.ID != c.participant.ID {
@@ -566,9 +584,14 @@ func (h *Hub) disconnect(c *client) {
 	h.releaseScreenShare(c)
 
 	h.mu.Lock()
-	if superseded {
+	// A rejoin that reclaimed this token during teardown took it over while
+	// the client was still active, so that connection owns the participant now.
+	if superseded || (graceEligible && h.activeTokens[c.reconnectToken] != c) {
 		h.mu.Unlock()
 		return
+	}
+	if c.reconnectToken != "" {
+		delete(h.activeTokens, c.reconnectToken)
 	}
 	if c.intentionalLeave || h.closed || c.reconnectToken == "" || (!c.joined && !c.resumed) {
 		h.mu.Unlock()
@@ -1247,6 +1270,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				c.intentionalLeave = true
 				return
 			}
+			if (msg.Type == TypeMediaState || msg.Type == TypeHandState ||
+				msg.Type == TypeNetworkState || msg.Type == TypeScreenShare) && !c.allowRoomState() {
+				// Room-wide state is not self-correcting, so the sender is told
+				// its update did not go through, as with chat.
+				h.Logger.Warn("room_state_rate_limited", "participant_id", c.participant.ID, "msg_type", msg.Type)
+				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "room state rate limit exceeded"})
+				continue
+			}
 			if msg.Type == TypeMediaState {
 				msg = roomMessage(c, msg)
 				msg.prepare()
@@ -1529,6 +1560,32 @@ func (c *client) allowICERestart() bool {
 	return true
 }
 
+func (c *client) allowRoomState() bool {
+	now := time.Now()
+	if c.roomStateWindowStart.IsZero() || now.Sub(c.roomStateWindowStart) >= roomStateBurstWindow {
+		c.roomStateWindowStart = now
+		c.roomStateCount = 0
+	}
+	if c.roomStateCount >= roomStateBurstLimit {
+		return false
+	}
+	c.roomStateCount++
+	return true
+}
+
+func (c *client) allowOffer() bool {
+	now := time.Now()
+	if c.offerWindowStart.IsZero() || now.Sub(c.offerWindowStart) >= offerBurstWindow {
+		c.offerWindowStart = now
+		c.offerCount = 0
+	}
+	if c.offerCount >= offerBurstLimit {
+		return false
+	}
+	c.offerCount++
+	return true
+}
+
 func (c *client) allowVideoSubscriptions() bool {
 	now := time.Now()
 	if c.videoSubscriptionsWindowStart.IsZero() || now.Sub(c.videoSubscriptionsWindowStart) >= videoSubscriptionsBurstWindow {
@@ -1576,6 +1633,11 @@ func decodeMessageFrom(reader io.Reader, message *Message) error {
 func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 	switch msg.Type {
 	case TypeOffer:
+		if !c.allowOffer() {
+			h.Logger.Warn("offer_rate_limited", "participant_id", c.participant.ID)
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, Error: "offer rate limit exceeded"})
+			return
+		}
 		c.negotiationMu.Lock()
 		if c.offerInFlight {
 			// The server is the impolite offerer. The browser's polite

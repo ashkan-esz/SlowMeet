@@ -70,7 +70,38 @@ func LoadStore(cfg Config, logger *slog.Logger) (*Store, error) {
 	if err := store.apply(update); err != nil {
 		return nil, err
 	}
+	// Persisted values win over the environment on every start. Only report
+	// which fields that changed, never their values (passwords included).
+	if fields := persistedFieldsOverridingEnv(cfg, store.Snapshot()); len(fields) > 0 {
+		logger.Info("persisted_settings_override_env",
+			"file", store.path,
+			"fields", fields)
+	}
 	return store, nil
+}
+
+// persistedFieldsOverridingEnv names the admin-managed fields whose effective
+// value after loading the persisted file differs from the environment value.
+func persistedFieldsOverridingEnv(env, persisted Config) []string {
+	var fields []string
+	check := func(name string, differs bool) {
+		if differs {
+			fields = append(fields, name)
+		}
+	}
+	check("max_participants", env.MaxParticipants != persisted.MaxParticipants)
+	check("default_video_quality", env.DefaultVideoQuality != persisted.DefaultVideoQuality)
+	check("max_video_quality", env.EffectiveMaxVideoQuality() != persisted.EffectiveMaxVideoQuality())
+	check("max_video_bitrate", env.MaxVideoBitrate != persisted.MaxVideoBitrate)
+	check("max_video_fps", env.MaxVideoFPS != persisted.MaxVideoFPS)
+	check("max_audio_bitrate", env.MaxAudioBitrate != persisted.MaxAudioBitrate)
+	check("screen_share_enabled", env.EnableScreenShare != persisted.EnableScreenShare)
+	check("retain_chat_history", env.RetainChatHistory != persisted.RetainChatHistory)
+	check("enabled_connection_methods",
+		!slices.Equal(env.EffectiveEnabledConnectionMethods(), persisted.EffectiveEnabledConnectionMethods()))
+	check("video_codecs", !slices.Equal(env.EffectiveVideoCodecs(), persisted.EffectiveVideoCodecs()))
+	check("default_video_codec", env.EffectiveDefaultVideoCodec() != persisted.EffectiveDefaultVideoCodec())
+	return fields
 }
 
 // unknownJSONKeys lists the top-level keys in a persisted config that are not
@@ -118,8 +149,10 @@ func (s *Store) CheckAdminPassword(candidate string) bool {
 }
 
 func (c Config) checkAdminPassword(candidate string) bool {
+	// An unset admin password disables the admin surface; callers reject that
+	// before checking, and no candidate (not even an empty one) may match.
 	if c.AdminPassword == "" {
-		return candidate == ""
+		return false
 	}
 	// Digest comparison keeps the check constant-time without leaking the
 	// configured password's length through an early size test.

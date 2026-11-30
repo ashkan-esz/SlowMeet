@@ -291,10 +291,11 @@
           frameRate = maxFrameRate;
         }
         if (nextBitrate < previousBitrate && Number.isFinite(lastMeasuredBitrate) && lastMeasuredBitrate > 0) {
-          // A budget cut: seed the frame rate roughly in proportion to the
-          // measured share of the old cap so the sender starts near the link.
+          // A budget cut: seed the frame rate in proportion to how far the
+          // measured share overshoots the new cap, so the sender starts near
+          // the link. A share already under the new cap keeps its frame rate.
           frameRate = Math.max(minimumFrameRate, Math.min(frameRate,
-            Math.ceil(maxFrameRate * Math.min(1, lastMeasuredBitrate / nextBitrate))));
+            Math.ceil(maxFrameRate * Math.min(1, nextBitrate / lastMeasuredBitrate))));
         }
         resolutionScale = Math.min(maximumResolutionScale, Math.max(1, resolutionScale));
         previousBytes = undefined;

@@ -2022,6 +2022,9 @@ const directPathStableResetSeconds = 30;
 let directPathStableSamples = 0;
 let directPathWatchdogTimer;
 let reconnectAttempts = 0;
+// The server replays participant_joined for existing members right after our
+// own participant message; those replays must not add chat system lines.
+let rosterReplayUntil = 0;
 let wasReconnectResume = false;
 const maxReconnectAttempts = 5;
 let statsTimer;
@@ -4331,10 +4334,11 @@ function connectSocket(name, password) {
       const participant = message.participant;
       addParticipant(participant);
       if (message.type === "participant_joined") {
-        addChatSystem(`${participant.name} joined the room`);
+        if (Date.now() >= rosterReplayUntil) addChatSystem(`${participant.name} joined the room`);
         rebindRememberedTracks(participant.id);
       }
         if (message.type === "participant") {
+          rosterReplayUntil = Date.now() + 1500;
           localParticipantID = participant.id;
           markLocalParticipant(participant.id);
           updateParticipantPagination();
@@ -4404,6 +4408,7 @@ function connectSocket(name, password) {
           if (participantElements.get(leftParticipant.id)?.item === element.item) {
             element.item.remove();
             participantElements.delete(leftParticipant.id);
+            remoteTrackMemory?.forget(leftParticipant.id);
             if (stageFocusParticipantID === leftParticipant.id) clearStageFocus(true);
             remoteCameraLayerTracks.delete(leftParticipant.id);
             const orderIndex = participantOrder.indexOf(leftParticipant.id);
@@ -6342,11 +6347,11 @@ async function runDiagnosticsUpdate() {
       version: 1,
       type: "network_state",
       participant_id: localParticipantID,
-      rtt_ms: values.rttMs ?? -1,
+      rtt_ms: values.rttMs == null ? -1 : Math.round(values.rttMs),
       packet_loss10: normalizePacketLoss10(values.packetLoss),
-      jitter_ms: values.jitterMs ?? -1,
-      video_kbps: values.outboundKbps == null ? -1 : Math.max(0, values.outboundKbps),
-      audio_kbps: values.outboundAudioKbps == null ? -1 : Math.max(0, values.outboundAudioKbps),
+      jitter_ms: values.jitterMs == null ? -1 : Math.round(values.jitterMs),
+      video_kbps: values.outboundKbps == null ? -1 : Math.round(Math.max(0, values.outboundKbps)),
+      audio_kbps: values.outboundAudioKbps == null ? -1 : Math.round(Math.max(0, values.outboundAudioKbps)),
       uplink_loss10: uplinkLossPct == null ? -1 : normalizePacketLoss10(uplinkLossPct),
       uplink_jitter_ms: cameraUplinkJitterMs == null ? -1 : Math.min(120000, Math.max(0, Math.round(cameraUplinkJitterMs))),
       audio_uplink_jitter_ms: audioUplinkJitterMs == null ? -1 : Math.min(120000, Math.max(0, Math.round(audioUplinkJitterMs)))
@@ -7271,6 +7276,17 @@ leave.addEventListener("click", () => {
   clearTimeout(exhaustedReconnectTimer);
   exhaustedReconnectTimer = undefined;
   clearTimeout(reconnectTimer);
+  reconnectAttempts = 0;
+  connectionMethodSwitchRequested = false;
+  clearTimeout(methodSwitchTimer);
+  methodSwitchTimer = undefined;
+  clearTimeout(directPathWatchdogTimer);
+  directPathWatchdogTimer = undefined;
+  clearTimeout(handStatePendingTimer);
+  handStatePendingTimer = undefined;
+  renegotiationQueue?.close(new Error("meeting left"));
+  renegotiationQueue = undefined;
+  remoteTrackMemory?.clear();
   clearInterval(statsTimer);
   stopRelayRotation();
   if (socket?.readyState === WebSocket.OPEN && localParticipantID) {

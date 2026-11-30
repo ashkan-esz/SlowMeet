@@ -76,8 +76,16 @@ type participantPreviewResponse struct {
 func New(cfg config.Config, logger *slog.Logger) *Server {
 	store, err := config.LoadStore(cfg, logger)
 	if err != nil {
-		logger.Warn("config_persistence_unavailable", "error", err)
-		store = config.NewStore(cfg)
+		// Keeping the file path here would let the next admin save overwrite
+		// the operator's unreadable settings file, so the fallback store does
+		// not persist.
+		logger.Error("config_persistence_unavailable",
+			"file", cfg.ConfigFile,
+			"error", err,
+			"effect", "admin changes will not be saved until the config file is fixed")
+		unpersisted := cfg
+		unpersisted.ConfigFile = ""
+		store = config.NewStore(unpersisted)
 	}
 	meetingState := meeting.New(store.Snapshot().MaxParticipants)
 	hub := signaling.NewHub(meetingState, store, logger)
