@@ -51,8 +51,9 @@ for (const requestType of ["media_state", "network_state"]) {
   assert.equal(routing.iceRestart, false);
 }
 
-const mediaState = errorAffects({ type: "error", request_type: "media_state", code: "media_state_rate_limited", error: "x" });
+const mediaState = errorAffects({ type: "error", request_type: "media_state", code: "room_state_rate_limited", error: "x" });
 assert.equal(mediaState.mediaStateRetry, true, "rate-limited media_state is resent once");
+assert.equal(errorAffects({ type: "error", request_type: "media_state", code: "media_state_invalid", error: "x" }).mediaStateRetry, false, "non rate-limit media_state errors are not resent");
 assert.equal(errorAffects({ type: "error", request_type: "network_state" }).mediaStateRetry, false);
 assert.equal(legacyRouting.mediaStateRetry, false);
 assert.equal(legacyRouting.offerRetry, false);

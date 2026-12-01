@@ -651,7 +651,8 @@ func (h *Hub) disconnect(c *client) {
 				// The grace window lapsed without a resume: release the media
 				// that was kept alive for it, then free the meeting slot.
 				h.teardownClientMedia(c)
-				_ = h.Meeting.Leave(c.participant.ID)
+				_, changed := h.Meeting.LeaveWithHandChanges(c.participant.ID)
+				h.broadcastHandChanges(changed)
 				h.forgetMediaState(c.participant.ID)
 				h.scheduleChatHistoryExpiry(chatRoomID)
 				h.Logger.Info("participant_reconnect_expired", "participant_id", c.participant.ID)
@@ -829,10 +830,39 @@ func (h *Hub) removeParticipant(participant meeting.Participant) {
 	h.mu.Lock()
 	delete(h.announced, participant.ID)
 	h.mu.Unlock()
-	if h.Meeting.Leave(participant.ID) {
+	if left, changed := h.Meeting.LeaveWithHandChanges(participant.ID); left {
 		h.broadcast(Message{Version: ProtocolVersion, Type: TypeLeft, Participant: &participant})
+		h.broadcastHandChanges(changed)
 		h.scheduleChatHistoryExpiry(chatRoomID)
 		h.Logger.Info("participant_left", "participant_id", participant.ID, "name", participant.Name)
+	}
+}
+
+// broadcastHandChanges announces raised-hand queue positions that a departure
+// renumbered, and refreshes the cached participant of each affected client
+// (the same update the hand_state handler applies to its own sender).
+func (h *Hub) broadcastHandChanges(changed []meeting.Participant) {
+	if len(changed) == 0 {
+		return
+	}
+	byID := make(map[string]meeting.Participant, len(changed))
+	for _, participant := range changed {
+		byID[participant.ID] = participant
+	}
+	h.mu.Lock()
+	for c := range h.clients {
+		if participant, ok := byID[c.participant.ID]; ok {
+			c.participant = participant
+		}
+	}
+	h.mu.Unlock()
+	for _, participant := range changed {
+		raised := participant.RaisedHand
+		h.broadcast(Message{
+			Version: ProtocolVersion, Type: TypeHandState,
+			ParticipantID: participant.ID, HandRaised: &raised,
+			HandOrder: participant.HandOrder,
+		})
 	}
 }
 
@@ -848,7 +878,11 @@ func (h *Hub) removeClientParticipant(c *client) {
 	h.mu.RUnlock()
 	if !c.announced && !roomKnows {
 		h.forgetMediaState(c.participant.ID)
-		_ = h.Meeting.Leave(c.participant.ID)
+		_, changed := h.Meeting.LeaveWithHandChanges(c.participant.ID)
+		h.broadcastHandChanges(changed)
+		// The join that cancelled chat history expiry may have failed here;
+		// re-arm it so an emptied room still gets its history expired.
+		h.scheduleChatHistoryExpiry(chatRoomID)
 		return
 	}
 	h.removeParticipant(c.participant)
@@ -1458,13 +1492,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.cancelChatHistoryExpiry(chatRoomID)
 		c.opusDTX = cfg.OpusDTXEnabled
 		c.videoCodecs = normalizeVideoCodecClaim(msg.VideoCodecs)
-		h.router.SetAllowedVideoCodecs(cfg.EffectiveVideoCodecs())
-		turnUsername := cfg.TURNUsername
-		turnPassword := cfg.TURNPassword
-		if username, password, ok := cfg.TURNCredentials(participant.ID, time.Now()); ok {
-			turnUsername = username
-			turnPassword = password
-		}
+		h.router.SetAllowedVideoCodecs(h.Config.Current().EffectiveVideoCodecs())
+		turnUsername, turnPassword := serverTURNCredentials(cfg, participant.ID, time.Now())
 		c.peer, err = webrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 			cfg.STUNServers, cfg.ServerTURNURLs(), turnUsername, turnPassword,
 			cfg.ICEUDPPortMin, cfg.ICEUDPPortMax, cfg.ICEIPv4Only, cfg.ICETransportPolicy, cfg.ICEPublicIP,
@@ -1866,7 +1895,43 @@ func applyPendingCandidates(c *client, peer candidatePeer) error {
 }
 
 func (h *Hub) sendOffer(c *client, iceRestart bool) error {
+	if iceRestart {
+		h.refreshServerICEServers(c)
+	}
 	return sendOfferWithPeer(c, c.peer, iceRestart)
+}
+
+// refreshServerICEServers gives the SFU's own peer fresh TURN credentials
+// before an ICE restart. The credentials issued at join expire after
+// TURN_CREDENTIAL_TTL_SECONDS, and the restart gathers relay candidates with
+// whatever the peer holds. A failure is logged; the restart proceeds with the
+// current servers.
+func (h *Hub) refreshServerICEServers(c *client) {
+	if c.peer == nil {
+		return
+	}
+	// c.participant is rewritten under h.mu by hand-state updates, so read the
+	// ID under the lock.
+	h.mu.RLock()
+	participantID := c.participant.ID
+	h.mu.RUnlock()
+	cfg := h.Config.Current()
+	username, password := serverTURNCredentials(cfg, participantID, time.Now())
+	servers := webrtc.ICEServersFor(cfg.STUNServers, cfg.ServerTURNURLs(), username, password)
+	if err := c.peer.RefreshICEServers(servers); err != nil {
+		h.Logger.Warn("ice_servers_refresh_failed", "participant_id", participantID, "error", err)
+	}
+}
+
+// serverTURNCredentials returns the TURN credentials the SFU's own peer for
+// participantID uses. Time-limited credentials are issued when a shared secret
+// is configured; otherwise the static configured pair is used. Join and every
+// ICE restart call it, so both build their peer's ICE servers the same way.
+func serverTURNCredentials(cfg *config.Config, participantID string, now time.Time) (string, string) {
+	if username, password, ok := cfg.TURNCredentials(participantID, now); ok {
+		return username, password
+	}
+	return cfg.TURNUsername, cfg.TURNPassword
 }
 
 func sendOfferWithPeer(c *client, peer offerPeer, iceRestart bool) error {

@@ -83,17 +83,43 @@ func NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(iceServers, turnURLs []
 	default:
 		return nil, fmt.Errorf("ICE transport policy must be all or relay")
 	}
-	for _, server := range iceServers {
-		configuration.ICEServers = append(configuration.ICEServers, pion.ICEServer{URLs: []string{server}})
+	configuration.ICEServers = ICEServersFor(iceServers, turnURLs, username, password)
+	return newPeerWithPortRange(configuration, portMin, portMax, ipv4Only, publicIP)
+}
+
+// ICEServersFor builds the ICE server list a peer is configured with: one
+// entry per STUN URL, then one TURN entry carrying the credentials when there
+// are TURN URLs. Peer construction and RefreshICEServers both use it, so a
+// refreshed list matches what the peer was created with.
+func ICEServersFor(stunURLs, turnURLs []string, username, password string) []pion.ICEServer {
+	var servers []pion.ICEServer
+	for _, server := range stunURLs {
+		servers = append(servers, pion.ICEServer{URLs: []string{server}})
 	}
 	if len(turnURLs) > 0 {
-		configuration.ICEServers = append(configuration.ICEServers, pion.ICEServer{
+		servers = append(servers, pion.ICEServer{
 			URLs:       append([]string(nil), turnURLs...),
 			Username:   username,
 			Credential: password,
 		})
 	}
-	return newPeerWithPortRange(configuration, portMin, portMax, ipv4Only, publicIP)
+	return servers
+}
+
+// RefreshICEServers replaces the peer's ICE servers, for example with TURN
+// credentials issued after the peer was created, so that the next ICE restart
+// gathers relay candidates with them. Every other configuration field is kept,
+// as pion requires them to stay unchanged.
+func (p *Peer) RefreshICEServers(iceServers []pion.ICEServer) error {
+	if p == nil || p.connection == nil {
+		return fmt.Errorf("refresh ICE servers: no peer connection")
+	}
+	configuration := p.connection.GetConfiguration()
+	configuration.ICEServers = iceServers
+	if err := p.connection.SetConfiguration(configuration); err != nil {
+		return fmt.Errorf("refresh ICE servers: %w", err)
+	}
+	return nil
 }
 
 func NewPeerWithConfiguration(configuration pion.Configuration) (*Peer, error) {

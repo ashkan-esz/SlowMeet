@@ -19,7 +19,7 @@ assert.equal(isFreshFailure(now, now, day), true, "a failure recorded right now 
 assert.equal(isFreshFailure(now - day + 1000, now, day), true, "a failure within the TTL is fresh");
 assert.equal(isFreshFailure(now - day, now, day), true, "a failure exactly at the TTL boundary is still fresh");
 assert.equal(isFreshFailure(now - day - 1, now, day), false, "a failure past the TTL is stale");
-assert.equal(isFreshFailure(now + 5000, now, day), true, "a future timestamp (clock skew) is tolerated as fresh");
+assert.equal(isFreshFailure(now + 5000, now, day), false, "a future timestamp is not a fresh failure");
 assert.equal(isFreshFailure(null, now, day), false, "no stored timestamp is never fresh");
 assert.equal(isFreshFailure(NaN, now, day), false, "a NaN timestamp is never fresh");
 assert.equal(isFreshFailure(now, NaN, day), false, "a non-finite clock read is never fresh");

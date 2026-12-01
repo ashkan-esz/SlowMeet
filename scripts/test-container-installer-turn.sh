@@ -190,6 +190,8 @@ new_env 203.0.113.7 '' builtin '' no
 # the mount, and the relay is told where the files are in the container.
 cert_dir="$TEMP_DIR/certs"
 mkdir -p "$cert_dir"
+: > "$cert_dir/fullchain.pem"
+: > "$cert_dir/privkey.pem"
 new_env '' '' builtin meet.example.com yes "$cert_dir"
 assert_contains "$ENV_FILE" 'TURN_URLS=turn:meet.example.com:3478?transport=udp,turn:meet.example.com:3478?transport=tcp,turns:meet.example.com:5349?transport=tcp'
 assert_contains "$ENV_FILE" "TURN_CERT_DIR=$cert_dir"
@@ -203,9 +205,15 @@ start_container
 assert_contains "$ENGINE_LOG" "--volume $cert_dir:/etc/slowmeet/turn-certs:ro --publish 3478:3478/udp --publish 3478:3478/tcp --publish 5349:5349/tcp"
 
 # A host that is not a plain name or address, or a certificate directory that
-# does not exist, stops the installation instead of writing a relay that
-# cannot work.
-for bad in 'builtin|meet.example.com/path|no' 'builtin||no' "builtin|meet.example.com|yes|$TEMP_DIR/missing"; do
+# does not exist, or whose files are symlinks (certbot live/ layout), stops the
+# installation instead of writing a relay that cannot work.
+linked_dir="$TEMP_DIR/linked"
+mkdir -p "$linked_dir/archive"
+: > "$linked_dir/archive/fullchain.pem"
+: > "$linked_dir/archive/privkey.pem"
+ln -s archive/fullchain.pem "$linked_dir/fullchain.pem"
+ln -s archive/privkey.pem "$linked_dir/privkey.pem"
+for bad in 'builtin|meet.example.com/path|no' 'builtin||no' "builtin|meet.example.com|yes|$TEMP_DIR/missing" "builtin|meet.example.com|yes|$linked_dir"; do
     IFS='|' read -r -a turn_answers <<< "$bad"
     if (new_env '' '' "${turn_answers[@]}") 2>/dev/null; then
         test_fail "the installer accepted TURN answers '$bad'"

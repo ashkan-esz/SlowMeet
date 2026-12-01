@@ -198,6 +198,12 @@ turn_env_settings() {
                     || fail 'The certificate directory must be an existing absolute path.'
                 [[ "$cert_dir" =~ ^[A-Za-z0-9/._-]+$ ]] \
                     || fail 'The certificate directory may contain only letters, digits, and / . _ -'
+                # certbot's live/ directory holds relative symlinks into ../../archive,
+                # which do not resolve inside the container mount.
+                for pem in fullchain.pem privkey.pem; do
+                    [[ -f "$cert_dir/$pem" && ! -L "$cert_dir/$pem" ]] \
+                        || fail "$cert_dir/$pem must be a regular file, not a symlink or a missing file. certbot's live/ links break inside the container: copy fullchain.pem and privkey.pem into a plain directory (for example from a certbot deploy hook) and enter that directory instead."
+                done
                 turn_urls+=",turns:$turn_host:5349?transport=tcp"
                 printf 'TURN_CERT_DIR=%s\n' "$cert_dir"
                 printf 'TURN_SERVER_TLS_CERT_FILE=/etc/slowmeet/turn-certs/fullchain.pem\n'
@@ -341,11 +347,28 @@ start_container() {
         "$image_value" >/dev/null
 }
 
+# Probes /ready on loopback at the published port. The published address is
+# 127.0.0.1 or 0.0.0.0, and both answer on loopback.
+probe_ready() {
+    local port=$1
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time 3 "http://127.0.0.1:$port/ready" >/dev/null 2>&1
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO /dev/null --timeout=3 "http://127.0.0.1:$port/ready" >/dev/null 2>&1
+    else
+        return 1
+    fi
+}
+
 wait_for_http() {
-    local health attempt
-    for attempt in {1..20}; do
+    local health attempt port
+    port=$(read_env_value HTTP_PUBLISH_PORT)
+    # Podman runs no systemd timers, so its health status can stay "starting"
+    # even when the app serves requests; the direct probe covers that case.
+    for attempt in {1..90}; do
         health=$("$engine" inspect --format '{{.State.Health.Status}}' "$CONTAINER_NAME" 2>/dev/null || true)
         [[ "$health" == healthy ]] && return 0
+        probe_ready "$port" && return 0
         [[ "$health" == unhealthy ]] && break
         sleep 1
     done

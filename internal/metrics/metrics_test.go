@@ -1,10 +1,25 @@
 package metrics
 
 import (
+	"math"
 	"testing"
 
 	"github.com/pion/rtcp"
 )
+
+// A 0 ms first sample is a real average. The next sample must blend with it
+// (0*0.9 + 100*0.1 = 10), not restart the average at 100.
+func TestRTTAverageTreatsZeroAsRealAverage(t *testing.T) {
+	var metrics Metrics
+	metrics.ObserveNetwork(0, 0, 0, 0, 0)
+	if got := metrics.Snapshot().AverageRTTMs; got != 0 {
+		t.Fatalf("average after 0 ms sample = %v, want 0", got)
+	}
+	metrics.ObserveNetwork(100, 0, 0, 0, 0)
+	if got := metrics.Snapshot().AverageRTTMs; math.Abs(got-10) > 1e-9 {
+		t.Fatalf("average after 0 then 100 ms = %v, want 10 (blended, not restarted)", got)
+	}
+}
 
 func TestSnapshotAggregatesNetworkObservations(t *testing.T) {
 	var metrics Metrics

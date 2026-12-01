@@ -20,7 +20,9 @@ assert.match(addChatMessageSource, /unreadMessages \+= 1;/,
   "closed-chat messages should continue incrementing the unread count");
 assert.match(appSource, /setTimeout\(\(\) => toast\.remove\(\), 4000\);/,
   "chat notification toasts should use the existing four-second dismissal");
-assert.match(indexSource, /<div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true"><\/div>/,
+assert.match(indexSource, /<div id="toast-region" class="toast-region" role="status" aria-live="polite"><\/div>/,
   "the toast region should expose polite status updates to assistive technology");
+assert.doesNotMatch(indexSource, /id="toast-region"[^>]*aria-atomic="true"/,
+  "the toast region must not be atomic, so only newly added toasts are announced");
 
 console.log("Chat notification checks passed");

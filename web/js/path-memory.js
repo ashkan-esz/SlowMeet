@@ -12,7 +12,7 @@
   function isFreshFailure(timestamp, nowMs, ttlMs) {
     if (timestamp === null || !Number.isFinite(timestamp)) return false;
     if (!Number.isFinite(nowMs) || !Number.isFinite(ttlMs) || ttlMs < 0) return false;
-    return nowMs - timestamp <= ttlMs;
+    return timestamp <= nowMs && nowMs - timestamp <= ttlMs;
   }
 
   const utilities = Object.freeze({parseStoredTimestamp, isFreshFailure});

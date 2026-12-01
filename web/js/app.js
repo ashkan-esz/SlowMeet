@@ -1171,7 +1171,8 @@ function openParticipantMenu(participantID, trigger) {
   });
 }
 
-participants.addEventListener("keydown", (event) => {
+// Listen on the layout host so tiles moved into pinnedMain/pinnedFilmstrip keep working.
+meetingLayoutHost.addEventListener("keydown", (event) => {
   const item = event.target.closest?.(".participant-tile");
   if (!item) return;
   if (event.key === "Enter") {
@@ -1561,7 +1562,7 @@ function restoreFocusTo(target, fallback) {
   if (isVisibleFocusTarget(fallback)) fallback.focus();
 }
 
-function addChatMessage(author, body, system = false, own = false, timestampValue = null) {
+function addChatMessage(author, body, system = false, own = false, timestampValue = null, replayed = false) {
   if (!chatMessages) return;
   const message = document.createElement("article");
   message.className = `chat-message${system ? " chat-message--system" : ""}${own ? " chat-message--own" : ""}`;
@@ -1590,18 +1591,21 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
   while (chatMessages.children.length > 300) chatMessages.firstElementChild.remove();
   const chatClosed = chatRail?.hidden === true;
   if (!system && chatClosed) {
-    unreadMessages += 1;
-    if (chatBadge) {
-      chatBadge.hidden = false;
-      chatBadge.textContent = String(unreadMessages);
-    }
-    chatToggle?.classList.add("has-unread");
-    // The badge changes the button's visible text; the accessible name must
-    // follow or axe's label-content-name-mismatch fires.
-    if (chatToggle) updateControlLabel(chatToggle, "Open chat");
-    if (!own) {
-      const preview = body.length > 120 ? `${body.slice(0, 120)}…` : body;
-      showToast(`${author}: ${preview}`);
+    // Replayed history is not new traffic: no unread bump and no toast.
+    if (!replayed) {
+      unreadMessages += 1;
+      if (chatBadge) {
+        chatBadge.hidden = false;
+        chatBadge.textContent = String(unreadMessages);
+      }
+      chatToggle?.classList.add("has-unread");
+      // The badge changes the button's visible text; the accessible name must
+      // follow or axe's label-content-name-mismatch fires.
+      if (chatToggle) updateControlLabel(chatToggle, "Open chat");
+      if (!own) {
+        const preview = body.length > 120 ? `${body.slice(0, 120)}…` : body;
+        showToast(`${author}: ${preview}`);
+      }
     }
   } else if (!chatPinnedToBottom && !chatClosed && newMessages) {
     newMessages.hidden = false;
@@ -1889,10 +1893,12 @@ document.addEventListener("keydown", (event) => {
   }
   if (isFormField) return;
   const key = event.key.toLowerCase();
-  if (key === "m") mic.click();
-  else if (key === "v") camera.click();
-  else if (key === "c") chatToggle?.click();
-  else if (key === "s") screen.click();
+  // Letter shortcuts must not fire on browser chords such as Ctrl+C or Cmd+S.
+  const plainKey = !(event.ctrlKey || event.metaKey || event.altKey);
+  if (plainKey && key === "m") mic.click();
+  else if (plainKey && key === "v") camera.click();
+  else if (plainKey && key === "c") chatToggle?.click();
+  else if (plainKey && key === "s") screen.click();
   else if (event.key === " " && !event.repeat && mic.getAttribute("aria-pressed") === "false" &&
       !event.target.closest("button, [role='button'], a, summary")) {
     // Space also activates a focused button; keep push-to-talk from firing
@@ -4429,7 +4435,7 @@ function connectSocket(name, password) {
       }
       // A rejected offer can be the restart's own offer (a method switch), so
       // it retries the restart too instead of leaving restartRequested stuck.
-      if (restartRequested && peer && socket && (routing.legacy || routing.iceRestart || routing.offerRejected)) {
+      if (restartRequested && peer && socket && (routing.legacy || routing.iceRestart || (routing.offerRejected && !routing.offerRetry))) {
         restartRequested = false;
         directDisconnectCounted = false;
         scheduleIceRestartRetry(peer, socket, generation);
@@ -4454,19 +4460,25 @@ function connectSocket(name, password) {
           if (!isCurrentWebRTC(generation, rejectedPeer, rejectedSocket)) return;
           if (rejectedPeer.signalingState === "have-local-offer") {
             await rejectedPeer.setLocalDescription({ type: "rollback" }).catch(() => {});
+            remoteDescriptionSet = Boolean(rejectedPeer.remoteDescription);
+          }
+          if (routing.offerRetry) {
+            // Keep the batch queued for the retry timer below instead of failing it.
+            rejectedQueue?.rollback();
+            return;
           }
           rejectedQueue?.fail(new Error(message.error || "renegotiation offer was rejected"));
         }).catch(() => {});
       }
       if (routing.offerRetry && peer && socket) {
-        // The rate-limited offer was rolled back above; retry the renegotiation
-        // once instead of waiting for the 15s watchdog to reconnect.
+        // The rate-limited offer was rolled back above; resume the queued
+        // renegotiation once instead of waiting for the 15s watchdog to reconnect.
         const retryGeneration = generation;
         const retryPeer = peer;
         const retrySocket = socket;
         setTimeout(() => {
           if (!isCurrentWebRTC(retryGeneration, retryPeer, retrySocket)) return;
-          renegotiateLocalMedia().catch(() => {});
+          renegotiationQueue?.resume();
         }, 2000);
       }
       if (routing.mediaStateRetry && mediaStateRetryTimer === undefined) {
@@ -4523,7 +4535,7 @@ function connectSocket(name, password) {
         if (Array.isArray(message.chat_history)) {
           const applyHistory = (entries) => {
             entries.forEach((entry) => {
-              addChatMessage(entry.author, entry.text, false, entry.participantId === localParticipantID, entry.timestamp);
+              addChatMessage(entry.author, entry.text, false, entry.participantId === localParticipantID, entry.timestamp, true);
             });
           };
           if (chatHistoryTracker) {
@@ -6963,6 +6975,7 @@ function sendMediaState() {
 
 let lastVideoSubscriptionSocket;
 let lastVideoSubscriptionPayload;
+let lastVideoSubscriptionSentAt = 0;
 function sendVideoSubscriptions(cameraParticipantIDs) {
   if (socket?.readyState !== WebSocket.OPEN || !localParticipantID) return;
   const participantIDs = [...new Set(cameraParticipantIDs)].sort();
@@ -6973,10 +6986,14 @@ function sendVideoSubscriptions(cameraParticipantIDs) {
   };
   if (simulcastEnabled) message.camera_layer = cameraLayer;
   const payload = JSON.stringify(message);
-  if (socket === lastVideoSubscriptionSocket && payload === lastVideoSubscriptionPayload) return;
+  // The server silently drops subscription updates over its rate limit, so an
+  // identical payload is only skipped when it was sent recently.
+  if (socket === lastVideoSubscriptionSocket && payload === lastVideoSubscriptionPayload &&
+    Date.now() - lastVideoSubscriptionSentAt < 10000) return;
   socket.send(payload);
   lastVideoSubscriptionSocket = socket;
   lastVideoSubscriptionPayload = payload;
+  lastVideoSubscriptionSentAt = Date.now();
 }
 
 function sendHandState(raised) {

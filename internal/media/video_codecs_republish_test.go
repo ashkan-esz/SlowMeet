@@ -37,9 +37,19 @@ func TestCodecRepublishGivesReplacementOwnLimiterAndFramePool(t *testing.T) {
 	if old == nil {
 		t.Fatal("camera publication missing")
 	}
+	// The router limits are the source of truth. The old limiter is left with
+	// stale settings, as it would be if a SetLimits call raced the republish,
+	// and the replacement must still follow the router.
+	limits := Limits{MaxVideoBitrate: 2_000_000, MaxVideoFPS: 12}
+	fixture.router.SetLimits(limits)
 	old.limiter.setRate(3_000_000 / 8)
 	old.limiter.setFPS(15)
-	want := readLimiterConfig(old.limiter)
+	ref := newPublicationBitrateLimiter(pion.RTPCodecTypeVideo, rateForKind(pion.RTPCodecTypeVideo, limits))
+	ref.setFPS(limits.MaxVideoFPS)
+	want := readLimiterConfig(ref)
+	if readLimiterConfig(old.limiter) == want {
+		t.Fatal("test setup: old limiter already matches router limits")
+	}
 
 	fixture.switchCodec(t, sender, integrationVP9)
 	next := fixture.router.currentPublication(key)

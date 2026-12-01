@@ -31,7 +31,7 @@ function errorAffects(message) {
     // Media and network state updates are background traffic; a rate-limit
     // on them must not overwrite what the user is looking at. A rate-limited
     // media_state is resent once by the caller.
-    mediaStateRetry: requestType === "media_state",
+    mediaStateRetry: requestType === "media_state" && message.code === "room_state_rate_limited",
     statusText: requestType !== "media_state" && requestType !== "network_state",
     joinReset: requestType === "join"
   };

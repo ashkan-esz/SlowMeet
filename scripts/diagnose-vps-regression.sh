@@ -23,9 +23,10 @@
 #                                                    # Optional binary CPU profile:
 #                                                    # SLOWMEET_CAPTURE_PROFILE=1 (+ password).
 #
-# Outputs land in /tmp/slowmeet-diag-<timestamp>/ — archive that directory and
-# share it (it contains meeting IDs/names from logs; strip those if needed).
-# Never put the admin password in shared output.
+# Outputs land in /tmp/slowmeet-diag-<timestamp>-<random>/ (mode 0700) — archive
+# that directory and share it (it contains meeting IDs/names from logs; strip
+# those if needed). Never put the admin password in shared output; inspect.json
+# is saved with the container environment removed.
 
 set -u
 
@@ -49,8 +50,32 @@ find_container() {
 }
 
 outdir() {
-  OUT="/tmp/slowmeet-diag-$(date +%Y%m%d-%H%M%S)"
-  mkdir -p "$OUT"
+  # Private from the start: the captures include meeting names and config.
+  umask 077
+  OUT="$(mktemp -d "/tmp/slowmeet-diag-$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+  chmod 700 "$OUT"
+}
+
+# Prints `docker inspect` JSON without the container environment, which holds
+# ADMIN_PASSWORD, TURN_SHARED_SECRET and MEETING_PASSWORD. Falls back to
+# blanking secret-looking variables when jq is not installed.
+inspect_redacted() {
+  if command -v jq >/dev/null 2>&1; then
+    docker inspect "$CONTAINER" | jq 'del(.[].Config.Env)'
+  else
+    docker inspect "$CONTAINER" | sed -E 's/"(([A-Za-z0-9_]*(PASSWORD|SECRET|TOKEN)[A-Za-z0-9_]*)=)([^"\\]|\\.)*"/"\1REDACTED"/g'
+  fi
+}
+
+# curl reads the admin password from a 0600 header file, so it never appears
+# in argv (visible to other users through ps).
+admin_curl() {
+  local hdr rc=0
+  hdr="$(mktemp)" || return 1
+  printf 'X-Admin-Password: %s\n' "$ADMIN_PASSWORD" >"$hdr"
+  curl -s -H "@$hdr" "$@" || rc=$?
+  rm -f "$hdr"
+  return "$rc"
 }
 
 cgroup_cpu_stat() {
@@ -76,7 +101,7 @@ cgroup_cpu_pressure() {
 }
 
 capture_limits() {
-  docker inspect "$CONTAINER" >"$OUT/inspect.json"
+  inspect_redacted >"$OUT/inspect.json"
   docker inspect --format 'started_at={{.State.StartedAt}} image={{.Image}} restarts={{.RestartCount}}' "$CONTAINER" | tee "$OUT/state.txt"
   docker inspect --format 'nano_cpus={{.HostConfig.NanoCpus}} cpu_quota={{.HostConfig.CpuQuota}} cpu_period={{.HostConfig.CpuPeriod}} memory={{.HostConfig.Memory}}' "$CONTAINER" | tee -a "$OUT/state.txt"
   docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" | grep -E 'GOMEMLIMIT|GOMAXPROCS|GOGC' | tee -a "$OUT/state.txt"
@@ -141,9 +166,9 @@ case "${1:-}" in
       echo "error: set SLOWMEET_ADMIN_PASSWORD (the app's admin password)" >&2; exit 1
     fi
     echo "== capturing 30s CPU profile — keep the repro active =="
-    curl -s -H "X-Admin-Password: $ADMIN_PASSWORD" "http://127.0.0.1:${HTTP_PORT}/debug/pprof/profile?seconds=30" -o "$OUT/cpu-pprof.pb"
-    curl -s -H "X-Admin-Password: $ADMIN_PASSWORD" "http://127.0.0.1:${HTTP_PORT}/debug/pprof/heap?seconds=1" -o "$OUT/heap-pprof.pb"
-    curl -s -H "X-Admin-Password: $ADMIN_PASSWORD" "http://127.0.0.1:${HTTP_PORT}/debug/pprof/goroutine?debug=1" \
+    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/profile?seconds=30" -o "$OUT/cpu-pprof.pb"
+    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/heap?seconds=1" -o "$OUT/heap-pprof.pb"
+    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/goroutine?debug=1" \
       | head -1 >"$OUT/goroutines.txt"
     cat "$OUT/goroutines.txt"
     echo "profiles saved in $OUT (analyze locally with: go tool pprof -http=:0 cpu-pprof.pb)"
@@ -197,8 +222,7 @@ case "${1:-}" in
       else
         (
           sleep "$(( DURATION / 3 ))"
-          curl -s -H "X-Admin-Password: $ADMIN_PASSWORD" \
-            "http://127.0.0.1:${HTTP_PORT}/debug/pprof/profile?seconds=$PROFILE_SECONDS" -o "$OUT/cpu-pprof.pb" \
+          admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/profile?seconds=$PROFILE_SECONDS" -o "$OUT/cpu-pprof.pb" \
             && echo "cpu profile captured at $(date -Iseconds) -> cpu-pprof.pb"
         ) &
       fi

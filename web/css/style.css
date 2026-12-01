@@ -280,6 +280,7 @@ input:hover, select:hover { border-color: var(--primary); }
 }
 .button-secondary:hover { background: #d4e9f6; }
 .status-message { min-height: 1.35rem; margin: .7rem 0 0; color: var(--danger); font-size: .82rem; line-height: 1.45; }
+.status-message[data-level="warning"] { color: var(--warning); }
 .form-note { display: block; margin: .75rem 0 0; line-height: 1.45; }
 .device-test {
   margin-top: 1.25rem;
@@ -2201,7 +2202,7 @@ body { overflow-x: hidden; }
     align-self: center;
   }
 }
-.layout-main, .layout-filmstrip { min-width: 0; min-height: 0; }
+.layout-main, .layout-filmstrip { min-width: 0; min-height: 0; margin: 0; padding: 0; list-style: none; }
 .layout-main { display: grid; grid-template-columns: repeat(var(--pinned-count, 1), minmax(0, 1fr)); gap: 12px; place-items: stretch; }
 .layout-filmstrip { display: grid; grid-template-columns: repeat(var(--filmstrip-columns, 1), minmax(0, 1fr)); grid-template-rows: repeat(var(--filmstrip-rows, 1), minmax(0, 1fr)); gap: 12px; overflow: hidden; overscroll-behavior: contain; }
 .pinned-layout .layout-filmstrip {
@@ -2840,6 +2841,12 @@ body { overflow-x: hidden; }
   outline: 0;
   border: 2px solid var(--lm-accent);
   box-shadow: none;
+}
+.meeting-layout-host[data-layout-mode="grid"] > .participant-grid > .participant-tile.is-speaking:focus-visible,
+.meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-main > .participant-tile.is-speaking:focus-visible,
+.meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-filmstrip > .participant-tile.is-speaking:focus-visible {
+  outline: 2px solid var(--lm-text);
+  outline-offset: -4px;
 }
 
 .participant-hand-indicator { position: absolute; inset-block-start: 10px; inset-inline-start: 10px; z-index: 4; display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 5px 8px; color: #1c1608; background: #facc15; border: 1px solid rgba(255,255,255,.8); border-radius: 999px; box-shadow: 0 1px 5px rgba(0,0,0,.35); font-size: 12px; font-weight: 800; line-height: 1; }

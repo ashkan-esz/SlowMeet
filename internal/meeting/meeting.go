@@ -69,20 +69,26 @@ func validName(name string) bool {
 }
 
 func (m *Meeting) Leave(id string) bool {
+	left, _ := m.LeaveWithHandChanges(id)
+	return left
+}
+
+// LeaveWithHandChanges removes a participant and returns the remaining
+// participants whose raised-hand queue position changed as a result.
+func (m *Meeting) LeaveWithHandChanges(id string) (bool, []Participant) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.participants[id]; !ok {
-		return false
+		return false, nil
 	}
 	delete(m.participants, id)
 	for index, participantID := range m.raisedHandIDs {
 		if participantID == id {
 			m.raisedHandIDs = append(m.raisedHandIDs[:index], m.raisedHandIDs[index+1:]...)
-			m.reindexRaisedHandsLocked()
-			break
+			return true, m.reindexRaisedHandsLocked(index)
 		}
 	}
-	return true
+	return true, nil
 }
 
 // SetRaisedHand updates a participant's hand state and returns the participant
@@ -127,12 +133,22 @@ func (m *Meeting) SetRaisedHand(id string, raised bool) ([]Participant, error) {
 	return changed, nil
 }
 
-func (m *Meeting) reindexRaisedHandsLocked() {
-	for index, participantID := range m.raisedHandIDs {
+// reindexRaisedHandsLocked renumbers the queue from position from onward and
+// returns the participants whose HandOrder actually changed. The caller must
+// hold m.mu.
+func (m *Meeting) reindexRaisedHandsLocked(from int) []Participant {
+	var changed []Participant
+	for index := from; index < len(m.raisedHandIDs); index++ {
+		participantID := m.raisedHandIDs[index]
 		participant := m.participants[participantID]
+		if participant.HandOrder == index+1 {
+			continue
+		}
 		participant.HandOrder = index + 1
 		m.participants[participantID] = participant
+		changed = append(changed, participant)
 	}
+	return changed
 }
 
 func (m *Meeting) SetMaxParticipants(max int) {

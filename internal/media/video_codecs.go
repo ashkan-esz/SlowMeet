@@ -340,8 +340,12 @@ func (r *Router) republishForCodecChange(old *publication, codec pion.RTPCodecCa
 		return
 	}
 	// The old forwarding loop and pacer may still be running on old.limiter,
-	// so the replacement paces on a limiter of its own.
-	next.limiter = clonePublicationLimiter(old.limiter)
+	// so the replacement paces on a limiter of its own. It is built from the
+	// router's current limits under r.mu, the same way a new publication is,
+	// so a concurrent SetLimits either lands before this read or updates
+	// next after it is inserted into r.pubs.
+	next.limiter = newPublicationBitrateLimiter(old.remote.Kind(), rateForKind(old.remote.Kind(), r.limits))
+	next.limiter.setFPS(r.limits.MaxVideoFPS)
 	r.videoCodecSwitches.Add(1)
 	slog.Default().Info("media_publication_codec_changed",
 		"source_id", old.sourceID, "role", old.role, "layer", old.layer,
@@ -362,24 +366,4 @@ func (r *Router) republishForCodecChange(old *publication, codec pion.RTPCodecCa
 	r.applyTrackOps(ops)
 	dispatchOffers(offers)
 	go r.forward(next)
-}
-
-// clonePublicationLimiter returns a limiter with old's configuration (rate,
-// burst window, clock and FPS cap) and none of its runtime state: token
-// balance, FPS schedule and pacer timer stay with old, which its forwarding
-// loop may still be using.
-func clonePublicationLimiter(old *bitrateLimiter) *bitrateLimiter {
-	if old == nil {
-		return nil
-	}
-	old.mu.Lock()
-	rate := int(old.rate)
-	burstWindow := old.burstWindow
-	maxFPS := old.maxFPS
-	now := old.now
-	old.mu.Unlock()
-	limiter := &bitrateLimiter{now: now, last: now(), burstWindow: burstWindow}
-	limiter.setRate(rate)
-	limiter.setFPS(maxFPS)
-	return limiter
 }

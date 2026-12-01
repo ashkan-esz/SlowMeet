@@ -98,6 +98,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	app := &Server{hub: hub}
 	roomPreviewLimiter := ratelimit.New(passwordFailuresPerMinute, passwordFailureBurst)
 	adminLimiter := ratelimit.New(passwordFailuresPerMinute, passwordFailureBurst)
+	var adminApplyMu sync.Mutex
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodGet) {
@@ -355,13 +356,18 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 				http.Error(w, "invalid configuration", http.StatusBadRequest)
 				return
 			}
+			// Concurrent saves must apply in the order they update the store;
+			// otherwise an older snapshot can be applied and broadcast last.
+			adminApplyMu.Lock()
 			if err := store.Update(update); err != nil {
+				adminApplyMu.Unlock()
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			snapshot := store.Snapshot()
 			meetingState.SetMaxParticipants(snapshot.MaxParticipants)
 			hub.BroadcastConfig(snapshot)
+			adminApplyMu.Unlock()
 			// A store without a config file keeps changes in memory only; say so
 			// rather than implying the change survives a restart.
 			writePublicConfigWithFields(w, snapshot, map[string]any{"persisted": store.Persists()})

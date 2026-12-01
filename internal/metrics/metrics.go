@@ -21,7 +21,10 @@ type Metrics struct {
 	rttSamples         atomic.Uint64
 	// rttEwmaMilli holds math.Float64bits of the windowed RTT average; a
 	// plain atomic float would lose updates under concurrent reporters.
-	rttEwmaMilli      atomic.Uint64
+	rttEwmaMilli atomic.Uint64
+	// rttAverageSeeded reports whether rttEwmaMilli holds an average. A zero
+	// average is a real value (a 0 ms sample), so it cannot mark "unseeded".
+	rttAverageSeeded  atomic.Bool
 	lastRTTMs         atomic.Int64
 	lastPacketLoss10  atomic.Int64
 	lastJitterMs      atomic.Int64
@@ -129,12 +132,14 @@ func (m *Metrics) ObserveNetwork(rttMs, packetLoss10, jitterMs, videoKbps, audio
 // recordRTT folds one reported RTT into the exponentially weighted window.
 func (m *Metrics) recordRTT(rttMs float64) {
 	for {
+		seeded := m.rttAverageSeeded.Load()
 		previous := m.rttEwmaMilli.Load()
 		next := rttMs
-		if previous != 0 {
+		if seeded {
 			next = math.Float64frombits(previous)*(1-rttEwmaAlpha) + rttMs*rttEwmaAlpha
 		}
 		if m.rttEwmaMilli.CompareAndSwap(previous, math.Float64bits(next)) {
+			m.rttAverageSeeded.Store(true)
 			return
 		}
 	}
@@ -162,8 +167,8 @@ func (m *Metrics) Snapshot() Snapshot {
 		HasAudio:            m.hasAudio.Load(),
 	}
 	snapshot.HasNetworkSample = snapshot.NetworkSamples > 0
-	if bits := m.rttEwmaMilli.Load(); bits != 0 {
-		snapshot.AverageRTTMs = math.Float64frombits(bits)
+	if m.rttAverageSeeded.Load() {
+		snapshot.AverageRTTMs = math.Float64frombits(m.rttEwmaMilli.Load())
 	}
 	return snapshot
 }

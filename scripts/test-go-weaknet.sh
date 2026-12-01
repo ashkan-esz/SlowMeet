@@ -47,19 +47,30 @@ case $jobs in
     exit 2
     ;;
 esac
-if [ "$jobs" -eq 1 ]; then
-  # No exec: the shell must survive so the EXIT trap removes $test_dir.
-  status=0
-  unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c "$inner" sh "$test_dir/weaknet.test" "$run" || status=$?
-  exit "$status"
-fi
-
-# Listing runs no test and touches no network, so it happens out here.
+# Listing runs no test and touches no network, so it happens out here. An
+# empty list means the pattern matched nothing, which go test would report as
+# a pass.
 "$test_dir/weaknet.test" -test.list "$run" | grep '^Test' >"$test_dir/tests" || true
 if [ ! -s "$test_dir/tests" ]; then
   echo "No test matches SLOWMEET_WEAKNET_RUN=$run." >&2
   exit 1
 fi
+
+if [ "$jobs" -eq 1 ]; then
+  # No exec: the shell must survive so the EXIT trap removes $test_dir.
+  # Output is teed to a file so that an all-skipped run can be detected.
+  {
+    unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c "$inner" sh "$test_dir/weaknet.test" "$run" 2>&1 || status=$?
+    echo "${status:-0}" >"$test_dir/single.status"
+  } | tee "$test_dir/single.log"
+  status=$(cat "$test_dir/single.status")
+  if [ "$status" -eq 0 ] && grep -q -- '--- SKIP' "$test_dir/single.log" && ! grep -q -- '--- PASS' "$test_dir/single.log"; then
+    echo "FAIL: every test selected by SLOWMEET_WEAKNET_RUN=$run was skipped." >&2
+    status=1
+  fi
+  exit "$status"
+fi
+
 mkdir "$test_dir/status"
 export inner test_dir
 # Each test writes its own exit code: the pipe into sed would hide it.

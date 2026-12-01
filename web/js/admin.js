@@ -434,6 +434,7 @@ form.addEventListener("submit", async (event) => {
     return;
   }
   save.disabled = true;
+  delete status.dataset.level;
   status.textContent = "Saving…";
   save.textContent = "Saving settings…";
   try {
@@ -457,9 +458,16 @@ form.addEventListener("submit", async (event) => {
       applySettingsToForm(confirmed);
       renderValidation({});
       renderPolicySummary(settingsValues);
-      status.textContent = "Settings saved. Changes are live.";
-      document.querySelector("#save-state").textContent = "Saved";
-      recordEvent("Settings saved");
+      if (confirmed.persisted === false) {
+        status.dataset.level = "warning";
+        status.textContent = "Saved for this run only: the server could not write its config file, so these changes are lost on restart.";
+        document.querySelector("#save-state").textContent = "Not persisted";
+        recordEvent("Settings saved for this run only", "warning");
+      } else {
+        status.textContent = "Settings saved. Changes are live.";
+        document.querySelector("#save-state").textContent = "Saved";
+        recordEvent("Settings saved");
+      }
       await refreshStatus();
     }
   } catch (_) {

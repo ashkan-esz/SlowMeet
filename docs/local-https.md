@@ -6,7 +6,7 @@ block those device permissions on an insecure origin. For local testing, run
 SlowMeet with `go run .` and put Caddy in front as a LAN-only HTTPS proxy.
 
 1. Copy `deploy/caddy/lan.Caddyfile.example` to a temporary file and replace
-   `192.168.1.20` with the computer's LAN IPv4 address.
+   `192.168.254.4` with the computer's LAN IPv4 address.
 2. Start Caddy with `caddy run --config /path/to/lan.Caddyfile --adapter caddyfile`.
    The example listens on port `8443` and proxies to SlowMeet on `8080`.
 3. Find Caddy's local root certificate at

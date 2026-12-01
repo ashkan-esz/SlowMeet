@@ -17,6 +17,7 @@ readonly CERT_HOOK=/etc/letsencrypt/renewal-hooks/deploy/slowmeet
 readonly REPOSITORY=https://github.com/ashkan-esz/SlowMeet.git
 readonly NGINX_SITE=/etc/nginx/conf.d/slowmeet-installer.conf
 readonly PROXY_MODE_FILE=/etc/slowmeet/proxy-mode
+readonly DOMAIN_FILE=/etc/slowmeet/domain
 readonly CONTAINER_ENGINE_FILE=/etc/slowmeet/container-engine
 readonly CADDY_APT_SOURCE_FILE=/etc/apt/sources.list.d/caddy-stable.list
 readonly PODMAN_SERVICE_FILE=/etc/systemd/system/slowmeet-podman.service
@@ -1036,12 +1037,27 @@ migrate_coturn_relay() {
     fi
 }
 
+# Records the SlowMeet domain for the renewal hook, which reads it back to tell
+# SlowMeet's certificate lineage from the others certbot renews on this host.
+write_domain_file() {
+    printf '%s\n' "$domain" > "$DOMAIN_FILE"
+    chmod 0644 "$DOMAIN_FILE"
+}
+
 # Installs the certbot deploy hook that refreshes the proxy's and the built-in
-# TURN relay's certificate copies after every renewal.
+# TURN relay's certificate copies after every renewal. certbot runs deploy hooks
+# for every certificate it renews, so the hook ignores other lineages.
 write_cert_hook() {
     cat > "$CERT_HOOK" <<'HOOK'
 #!/usr/bin/env bash
 set -Eeuo pipefail
+# Match on the certificate's domains, not the lineage path: certbot may name a
+# reissued lineage "<domain>-0001". Without a recorded domain (an install from
+# before this file existed), keep the old behaviour and refresh the copies.
+domain=$(cat /etc/slowmeet/domain 2>/dev/null || true)
+if [[ -n "$domain" && " ${RENEWED_DOMAINS:-} " != *" $domain "* ]]; then
+    exit 0
+fi
 proxy_mode=$(cat /etc/slowmeet/proxy-mode)
 if [[ "$proxy_mode" == caddy ]]; then
     install -d -o root -g caddy -m 0750 /etc/slowmeet/certs
@@ -1052,7 +1068,6 @@ else
     install -o root -g root -m 0640 "$RENEWED_LINEAGE/fullchain.pem" /etc/slowmeet/certs/fullchain.pem
     install -o root -g root -m 0640 "$RENEWED_LINEAGE/privkey.pem" /etc/slowmeet/certs/privkey.pem
 fi
-systemctl reload "$proxy_mode"
 if [[ -f /opt/slowmeet/.turn-enabled ]]; then
     # The built-in TURN relay runs as the SlowMeet container user (10001) and
     # needs its own readable copy. It picks up the new files by itself: no
@@ -1061,6 +1076,11 @@ if [[ -f /opt/slowmeet/.turn-enabled ]]; then
     install -o 10001 -g 10001 -m 0400 "$RENEWED_LINEAGE/fullchain.pem" /etc/slowmeet/turn-certs/fullchain.pem
     install -o 10001 -g 10001 -m 0400 "$RENEWED_LINEAGE/privkey.pem" /etc/slowmeet/turn-certs/privkey.pem
 fi
+# The copies above come first, so a failed reload cannot skip them. The reload
+# status is still returned to certbot.
+status=0
+systemctl reload "$proxy_mode" || status=$?
+exit "$status"
 HOOK
     chmod 0750 "$CERT_HOOK"
 }
@@ -1275,6 +1295,7 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     # Keep an existing renewal hook current (the TURN relay's certificate copy
     # and its owner).
     if [[ -f "$CERT_HOOK" ]]; then
+        write_domain_file
         write_cert_hook
     fi
     write_podman_service
@@ -1823,7 +1844,7 @@ uninstall_existing_install() {
     rmdir "$CERT_DIR" 2>/dev/null || true
     rm -f "$TURN_CERT_DIR/fullchain.pem" "$TURN_CERT_DIR/privkey.pem"
     rmdir "$TURN_CERT_DIR" 2>/dev/null || true
-    rm -f "$PROXY_MODE_FILE" "$CONTAINER_ENGINE_FILE"
+    rm -f "$PROXY_MODE_FILE" "$DOMAIN_FILE" "$CONTAINER_ENGINE_FILE"
     rmdir /etc/slowmeet 2>/dev/null || true
     rm -rf "$INSTALL_DIR"
     rm -f "$STATE_FILE"
@@ -2846,7 +2867,9 @@ else
     chmod 0750 /etc/slowmeet
 fi
 
-if [[ "$https_required" == yes ]]; then
+# Caddy in Xray TLS mode terminates nothing itself: Xray holds the certificate
+# and Caddy's config has no tls line for $CERT_DIR, so the copy is skipped.
+if [[ "$https_required" == yes && ( "$proxy_mode" != caddy || "$caddy_tls_mode" != xray ) ]]; then
     if [[ "$proxy_mode" == caddy && "$caddy_tls_mode" == direct ]]; then
         install -d -o root -g caddy -m 0750 "$CERT_DIR"
         install -o root -g caddy -m 0640 "/etc/letsencrypt/live/$domain/fullchain.pem" "$CERT_DIR/fullchain.pem"
@@ -2896,9 +2919,12 @@ if [[ "$enable_turn" == yes ]]; then
     set_env TURN_SERVER_ENABLED true
     set_env TURN_SERVER_REALM "$domain"
     set_env TURN_CERT_DIR "$TURN_CERT_DIR"
-    if [[ "$https_required" == yes ]]; then
+    if [[ "$https_required" == yes && -f "/etc/letsencrypt/live/$domain/fullchain.pem" && -f "/etc/letsencrypt/live/$domain/privkey.pem" ]]; then
         install_turn_certs "/etc/letsencrypt/live/$domain"
     else
+        if [[ "$https_required" == yes ]]; then
+            log "WARNING: no certificate files found in /etc/letsencrypt/live/$domain; TURN over TLS (turns:) will not work until a certificate is installed for $TURN_CERT_DIR."
+        fi
         # No certificate yet: the relay serves TURN over UDP and TCP, and TLS
         # handshakes fail until one is installed. Create the directory so the
         # bind mount has a source the container user owns.
@@ -2911,6 +2937,7 @@ chmod 0600 "$ENV_FILE"
 
 printf '%s\n' "$proxy_mode" > "$PROXY_MODE_FILE"
 chmod 0644 "$PROXY_MODE_FILE"
+write_domain_file
 printf '%s\n' "$container_engine" > "$CONTAINER_ENGINE_FILE"
 chmod 0644 "$CONTAINER_ENGINE_FILE"
 
