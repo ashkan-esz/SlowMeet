@@ -1934,6 +1934,33 @@ async function scenarioAxeAccessibility() {
     "the meeting surface has axe critical/serious violations");
 }
 
+// Steady-state sampler for a clean viewer in a mixed room: one sample per
+// second for durationMs, reading the remote tile's quality badge, its
+// video-stalled attribute, the viewer's own status line and the viewer's
+// requested camera layer. The caller applies warm-up rules to the samples.
+async function sampleCleanViewerSteadyState(viewer, remoteName, { durationMs = 15000, selfName } = {}) {
+  const remoteID = await participantIDFor(viewer, remoteName);
+  const selfID = await participantIDFor(viewer, selfName);
+  const samples = [];
+  const started = Date.now();
+  while (Date.now() - started < durationMs) {
+    const sample = await viewer.evaluate(({ id, selfID }) => {
+      const tile = document.querySelector(`li[data-participant-id='${id}']`);
+      const self = document.querySelector(`li[data-participant-id='${selfID}']`);
+      return {
+        quality: tile?.dataset.quality || "missing",
+        stalled: tile?.getAttribute("data-video-stalled") === "true",
+        status: document.querySelector("#status")?.textContent || "",
+        selfConnection: self?.dataset.connection || "missing",
+        layer: cameraLayer
+      };
+    }, { id: remoteID, selfID });
+    samples.push({ ...sample, atMs: Date.now() - started });
+    await delay(1000);
+  }
+  return samples;
+}
+
 // One room, three link qualities: P1/P4 clean, P2 moderate (200kbit/8%
 // loss), P3 severe (100kbit/12% loss). The room guarantee under mixed
 // quality: audio keeps moving for everyone, each participant's degradation
@@ -1962,7 +1989,33 @@ async function scenarioMixedQualityRoom() {
   let armer;
   try {
     armer = armParticipantTiers(tierByRole);
-    await delay(15000);
+    // The 15 s steady-state window doubles as the clean-viewer sampling
+    // window. The first 5 s are warm-up: badges start unknown and the
+    // impairment is still settling, so only the later samples are judged.
+    const steady = await sampleCleanViewerSteadyState(pages.get("P1"), names[3], { durationMs: 15000, selfName: names[0] });
+    const warm = steady.filter((sample) => sample.atMs >= 5000);
+    assert.ok(warm.length >= 5, `too few steady-state samples for P1's view of P4 (${warm.length})`);
+    const goodShare = warm.filter((sample) => sample.quality === "good").length / warm.length;
+    expectStrict(goodShare >= 0.8,
+      `clean P4 read "good" on P1's tile in only ${Math.round(goodShare * 100)}% of steady samples: ${warm.map((s) => s.quality).join(",")}`);
+    expectStrict(!warm.some((sample) => sample.quality === "poor"),
+      `clean P4 read "poor" on P1's tile during steady state: ${warm.map((s) => s.quality).join(",")}`);
+    expectStrict(!steady.some((sample) => sample.stalled),
+      "clean P4's tile carried data-video-stalled=\"true\" on P1's page");
+    const badStatus = /reconnect|restarting|switching to relay|unable to connect|offline/i;
+    expectStrict(!warm.some((sample) => badStatus.test(sample.status)),
+      `P1's own status line showed a connection problem during steady state: ${[...new Set(warm.map((s) => s.status))].join(" | ")}`);
+    expectStrict(!steady.some((sample) => sample.selfConnection === "disconnected"),
+      `P1's own tile reached dataset.connection="disconnected" during steady state: ${[...new Set(steady.map((s) => s.selfConnection))].join(",")}`);
+    // The requested camera layer is only sent when the server runs simulcast;
+    // judge it only then, so a simulcast-off run does not fake the check.
+    if (await pages.get("P1").evaluate(() => simulcastEnabled)) {
+      const notLow = warm.filter((sample) => sample.layer !== "low").length / warm.length;
+      expectStrict(notLow >= 0.8,
+        `P1 requested the low camera layer in ${Math.round((1 - notLow) * 100)}% of steady samples while P2/P3 were bad: ${warm.map((s) => s.layer).join(",")}`);
+    } else {
+      console.log("[mixed] simulcast is off; skipped the clean viewer's requested camera layer check");
+    }
 
     const after = new Map();
     for (const role of roles) after.set(role, await pageMediaSnapshot(pages.get(role)));
