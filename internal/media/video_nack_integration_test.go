@@ -410,6 +410,153 @@ func TestIngressAsksForALostVideoPacketAFewTimesOnly(t *testing.T) {
 	}
 }
 
+// A frame that is lost whole, here a frame of one packet, as a camera at a
+// small bitrate sends them: the server sees the hole only when the next
+// frame arrives, asks for the packet, and the publisher resends it. The
+// resend must still reach a receiver, which is waiting for exactly that frame
+// before it can decode the ones after it. Today the server drops it, because
+// its frame is not one it has forwarded (B26).
+func TestRouterForwardsTheResendOfAFrameLostWhole(t *testing.T) {
+	knownFailing(t, "B26: the resend of a frame that never reached the SFU is dropped in queueVideoPacket")
+	parallelPeerTest(t)
+	probe := &nackIntegrationProbe{
+		dropped: make(chan uint16, 1),
+		nacked:  make(chan uint16, 1),
+		resent:  make(chan uint16, 1),
+	}
+	router := NewRouter()
+	sourceClient := newNackIntegrationPeer(t, probe)
+	sourceIngress := newIntegrationWrapperPeer(t)
+	targetEgress := newIntegrationWrapperPeer(t)
+	targetClient := newIntegrationPeer(t)
+	t.Cleanup(func() {
+		router.Unregister("source")
+		router.Unregister("target")
+		_ = sourceClient.Close()
+		_ = targetClient.Close()
+		_ = sourceIngress.Close()
+		_ = targetEgress.Close()
+	})
+	for _, connection := range []*pion.PeerConnection{sourceIngress.Connection(), targetClient} {
+		if _, err := connection.AddTransceiverFromKind(
+			pion.RTPCodecTypeVideo,
+			pion.RTPTransceiverInit{Direction: pion.RTPTransceiverDirectionRecvonly},
+		); err != nil {
+			t.Fatalf("add video transceiver: %v", err)
+		}
+	}
+	targetTracks := make(chan *pion.TrackRemote, 1)
+	targetClient.OnTrack(func(track *pion.TrackRemote, _ *pion.RTPReceiver) {
+		targetTracks <- track
+	})
+	router.Register("source", sourceIngress, nil)
+	sourceIngress.OnTrack(func(track *pion.TrackRemote, _ *pion.RTPReceiver) {
+		router.Publish("source", SourceRoleCamera, sourceIngress, track)
+	})
+	sourceTrack := newIntegrationTrack(pion.RTPCodecCapability{
+		MimeType:  pion.MimeTypeVP8,
+		ClockRate: 90_000,
+	}, "source-video")
+	sourceSender, err := sourceClient.AddTrack(sourceTrack)
+	if err != nil {
+		t.Fatalf("add source camera track: %v", err)
+	}
+	go func() {
+		for {
+			if _, _, err := sourceSender.ReadRTCP(); err != nil {
+				return
+			}
+		}
+	}()
+	negotiateIntegrationPeers(t, sourceClient, sourceIngress.Connection())
+	waitIntegrationPeerConnected(t, sourceClient, "publisher")
+	waitIntegrationPeerConnected(t, sourceIngress.Connection(), "ingress")
+
+	// One packet a frame: every packet carries the marker and its own
+	// timestamp, 30 ms apart.
+	write := func(sequence uint16) {
+		t.Helper()
+		packet := &rtp.Packet{
+			Header: rtp.Header{
+				Version: 2, SequenceNumber: sequence,
+				Timestamp: 180_000 + (uint32(sequence)-100)*2_700, Marker: true,
+			},
+			Payload: []byte{0x10, 0x00},
+		}
+		if err := sourceTrack.WriteRTP(packet); err != nil {
+			t.Fatalf("write source RTP sequence %d: %v", sequence, err)
+		}
+	}
+	write(99)
+	waitIntegrationPublicationCount(t, router, 1)
+	targetOffer := make(chan struct{}, 1)
+	router.Register("target", targetEgress, func() error {
+		select {
+		case targetOffer <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+	router.SetVideoSubscriptionsWithLayer("target", []string{"source"}, "medium")
+	waitIntegrationSignal(t, targetOffer, "receiver offer")
+	negotiateIntegrationPeers(t, targetClient, targetEgress.Connection())
+	waitIntegrationPeerConnected(t, targetClient, "receiver")
+	waitIntegrationPeerConnected(t, targetEgress.Connection(), "egress")
+
+	// 101 is the frame that is lost whole; the camera goes on after it.
+	stopSource := make(chan struct{})
+	sourceStopped := make(chan struct{})
+	go func() {
+		defer close(sourceStopped)
+		ticker := time.NewTicker(30 * time.Millisecond)
+		defer ticker.Stop()
+		for sequence := uint16(100); ; sequence++ {
+			select {
+			case <-stopSource:
+				return
+			case <-ticker.C:
+				packet := &rtp.Packet{
+					Header: rtp.Header{
+						Version: 2, SequenceNumber: sequence,
+						Timestamp: 180_000 + (uint32(sequence)-100)*2_700, Marker: true,
+					},
+					Payload: []byte{0x10, 0x00},
+				}
+				if err := sourceTrack.WriteRTP(packet); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	defer func() { close(stopSource); <-sourceStopped }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), routerIntegrationTimeout)
+	defer cancel()
+	targetTrack := waitIntegrationTrack(t, ctx, targetTracks, "receiver video track")
+	awaitNackProbeSequence(t, ctx, probe.dropped, nackIntegrationLostSequence, "injected packet loss")
+	awaitNackProbeSequence(t, ctx, probe.nacked, nackIntegrationLostSequence, "automatic NACK")
+	select {
+	case <-probe.resent:
+	case <-ctx.Done():
+		t.Fatal("the publisher did not resend the lost frame")
+	}
+	// The resend is on its way to the server now. Two seconds is the
+	// server's own window for passing a late packet on.
+	if err := targetTrack.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		packet, _, err := targetTrack.ReadRTP()
+		if err != nil {
+			t.Fatalf("the resend of the frame lost whole (sequence %d) did not reach the receiver within 2 s: %v",
+				nackIntegrationLostSequence, err)
+		}
+		if packet.SequenceNumber == nackIntegrationLostSequence {
+			return
+		}
+	}
+}
+
 func awaitNackProbeSequence(t *testing.T, ctx context.Context, sequences <-chan uint16, want uint16, what string) {
 	t.Helper()
 	select {

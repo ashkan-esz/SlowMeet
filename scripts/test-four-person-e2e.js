@@ -3674,6 +3674,7 @@ async function scenarioResendsUnderUploadLoss() {
   let sampler;
   const phases = [];
   const audioSamples = { P2: [], P3: [] };
+  const serverMoves = [];
   const p1Video = [];
   let audioLoop = Promise.resolve();
   let audioStop = false;
@@ -3720,10 +3721,27 @@ async function scenarioResendsUnderUploadLoss() {
         await delay(1000);
       }
     })();
+    // The server's own counters for its video path and its RTCP, as far as
+    // they moved in a phase: where frames die (thrown away incomplete, a
+    // keyframe asked for) is the server's to say, not the browsers'.
+    const serverCounters = async () => {
+      const counters = new Map();
+      const text = await (await fetch(`${server.url}/metrics`)).text().catch(() => "");
+      for (const line of text.split("\n")) {
+        const match = /^(slowmeet_[a-z_]*(?:video|rtcp|nack|pli|keyframe)[a-z_]*(?:\{[^}]*\})?) ([0-9.eE+-]+)$/.exec(line);
+        if (match) counters.set(match[1], Number(match[2]));
+      }
+      return counters;
+    };
     const phase = async (name, action, watchMs) => {
       const from = sampler.elapsed();
+      const before = await serverCounters().catch(() => new Map());
       if (action) await action();
       await delay(watchMs);
+      const after = await serverCounters().catch(() => new Map());
+      const moved = [...after].filter(([key, value]) => !key.includes("peak") && !key.includes("max") && value !== (before.get(key) || 0))
+        .map(([key, value]) => `${key.replace(/^slowmeet_/, "")} +${Math.round((value - (before.get(key) || 0)) * 10) / 10}`);
+      serverMoves.push({ name, moved });
       phases.push({ name, from, to: sampler.elapsed() });
     };
     const moderateFor10s = async () => {
@@ -3733,6 +3751,17 @@ async function scenarioResendsUnderUploadLoss() {
       await delay(10000);
       netemTiers.liftTierOverrides();
     };
+    // MEDIA_E2E_RESEND_PROFILE holds the three senders at a fixed quality
+    // (for example "high") instead of Automatic: what the same loss costs
+    // when the ladder does not step down.
+    const fixedProfile = process.env.MEDIA_E2E_RESEND_PROFILE || "";
+    if (fixedProfile) {
+      for (const role of idle) {
+        await openSettingsPanel(pages.get(role));
+        await pages.get(role).selectOption("#profile", fixedProfile);
+      }
+      await delay(5000);
+    }
     await phase("fresh", null, 15000);
     if (offFirst) {
       await phase("after 10 s on a bad link", moderateFor10s, 25000);
@@ -3819,6 +3848,7 @@ async function scenarioResendsUnderUploadLoss() {
         plis: last.plis - first.plis
       })}`);
     }
+    for (const { name, moved } of serverMoves) console.log(`[resend] server, ${name}: ${moved.join("; ") || "nothing moved"}`);
     console.log(`[resend] video back: ${JSON.stringify(back)}`);
     recordEvidence("resends-under-upload-loss", { phases, report, back });
   } finally {
