@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -161,6 +162,7 @@ func TestLoadFromEnvRequiresTURNForRelayPolicy(t *testing.T) {
 		policy  string
 		urls    string
 		secret  string
+		ttl     string
 		wantErr bool
 	}{
 		{name: "all policy needs no TURN", policy: "all", wantErr: false},
@@ -168,6 +170,9 @@ func TestLoadFromEnvRequiresTURNForRelayPolicy(t *testing.T) {
 		{name: "relay with URLs but no secret", policy: "relay", urls: "turn:turn.example.com:3478?transport=tcp", wantErr: true},
 		{name: "relay with secret but no URLs", policy: "relay", secret: "shared-secret", wantErr: true},
 		{name: "relay with URLs and secret", policy: "relay", urls: "turn:turn.example.com:3478?transport=tcp", secret: "shared-secret", wantErr: false},
+		{name: "relay with URLs and secret and default TTL", policy: "relay", urls: "turn:turn.example.com:3478?transport=tcp", secret: "shared-secret", ttl: "", wantErr: false},
+		{name: "relay with zero credential TTL", policy: "relay", urls: "turn:turn.example.com:3478?transport=tcp", secret: "shared-secret", ttl: "0", wantErr: true},
+		{name: "all policy with zero credential TTL", policy: "all", urls: "turn:turn.example.com:3478?transport=tcp", secret: "shared-secret", ttl: "0", wantErr: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,9 +180,13 @@ func TestLoadFromEnvRequiresTURNForRelayPolicy(t *testing.T) {
 			t.Setenv("TURN_URL", "")
 			t.Setenv("TURN_URLS", tt.urls)
 			t.Setenv("TURN_SHARED_SECRET", tt.secret)
+			t.Setenv("TURN_CREDENTIAL_TTL_SECONDS", tt.ttl)
 			_, err := LoadFromEnv()
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("LoadFromEnv() error = %v, wantErr %t", err, tt.wantErr)
+			}
+			if tt.wantErr && tt.ttl == "0" && !strings.Contains(err.Error(), "TURN_CREDENTIAL_TTL_SECONDS") {
+				t.Fatalf("error does not name TURN_CREDENTIAL_TTL_SECONDS: %v", err)
 			}
 		})
 	}

@@ -12,18 +12,26 @@ function errorAffects(message) {
       handState: true,
       iceRestart: true,
       offerRejected: false,
+      offerRetry: false,
+      mediaStateRetry: false,
       statusText: true,
       joinReset: true
     };
   }
+  // A rejected or rate-limited offer leaves the peer in have-local-offer, so
+  // any offer error rolls it back. Rate-limited offers are retried once.
+  const isOffer = requestType === "offer";
   return {
     legacy: false,
     screenShare: requestType === "screen_share",
     handState: requestType === "hand_state",
     iceRestart: requestType === "ice_restart",
-    offerRejected: requestType === "offer" && message.code === "offer_rejected",
+    offerRejected: isOffer,
+    offerRetry: isOffer && message.code === "offer_rate_limited",
     // Media and network state updates are background traffic; a rate-limit
-    // on them must not overwrite what the user is looking at.
+    // on them must not overwrite what the user is looking at. A rate-limited
+    // media_state is resent once by the caller.
+    mediaStateRetry: requestType === "media_state",
     statusText: requestType !== "media_state" && requestType !== "network_state",
     joinReset: requestType === "join"
   };

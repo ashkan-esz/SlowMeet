@@ -7,6 +7,7 @@ package ratelimit
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -199,12 +200,21 @@ func limitKey(ip net.IP) string {
 	return prefix.String() + "/64"
 }
 
+// socketPeerIP extracts the peer address from a RemoteAddr such as
+// "203.0.113.7:443" or "[fe80::1%eth0]:5555". The zone is dropped: a link-local
+// peer keys on its address, not on a per-connection string.
 func socketPeerIP(remoteAddr string) net.IP {
 	host := strings.TrimSpace(remoteAddr)
+	if addrPort, err := netip.ParseAddrPort(host); err == nil {
+		return net.IP(addrPort.Addr().WithZone("").AsSlice())
+	}
 	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
 		host = parsedHost
 	}
-	return net.ParseIP(host)
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return net.IP(addr.WithZone("").AsSlice())
+	}
+	return nil
 }
 
 func socketPeerKey(remoteAddr string) string {
@@ -212,7 +222,16 @@ func socketPeerKey(remoteAddr string) string {
 		return ip.String()
 	}
 	if remoteAddr = strings.TrimSpace(remoteAddr); remoteAddr != "" {
-		return remoteAddr
+		// Unparseable peers key on their host only, so the ephemeral port
+		// cannot hand each connection a fresh budget.
+		host := remoteAddr
+		if parsedHost, _, err := net.SplitHostPort(remoteAddr); err == nil {
+			host = parsedHost
+		}
+		if zone := strings.IndexByte(host, '%'); zone >= 0 {
+			host = host[:zone]
+		}
+		return host
 	}
 	return "unknown"
 }

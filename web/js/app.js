@@ -361,6 +361,7 @@ let focusedParticipantID;
 let pinnedParticipantIDs = [];
 let automaticPinnedParticipantID = null;
 let automaticPinDismissedPairKey = null;
+let mediaStateRetryTimer;
 const hiddenParticipantIDs = new Set();
 let participantMenuOwner;
 let stageFocusParticipantID;
@@ -3816,6 +3817,8 @@ function setParticipantConnectionState(state) {
       updateParticipantAriaLabel(element);
       return;
     }
+    // A tile already leaving (pending removal) keeps its "left" state.
+    if (element.item.dataset.connection === "left") return;
     if (disconnected) {
       participantQualitySamples.delete(participantID);
       setParticipantQuality(element, "unknown");
@@ -4446,6 +4449,23 @@ function connectSocket(name, password) {
           }
           rejectedQueue?.fail(new Error(message.error || "renegotiation offer was rejected"));
         }).catch(() => {});
+      }
+      if (routing.offerRetry && peer && socket) {
+        // The rate-limited offer was rolled back above; retry the renegotiation
+        // once instead of waiting for the 15s watchdog to reconnect.
+        const retryGeneration = generation;
+        const retryPeer = peer;
+        const retrySocket = socket;
+        setTimeout(() => {
+          if (!isCurrentWebRTC(retryGeneration, retryPeer, retrySocket)) return;
+          renegotiateLocalMedia().catch(() => {});
+        }, 2000);
+      }
+      if (routing.mediaStateRetry && mediaStateRetryTimer === undefined) {
+        mediaStateRetryTimer = setTimeout(() => {
+          mediaStateRetryTimer = undefined;
+          sendMediaState();
+        }, 3000);
       }
       if (!routing.statusText) {
         console.warn("Server rate-limited background update", message.request_type, message.error);
@@ -5992,6 +6012,7 @@ async function runDiagnosticsUpdate() {
   if (!report || peer !== currentPeer) return;
   lastDiagnosticsStats = { report, peer: currentPeer, atMs: Date.now() };
   const uplinkLossPct = await sampleCameraUplinkLoss();
+  if (peer !== currentPeer) return;
   audioUplinkJitterMs = audioUplinkJitterFromReport(report);
   const values = {
     rttMs: null,
@@ -6063,6 +6084,7 @@ async function runDiagnosticsUpdate() {
   // Reuses the previous tick's Map in place: nothing reads the old entries
   // after this tick writes to it, and previousStats is replaced at the end.
   const videoPlayoutSamples = previousStats?.videoPlayoutSamples ?? new Map();
+  const seenVideoPlayoutIDs = new Set();
   let lostPacketsSincePreviousSample = 0;
   let receivedPacketsSincePreviousSample = 0;
   // Per-stream window measurements for the own-link loss estimate; the
@@ -6140,7 +6162,10 @@ async function runDiagnosticsUpdate() {
     }
     if (stat.type === "inbound-rtp" && stat.kind === "video") {
       const jitterBufferSample = sampleMinimumJitterBufferTarget(videoPlayoutSamples.get(stat.id), stat);
-      if (stat.id) videoPlayoutSamples.set(stat.id, jitterBufferSample.state);
+      if (stat.id) {
+        videoPlayoutSamples.set(stat.id, jitterBufferSample.state);
+        seenVideoPlayoutIDs.add(stat.id);
+      }
       const receiver = videoReceiversByTrackID.get(stat.trackIdentifier);
       if (receiver && jitterBufferSample.targetMs != null) {
         setVideoJitterBufferTarget(receiver, jitterBufferSample.targetMs);
@@ -6196,6 +6221,11 @@ async function runDiagnosticsUpdate() {
       const participantID = participantForInboundStat(stat, trackStatsOwners);
       recordParticipantPacketDeltas(participantID, packetDeltas);
     }
+  }
+  // Drop playout state for inbound streams that vanished this tick, so the
+  // reused Map does not grow with every stream the call has ever had.
+  for (const id of videoPlayoutSamples.keys()) {
+    if (!seenVideoPlayoutIDs.has(id)) videoPlayoutSamples.delete(id);
   }
   updateCameraStallState(cameraFramesDecodedByParticipant, Date.now());
   if (previousStats) updateFlowingCameraLayers(flowingVideoTrackIDs);
@@ -7627,6 +7657,13 @@ leave.addEventListener("click", () => {
   participantElements.clear();
   participantOrder.splice(0);
   participants.replaceChildren();
+  pinnedMain.replaceChildren();
+  pinnedFilmstrip.replaceChildren();
+  layoutParking.replaceChildren();
+  automaticPinnedParticipantID = null;
+  automaticPinDismissedPairKey = null;
+  clearTimeout(mediaStateRetryTimer);
+  mediaStateRetryTimer = undefined;
   updateParticipantPagination();
   brandBar.hidden = false;
   welcomeGrid.hidden = true;

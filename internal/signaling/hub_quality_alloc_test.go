@@ -53,7 +53,11 @@ func TestRelayDownlinkQualityMeasuredAllocs(t *testing.T) {
 		// Two seconds apart, so each run sends a new measurement.
 		now = now.Add(2 * sourceQualityMinInterval)
 		h.relayDownlinkQuality(now)
-		<-c.outbound
+		select {
+		case <-c.outbound:
+		default:
+			t.Fatal("no downlink quality frame queued")
+		}
 	})
 	if allocs > 1 {
 		t.Fatalf("relayDownlinkQuality with a measurement allocated %v times per send, want at most 1", allocs)
@@ -93,7 +97,11 @@ func TestRefreshSourceQualityConcurrentTicksAreRaceFree(t *testing.T) {
 	clients := make([]*client, 0, 3)
 	h.mu.Lock()
 	for i := 0; i < 3; i++ {
-		c := &client{participant: meeting.Participant{ID: fmt.Sprintf("p%d", i)}}
+		c := &client{
+			conn:        &websocket.Conn{},
+			outbound:    make(chan outFrame, outboundQueueSize),
+			participant: meeting.Participant{ID: fmt.Sprintf("p%d", i)},
+		}
 		h.roomMembers[c] = struct{}{}
 		clients = append(clients, c)
 	}
@@ -119,5 +127,46 @@ func TestRefreshSourceQualityConcurrentTicksAreRaceFree(t *testing.T) {
 			h.noteSourceQuality(clients[i%len(clients)], (i%5)*40, 0, 0, time.Now())
 		}
 	}()
+	wg.Wait()
+
+	queued := 0
+	for _, c := range clients {
+		queued += len(c.outbound)
+	}
+	if queued == 0 {
+		t.Fatal("concurrent source quality ticks queued no frames")
+	}
+}
+
+// relayDownlinkQuality reads each member's participant ID while the hand-state
+// handler rewrites c.participant under h.mu, so the read must be under the lock.
+func TestRelayDownlinkQualityParticipantWriteRaceFree(t *testing.T) {
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	defer h.Close()
+	h.downlinkQualityForTest = func(string) (int, int) { return 30, 20 }
+	c := &client{
+		conn:        &websocket.Conn{},
+		outbound:    make(chan outFrame, 1024),
+		participant: meeting.Participant{ID: "p0"},
+	}
+	h.mu.Lock()
+	h.roomMembers[c] = struct{}{}
+	h.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			h.mu.Lock()
+			c.participant = meeting.Participant{ID: fmt.Sprintf("p%d", i%2)}
+			h.mu.Unlock()
+		}
+	}()
+	now := time.Now()
+	for i := 0; i < 200; i++ {
+		now = now.Add(2 * sourceQualityMinInterval)
+		h.relayDownlinkQuality(now)
+	}
 	wg.Wait()
 }

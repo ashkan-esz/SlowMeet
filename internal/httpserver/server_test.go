@@ -174,6 +174,36 @@ func TestPublicConfigFlagsMeetingPasswordRequirement(t *testing.T) {
 	}
 }
 
+func TestRoomPreviewEmptyPasswordIsNotRateLimited(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MeetingPassword = "room-secret"
+	handler := New(cfg, NewLogger("error"))
+	post := func(password string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/room/participants", strings.NewReader(fmt.Sprintf(`{"password":%q}`, password)))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	// The browser probes with an empty password on every page load; none of
+	// these may consume the failure budget or return 429.
+	for i := 0; i < 3*passwordFailureBurst; i++ {
+		response := post("")
+		if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "password_required") {
+			t.Fatalf("empty-password probe %d = %d %s, want 401 password_required", i, response.Code, response.Body.String())
+		}
+	}
+
+	// Wrong non-empty guesses still exhaust the budget.
+	limited := false
+	for i := 0; i < 3*passwordFailureBurst && !limited; i++ {
+		limited = post("wrong-guess").Code == http.StatusTooManyRequests
+	}
+	if !limited {
+		t.Fatal("wrong meeting passwords were never rate limited")
+	}
+}
+
 func TestStaticAssetsUseETagCaching(t *testing.T) {
 	handler := New(testConfig(t), NewLogger("error"))
 

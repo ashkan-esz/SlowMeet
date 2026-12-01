@@ -14,7 +14,9 @@ Restart=on-failure
 RestartSec=5s
 LimitNOFILE=16384
 # Go does not automatically apply systemd's cgroup memory limit as GOMEMLIMIT.
-# Match the Compose soft heap default; /opt/slowmeet/.env can override it.
+# Match the Compose soft heap default. To change it, set GOMEMLIMIT=<value>
+# (e.g. 400MiB) in /opt/slowmeet/.env, kept below the cgroup memory limit
+# (about 80%). An empty GOMEMLIMIT= unsets the limit.
 Environment=GOMEMLIMIT=200MiB
 # Collect garbage half as often; GOMEMLIMIT above still caps the heap.
 Environment=GOGC=200

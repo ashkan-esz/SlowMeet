@@ -3,6 +3,7 @@ package turnserver
 import (
 	"bytes"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
@@ -273,7 +274,7 @@ func TestStreamConnectionsWithoutAnAllocationAreClosed(t *testing.T) {
 	cfg.TURNServerTLSCertFile, cfg.TURNServerTLSKeyFile = writeCertificate(t, t.TempDir(), "relay.test")
 	server, err := startWith(cfg, quietLogger(), startOptions{
 		listenHost: "127.0.0.1", streamClients: 2,
-		streamIdle: streamIdleTimeouts{allocate: 300 * time.Millisecond, allocated: time.Hour},
+		streamIdle: streamIdleTimeouts{allocate: 2 * time.Second, allocated: time.Hour},
 	})
 	if err != nil {
 		t.Fatalf("start relay: %v", err)
@@ -291,7 +292,9 @@ func TestStreamConnectionsWithoutAnAllocationAreClosed(t *testing.T) {
 	}
 	defer chatty.Close()
 	start := time.Now()
-	for time.Since(start) < 600*time.Millisecond {
+	// Binding requests keep coming for longer than the allocate window, so
+	// the connection is only closed if frames do not extend it.
+	for time.Since(start) < 2500*time.Millisecond {
 		if !stunBinding(t, chatty, testTimeout) {
 			break
 		}
@@ -323,7 +326,7 @@ func TestStreamConnectionWithAnAllocationOutlivesTheAllocateTimeout(t *testing.T
 	cfg := testConfig(t, 4)
 	server, err := startWith(cfg, quietLogger(), startOptions{
 		listenHost: "127.0.0.1",
-		streamIdle: streamIdleTimeouts{allocate: 200 * time.Millisecond, allocated: time.Hour},
+		streamIdle: streamIdleTimeouts{allocate: 2 * time.Second, allocated: time.Hour},
 	})
 	if err != nil {
 		t.Fatalf("start relay: %v", err)
@@ -335,7 +338,7 @@ func TestStreamConnectionWithAnAllocationOutlivesTheAllocateTimeout(t *testing.T
 		t.Fatalf("allocate over TCP: %v", err)
 	}
 	defer relay.Close()
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(2500 * time.Millisecond)
 	if stats := server.Stats(); stats.TCPConnections != 1 || stats.Allocations != 1 {
 		t.Fatalf("Stats() = %+v past the allocate timeout, want the allocated connection kept", stats)
 	}
@@ -363,5 +366,44 @@ func TestSilentAllocatedStreamConnectionIsClosed(t *testing.T) {
 			t.Fatalf("Stats() = %+v, want the silent allocated connection and its allocation gone", stats)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// stunMessage builds a STUN message of the given type and attributes.
+func stunMessage(messageType uint16, attributes []byte) []byte {
+	msg := make([]byte, stunHeaderSize, stunHeaderSize+len(attributes))
+	binary.BigEndian.PutUint16(msg, messageType)
+	binary.BigEndian.PutUint16(msg[2:], uint16(len(attributes)))
+	binary.BigEndian.PutUint32(msg[4:], stunMagicCookie)
+	return append(msg, attributes...)
+}
+
+// lifetimeAttribute is a STUN LIFETIME attribute of the given seconds.
+func lifetimeAttribute(seconds uint32) []byte {
+	attr := []byte{0, 0x0d, 0, 4, 0, 0, 0, 0}
+	binary.BigEndian.PutUint32(attr[4:], seconds)
+	return attr
+}
+
+func TestFramedConnDropsTheAllocationOnADeallocatingRefresh(t *testing.T) {
+	framed, client := framedPipe(t)
+	defer client.Close()
+	go io.Copy(io.Discard, client)
+	tests := []struct {
+		name    string
+		message []byte
+		want    bool
+	}{
+		{"an Allocate success", stunMessage(stunAllocateSuccess, nil), true},
+		{"a Refresh success that keeps the allocation", stunMessage(stunRefreshSuccess, lifetimeAttribute(600)), true},
+		{"a Refresh success with LIFETIME 0", stunMessage(stunRefreshSuccess, lifetimeAttribute(0)), false},
+	}
+	for _, test := range tests {
+		if _, err := framed.Write(test.message); err != nil {
+			t.Fatalf("%s: write: %v", test.name, err)
+		}
+		if got := framed.allocated.Load(); got != test.want {
+			t.Fatalf("after %s allocated = %v, want %v", test.name, got, test.want)
+		}
 	}
 }

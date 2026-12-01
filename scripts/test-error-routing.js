@@ -39,7 +39,9 @@ const offer = errorAffects({ type: "error", request_type: "offer", code: "offer_
 assert.equal(offer.offerRejected, true);
 assert.equal(offer.iceRestart, false);
 const offerRateLimited = errorAffects({ type: "error", request_type: "offer", code: "offer_rate_limited", error: "x" });
-assert.equal(offerRateLimited.offerRejected, false, "only offer_rejected rolls back the local offer");
+assert.equal(offerRateLimited.offerRejected, true, "rate-limited offers also roll back the local offer");
+assert.equal(offerRateLimited.offerRetry, true, "rate-limited offers are retried once");
+assert.equal(offer.offerRetry, false, "rejected offers are not retried");
 
 for (const requestType of ["media_state", "network_state"]) {
   const routing = errorAffects({ type: "error", request_type: requestType, error: "rate limited" });
@@ -48,6 +50,12 @@ for (const requestType of ["media_state", "network_state"]) {
   assert.equal(routing.handState, false);
   assert.equal(routing.iceRestart, false);
 }
+
+const mediaState = errorAffects({ type: "error", request_type: "media_state", code: "media_state_rate_limited", error: "x" });
+assert.equal(mediaState.mediaStateRetry, true, "rate-limited media_state is resent once");
+assert.equal(errorAffects({ type: "error", request_type: "network_state" }).mediaStateRetry, false);
+assert.equal(legacyRouting.mediaStateRetry, false);
+assert.equal(legacyRouting.offerRetry, false);
 
 const join = errorAffects({ type: "error", request_type: "join", error: "meeting is full" });
 assert.equal(join.joinReset, true);

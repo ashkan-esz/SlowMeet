@@ -308,25 +308,25 @@ func ingressCodecActionFor(publicationPayloadType, packetPayloadType, trackPaylo
 // answer NACKs with the old codec's RTX payload type.
 func (r *Router) republishForCodecChange(old *publication, codec pion.RTPCodecCapability, payloadType uint8) {
 	next := &publication{
-		key:         old.key,
-		sourceID:    old.sourceID,
-		role:        old.role,
-		layer:       old.layer,
-		trackID:     old.trackID,
-		streamID:    old.streamID,
-		codec:       codec,
-		codecName:   VideoCodecName(codec),
-		payloadType: payloadType,
-		remote:      old.remote,
-		source:      old.source,
-		tracks:      make(map[string]*publicationTarget),
-		senders:     make(map[string]*pion.RTPSender),
-		limiter:     old.limiter,
-		videoDrops:  old.videoDrops,
-		layerKeys:   old.layerKeys,
-		readBuf:     make([]byte, receiveMTU),
-		stopped:     make(chan struct{}),
-		forwardDone: make(chan struct{}),
+		key:          old.key,
+		sourceID:     old.sourceID,
+		role:         old.role,
+		layer:        old.layer,
+		trackID:      old.trackID,
+		streamID:     old.streamID,
+		codec:        codec,
+		codecName:    VideoCodecName(codec),
+		payloadType:  payloadType,
+		remote:       old.remote,
+		source:       old.source,
+		tracks:       make(map[string]*publicationTarget),
+		senders:      make(map[string]*pion.RTPSender),
+		framePackets: make(framePacketPool, framePacketPoolSize),
+		videoDrops:   old.videoDrops,
+		layerKeys:    old.layerKeys,
+		readBuf:      make([]byte, receiveMTU),
+		stopped:      make(chan struct{}),
+		forwardDone:  make(chan struct{}),
 	}
 	next.paused.Store(old.paused.Load())
 	next.lastPacketAt.Store(old.lastPacketAt.Load())
@@ -339,6 +339,9 @@ func (r *Router) republishForCodecChange(old *publication, codec pion.RTPCodecCa
 		r.mu.Unlock()
 		return
 	}
+	// The old forwarding loop and pacer may still be running on old.limiter,
+	// so the replacement paces on a limiter of its own.
+	next.limiter = clonePublicationLimiter(old.limiter)
 	r.videoCodecSwitches.Add(1)
 	slog.Default().Info("media_publication_codec_changed",
 		"source_id", old.sourceID, "role", old.role, "layer", old.layer,
@@ -359,4 +362,24 @@ func (r *Router) republishForCodecChange(old *publication, codec pion.RTPCodecCa
 	r.applyTrackOps(ops)
 	dispatchOffers(offers)
 	go r.forward(next)
+}
+
+// clonePublicationLimiter returns a limiter with old's configuration (rate,
+// burst window, clock and FPS cap) and none of its runtime state: token
+// balance, FPS schedule and pacer timer stay with old, which its forwarding
+// loop may still be using.
+func clonePublicationLimiter(old *bitrateLimiter) *bitrateLimiter {
+	if old == nil {
+		return nil
+	}
+	old.mu.Lock()
+	rate := int(old.rate)
+	burstWindow := old.burstWindow
+	maxFPS := old.maxFPS
+	now := old.now
+	old.mu.Unlock()
+	limiter := &bitrateLimiter{now: now, last: now(), burstWindow: burstWindow}
+	limiter.setRate(rate)
+	limiter.setFPS(maxFPS)
+	return limiter
 }

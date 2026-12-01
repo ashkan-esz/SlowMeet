@@ -269,6 +269,35 @@ var defaultStreamIdleTimeouts = streamIdleTimeouts{
 // response (method 0x003, success class).
 const stunAllocateSuccess = 0x0103
 
+// stunRefreshSuccess is the STUN message type of a Refresh success response
+// (method 0x004, success class). A LIFETIME of zero in it deallocates.
+const stunRefreshSuccess = 0x0104
+
+// stunAttrLifetime is the STUN LIFETIME attribute type.
+const stunAttrLifetime = 0x000D
+
+// stunLifetimeIsZero reports whether a STUN message carries a LIFETIME
+// attribute of zero. The message must be at least stunHeaderSize long.
+func stunLifetimeIsZero(msg []byte) bool {
+	attrs := msg[stunHeaderSize:]
+	for len(attrs) >= 4 {
+		attrType := binary.BigEndian.Uint16(attrs)
+		length := int(binary.BigEndian.Uint16(attrs[2:]))
+		padded := 4 + (length+3)&^3
+		if 4+length > len(attrs) {
+			return false
+		}
+		if attrType == stunAttrLifetime && length == 4 {
+			return binary.BigEndian.Uint32(attrs[4:]) == 0
+		}
+		if padded > len(attrs) {
+			return false
+		}
+		attrs = attrs[padded:]
+	}
+	return false
+}
+
 func newFramedConn(conn net.Conn, idle streamIdleTimeouts) *framedConn {
 	c := &framedConn{Conn: conn, reader: bufio.NewReaderSize(conn, framedReadSize), idle: idle}
 	if idle.allocate > 0 {
@@ -277,14 +306,22 @@ func newFramedConn(conn net.Conn, idle streamIdleTimeouts) *framedConn {
 	return c
 }
 
-// Write passes data to the connection and notes a successful Allocate. The
-// TURN library writes every message to a stream connection with one Write.
+// Write passes data to the connection and notes a successful Allocate, or a
+// Refresh that deallocates (LIFETIME 0). The TURN library writes every
+// message to a stream connection with one Write.
 func (c *framedConn) Write(data []byte) (int, error) {
 	n, err := c.Conn.Write(data)
-	if err == nil && !c.allocated.Load() && len(data) >= stunCookieEnd &&
-		binary.BigEndian.Uint16(data) == stunAllocateSuccess &&
-		binary.BigEndian.Uint32(data[turnFrameHeaderSize:stunCookieEnd]) == stunMagicCookie {
+	if err != nil || len(data) < stunCookieEnd ||
+		binary.BigEndian.Uint32(data[turnFrameHeaderSize:stunCookieEnd]) != stunMagicCookie {
+		return n, err
+	}
+	switch binary.BigEndian.Uint16(data) {
+	case stunAllocateSuccess:
 		c.allocated.Store(true)
+	case stunRefreshSuccess:
+		if len(data) >= stunHeaderSize && stunLifetimeIsZero(data) {
+			c.allocated.Store(false)
+		}
 	}
 	return n, err
 }

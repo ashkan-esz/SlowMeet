@@ -104,6 +104,11 @@ func TestClientKeyByAddressFamily(t *testing.T) {
 		{name: "IPv6 uses its /64 prefix", remoteAddr: "[2001:db8:1:2:3:4:5:6]:443", want: "2001:db8:1:2::/64"},
 		{name: "same /64 gives same key", remoteAddr: "[2001:db8:1:2:ffff::1]:443", want: "2001:db8:1:2::/64"},
 		{name: "different /64 gives different key", remoteAddr: "[2001:db8:1:3::1]:443", want: "2001:db8:1:3::/64"},
+		{name: "zoned IPv6 uses its /64 prefix", remoteAddr: "[fe80:0:0:1::1%eth0]:5555", want: "fe80:0:0:1::/64"},
+		{name: "zoned IPv6 ports share one key", remoteAddr: "[fe80:0:0:1::2%eth0]:6666", want: "fe80:0:0:1::/64"},
+		{name: "zoned IPv6 without port uses its /64 prefix", remoteAddr: "fe80:0:0:1::1%eth0", want: "fe80:0:0:1::/64"},
+		{name: "unparseable host keys on host without port", remoteAddr: "peer.example.test:5555", want: "peer.example.test"},
+		{name: "unparseable zoned host keys without zone or port", remoteAddr: "peer%eth0:5555", want: "peer"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

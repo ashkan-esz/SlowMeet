@@ -148,6 +148,13 @@ func (s *Store) CheckAdminPassword(candidate string) bool {
 	return s.Current().checkAdminPassword(candidate)
 }
 
+// Persists reports whether Update writes changes to disk. A store built
+// without a config file, or after its file failed to load, keeps changes in
+// memory only.
+func (s *Store) Persists() bool {
+	return s.path != ""
+}
+
 func (c Config) checkAdminPassword(candidate string) bool {
 	// An unset admin password disables the admin surface; callers reject that
 	// before checking, and no candidate (not even an empty one) may match.

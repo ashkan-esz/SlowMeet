@@ -159,6 +159,12 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		cfg := store.Snapshot()
 		clientIP := ratelimit.ClientIPWithTrustedProxyCIDRs(r, cfg.TrustedProxyCIDRs)
 		passwordRequired := cfg.MeetingPassword != ""
+		// The browser probes with an empty password on every page load; that
+		// is not a guess, so it must not consume the failure budget.
+		if passwordRequired && request.Password == "" {
+			writeAPIJSON(w, http.StatusUnauthorized, map[string]string{"error": "password_required"})
+			return
+		}
 		if passwordRequired && !roomPreviewLimiter.AllowAttempt(clientIP) {
 			writeAPIJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_attempts"})
 			return
@@ -363,7 +369,9 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			snapshot := store.Snapshot()
 			meetingState.SetMaxParticipants(snapshot.MaxParticipants)
 			hub.BroadcastConfig(snapshot)
-			writePublicConfig(w, snapshot)
+			// A store without a config file keeps changes in memory only; say so
+			// rather than implying the change survives a restart.
+			writePublicConfigWithFields(w, snapshot, map[string]any{"persisted": store.Persists()})
 		default:
 			w.Header().Set("Allow", http.MethodGet+", "+http.MethodPost)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -621,9 +629,15 @@ func (s *Server) Close() {
 }
 
 func writePublicConfig(w http.ResponseWriter, cfg config.Config) {
+	writePublicConfigWithFields(w, cfg, nil)
+}
+
+// writePublicConfigWithFields writes the public configuration plus extra
+// top-level fields, such as the persistence flag on admin saves.
+func writePublicConfigWithFields(w http.ResponseWriter, cfg config.Config, extra map[string]any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	fields := map[string]any{
 		"max_participants": cfg.MaxParticipants, "max_video_bitrate": cfg.MaxVideoBitrate,
 		"default_video_quality": cfg.DefaultVideoQuality,
 		"video_codecs":          cfg.EffectiveVideoCodecs(),
@@ -634,7 +648,11 @@ func writePublicConfig(w http.ResponseWriter, cfg config.Config) {
 		"screen_share_enabled":       cfg.EnableScreenShare,
 		"retain_chat_history":        cfg.RetainChatHistory,
 		"enabled_connection_methods": cfg.EffectiveEnabledConnectionMethods(),
-	})
+	}
+	for key, value := range extra {
+		fields[key] = value
+	}
+	_ = json.NewEncoder(w).Encode(fields)
 }
 
 type browserConnectionMethod struct {

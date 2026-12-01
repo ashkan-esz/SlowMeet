@@ -14,7 +14,8 @@ cleanup() {
   fi
   rm -rf -- "$config_dir"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 # Build and run a real binary: `go run` does not forward signals to the child,
 # so a killed smoke run could leave the server holding the port.
@@ -32,6 +33,7 @@ for _ in $(seq 1 50); do
     ready=1
     break
   fi
+  kill -0 "$server_pid" 2>/dev/null || { echo "SlowMeet exited early"; cat "$log_file"; exit 1; }
   sleep 0.2
 done
 if [ "$ready" -ne 1 ]; then

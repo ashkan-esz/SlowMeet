@@ -19,11 +19,14 @@ DOCKER_COMPOSE ?= docker compose -f docker-compose.yml
 PODMAN_COMPOSE ?= podman compose -f podman-compose.yml
 
 .PHONY: help run build test cover vet fmt fmt-check tidy \
-	test-js test-js-syntax test-admin test-protocol test-connection-methods test-opus-dtx test-video-codec test-relay-rotation test-plain-relay-probe test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-participant-identity test-connection-history test-media-fixes test-error-routing test-media-e2etest-connection-methods-e2e test-media-e2e-netns test-media-e2e-screen-share test-media-e2e-picker test-media-e2e-real test-media-e2e-real-single smoke \
+	test-js test-js-syntax test-admin test-protocol test-connection-methods test-opus-dtx test-video-codec test-relay-rotation test-plain-relay-probe test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-participant-identity test-connection-history test-media-fixes test-error-routing test-media-e2e test-connection-methods-e2e test-media-e2e-netns test-media-e2e-screen-share test-media-e2e-picker test-media-e2e-real test-media-e2e-real-single smoke \
 	check docker-build docker-up docker-turn-up docker-down docker-logs \
 	podman-check podman-build podman-up podman-turn-up podman-down podman-logs \
 	container-config container-parity image-build image-build-podman image-check release-preflight \
-	image-publish image-publish-docker image-publish-podman
+	image-publish image-publish-docker image-publish-podman \
+	test-login-url test-path-memory test-weaknet test-weaknet-extended test-known-failing-go \
+	test-media-e2e-four-netns test-media-e2e-four-netns-strict test-media-e2e-four-resilience test-media-e2e-four-resilience-slow \
+	test-media-e2e-four-reconnect test-media-e2e-four-reconnect-expiry test-soak-netns-strict
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_.-]+:.*##/ {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)

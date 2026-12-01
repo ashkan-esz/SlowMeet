@@ -9,7 +9,26 @@ import (
 	"testing"
 )
 
+// configEnvKeys lists every variable LoadFromEnv reads. Clearing them keeps the
+// override test independent of the developer's shell environment.
+var configEnvKeys = []string{
+	"ADMIN_PASSWORD", "APP_ENV", "APP_NAME", "CONFIG_FILE", "DEFAULT_AUDIO_BITRATE",
+	"DEFAULT_VIDEO_CODEC", "DEFAULT_VIDEO_FPS", "DEFAULT_VIDEO_QUALITY", "ENABLE_SCREEN_SHARE",
+	"HTTP_ADDR", "ICE_IPV4_ONLY", "ICE_PUBLIC_IP", "ICE_TRANSPORT_POLICY", "ICE_UDP_PORT_MAX",
+	"ICE_UDP_PORT_MIN", "LOG_LEVEL", "MAX_AUDIO_BITRATE", "MAX_PARTICIPANTS", "MAX_VIDEO_BITRATE",
+	"MAX_VIDEO_FPS", "MAX_VIDEO_QUALITY", "MEETING_PASSWORD", "OPUS_DTX_ENABLED",
+	"RECONNECT_TIMEOUT_SECONDS", "SIMULCAST_ENABLED", "STUN_SERVERS", "TRUSTED_PROXY_CIDRS",
+	"TURN_CREDENTIAL_TTL_SECONDS", "TURN_PASSWORD", "TURN_SERVER_ENABLED", "TURN_SERVER_LISTEN_IP",
+	"TURN_SERVER_PORT", "TURN_SERVER_REALM", "TURN_SERVER_RELAY_IP", "TURN_SERVER_RELAY_PORT_MAX",
+	"TURN_SERVER_RELAY_PORT_MIN", "TURN_SERVER_TLS_CERT_FILE", "TURN_SERVER_TLS_KEY_FILE",
+	"TURN_SERVER_TLS_PORT", "TURN_SHARED_SECRET", "TURN_TCP_ROTATE_SECONDS", "TURN_URL", "TURN_URLS",
+	"TURN_USERNAME", "VIDEO_CODECS",
+}
+
 func TestLoadStoreLogsPersistedFieldsOverridingEnv(t *testing.T) {
+	for _, key := range configEnvKeys {
+		t.Setenv(key, "")
+	}
 	const secret = "admin-secret-value"
 	tests := []struct {
 		name      string

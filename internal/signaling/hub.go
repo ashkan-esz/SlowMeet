@@ -1071,14 +1071,21 @@ func (h *Hub) measuredDownlink(participantID string) (loss10, jitterMs int) {
 // Nothing is sent without a measurement: the browser falls back to its own
 // estimate once the last value is old.
 func (h *Hub) relayDownlinkQuality(now time.Time) {
+	// The participant ID is captured under the read lock: c.participant is
+	// written under h.mu by the hand-state handler, so it must not be read
+	// after the lock is released.
+	type member struct {
+		c  *client
+		id string
+	}
 	h.mu.RLock()
 	// Stack buffers for the common room size; append spills to the heap for a
 	// larger one. Local to this call, since ticks can overlap.
-	var memberBuf [16]*client
+	var memberBuf [16]member
 	members := memberBuf[:0]
 	for c := range h.roomMembers {
 		if c.participant.ID != "" {
-			members = append(members, c)
+			members = append(members, member{c, c.participant.ID})
 		}
 	}
 	h.mu.RUnlock()
@@ -1088,9 +1095,9 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 	}
 	var readBuf [16]reading
 	readings := readBuf[:0]
-	for _, c := range members {
-		if loss10, jitterMs := h.measuredDownlink(c.participant.ID); loss10 >= 0 && jitterMs >= 0 {
-			readings = append(readings, reading{c, loss10, jitterMs})
+	for _, m := range members {
+		if loss10, jitterMs := h.measuredDownlink(m.id); loss10 >= 0 && jitterMs >= 0 {
+			readings = append(readings, reading{m.c, loss10, jitterMs})
 		}
 	}
 	h.mu.Lock()

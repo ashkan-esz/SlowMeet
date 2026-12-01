@@ -482,30 +482,56 @@ func TestRelayWithoutCertificateFilesHasNoTLSListener(t *testing.T) {
 	}
 }
 
-func TestStartFailsWhenAListenPortIsTaken(t *testing.T) {
-	occupied, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("occupy a TCP port: %v", err)
+// takeTCPPort holds a TCP listener on a port whose UDP side is free right
+// now. start binds UDP before TCP, so such a port gets past UDP and fails on
+// TCP, which is the failure the test needs.
+func takeTCPPort(t *testing.T, attempts int) (net.Listener, int) {
+	t.Helper()
+	for attempt := 0; attempt < attempts; attempt++ {
+		probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("probe a UDP port: %v", err)
+		}
+		port := probe.LocalAddr().(*net.UDPAddr).Port
+		occupied, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		_ = probe.Close()
+		if err == nil {
+			return occupied, port
+		}
 	}
-	defer occupied.Close()
-	port := occupied.Addr().(*net.TCPAddr).Port
+	t.Fatal("no port is free for UDP and taken for TCP")
+	return nil, 0
+}
 
-	cfg := testConfig(t, 4)
-	cfg.TURNServerPort = port
-	server, err := start(cfg, quietLogger(), "127.0.0.1")
-	if err == nil {
-		_ = server.Close()
-		t.Fatal("start succeeded although the TCP listen port is taken")
+func TestStartFailsWhenAListenPortIsTaken(t *testing.T) {
+	const attempts = 50
+	for attempt := 1; ; attempt++ {
+		occupied, port := takeTCPPort(t, attempts)
+		cfg := testConfig(t, 4)
+		cfg.TURNServerPort = port
+		server, err := start(cfg, quietLogger(), "127.0.0.1")
+		_ = occupied.Close()
+		if err != nil && strings.Contains(err.Error(), "UDP") && attempt < attempts {
+			// Another test package took the UDP side of the port in between.
+			continue
+		}
+		if err == nil {
+			_ = server.Close()
+			t.Fatal("start succeeded although the TCP listen port is taken")
+		}
+		if !strings.Contains(err.Error(), "TCP") {
+			t.Fatalf("error = %q, want it to name the TCP listener", err)
+		}
+		// The UDP socket bound before the failure must not be left behind.
+		eventually(t, "the UDP port bound before the failed start is free", func() bool {
+			udp, err := net.ListenPacket("udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			if err != nil {
+				return false
+			}
+			return udp.Close() == nil
+		})
+		return
 	}
-	if !strings.Contains(err.Error(), "TCP") {
-		t.Fatalf("error = %q, want it to name the TCP listener", err)
-	}
-	// The UDP socket bound before the failure must not be left behind.
-	udp, err := net.ListenPacket("udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err != nil {
-		t.Fatalf("the UDP port is still held after a failed start: %v", err)
-	}
-	_ = udp.Close()
 }
 
 func TestStartFailsWhenTheRelayAddressIsNotLocal(t *testing.T) {

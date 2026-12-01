@@ -48,7 +48,10 @@ case $jobs in
     ;;
 esac
 if [ "$jobs" -eq 1 ]; then
-  exec unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c "$inner" sh "$test_dir/weaknet.test" "$run"
+  # No exec: the shell must survive so the EXIT trap removes $test_dir.
+  status=0
+  unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c "$inner" sh "$test_dir/weaknet.test" "$run" || status=$?
+  exit "$status"
 fi
 
 # Listing runs no test and touches no network, so it happens out here.

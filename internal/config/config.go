@@ -295,8 +295,10 @@ func (c Config) Validate() error {
 	// Browsers receive TURN servers only with TURN_SHARED_SECRET (static
 	// TURN_USERNAME/TURN_PASSWORD are never sent to them), so a relay-only
 	// policy without both would leave clients with no route at all.
-	if c.ICETransportPolicy == "relay" && (len(c.EffectiveTURNURLs()) == 0 || c.TURNSharedSecret == "") {
-		return fmt.Errorf("ICE_TRANSPORT_POLICY=relay requires TURN_URLS and TURN_SHARED_SECRET")
+	// A zero TTL disables credential issuance (TURNCredentials returns ok=false),
+	// so it leaves browsers without any relay just like a missing secret.
+	if c.ICETransportPolicy == "relay" && (len(c.EffectiveTURNURLs()) == 0 || c.TURNSharedSecret == "" || c.TURNCredentialTTL <= 0) {
+		return fmt.Errorf("ICE_TRANSPORT_POLICY=relay requires TURN_URLS, TURN_SHARED_SECRET and a nonzero TURN_CREDENTIAL_TTL_SECONDS")
 	}
 	seenConnectionMethods := make(map[string]struct{}, len(c.EnabledConnectionMethods))
 	for _, method := range c.EnabledConnectionMethods {
