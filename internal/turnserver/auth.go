@@ -1,6 +1,7 @@
 package turnserver
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/base64"
@@ -37,13 +38,17 @@ func newAuthHandler(sharedSecret string, now func() time.Time, logger *slog.Logg
 		expiry, _, _ := strings.Cut(request.Username, ":")
 		expiresAt, err := strconv.ParseInt(expiry, 10, 64)
 		if err != nil {
-			logger.Debug("turn_server_credential_rejected", "reason", "username carries no expiry time",
-				"remote", addrString(request.SrcAddr))
+			if logger.Enabled(context.Background(), slog.LevelDebug) {
+				logger.Debug("turn_server_credential_rejected", "reason", "username carries no expiry time",
+					"remote", addrString(request.SrcAddr))
+			}
 			return "", nil, false
 		}
 		if request.Method == stun.MethodAllocate && expiresAt < now().Unix() {
-			logger.Debug("turn_server_credential_rejected", "reason", "expired",
-				"expiry", expiresAt, "remote", addrString(request.SrcAddr))
+			if logger.Enabled(context.Background(), slog.LevelDebug) {
+				logger.Debug("turn_server_credential_rejected", "reason", "expired",
+					"expiry", expiresAt, "remote", addrString(request.SrcAddr))
+			}
 			return "", nil, false
 		}
 		mac := macs.Get().(hash.Hash)
