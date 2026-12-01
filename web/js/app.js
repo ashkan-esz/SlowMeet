@@ -396,11 +396,12 @@ function updateStageFocusState() {
     }
   }
   if (meetingLayoutHost) {
-    meetingLayoutHost.dataset.stageFocus = active ? "true" : "false";
+    const stageFocus = active ? "true" : "false";
+    if (meetingLayoutHost.dataset.stageFocus !== stageFocus) meetingLayoutHost.dataset.stageFocus = stageFocus;
     if (active) meetingLayoutHost.dataset.stageFocusParticipantId = stageFocusParticipantID;
     else delete meetingLayoutHost.dataset.stageFocusParticipantId;
   }
-  if (stageFocusExit) stageFocusExit.hidden = !active;
+  if (stageFocusExit && stageFocusExit.hidden !== !active) stageFocusExit.hidden = !active;
   participantElements.forEach((element, participantID) => {
     const focused = active && participantID === stageFocusParticipantID;
     element.item.classList.toggle("is-stage-focused", focused);
@@ -477,25 +478,27 @@ function isTailInOrder(container, list) {
 function renderMeetingLayout() {
   if (!meetingLayoutHost) return;
   const mode = currentMeetingLayoutMode();
-  meetingLayoutHost.dataset.layoutMode = mode;
-  participants.hidden = mode !== "grid";
-  pinnedLayout.hidden = mode !== "pinned";
+  if (meetingLayoutHost.dataset.layoutMode !== mode) meetingLayoutHost.dataset.layoutMode = mode;
+  const participantsHidden = mode !== "grid";
+  if (participants.hidden !== participantsHidden) participants.hidden = participantsHidden;
+  const pinnedLayoutHidden = mode !== "pinned";
+  if (pinnedLayout.hidden !== pinnedLayoutHidden) pinnedLayout.hidden = pinnedLayoutHidden;
   const visibleIDs = new Set(typeof visibleParticipantIds === "function"
     ? visibleParticipantIds(participantOrder, localParticipantID, meetingViewState.showSelfView, hiddenParticipantIDs)
     : participantOrder.filter((id) => !hiddenParticipantIDs.has(id)));
-  const visible = participantOrder
-    .map((id) => participantElements.get(id))
-    .filter((element) => element && !element.item.hidden && visibleIDs.has(element.item.dataset.participantId));
-  const visibleSet = new Set(visible);
-  const excluded = participantOrder
-    .map((id) => participantElements.get(id))
-    .filter((element) => element && !visibleSet.has(element));
+  const visible = [];
+  const excluded = [];
+  for (const id of participantOrder) {
+    const element = participantElements.get(id);
+    if (!element) continue;
+    if (!element.item.hidden && visibleIDs.has(element.item.dataset.participantId)) visible.push(element);
+    else excluded.push(element);
+  }
   // reorder=false skips the DOM move when the container already holds these
   // tiles in order; class toggles and video visibility still run per element.
   const append = (container, element, className = "", reorder = true) => {
     if (!container || !element) return;
     element.item.classList.toggle("is-layout-main", className === "main");
-    element.item.classList.toggle("is-screen-main", className === "screen-main" || element.item.dataset.sharing === "true");
     // Re-appending a node that is already the container's last child is a
     // DOM move that invalidates layout; skip it. This render fires on every
     // speaker change, and each moved tile costs a layout pass.
@@ -582,7 +585,7 @@ function updateParticipantLayout() {
         setStylePropertyIfChanged(filmstripContainer, "--filmstrip-columns", String(Math.max(1, filmstripItems.length)));
         setStylePropertyIfChanged(filmstripContainer, "--filmstrip-rows", "1");
       }
-      filmstripContainer.dataset.overflow = "false";
+      if (filmstripContainer.dataset.overflow !== "false") filmstripContainer.dataset.overflow = "false";
     }
     if (mode === "pinned") return;
   }
@@ -752,6 +755,7 @@ function renderPeopleList() {
   if (signature === peopleListSignature) return;
   peopleListSignature = signature;
   peopleList.replaceChildren();
+  const raisedCount = raisedHandCount();
   participantElements.forEach((element, participantID) => {
     const row = document.createElement("li");
     row.className = "people-list__item";
@@ -776,7 +780,7 @@ function renderPeopleList() {
               cameraState === "off" ? "Camera off" :
                 cameraState === "unknown" ? "Connecting" : "Connected";
     state.textContent = handRaised
-      ? `${baseState}, Hand raised${raisedHandCount() > 1 && handOrder > 0 ? ` #${handOrder}` : ""}`
+      ? `${baseState}, Hand raised${raisedCount > 1 && handOrder > 0 ? ` #${handOrder}` : ""}`
       : baseState;
     row.append(name, state);
     if (hiddenParticipantIDs.has(participantID)) {
@@ -850,9 +854,9 @@ function updateParticipantAriaLabel(element) {
   const handState = raisedHand
     ? ` Hand raised${raisedHandCount() > 1 && handOrder > 0 ? `, queue position ${handOrder}` : ""}.`
     : " Hand not raised.";
-  element.item.setAttribute("aria-label",
-    `${element.name.textContent}${localState}: camera ${cameraState}; microphone ${microphoneState}; ` +
-    `connection quality ${qualityState}.${handState}${pinnedState}${selfView}`);
+  const label = `${element.name.textContent}${localState}: camera ${cameraState}; microphone ${microphoneState}; ` +
+    `connection quality ${qualityState}.${handState}${pinnedState}${selfView}`;
+  if (element.item.getAttribute("aria-label") !== label) element.item.setAttribute("aria-label", label);
 }
 
 function updateParticipantVideoVisibility(element) {
@@ -967,7 +971,7 @@ function updateParticipantPagination() {
     const pinned = pinnedParticipantIDs.includes(participantID);
     const visible = localVisible || (participantID !== localParticipantID && !hiddenParticipantIDs.has(participantID) &&
       (remoteEntries.length === 0 || visibleRemoteIDs.has(participantID) || pinned));
-    element.item.hidden = !visible;
+    if (element.item.hidden !== !visible) element.item.hidden = !visible;
     if (!visible && participantID === focusedParticipantID) {
       element.item.classList.remove("is-focused");
       focusedParticipantID = undefined;
@@ -975,15 +979,18 @@ function updateParticipantPagination() {
     updateParticipantAriaLabel(element);
   });
   const visibleCount = [...participantElements.values()].filter((element) => !element.item.hidden).length;
-  participants.dataset.count = String(visibleCount);
-  participants.dataset.remoteCount = String(visibleEntries.length);
+  const countValue = String(visibleCount);
+  if (participants.dataset.count !== countValue) participants.dataset.count = countValue;
+  const remoteCountValue = String(visibleEntries.length);
+  if (participants.dataset.remoteCount !== remoteCountValue) participants.dataset.remoteCount = remoteCountValue;
   participants.classList.toggle("has-remote", remoteEntries.length > 0);
   const pinnedIsVisible = pinnedParticipantIDs.some((participantID) => {
     const element = participantElements.get(participantID);
     return element && !element.item.hidden;
   });
   participants.classList.toggle("has-pinned", pinnedIsVisible);
-  participants.dataset.pinned = pinnedIsVisible ? "true" : "false";
+  const pinnedValue = pinnedIsVisible ? "true" : "false";
+  if (participants.dataset.pinned !== pinnedValue) participants.dataset.pinned = pinnedValue;
   if (participantMenuOwner?.item.hidden) closeParticipantMenu(false);
   const paginated = remoteEntries.length > participantPageSize;
   if (participantPagination) participantPagination.hidden = !paginated;
@@ -3834,7 +3841,6 @@ function setParticipantConnectionState(state) {
         video_paused: element.item.dataset.camera === "paused"
       });
     } else {
-      updateParticipantTileState(element);
       updateParticipantAriaLabel(element);
     }
     updateParticipantTileState(element);
