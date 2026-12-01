@@ -104,9 +104,19 @@ function chooseDebugParticipants(mode) {
 }
 
 function chooseActiveSpeaker(levels, mutedIds = new Set()) {
-  return [...(levels instanceof Map ? levels : new Map())]
-    .filter(([id, level]) => !mutedIds.has(id) && Number.isFinite(level))
-    .sort((left, right) => right[1] - left[1] || String(left[0]).localeCompare(String(right[0])))[0]?.[0] || null;
+  if (!(levels instanceof Map)) return null;
+  let bestId;
+  let bestLevel;
+  let found = false;
+  for (const [id, level] of levels) {
+    if (mutedIds.has(id) || !Number.isFinite(level)) continue;
+    if (!found || level > bestLevel || (level === bestLevel && String(id).localeCompare(String(bestId)) < 0)) {
+      bestId = id;
+      bestLevel = level;
+      found = true;
+    }
+  }
+  return (found ? bestId : undefined) || null;
 }
 
 /**

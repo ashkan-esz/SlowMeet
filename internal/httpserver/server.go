@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,7 +155,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			return
 		}
 
-		cfg := store.Snapshot()
+		cfg := store.Current()
 		clientIP := ratelimit.ClientIPWithTrustedProxyCIDRs(r, cfg.TrustedProxyCIDRs)
 		passwordRequired := cfg.MeetingPassword != ""
 		// The browser probes with an empty password on every page load; that
@@ -182,12 +181,6 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		}
 
 		active := meetingState.List()
-		slices.SortFunc(active, func(a, b meeting.Participant) int {
-			if order := a.JoinedAt.Compare(b.JoinedAt); order != 0 {
-				return order
-			}
-			return cmp.Compare(a.ID, b.ID)
-		})
 		response := participantPreviewResponse{
 			Participants: make([]participantPreviewEntry, 0, len(active)),
 		}
@@ -731,8 +724,8 @@ func browserConnectionMethods(cfg config.Config, servers []browserICEServer) []b
 }
 
 func turnConnectionMethod(raw string) string {
-	parts := strings.SplitN(raw, "?", 2)
-	address := strings.ToLower(parts[0])
+	address, query, hasQuery := strings.Cut(raw, "?")
+	address = strings.ToLower(address)
 	if strings.HasPrefix(address, "turns:") {
 		return "turn-tls"
 	}
@@ -740,11 +733,16 @@ func turnConnectionMethod(raw string) string {
 		return ""
 	}
 	transport := "udp"
-	if len(parts) == 2 {
-		for _, parameter := range strings.Split(parts[1], "&") {
-			pair := strings.SplitN(parameter, "=", 2)
-			if len(pair) == 2 && strings.EqualFold(pair[0], "transport") {
-				transport = strings.ToLower(pair[1])
+	if hasQuery {
+		for {
+			var parameter string
+			var more bool
+			parameter, query, more = strings.Cut(query, "&")
+			if key, value, found := strings.Cut(parameter, "="); found && strings.EqualFold(key, "transport") {
+				transport = strings.ToLower(value)
+			}
+			if !more {
+				break
 			}
 		}
 	}

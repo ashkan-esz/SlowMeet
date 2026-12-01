@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	internalwebrtc "SlowMeet/internal/webrtc"
+
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -18,10 +20,12 @@ const (
 )
 
 type nackIntegrationProbe struct {
-	dropped    chan uint16
-	nacked     chan uint16
-	resent     chan uint16
-	didDrop    atomic.Bool
+	dropped chan uint16
+	nacked  chan uint16
+	resent  chan uint16
+	didDrop atomic.Bool
+	// How many NACKs named the dropped packet.
+	nackCount  atomic.Int32
 	ssrc       atomic.Uint32
 	nackSSRC   atomic.Uint32
 	rtxSSRC    atomic.Uint32
@@ -81,6 +85,7 @@ func (i *nackIntegrationInterceptor) BindRTCPReader(reader interceptor.RTCPReade
 				for _, pair := range nack.Nacks {
 					for _, sequence := range pair.PacketList() {
 						if sequence == nackIntegrationLostSequence {
+							i.probe.nackCount.Add(1)
 							signalNackProbeSequence(i.probe.nacked, sequence)
 							return n, receivedAttributes, err
 						}
@@ -321,6 +326,87 @@ func testRouterRetransmitsIngressVideo(t *testing.T, idleSource bool) {
 		if packet.SequenceNumber == nackIntegrationLostSequence {
 			break
 		}
+	}
+}
+
+// The server asks a publisher again for a packet it did not get, a few times
+// and no more, also when nothing follows the packet. The library's generator
+// asks every 100 ms without limit and does not see the resend arrive: a
+// camera turned off after a lossy spell was asked for its last missing
+// packets ten times a second for good, and resent them every time
+// (internalwebrtc.MaxNacksPerLostPacket).
+func TestIngressAsksForALostVideoPacketAFewTimesOnly(t *testing.T) {
+	parallelPeerTest(t)
+	probe := &nackIntegrationProbe{
+		dropped: make(chan uint16, 1),
+		nacked:  make(chan uint16, 1),
+		resent:  make(chan uint16, 1),
+	}
+	router := NewRouter()
+	sourceClient := newNackIntegrationPeer(t, probe)
+	sourceIngress := newIntegrationWrapperPeer(t)
+	t.Cleanup(func() {
+		router.Unregister("source")
+		_ = sourceClient.Close()
+		_ = sourceIngress.Close()
+	})
+	if _, err := sourceIngress.Connection().AddTransceiverFromKind(
+		pion.RTPCodecTypeVideo,
+		pion.RTPTransceiverInit{Direction: pion.RTPTransceiverDirectionRecvonly},
+	); err != nil {
+		t.Fatalf("add ingress video transceiver: %v", err)
+	}
+	router.Register("source", sourceIngress, nil)
+	sourceIngress.OnTrack(func(track *pion.TrackRemote, _ *pion.RTPReceiver) {
+		router.Publish("source", SourceRoleCamera, sourceIngress, track)
+	})
+	sourceTrack := newIntegrationTrack(pion.RTPCodecCapability{
+		MimeType:  pion.MimeTypeVP8,
+		ClockRate: 90_000,
+	}, "source-video")
+	sourceSender, err := sourceClient.AddTrack(sourceTrack)
+	if err != nil {
+		t.Fatalf("add source camera track: %v", err)
+	}
+	go func() {
+		for {
+			if _, _, err := sourceSender.ReadRTCP(); err != nil {
+				return
+			}
+		}
+	}()
+	negotiateIntegrationPeers(t, sourceClient, sourceIngress.Connection())
+	waitIntegrationPeerConnected(t, sourceClient, "publisher")
+	waitIntegrationPeerConnected(t, sourceIngress.Connection(), "ingress")
+
+	write := func(sequence uint16, timestamp uint32, marker bool) {
+		t.Helper()
+		packet := &rtp.Packet{
+			Header:  rtp.Header{Version: 2, SequenceNumber: sequence, Timestamp: timestamp, Marker: marker},
+			Payload: []byte{0x10, 0x00},
+		}
+		if err := sourceTrack.WriteRTP(packet); err != nil {
+			t.Fatalf("write source RTP sequence %d: %v", sequence, err)
+		}
+	}
+	write(99, 179_000, true)
+	waitIntegrationPublicationCount(t, router, 1)
+	// 101 is lost on the publisher's way out; 102 lets the server see the
+	// hole. Then the camera is off: nothing more is sent.
+	write(100, 180_000, false)
+	write(101, 180_000, false)
+	write(102, 180_000, true)
+
+	ctx, cancel := context.WithTimeout(context.Background(), routerIntegrationTimeout)
+	defer cancel()
+	awaitNackProbeSequence(t, ctx, probe.dropped, nackIntegrationLostSequence, "injected packet loss")
+	awaitNackProbeSequence(t, ctx, probe.nacked, nackIntegrationLostSequence, "first NACK")
+
+	// Fifteen of the generator's 100 ms rounds.
+	time.Sleep(1500 * time.Millisecond)
+	if got := probe.nackCount.Load(); got > internalwebrtc.MaxNacksPerLostPacket {
+		t.Fatalf("the lost packet was asked for %d times in 1.5 s of silence, want at most %d",
+			got, internalwebrtc.MaxNacksPerLostPacket)
 	}
 }
 

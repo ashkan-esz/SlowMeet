@@ -1105,6 +1105,7 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 	if h.closed {
 		return
 	}
+	buf := make([]byte, 0, 128*len(readings))
 	for _, read := range readings {
 		c := read.c
 		if _, admitted := h.roomMembers[c]; !admitted {
@@ -1118,7 +1119,9 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 		c.downlinkSentAt, c.downlinkSentLoss10, c.downlinkSentJitterMs = now, read.loss10, read.jitterMs
 		// Encoded directly, byte-for-byte as json.Marshal would encode the
 		// Message (see appendDownlinkQuality); no Message is built or escapes.
-		frame := appendDownlinkQuality(make([]byte, 0, 128), c.participant.ID, read.loss10, read.jitterMs)
+		start := len(buf)
+		buf = appendDownlinkQuality(buf, c.participant.ID, read.loss10, read.jitterMs)
+		frame := buf[start:len(buf):len(buf)]
 		_ = c.writeRaw(frame)
 	}
 }
@@ -1272,8 +1275,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	var frame bytes.Buffer
+	var msg Message
 	for {
-		var msg Message
+		msg = Message{}
 		if err := readMessage(conn, &frame, &msg); err != nil {
 			return
 		}
@@ -1421,7 +1425,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "already joined"})
 			continue
 		}
-		cfg := h.Config.Snapshot()
+		cfg := h.Config.Current()
 		if cfg.MeetingPassword != "" && !h.passwordLimiter.AllowAttempt(c.remoteIP) {
 			c.writeAndFlush(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "too many password attempts"})
 			return

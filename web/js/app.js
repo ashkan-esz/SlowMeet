@@ -397,11 +397,12 @@ function updateStageFocusState() {
     }
   }
   if (meetingLayoutHost) {
-    meetingLayoutHost.dataset.stageFocus = active ? "true" : "false";
+    const stageFocus = active ? "true" : "false";
+    if (meetingLayoutHost.dataset.stageFocus !== stageFocus) meetingLayoutHost.dataset.stageFocus = stageFocus;
     if (active) meetingLayoutHost.dataset.stageFocusParticipantId = stageFocusParticipantID;
     else delete meetingLayoutHost.dataset.stageFocusParticipantId;
   }
-  if (stageFocusExit) stageFocusExit.hidden = !active;
+  if (stageFocusExit && stageFocusExit.hidden !== !active) stageFocusExit.hidden = !active;
   participantElements.forEach((element, participantID) => {
     const focused = active && participantID === stageFocusParticipantID;
     element.item.classList.toggle("is-stage-focused", focused);
@@ -478,25 +479,27 @@ function isTailInOrder(container, list) {
 function renderMeetingLayout() {
   if (!meetingLayoutHost) return;
   const mode = currentMeetingLayoutMode();
-  meetingLayoutHost.dataset.layoutMode = mode;
-  participants.hidden = mode !== "grid";
-  pinnedLayout.hidden = mode !== "pinned";
+  if (meetingLayoutHost.dataset.layoutMode !== mode) meetingLayoutHost.dataset.layoutMode = mode;
+  const participantsHidden = mode !== "grid";
+  if (participants.hidden !== participantsHidden) participants.hidden = participantsHidden;
+  const pinnedLayoutHidden = mode !== "pinned";
+  if (pinnedLayout.hidden !== pinnedLayoutHidden) pinnedLayout.hidden = pinnedLayoutHidden;
   const visibleIDs = new Set(typeof visibleParticipantIds === "function"
     ? visibleParticipantIds(participantOrder, localParticipantID, meetingViewState.showSelfView, hiddenParticipantIDs)
     : participantOrder.filter((id) => !hiddenParticipantIDs.has(id)));
-  const visible = participantOrder
-    .map((id) => participantElements.get(id))
-    .filter((element) => element && !element.item.hidden && visibleIDs.has(element.item.dataset.participantId));
-  const visibleSet = new Set(visible);
-  const excluded = participantOrder
-    .map((id) => participantElements.get(id))
-    .filter((element) => element && !visibleSet.has(element));
+  const visible = [];
+  const excluded = [];
+  for (const id of participantOrder) {
+    const element = participantElements.get(id);
+    if (!element) continue;
+    if (!element.item.hidden && visibleIDs.has(element.item.dataset.participantId)) visible.push(element);
+    else excluded.push(element);
+  }
   // reorder=false skips the DOM move when the container already holds these
   // tiles in order; class toggles and video visibility still run per element.
   const append = (container, element, className = "", reorder = true) => {
     if (!container || !element) return;
     element.item.classList.toggle("is-layout-main", className === "main");
-    element.item.classList.toggle("is-screen-main", className === "screen-main" || element.item.dataset.sharing === "true");
     // Re-appending a node that is already the container's last child is a
     // DOM move that invalidates layout; skip it. This render fires on every
     // speaker change, and each moved tile costs a layout pass.
@@ -583,7 +586,7 @@ function updateParticipantLayout() {
         setStylePropertyIfChanged(filmstripContainer, "--filmstrip-columns", String(Math.max(1, filmstripItems.length)));
         setStylePropertyIfChanged(filmstripContainer, "--filmstrip-rows", "1");
       }
-      filmstripContainer.dataset.overflow = "false";
+      if (filmstripContainer.dataset.overflow !== "false") filmstripContainer.dataset.overflow = "false";
     }
     if (mode === "pinned") return;
   }
@@ -753,6 +756,7 @@ function renderPeopleList() {
   if (signature === peopleListSignature) return;
   peopleListSignature = signature;
   peopleList.replaceChildren();
+  const raisedCount = raisedHandCount();
   participantElements.forEach((element, participantID) => {
     const row = document.createElement("li");
     row.className = "people-list__item";
@@ -777,7 +781,7 @@ function renderPeopleList() {
               cameraState === "off" ? "Camera off" :
                 cameraState === "unknown" ? "Connecting" : "Connected";
     state.textContent = handRaised
-      ? `${baseState}, Hand raised${raisedHandCount() > 1 && handOrder > 0 ? ` #${handOrder}` : ""}`
+      ? `${baseState}, Hand raised${raisedCount > 1 && handOrder > 0 ? ` #${handOrder}` : ""}`
       : baseState;
     row.append(name, state);
     if (hiddenParticipantIDs.has(participantID)) {
@@ -851,9 +855,9 @@ function updateParticipantAriaLabel(element) {
   const handState = raisedHand
     ? ` Hand raised${raisedHandCount() > 1 && handOrder > 0 ? `, queue position ${handOrder}` : ""}.`
     : " Hand not raised.";
-  element.item.setAttribute("aria-label",
-    `${element.name.textContent}${localState}: camera ${cameraState}; microphone ${microphoneState}; ` +
-    `connection quality ${qualityState}.${handState}${pinnedState}${selfView}`);
+  const label = `${element.name.textContent}${localState}: camera ${cameraState}; microphone ${microphoneState}; ` +
+    `connection quality ${qualityState}.${handState}${pinnedState}${selfView}`;
+  if (element.item.getAttribute("aria-label") !== label) element.item.setAttribute("aria-label", label);
 }
 
 function updateParticipantVideoVisibility(element) {
@@ -968,7 +972,7 @@ function updateParticipantPagination() {
     const pinned = pinnedParticipantIDs.includes(participantID);
     const visible = localVisible || (participantID !== localParticipantID && !hiddenParticipantIDs.has(participantID) &&
       (remoteEntries.length === 0 || visibleRemoteIDs.has(participantID) || pinned));
-    element.item.hidden = !visible;
+    if (element.item.hidden !== !visible) element.item.hidden = !visible;
     if (!visible && participantID === focusedParticipantID) {
       element.item.classList.remove("is-focused");
       focusedParticipantID = undefined;
@@ -976,15 +980,18 @@ function updateParticipantPagination() {
     updateParticipantAriaLabel(element);
   });
   const visibleCount = [...participantElements.values()].filter((element) => !element.item.hidden).length;
-  participants.dataset.count = String(visibleCount);
-  participants.dataset.remoteCount = String(visibleEntries.length);
+  const countValue = String(visibleCount);
+  if (participants.dataset.count !== countValue) participants.dataset.count = countValue;
+  const remoteCountValue = String(visibleEntries.length);
+  if (participants.dataset.remoteCount !== remoteCountValue) participants.dataset.remoteCount = remoteCountValue;
   participants.classList.toggle("has-remote", remoteEntries.length > 0);
   const pinnedIsVisible = pinnedParticipantIDs.some((participantID) => {
     const element = participantElements.get(participantID);
     return element && !element.item.hidden;
   });
   participants.classList.toggle("has-pinned", pinnedIsVisible);
-  participants.dataset.pinned = pinnedIsVisible ? "true" : "false";
+  const pinnedValue = pinnedIsVisible ? "true" : "false";
+  if (participants.dataset.pinned !== pinnedValue) participants.dataset.pinned = pinnedValue;
   if (participantMenuOwner?.item.hidden) closeParticipantMenu(false);
   const paginated = remoteEntries.length > participantPageSize;
   if (participantPagination) participantPagination.hidden = !paginated;
@@ -2334,7 +2341,8 @@ function noteSimulcastLayerMode(scalabilityMode) {
   const now = Date.now();
   if (now - videoSimulcastModeSample.at >= 900) {
     if (videoSimulcastModeSample.at) {
-      videoSimulcastModeSamples = [...videoSimulcastModeSamples, videoSimulcastModeSample.modes].slice(-5);
+      videoSimulcastModeSamples.push(videoSimulcastModeSample.modes);
+      if (videoSimulcastModeSamples.length > 5) videoSimulcastModeSamples.shift();
     }
     videoSimulcastModeSample = { at: now, modes: [] };
     const codec = videoCodecApplied;
@@ -2723,7 +2731,7 @@ function syncLoginURL() {
 
 function updateConnectionMethodSummary() {
   const method = connectionMethodOptions.get(connectionMethod);
-  if (connectionPreference) connectionPreference.textContent = `Connection method: ${method?.label || "Automatic"}`;
+  if (connectionPreference) setTextIfChanged(connectionPreference, `Connection method: ${method?.label || "Automatic"}`);
 }
 
 // The Live status card shows the transport actually in use (from the selected
@@ -3761,10 +3769,11 @@ function applySpeakerState(participantID, speaking) {
 // flips in one frame; each flip must update state only, with exactly one
 // layout pass afterwards.
 function refreshPrimarySpeaker() {
-  const eligible = new Map([...speakerLevels].filter(([id]) => {
+  const eligible = new Map();
+  for (const [id, level] of speakerLevels) {
     const item = participantElements.get(id)?.item;
-    return activeSpeakers.has(id) && item?.dataset.mic !== "off";
-  }));
+    if (activeSpeakers.has(id) && item?.dataset.mic !== "off") eligible.set(id, level);
+  }
   meetingViewState.activeSpeakerId = typeof chooseActiveSpeaker === "function"
     ? chooseActiveSpeaker(eligible)
     : [...eligible.keys()].sort()[0] || null;
@@ -3836,7 +3845,6 @@ function setParticipantConnectionState(state) {
         video_paused: element.item.dataset.camera === "paused"
       });
     } else {
-      updateParticipantTileState(element);
       updateParticipantAriaLabel(element);
     }
     updateParticipantTileState(element);
@@ -4990,23 +4998,34 @@ const popoverStatMap = {
 };
 const popoverStatEntries = Object.entries(popoverStatMap);
 
+// A popover stat's enclosing row is fixed in the markup, so the closest()
+// lookup runs once per element instead of on every stats tick.
+const popoverStatRowCache = new WeakMap();
+
+function popoverStatRowFor(element) {
+  if (popoverStatRowCache.has(element)) return popoverStatRowCache.get(element);
+  const row = element.closest("[data-popover-stat]");
+  if (row) popoverStatRowCache.set(element, row);
+  return row;
+}
+
 function syncConnectionPopoverStats() {
   if (!connectionPopover || connectionPopover.hidden) return;
   let available = false;
   popoverStatEntries.forEach(([sourceID, targetID]) => {
     const {source, sourceRow, target, targetRow} = popoverStatRefs(sourceID, targetID);
     const visible = Boolean(source && target && sourceRow && !sourceRow.hidden);
-    if (target) target.textContent = source?.textContent || "";
-    if (targetRow) targetRow.hidden = !visible;
+    if (target) setTextIfChanged(target, source?.textContent || "");
+    if (targetRow && targetRow.hidden !== !visible) targetRow.hidden = !visible;
     available ||= visible;
   });
 
   const renderMetric = (key, value) => {
     const target = metricElement(`popover-stat-${key}`);
-    const row = target?.closest("[data-popover-stat]");
+    const row = target ? popoverStatRowFor(target) : null;
     const visible = value !== null && value !== undefined && value !== "";
     if (target && visible) setTextIfChanged(target, value);
-    if (row) row.hidden = !visible;
+    if (row && row.hidden !== !visible) row.hidden = !visible;
     available ||= visible;
   };
   renderMetric("path", connectionMetrics.icePath);
@@ -5023,15 +5042,16 @@ function syncConnectionPopoverStats() {
 
 function updateConnectionPopover(level, label) {
   if (!connectionPopover) return;
-  if (connectionPopoverTitle) connectionPopoverTitle.textContent = label;
+  if (connectionPopoverTitle) setTextIfChanged(connectionPopoverTitle, label);
   const audioAvailable = Boolean(localStream?.getAudioTracks().length);
   const audioText = !audioAvailable ? "Audio is not available yet." : "Audio is connected.";
   const videoText = receiveVideoEnabled ? "Incoming video is on for this device." : "Incoming video is off for this device.";
   if (connectionPopoverCopy) {
     const failureText = label === "Offline" ? `${connectionMethodFailureMessage()} ` : "";
-    connectionPopoverCopy.textContent = `${failureText}${audioText} ${videoText}`;
+    setTextIfChanged(connectionPopoverCopy, `${failureText}${audioText} ${videoText}`);
   }
-  connectionPopover.dataset.level = level || "connecting";
+  const levelValue = level || "connecting";
+  if (connectionPopover.dataset.level !== levelValue) connectionPopover.dataset.level = levelValue;
   syncConnectionPopoverStats();
 }
 
@@ -6040,9 +6060,9 @@ async function runDiagnosticsUpdate() {
   let sentBytes = 0;
   // Frames this participant's video encoders have produced, summed over its
   // outgoing video streams; null when a stream is there but does not report
-  // the count. Bytes do not say whether video is being sent: the browser
-  // pads an idle video stream to probe the link (measured with the camera
-  // off: 70 to 294 kbps of video-stream bytes, 0 frames).
+  // the count. Bytes do not say whether video is being sent: resends leave
+  // with the camera off too (measured: 70 to 294 kbps of video-stream
+  // bytes, 0 frames, while the server asked for them without limit).
   let encodedVideoFrames = 0;
   let receivedBytes = 0;
   let sentAudioBytes = 0;

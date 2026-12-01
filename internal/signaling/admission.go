@@ -76,7 +76,11 @@ func (h *Hub) admit(c *client, participant meeting.Participant, response Message
 		_ = c.write(Message{Version: ProtocolVersion, Type: TypeJoined, Participant: &existing})
 	}
 	for _, state := range h.mediaStates {
-		_ = c.write(state)
+		if state.raw != nil {
+			_ = c.writeRaw(state.raw)
+		} else {
+			_ = c.write(state)
+		}
 	}
 	// Each sender's reported uplink, so the joiner does not charge a bad
 	// sender uplink to its own link while waiting for the next change.

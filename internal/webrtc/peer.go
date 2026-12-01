@@ -16,6 +16,24 @@ import (
 	pion "github.com/pion/webrtc/v4"
 )
 
+// MaxNacksPerLostPacket is how often the server asks a publisher again for
+// one packet it did not get. The library's generator asks every 100 ms for as
+// long as the packet is among the last 512 it expects, without limit, and it
+// does not see the resend arrive (that comes on the retransmission stream),
+// so it kept asking for packets it already had. Measured with three cameras
+// of about 110 kbps on 10 % upload loss: each sender resent 839 to 898 kbps
+// and the viewer got 10 of 45 frames a second with 62 s of frozen picture in
+// 30 s; and when a camera went off afterwards the last missing packets were
+// asked for ten times a second for good (49 to 1332 kbps of resends from a
+// participant sending no video, for the two minutes watched). With a limit
+// of 2, 3, 4 or 8 that tail is gone; during the loss a sender resent 14 to
+// 25 kbps at 2, 24 to 53 at 4, 60 to 108 at 8, and the viewer's picture was
+// not worse than without a limit in any run (15.5 fps and 29 s frozen at 2;
+// 10 fps and 51 s at 8). Runs of 2, 3 and 4 could not be told apart by
+// picture, so it is the smallest: two requests repair 99 % of what a 10 %
+// loss takes, and on a slow link every further one is a duplicate resend.
+const MaxNacksPerLostPacket = 2
+
 type Peer struct {
 	connection *pion.PeerConnection
 	closeOnce  sync.Once
@@ -139,7 +157,10 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	registry.Add(stamper)
 	registry.Add(resendHeaderCloner{})
 	if err := pion.ConfigureNackWithOptions(mediaEngine, registry,
-		[]nack.GeneratorOption{nack.WithGeneratorLoggerFactory(loggerFactory)},
+		[]nack.GeneratorOption{
+			nack.WithGeneratorLoggerFactory(loggerFactory),
+			nack.GeneratorMaxNacksPerPacket(MaxNacksPerLostPacket),
+		},
 		nack.WithResponderLoggerFactory(loggerFactory)); err != nil {
 		return nil, nil, nil, err
 	}

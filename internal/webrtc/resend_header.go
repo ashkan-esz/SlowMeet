@@ -83,11 +83,10 @@ var pooledHeaders = sync.Pool{New: func() any { return new(pooledHeader) }}
 // the copy unused, when src does not fit: too many extensions, or a header
 // that does not marshal into wire.
 func (p *pooledHeader) copyOf(src *rtp.Header) (*rtp.Header, bool) {
-	size := src.MarshalSize()
-	if size > len(p.wire) || len(src.Extensions) > pooledExtensions {
+	if len(src.Extensions) > pooledExtensions {
 		return nil, false
 	}
-	n, err := src.MarshalTo(p.wire[:size])
+	n, err := src.MarshalTo(p.wire[:])
 	if err != nil {
 		return nil, false
 	}
