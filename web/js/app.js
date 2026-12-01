@@ -222,8 +222,12 @@ function renderConnectionHistory() {
       value: sample[key]
     })).filter((point) => point.value != null);
     if (points.length < 2) continue;
-    const min = Math.min(...points.map((point) => point.value));
-    const max = Math.max(...points.map((point) => point.value));
+    let min = Infinity;
+    let max = -Infinity;
+    for (const point of points) {
+      if (point.value < min) min = point.value;
+      if (point.value > max) max = point.value;
+    }
     const range = max - min || Math.max(1, Math.abs(max) * 0.1);
     const path = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
     path.setAttribute("points", points.map((point) =>
@@ -492,7 +496,7 @@ function renderMeetingLayout() {
   for (const id of participantOrder) {
     const element = participantElements.get(id);
     if (!element) continue;
-    if (!element.item.hidden && visibleIDs.has(element.item.dataset.participantId)) visible.push(element);
+    if (!element.item.hidden && visibleIDs.has(id)) visible.push(element);
     else excluded.push(element);
   }
   // reorder=false skips the DOM move when the container already holds these
@@ -514,8 +518,10 @@ function renderMeetingLayout() {
       .map((participantID) => participantElements.get(participantID))
       .filter(Boolean);
     setStylePropertyIfChanged(pinnedMain, "--pinned-count", String(Math.max(1, pinned.length)));
-    pinnedLayout.dataset.pinnedCount = String(pinned.length);
-    pinnedLayout.dataset.unpinnedCount = String(Math.max(0, visible.length - pinned.length));
+    const pinnedCount = String(pinned.length);
+    if (pinnedLayout.dataset.pinnedCount !== pinnedCount) pinnedLayout.dataset.pinnedCount = pinnedCount;
+    const unpinnedCount = String(Math.max(0, visible.length - pinned.length));
+    if (pinnedLayout.dataset.unpinnedCount !== unpinnedCount) pinnedLayout.dataset.unpinnedCount = unpinnedCount;
     const pinnedMainInOrder = isTailInOrder(pinnedMain, pinned);
     pinned.forEach((element) => append(pinnedMain, element, "main", !pinnedMainInOrder));
     const pinnedSet = pinnedSetScratch;
@@ -2484,7 +2490,7 @@ function noteOutboundVideoStat(mimeType, limitationReason, streamID, framesEncod
     renegotiateLocalMedia().catch(() => {});
   }
   if (!codecs.cpuFallbackWatched({ sending, applied: videoCodecApplied, stored: videoCodecStored })) {
-    videoCodecCpu = { samples: [], lastAt: 0 };
+    if (videoCodecCpu.samples.length !== 0 || videoCodecCpu.lastAt !== 0) videoCodecCpu = { samples: [], lastAt: 0 };
     return;
   }
   videoCodecCpu = codecs.addCpuSample(videoCodecCpu, { now: Date.now(), cpuLimited: limitationReason === "cpu" });
@@ -3768,8 +3774,11 @@ function applySpeakerState(participantID, speaking) {
 // refreshes the layout once. Speaker flushes can batch several start/stop
 // flips in one frame; each flip must update state only, with exactly one
 // layout pass afterwards.
+const primarySpeakerEligibleScratch = new Map();
+
 function refreshPrimarySpeaker() {
-  const eligible = new Map();
+  const eligible = primarySpeakerEligibleScratch;
+  eligible.clear();
   for (const [id, level] of speakerLevels) {
     const item = participantElements.get(id)?.item;
     if (activeSpeakers.has(id) && item?.dataset.mic !== "off") eligible.set(id, level);
@@ -3777,8 +3786,9 @@ function refreshPrimarySpeaker() {
   meetingViewState.activeSpeakerId = typeof chooseActiveSpeaker === "function"
     ? chooseActiveSpeaker(eligible)
     : [...eligible.keys()].sort()[0] || null;
-  participantElements.forEach((participant) => {
-    participant.item.classList.toggle("is-primary-speaker", participant.item.dataset.participantId === meetingViewState.activeSpeakerId);
+  eligible.clear();
+  participantElements.forEach((participant, id) => {
+    participant.item.classList.toggle("is-primary-speaker", id === meetingViewState.activeSpeakerId);
   });
   renderMeetingLayout();
 }
