@@ -2082,28 +2082,37 @@ func (r *Router) selectedCameraLayerLocked(pub *publication, receiverID string, 
 		preferred = "medium"
 	}
 	preferredRank := cameraLayerRank(preferred)
-	for _, live := range [...]func(*publication, time.Time) bool{
-		(*publication).hasRecentPacket,
-		(*publication).hasFrameWithinStall,
-		(*publication).hasFrameWithin,
-	} {
-		if layer := r.nearestCameraLayerLocked(pub, receiverID, now, preferredRank, live); layer != "" {
+	for pass := 0; pass < 3; pass++ {
+		if layer := r.nearestCameraLayerLocked(pub, receiverID, now, preferredRank, pass); layer != "" {
 			return layer
 		}
 	}
 	return ""
 }
 
+// cameraLayerLive reports whether a candidate layer passes the liveness check
+// of the given selectedCameraLayerLocked pass (0, 1 or 2 in that order).
+func cameraLayerLive(p *publication, now time.Time, pass int) bool {
+	switch pass {
+	case 0:
+		return p.hasRecentPacket(now)
+	case 1:
+		return p.hasFrameWithinStall(now)
+	default:
+		return p.hasFrameWithin(now)
+	}
+}
+
 // nearestCameraLayerLocked returns the layer nearest the receiver's preferred
-// one among the publication's layers that live reports as live, or "" when
-// none is.
-func (r *Router) nearestCameraLayerLocked(pub *publication, receiverID string, now time.Time, preferredRank int, live func(*publication, time.Time) bool) string {
+// one among the publication's layers that pass the liveness check for pass,
+// or "" when none does.
+func (r *Router) nearestCameraLayerLocked(pub *publication, receiverID string, now time.Time, preferredRank int, pass int) string {
 	selected := ""
 	selectedDistance := len(cameraLayersByQuality)
 	selectedRank := len(cameraLayersByQuality)
 	for rank, layer := range cameraLayersByQuality {
 		candidate := r.pubs[pub.layerKeys[rank]]
-		if candidate == nil || !live(candidate, now) || candidate.tracks[receiverID] == nil {
+		if candidate == nil || !cameraLayerLive(candidate, now, pass) || candidate.tracks[receiverID] == nil {
 			continue
 		}
 		distance := rank - preferredRank
@@ -2469,10 +2478,10 @@ func (l *bitrateLimiter) allow(bytes int) bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.refillLocked()
 	if l.rate <= 0 {
 		return true
 	}
+	l.refillLocked()
 	if float64(bytes) > l.tokens {
 		return false
 	}
@@ -2491,11 +2500,13 @@ func (l *bitrateLimiter) waitForBytes(bytes int, stop <-chan struct{}) bool {
 	}
 	for {
 		l.mu.Lock()
+		if l.rate <= 0 {
+			l.mu.Unlock()
+			return true
+		}
 		l.refillLocked()
-		if l.rate <= 0 || l.tokens >= float64(bytes) {
-			if l.rate > 0 {
-				l.tokens -= float64(bytes)
-			}
+		if l.tokens >= float64(bytes) {
+			l.tokens -= float64(bytes)
 			l.mu.Unlock()
 			return true
 		}
