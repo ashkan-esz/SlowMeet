@@ -1,8 +1,9 @@
 package meeting
 
 import (
+	"cmp"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -145,17 +146,17 @@ func (m *Meeting) SetMaxParticipants(max int) {
 
 func (m *Meeting) List() []Participant {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	result := make([]Participant, 0, len(m.participants))
 	for _, participant := range m.participants {
 		result = append(result, participant)
 	}
+	m.mu.RUnlock()
 	// Map iteration is random; order by join time so roster replays are stable.
-	sort.Slice(result, func(i, j int) bool {
-		if !result[i].JoinedAt.Equal(result[j].JoinedAt) {
-			return result[i].JoinedAt.Before(result[j].JoinedAt)
+	slices.SortFunc(result, func(a, b Participant) int {
+		if order := a.JoinedAt.Compare(b.JoinedAt); order != 0 {
+			return order
 		}
-		return result[i].ID < result[j].ID
+		return cmp.Compare(a.ID, b.ID)
 	})
 	return result
 }
