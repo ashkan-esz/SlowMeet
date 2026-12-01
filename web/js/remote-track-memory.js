@@ -14,11 +14,26 @@
 function createRemoteTrackMemory() {
   const events = new Map();
 
+  // The memory must outlive the participant's tile: participant_left removes
+  // the tile long before a resume's participant_joined arrives, and that
+  // rebind is the only way the resumed participant's audio reaches its new
+  // tile. It stays bounded instead by the receivers: a receiver carries one
+  // participant's media at a time, so an entry whose receiver now carries
+  // another participant's track is stale and dropped, and clear() drops all
+  // of them when the peer connection is rebuilt.
   return {
     // Records one bound track event, replacing an earlier one for the same
     // track so a rebind does not accumulate duplicates.
     remember(participantID, event) {
       if (!participantID || !event?.track) return;
+      if (event.receiver) {
+        for (const [otherID, entries] of events) {
+          if (otherID === participantID) continue;
+          const kept = entries.filter((entry) => entry.receiver !== event.receiver);
+          if (kept.length === 0) events.delete(otherID);
+          else if (kept.length !== entries.length) events.set(otherID, kept);
+        }
+      }
       const kept = (events.get(participantID) || []).filter((entry) =>
         entry.track !== event.track && entry.track?.readyState !== "ended");
       kept.push(event);
