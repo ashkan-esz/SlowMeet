@@ -163,9 +163,12 @@ func (m *downlinkMeter) BindRTCPReader(reader interceptor.RTCPReader) intercepto
 		if parseErr != nil {
 			return n, attributes, nil
 		}
-		now := time.Now()
+		var now time.Time
 		for _, packet := range packets {
 			if feedback, ok := packet.(*rtcp.TransportLayerCC); ok {
+				if now.IsZero() {
+					now = time.Now()
+				}
 				m.onFeedback(feedback, now)
 			}
 		}
