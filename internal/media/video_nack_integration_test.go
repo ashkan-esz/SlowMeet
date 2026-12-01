@@ -414,10 +414,9 @@ func TestIngressAsksForALostVideoPacketAFewTimesOnly(t *testing.T) {
 // small bitrate sends them: the server sees the hole only when the next
 // frame arrives, asks for the packet, and the publisher resends it. The
 // resend must still reach a receiver, which is waiting for exactly that frame
-// before it can decode the ones after it. Today the server drops it, because
-// its frame is not one it has forwarded (B26).
+// before it can decode the ones after it. The server used to drop it, because
+// its frame was not one it had forwarded (B26, passOnMissingFrame).
 func TestRouterForwardsTheResendOfAFrameLostWhole(t *testing.T) {
-	knownFailing(t, "B26: the resend of a frame that never reached the SFU is dropped in queueVideoPacket")
 	parallelPeerTest(t)
 	probe := &nackIntegrationProbe{
 		dropped: make(chan uint16, 1),

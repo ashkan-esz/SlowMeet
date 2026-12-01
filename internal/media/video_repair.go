@@ -23,6 +23,84 @@ type videoRepairFrame struct {
 type videoFrameHistory struct {
 	frames [videoRepairHistorySize]videoRepairFrame
 	next   int
+	// thrownAway holds the timestamps of the frames the server dropped
+	// itself (frame-rate limit, full queue, too large, incomplete when the
+	// next frame began). Their packets are never passed on late.
+	thrownAway     [videoRepairHistorySize]lateVideoRecord
+	thrownAwayNext int
+	// passedOn holds the packets passed on for frames that never reached
+	// the server (passOnMissingFrame), so that the second copy of a resend
+	// does not go to every receiver again.
+	passedOn     [videoRepairHistorySize]lateVideoRecord
+	passedOnNext int
+}
+
+// lateVideoRecord is one entry of videoFrameHistory's thrownAway (timestamp
+// only) and passedOn (timestamp and sequence). The zero value is empty.
+type lateVideoRecord struct {
+	timestamp uint32
+	sequence  uint16
+	used      bool
+}
+
+// throwAway records a frame the server dropped itself.
+func (h *videoFrameHistory) throwAway(timestamp uint32) {
+	h.thrownAway[h.thrownAwayNext] = lateVideoRecord{timestamp: timestamp, used: true}
+	h.thrownAwayNext = (h.thrownAwayNext + 1) % len(h.thrownAway)
+}
+
+func (h *videoFrameHistory) wasThrownAway(timestamp uint32) bool {
+	for i := range h.thrownAway {
+		if h.thrownAway[i].used && h.thrownAway[i].timestamp == timestamp {
+			return true
+		}
+	}
+	return false
+}
+
+// followsForwardedFrame reports whether a frame older than the packet's went
+// out within the repair window: the packet then fills a hole in what the
+// receivers have, instead of coming from before the stream began or before a
+// pause (the history is reset on a pause).
+func (h *videoFrameHistory) followsForwardedFrame(packet *rtp.Packet, now time.Time) bool {
+	for i := range h.frames {
+		frame := &h.frames[i]
+		if !frame.forwarded.IsZero() && now.Sub(frame.forwarded) <= videoRepairWindow &&
+			rtpTimestampAfter(packet.Timestamp, frame.timestamp) {
+			return true
+		}
+	}
+	return false
+}
+
+// passOnMissingFrame handles a late packet that belongs to no forwarded
+// frame. It is the resend of a frame that never reached the server when the
+// server did not throw that frame away itself and an older frame went out
+// recently: a whole frame lost on the publisher's upload, which the server
+// notices only when the next frame arrives. The receivers are waiting for it
+// before they can decode what followed, so it is passed on as a one-packet
+// frame, once. Without this the resend was dropped and the receivers waited
+// for a keyframe: with three cameras on 10 % upload loss, held at 15 frames a
+// second each, a viewer got 9 to 11 of 45 frames a second (B26 in
+// docs/network-testing.md). It reports true for the second copy of a packet
+// already passed on, like a duplicate of a forwarded frame's packet.
+func (h *videoFrameHistory) passOnMissingFrame(frames chan<- videoFrame, packet *rtp.Packet, now time.Time) bool {
+	if h.wasThrownAway(packet.Timestamp) || !h.followsForwardedFrame(packet, now) {
+		return false
+	}
+	for i := range h.passedOn {
+		if record := &h.passedOn[i]; record.used && record.timestamp == packet.Timestamp &&
+			record.sequence == packet.SequenceNumber {
+			return true
+		}
+	}
+	// A resend a full queue refuses is not recorded, so its second copy can
+	// still be passed on.
+	if enqueueVideoFrame(frames, videoFrame{single: packet}) {
+		h.passedOn[h.passedOnNext] = lateVideoRecord{timestamp: packet.Timestamp, sequence: packet.SequenceNumber, used: true}
+		h.passedOnNext = (h.passedOnNext + 1) % len(h.passedOn)
+	}
+	return false
 }
 
 func (h *videoFrameHistory) remember(packets []*rtp.Packet, now time.Time) {
@@ -108,21 +186,27 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	// Do not wait for missing packets before forwarding a frame: retransmissions
 	// and reordered packets can follow it through the same bounded pacer queue.
 	if frame.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, frame.lastTimestamp) {
-		if prior := history.find(packet, time.Now()); prior != nil {
-			if prior.hasSeen(packet.SequenceNumber) {
-				return true
-			}
-			if enqueueVideoFrame(frames, videoFrame{single: packet}) {
-				prior.markSeen(packet.SequenceNumber)
-			}
+		now := time.Now()
+		prior := history.find(packet, now)
+		if prior == nil {
+			return history.passOnMissingFrame(frames, packet, now)
+		}
+		if prior.hasSeen(packet.SequenceNumber) {
+			return true
+		}
+		if enqueueVideoFrame(frames, videoFrame{single: packet}) {
+			prior.markSeen(packet.SequenceNumber)
 		}
 		return false
 	}
 
+	// The frame in assembly, should this packet's timestamp push it out.
+	assembling, assemblingTimestamp := frame.active, frame.timestamp
 	oversized, discarded := frame.oversized, frame.discarded
 	packets, _, complete := frame.add(packet)
 	if frame.oversized != oversized {
 		pub.videoDrops.FrameTooLarge()
+		history.throwAway(packet.Timestamp)
 	}
 	if frame.discarded != discarded {
 		// A newer frame pushed an incomplete one out before its marker: its
@@ -130,10 +214,14 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		// dropped frame and need the same keyframe repair.
 		pub.videoDrops.FrameIncomplete()
 		pub.keyFrameAfterDrop.Store(true)
+		if assembling {
+			history.throwAway(assemblingTimestamp)
+		}
 	}
 	switch {
 	case !complete:
 	case !pub.limiter.allowFrame(packets[0].Timestamp):
+		history.throwAway(packets[0].Timestamp)
 		frame.packetPool.put(packets)
 		pub.videoDrops.FrameFPSLimit()
 		pub.keyFrameAfterDrop.Store(true)
@@ -142,11 +230,13 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		// frame it may recycle packets, so the slice must not be read after.
 		now := time.Now()
 		repair, hasRepair := newVideoRepairFrame(packets)
+		frameTimestamp := packets[0].Timestamp
 		if !enqueueVideoFrame(frames, videoFrame{
 			packets:  packets,
 			keyFrame: pub.keyFrameTimestamp.Load() == keyFrameStamp(packets[0].Timestamp),
 			recycle:  true,
 		}) {
+			history.throwAway(frameTimestamp)
 			frame.packetPool.put(packets)
 			pub.videoDrops.FrameQueueFull()
 			pub.keyFrameAfterDrop.Store(true)
