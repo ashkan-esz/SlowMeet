@@ -3347,14 +3347,23 @@ function startSendEstimateSampler(roleList, intervalMs = 1000) {
           if (!adaptation || !quality || !peer || typeof peer.getStats !== "function") return null;
           let bytesSent = 0;
           let framesEncoded = 0;
+          // Resent video bytes and the requests for them: bytes without
+          // frames were resends the server kept asking for (NACKs going up),
+          // not padding of the browser's own (NACKs would stay).
+          let resentBytes = 0;
+          let nacks = 0;
           (await peer.getStats()).forEach((stat) => {
             if (stat.type === "candidate-pair" && stat.nominated && stat.state === "succeeded") {
               bytesSent = Math.max(bytesSent, stat.bytesSent || 0);
             }
-            if (stat.type === "outbound-rtp" && stat.kind === "video") framesEncoded += stat.framesEncoded || 0;
+            if (stat.type === "outbound-rtp" && stat.kind === "video") {
+              framesEncoded += stat.framesEncoded || 0;
+              resentBytes += stat.retransmittedBytesSent || 0;
+              nacks += stat.nackCount || 0;
+            }
           });
           return {
-            bytesSent, framesEncoded, at: performance.now(),
+            bytesSent, framesEncoded, resentBytes, nacks, at: performance.now(),
             selected: adaptation.selectedProfile, level: adaptation.profileLevel,
             suspended: adaptation.videoSuspended === true,
             poor: quality.poor === true, critical: quality.critical === true, good: quality.good === true,
@@ -3374,7 +3383,13 @@ function startSendEstimateSampler(roleList, intervalMs = 1000) {
         const framesPerSample = before && reading.framesEncoded >= before.framesEncoded
           ? reading.framesEncoded - before.framesEncoded
           : null;
-        sampler.timeline.get(role).push({ ...reading, t: Math.round((Date.now() - startedAt) / 100) / 10, sentKbps, framesPerSample });
+        const resentKbps = before && reading.at > before.at && reading.resentBytes >= before.resentBytes
+          ? Math.round((reading.resentBytes - before.resentBytes) * 8 / (reading.at - before.at))
+          : null;
+        const nacksPerSample = before && reading.nacks >= before.nacks ? reading.nacks - before.nacks : null;
+        sampler.timeline.get(role).push({
+          ...reading, t: Math.round((Date.now() - startedAt) / 100) / 10, sentKbps, framesPerSample, resentKbps, nacksPerSample
+        });
       }
       await delay(intervalMs);
     }
@@ -3405,11 +3420,12 @@ function startSendEstimateSampler(roleList, intervalMs = 1000) {
 // video back (camera on, audio-only mode off), and the scenario prints the
 // level each starts at and how long it takes to reach the top.
 async function scenarioLightSendersAfterDisturbance() {
-  // Fresh browsers: in a room earlier scenarios have used, the browser pads
-  // an idle video stream (236 and 635 kbps with 0 frames in CI, for the
-  // camera-off and the audio-only participant) and no estimate starves, so
-  // there is nothing for the rule to be wrong about.
-  await leaveSharedRoom();
+  // While the server asked for missing packets without limit
+  // (MaxNacksPerLostPacket), a room earlier scenarios had used kept its
+  // camera-off participants resending 236 and 635 kbps with 0 frames in CI:
+  // no estimate starved, there was nothing for the rule to be wrong about,
+  // and this scenario began in fresh browsers for that reason. With the
+  // limit it starves in a used room as in a fresh one.
   await setupRoom();
   await unmuteAllForAudioGuarantee();
   await clearStaleVideoSuspensions();
@@ -3521,8 +3537,8 @@ async function scenarioLightSendersAfterDisturbance() {
         estimateBeforeKbps: median(baseline.map((sample) => sample.estimateKbps)),
         sentBeforeKbps: median(baseline.map((sample) => sample.sentKbps)),
         // What the page counts as outgoing video (bytes of its video
-        // streams) beside the frames its encoders really produced: padding
-        // and resends are bytes without frames.
+        // streams) beside the frames its encoders really produced: resends
+        // are bytes without frames.
         videoBeforeKbps: median(baseline.map((sample) => sample.videoKbps)),
         framesBeforePerSample: median(baseline.map((sample) => sample.framesPerSample)),
         videoAfterKbps: median(after.map((sample) => sample.videoKbps)),
@@ -3603,6 +3619,218 @@ async function scenarioLightSendersAfterDisturbance() {
     await setAudioOnly("P3", false).catch(() => {});
     for (const role of ["P2", "P4"]) await setControl(role, "camera", true).catch(() => {});
     await setControl("P4", "mic", true).catch(() => {});
+  }
+}
+
+// A measurement, opt-in, asserts nothing: what three senders resend on a
+// lossy upload, what the fourth participant gets of their cameras, and what
+// they still send once their video is off. It is what found that the server
+// asked for every missing packet ten times a second without limit
+// (MaxNacksPerLostPacket in internal/webrtc/peer.go): 839 to 898 kbps of
+// resends per sender for a 110 kbps camera, and 49 to 1332 kbps for good
+// from a participant whose video was off.
+//   P1 camera on, clean link (the observer)
+//   P2 camera on, then off, microphone on
+//   P3 camera on, then audio-only mode, microphone on
+//   P4 camera on, then off and muted
+// Cameras are on for 30 s of MEDIA_E2E_RESEND_TIER (default lossy-uplink:
+// 10 % upload loss and nothing else), 15 s clean, then the video goes off
+// and MEDIA_E2E_RESEND_QUIET_MS (default 120000) is watched, then the video
+// comes back. MEDIA_E2E_RESEND_START=off turns the video off before the
+// link goes bad instead: nothing is resent then, with or without a limit.
+async function scenarioResendsUnderUploadLoss() {
+  await leaveSharedRoom();
+  await setupRoom();
+  await unmuteAllForAudioGuarantee();
+  await clearStaleVideoSuspensions();
+  const fastTierByRole = { P1: "fast", P2: "fast-2", P3: "fast-3", P4: "fast-4" };
+  const idle = ["P2", "P3", "P4"];
+  const press = async (role, control, pressed) => {
+    const page = pages.get(role);
+    const button = page.locator(`#${control}`);
+    if (await button.getAttribute("aria-pressed") !== String(pressed)) await button.click();
+    await page.waitForFunction(([id, expected]) =>
+      document.querySelector(`#${id}`)?.getAttribute("aria-pressed") === expected,
+    [control, String(pressed)], { timeout: 15000 });
+  };
+  const audioOnly = async (role, on) => {
+    const page = pages.get(role);
+    await openSettingsPanel(page);
+    if (on) await page.locator("#audio-only").check(); else await page.locator("#audio-only").uncheck();
+    await page.waitForFunction((expected) =>
+      window.__slowMeetTest?.adaptationState?.videoSuspended === expected, on, { timeout: 15000 });
+  };
+  // What P1 receives of each idle participant's audio: loss and jitter.
+  const audioAtP1 = async () => {
+    const ids = {};
+    for (const role of ["P2", "P3"]) ids[role] = await participantIDFor(pages.get("P1"), names[roles.indexOf(role)]);
+    const streams = await pages.get("P1").evaluate(() => window.__slowMeetTest?.networkQuality?.ownLinkStreams || []);
+    return Object.fromEntries(Object.entries(ids).map(([role, id]) => {
+      const stream = streams.find((item) => item.participantID === id && item.kind === "audio");
+      return [role, stream ? { lossPct: stream.lossPct, jitterMs: stream.jitterMs } : null];
+    }));
+  };
+  let armer;
+  let sampler;
+  const phases = [];
+  const audioSamples = { P2: [], P3: [] };
+  const p1Video = [];
+  let audioLoop = Promise.resolve();
+  let audioStop = false;
+  try {
+    clearRoomProfiles();
+    installRoomQdisc({ include: ["fast-2", "fast-3", "fast-4", "lossy-uplink"] });
+    armer = armParticipantTiers(fastTierByRole);
+    for (const role of roles) await waitForShapedLink(role, 15);
+    await restartAutomaticLadders();
+    await Promise.all(roles.map((role) => waitForTopAutomaticLevel(role, 30000, "before the measurement")));
+    // MEDIA_E2E_RESEND_START=off turns the video off before anything happens
+    // to the link: measured once that way, no bytes without frames in any
+    // phase. By default the cameras are on while the link is bad and go off
+    // afterwards, which is how the rooms that showed it had been used.
+    const offFirst = process.env.MEDIA_E2E_RESEND_START === "off";
+    const videoOff = async () => {
+      await press("P2", "camera", false);
+      await press("P4", "camera", false);
+      await press("P4", "mic", false);
+      await audioOnly("P3", true);
+    };
+    if (offFirst) await videoOff();
+    await delay(10000);
+    sampler = startSendEstimateSampler(roles);
+    audioLoop = (async () => {
+      while (!audioStop) {
+        const reading = await audioAtP1().catch(() => null);
+        if (reading) for (const role of ["P2", "P3"]) if (reading[role]) audioSamples[role].push({ t: sampler.elapsed(), ...reading[role] });
+        // The picture P1 gets of the three cameras, summed: what the limit
+        // on asking again must not cost.
+        const video = await pages.get("P1").evaluate(async () => {
+          const peer = [...(window.__slowMeetTest?.peerConnections || [])].at(-1);
+          const totals = { frames: 0, freezes: 0, freezeSeconds: 0, plis: 0 };
+          (await peer.getStats()).forEach((stat) => {
+            if (stat.type !== "inbound-rtp" || stat.kind !== "video") return;
+            totals.frames += stat.framesDecoded || 0;
+            totals.freezes += stat.freezeCount || 0;
+            totals.freezeSeconds += stat.totalFreezesDuration || 0;
+            totals.plis += stat.pliCount || 0;
+          });
+          return totals;
+        }).catch(() => null);
+        if (video) p1Video.push({ t: sampler.elapsed(), ...video });
+        await delay(1000);
+      }
+    })();
+    const phase = async (name, action, watchMs) => {
+      const from = sampler.elapsed();
+      if (action) await action();
+      await delay(watchMs);
+      phases.push({ name, from, to: sampler.elapsed() });
+    };
+    const moderateFor10s = async () => {
+      for (const role of idle) {
+        for (const port of await pageLocalIcePorts(pages.get(role))) netemTiers.applyParticipantTierOverride(port, "moderate");
+      }
+      await delay(10000);
+      netemTiers.liftTierOverrides();
+    };
+    await phase("fresh", null, 15000);
+    if (offFirst) {
+      await phase("after 10 s on a bad link", moderateFor10s, 25000);
+      await phase("after a second 10 s on a bad link", moderateFor10s, 25000);
+      await phase("after a profile change and back", async () => {
+        for (const role of ["P2", "P3"]) {
+          await openSettingsPanel(pages.get(role));
+          await pages.get(role).selectOption("#profile", "normal");
+          await delay(1500);
+          await pages.get(role).selectOption("#profile", "auto");
+        }
+      }, 20000);
+    } else {
+      // MEDIA_E2E_RESEND_TIER: the bad link the cameras are on for 30 s
+      // (default lossy-uplink: 10 % upload loss and nothing else).
+      const badTier = process.env.MEDIA_E2E_RESEND_TIER || "lossy-uplink";
+      await phase("30 s on a lossy upload, cameras on", async () => {
+        for (const role of idle) {
+          for (const port of await pageLocalIcePorts(pages.get(role))) netemTiers.applyParticipantTierOverride(port, badTier);
+        }
+      }, 30000);
+      await phase("clean again, cameras still on", async () => netemTiers.liftTierOverrides(), 15000);
+      await phase("video off", videoOff, 40000);
+    }
+    const quietMs = Number(process.env.MEDIA_E2E_RESEND_QUIET_MS || 120000);
+    await phase("first half of the quiet", null, quietMs / 2);
+    await phase("second half of the quiet", null, quietMs / 2);
+    // The video comes back: how long until P1 sees frames of it and until
+    // the ladder is at the top.
+    const videoBackAt = sampler.elapsed();
+    const back = {};
+    await Promise.all(["P2", "P3"].map(async (role) => {
+      const started = Date.now();
+      const id = await participantIDFor(pages.get("P1"), names[roles.indexOf(role)]);
+      if (role === "P3") await audioOnly(role, false); else await press(role, "camera", true);
+      const seen = await waitForTileState(pages.get("P1"), id, "camera", "on", 60000).then(() => Date.now() - started, () => null);
+      const top = await waitForTopAutomaticLevel(role, 90000, "after the video came back").then(() => Date.now() - started, () => null);
+      back[role] = { cameraOnAtP1Ms: seen, topLevelMs: top };
+    }));
+    await delay(12000);
+    phases.push({ name: "video back", from: videoBackAt, to: sampler.elapsed() });
+    audioStop = true;
+    await audioLoop;
+    await sampler.stop();
+    const median = (values) => {
+      const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+      return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
+    };
+    const max = (values) => {
+      const finite = values.filter(Number.isFinite);
+      return finite.length ? Math.max(...finite) : null;
+    };
+    console.log(`[resend] load ${hostAndTierSnapshot("resends").loadavg.map((value) => value.toFixed(1)).join("/")}`);
+    const report = {};
+    for (const role of roles) {
+      report[role] = phases.map(({ name, from, to }) => {
+        const samples = sampler.timeline.get(role).filter((sample) => sample.t >= from && sample.t < to);
+        const audio = (audioSamples[role] || []).filter((sample) => sample.t >= from && sample.t < to);
+        return {
+          phase: name, seconds: Math.round(to - from),
+          videoBytesKbps: median(samples.map((sample) => sample.videoKbps)), videoBytesKbpsMax: max(samples.map((sample) => sample.videoKbps)),
+          framesPerSecond: median(samples.map((sample) => sample.framesPerSample)),
+          resentKbps: median(samples.map((sample) => sample.resentKbps)),
+          nacks: samples.reduce((sum, sample) => sum + (sample.nacksPerSample || 0), 0),
+          sentKbps: median(samples.map((sample) => sample.sentKbps)),
+          estimateKbps: median(samples.map((sample) => sample.estimateKbps)), estimateMinKbps: samples.length ? Math.min(...samples.map((sample) => sample.estimateKbps).filter((value) => Number.isFinite(value) && value > 0), Infinity) : null,
+          minLevel: samples.length ? Math.min(...samples.map((sample) => sample.level)) : null,
+          poorSeconds: samples.filter((sample) => sample.poor).length,
+          audioLossPctAtP1: audio.length ? median(audio.map((sample) => sample.lossPct)) : undefined,
+          audioLossPctMaxAtP1: audio.length ? max(audio.map((sample) => sample.lossPct)) : undefined,
+          audioJitterMsAtP1: audio.length ? median(audio.map((sample) => sample.jitterMs)) : undefined
+        };
+      });
+      for (const row of report[role]) console.log(`[resend] ${role} ${JSON.stringify(row)}`);
+    }
+    for (const { name, from, to } of phases) {
+      const inside = p1Video.filter((sample) => sample.t >= from && sample.t < to);
+      if (inside.length < 2) continue;
+      const first = inside[0];
+      const last = inside.at(-1);
+      console.log(`[resend] P1 receives ${JSON.stringify({
+        phase: name, framesPerSecond: Math.round((last.frames - first.frames) / Math.max(1, last.t - first.t) * 10) / 10,
+        freezes: last.freezes - first.freezes, freezeSeconds: Math.round((last.freezeSeconds - first.freezeSeconds) * 10) / 10,
+        plis: last.plis - first.plis
+      })}`);
+    }
+    console.log(`[resend] video back: ${JSON.stringify(back)}`);
+    recordEvidence("resends-under-upload-loss", { phases, report, back });
+  } finally {
+    audioStop = true;
+    await audioLoop.catch(() => {});
+    if (sampler) await sampler.stop();
+    if (armer) armer.stopped = true;
+    netemTiers.liftTierOverrides();
+    clearRoomProfiles();
+    await audioOnly("P3", false).catch(() => {});
+    for (const role of ["P2", "P4"]) await press(role, "camera", true).catch(() => {});
+    await press("P4", "mic", true).catch(() => {});
   }
 }
 
@@ -5567,6 +5795,7 @@ const scenarios = [
   { name: "path-change-auto-ice-restart", group: "resilience", description: "One participant's current UDP path dies for good: the client finds a working path on its own without a reload, keeps its identity, and the other three keep talking.", run: scenarioPathChangeAutoIceRestart, netns: true },
   { name: "slow-uplink-room", group: "resilience", description: "One participant's upload alone is thin and lossy: the room still hears it, its camera degrades for the others, and its clean download keeps everyone else's camera sharp.", run: scenarioSlowUplinkRoom, netns: true },
   { name: "light-senders-after-disturbance", description: "After one short disturbance on a clean link, participants with the camera off keep the top level and their audio bitrate, and their camera starts at the top level; prints what the disturbance did to every sender's estimate.", run: scenarioLightSendersAfterDisturbance, netns: true },
+  { name: "resends-under-upload-loss", group: "measure", description: "A measurement: what three senders resend on a lossy upload, what a fourth participant gets of their cameras, and what they still send once their video is off.", run: scenarioResendsUnderUploadLoss, netns: true },
   { name: "bursty-link-room", group: "resilience", description: "One participant's link drops packets in bursts and reorders and duplicates them: audio both ways keeps flowing with no gap over 3 s, and the room recovers.", run: scenarioBurstyLinkRoom, netns: true },
   { name: "all-impaired-room", group: "resilience", description: "Every link is bad and bad differently (moderate, thin uplink, severe, capped) for 40 s: everyone keeps hearing someone, nobody goes Offline or into a reconnect storm, and the room recovers.", run: scenarioAllImpairedRoom, netns: true },
   { name: "sharer-reconnect-mid-share-impaired", group: "resilience", description: "The screen-share owner on a moderate link drops signaling mid-share: the share ends cleanly everywhere and the lease is free again.", run: scenarioSharerReconnectMidShareImpaired, netns: true },
@@ -5605,7 +5834,7 @@ function scenarioFilter() {
 const shardSeconds = {
   "cold-join-under-impairment": 91, "one-fast-three-bad-uplinks": 78, "all-four-impaired": 72,
   "bad-downlink-among-bad-senders": 69, "delay-and-jitter-links": 66, "all-fast-link-top-quality": 66,
-  "light-senders-after-disturbance": 170,
+  "light-senders-after-disturbance": 110,
   "fluctuating-link": 43, "mixed-quality-room": 36, "slow-uplink-room": 34, "all-distinct-qualities": 33,
   "slow-bandwidth-room": 29, "blackout-and-recovery": 27, "reconnect-after-expiry-under-impairment": 25,
   "ice-restart-under-impairment": 25, "reconnect-under-impairment": 25, "screen-share-mixed-quality": 22,
