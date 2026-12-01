@@ -6019,9 +6019,9 @@ async function runDiagnosticsUpdate() {
   let sentBytes = 0;
   // Frames this participant's video encoders have produced, summed over its
   // outgoing video streams; null when a stream is there but does not report
-  // the count. Bytes do not say whether video is being sent: the browser
-  // pads an idle video stream to probe the link (measured with the camera
-  // off: 70 to 294 kbps of video-stream bytes, 0 frames).
+  // the count. Bytes do not say whether video is being sent: resends leave
+  // with the camera off too (measured: 70 to 294 kbps of video-stream
+  // bytes, 0 frames, while the server asked for them without limit).
   let encodedVideoFrames = 0;
   let receivedBytes = 0;
   let sentAudioBytes = 0;

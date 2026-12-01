@@ -348,7 +348,7 @@ what should change. Fixing an issue means flipping that assertion.
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
-- **Fixed: B1–B9 and B11–B24.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B25.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -728,29 +728,22 @@ what should change. Fixing an issue means flipping that assertion.
     runs of the scenario alone, in a fresh room (both camera-off
     participants at level 3 after the 40 s and when the camera came on, the
     audio at 90-97 kbps, the estimate itself still at 115 kbps, as it must).
-    Run after other scenarios in the same room it did nothing: there the
-    browser pads the idle video stream to probe the link, 70 to 294 kbps of
-    video-stream bytes with the camera off and 0 frames, and the participant
-    was "poor" for the whole 40 s again. The padding also brings the
-    estimate back, after about 10 s instead of never.
+    Run after other scenarios in the same room it did nothing: there a
+    participant with the camera off was still sending 70 to 294 kbps of
+    video-stream bytes with 0 frames, and was "poor" for the whole 40 s
+    again. (I took those bytes for the browser padding its idle stream.
+    They were resends the server went on asking for: B25.)
     The scenario checks that a camera-off participant never reads as "poor"
     once the disturbance is over while its estimate is under the bar, that
     it is at level 3 after the 40 s and when its camera comes on, and that
     its audio is not cut. It repeats the disturbance up to three times when
     no camera-off estimate was cut (the microphone-on participant's came
-    back by itself within 2 s in 2 of 7 runs). It starts in a fresh room
-    and says whether the rule was exercised instead of failing when it was
-    not: in CI it first ran after three other scenarios, the camera-off and
-    the audio-only participant were padding 236 and 635 kbps, no estimate
-    starved, and a check that demanded a starved estimate failed the job
-    with every other check holding.
-    Open, not looked into: that padding. A participant with the camera off
-    or in audio-only mode, in a room it has been in for a while, sent 70 to
-    635 kbps of video-stream bytes with no frame in them (770 kbps in all
-    for the audio-only one in CI, against about 95 kbps of audio). It is
-    the browser probing the link, and it is what brings a starved estimate
-    back; it is also several times the audio of a participant who asked to
-    send audio only.
+    back by itself within 2 s in 2 of 7 runs). It says whether the rule was
+    exercised instead of failing when it was not: in CI it first ran after
+    three other scenarios, the camera-off and the audio-only participant
+    were resending 236 and 635 kbps (B25), no estimate starved, and a check
+    that demanded a starved estimate failed the job with every other check
+    holding.
     Left as it is: (1) the camera turned on while the estimate is still
     starved. With the microphone on the estimate was back over 400 kbps
     within 2 s and the level stayed 3 (18 of 18 starts). A muted participant
@@ -770,6 +763,56 @@ what should change. Fixing an issue means flipping that assertion.
     for an automatic pause only (`videoSuspendedAutomatically`).
     The test camera is not a real camera, and none of this was run in
     Firefox or Safari.
+  - B25, the server asking for the same packet without end: the SFU's NACK
+    generator ran with the library's defaults. It asks again for every
+    missing packet every 100 ms for as long as the packet is among the last
+    512 it expects, with no limit, and it does not see the resend arrive
+    (that comes on the retransmission stream), so it went on asking for
+    packets it already had. B8 had cut the viewers' NACKs and left this one.
+    Measured in `resends-under-upload-loss` (opt-in): three cameras of about
+    110 kbps on 10 % upload loss for 30 s, a fourth participant watching on
+    a clean link, then the link clean, then the video off.
+
+    | at most | resent per sender in the loss | on the wire per sender | the viewer gets (45 fps clean) | frozen, summed | after the video is off |
+    | --- | --- | --- | --- | --- | --- |
+    | no limit | 839-898 kbps | 1132-1354 kbps | 10 fps | 62 s | 49-1003 kbps and 10 NACKs a second, for good |
+    | 8 | 60-108 | 229-334 | 9.9, 10 | 51, 52 s | 0 |
+    | 4 | 24-53 | 158-265 | 14.7, 14.7 | 28, 32 s | 0 |
+    | 3 | 23-38 | 198-254 | 12.8, 14.6 | 53, 44 s | 0 |
+    | 2 | 14-25 | 150-249 | 15.6, 15.5 | 30, 29 s | 0 |
+
+    One run without a limit, two with each. So a lossy upload carried 8 to
+    10 times its video in resends, about 80 to 95 for every packet lost, and
+    the picture was worse for it. When the video stopped the window stopped
+    moving and the asking never ended: in another run a muted participant
+    with the camera off sent 1.3 mbit/s for the two minutes watched. With
+    the video off before the link went bad nothing was resent at all, which
+    is why a fresh room never showed it. Without a limit the senders'
+    ladders also stayed at the top level through the loss (the resends hid
+    it from them); with one they step down, as they are meant to on a lossy
+    upload. On the `moderate` tier (200 kbit, 200 ms, 8 %) the picture is
+    gone with or without a limit; afterwards the viewer got 9.6 fps without
+    one and 18.9 and 23.5 with 2 and 4, and without one the senders went on
+    resending 848 to 1332 kbps.
+    The limit is 2 (`MaxNacksPerLostPacket` in `internal/webrtc/peer.go`).
+    Runs with 2, 3 and 4 could not be told apart by picture (two runs of one
+    limit differ as much as two limits do; when each sender's ladder steps
+    down decides more), so it is the smallest: two requests repair 99 % of
+    what a random 10 % loss takes, and on a slow link every further request
+    is a duplicate resend.
+    `TestIngressAsksForALostVideoPacketAFewTimesOnly` (15 or 16 requests in
+    1.5 s of silence without the limit).
+    Checked for what the resends may have been hiding: the Go weak-network
+    suite, `slow-uplink-room`, `bursty-link-room`, `all-impaired-room` and
+    the two-person suite pass unchanged. In `one-fast-three-bad-uplinks`
+    the participant on the good link stepped down once, reading 10.4 % in
+    the second the bad uploads were armed, in 1 of 5 runs with the limit
+    and 0 of 4 without; in the other runs it read 0 to 1.6 % there with or
+    without it. The same check had failed twice on CI before the limit
+    existed (`96bd515`, `9e97763`), so the limit is not shown to be its
+    cause, and not shown not to add to it.
+    Not done: telling the generator that a resend arrived, so that it stops
+    at once. One browser, a test camera, random loss on an emulated link.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the

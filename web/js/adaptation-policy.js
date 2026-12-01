@@ -573,9 +573,10 @@ function createRTTBaseline(bucketSamples = 60) {
 // (0 s for a participant the disturbance had not touched). So while this
 // participant encodes no video frame the estimate is left out of the verdict
 // (returned as undefined, "not measured"); round trip, loss and jitter still
-// count. Frames, not bytes: in a room with some history the browser pads the
-// idle video stream to probe the link (70 to 294 kbps of video-stream bytes
-// with the camera off, 0 frames), and a rule on bytes then did nothing.
+// count. Frames, not bytes: video-stream bytes can leave a participant whose
+// camera is off (70 to 294 kbps with 0 frames, resends the server went on
+// asking for until it was given a limit), and a rule on bytes then did
+// nothing.
 // An automatic pause is not such a case: its own recovery rules already
 // allow for a starved estimate and stay as they were. A frame count that is
 // not measured (null) keeps the estimate.
