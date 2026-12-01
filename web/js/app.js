@@ -4545,7 +4545,9 @@ function connectSocket(name, password) {
           if (participantElements.get(leftParticipant.id)?.item === element.item) {
             element.item.remove();
             participantElements.delete(leftParticipant.id);
-            remoteTrackMemory?.forget(leftParticipant.id);
+            // remoteTrackMemory keeps this participant's tracks: a resume
+            // inside the grace window rebinds them on participant_joined,
+            // usually after this timer (remote-track-memory.js).
             if (stageFocusParticipantID === leftParticipant.id) clearStageFocus(true);
             remoteCameraLayerTracks.delete(leftParticipant.id);
             const orderIndex = participantOrder.indexOf(leftParticipant.id);
