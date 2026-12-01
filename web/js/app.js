@@ -2333,7 +2333,8 @@ function noteSimulcastLayerMode(scalabilityMode) {
   const now = Date.now();
   if (now - videoSimulcastModeSample.at >= 900) {
     if (videoSimulcastModeSample.at) {
-      videoSimulcastModeSamples = [...videoSimulcastModeSamples, videoSimulcastModeSample.modes].slice(-5);
+      videoSimulcastModeSamples.push(videoSimulcastModeSample.modes);
+      if (videoSimulcastModeSamples.length > 5) videoSimulcastModeSamples.shift();
     }
     videoSimulcastModeSample = { at: now, modes: [] };
     const codec = videoCodecApplied;
@@ -2722,7 +2723,7 @@ function syncLoginURL() {
 
 function updateConnectionMethodSummary() {
   const method = connectionMethodOptions.get(connectionMethod);
-  if (connectionPreference) connectionPreference.textContent = `Connection method: ${method?.label || "Automatic"}`;
+  if (connectionPreference) setTextIfChanged(connectionPreference, `Connection method: ${method?.label || "Automatic"}`);
 }
 
 // The Live status card shows the transport actually in use (from the selected
@@ -4970,23 +4971,34 @@ const popoverStatMap = {
 };
 const popoverStatEntries = Object.entries(popoverStatMap);
 
+// A popover stat's enclosing row is fixed in the markup, so the closest()
+// lookup runs once per element instead of on every stats tick.
+const popoverStatRowCache = new WeakMap();
+
+function popoverStatRowFor(element) {
+  if (popoverStatRowCache.has(element)) return popoverStatRowCache.get(element);
+  const row = element.closest("[data-popover-stat]");
+  if (row) popoverStatRowCache.set(element, row);
+  return row;
+}
+
 function syncConnectionPopoverStats() {
   if (!connectionPopover || connectionPopover.hidden) return;
   let available = false;
   popoverStatEntries.forEach(([sourceID, targetID]) => {
     const {source, sourceRow, target, targetRow} = popoverStatRefs(sourceID, targetID);
     const visible = Boolean(source && target && sourceRow && !sourceRow.hidden);
-    if (target) target.textContent = source?.textContent || "";
-    if (targetRow) targetRow.hidden = !visible;
+    if (target) setTextIfChanged(target, source?.textContent || "");
+    if (targetRow && targetRow.hidden !== !visible) targetRow.hidden = !visible;
     available ||= visible;
   });
 
   const renderMetric = (key, value) => {
     const target = metricElement(`popover-stat-${key}`);
-    const row = target?.closest("[data-popover-stat]");
+    const row = target ? popoverStatRowFor(target) : null;
     const visible = value !== null && value !== undefined && value !== "";
     if (target && visible) setTextIfChanged(target, value);
-    if (row) row.hidden = !visible;
+    if (row && row.hidden !== !visible) row.hidden = !visible;
     available ||= visible;
   };
   renderMetric("path", connectionMetrics.icePath);
@@ -5003,15 +5015,16 @@ function syncConnectionPopoverStats() {
 
 function updateConnectionPopover(level, label) {
   if (!connectionPopover) return;
-  if (connectionPopoverTitle) connectionPopoverTitle.textContent = label;
+  if (connectionPopoverTitle) setTextIfChanged(connectionPopoverTitle, label);
   const audioAvailable = Boolean(localStream?.getAudioTracks().length);
   const audioText = !audioAvailable ? "Audio is not available yet." : "Audio is connected.";
   const videoText = receiveVideoEnabled ? "Incoming video is on for this device." : "Incoming video is off for this device.";
   if (connectionPopoverCopy) {
     const failureText = label === "Offline" ? `${connectionMethodFailureMessage()} ` : "";
-    connectionPopoverCopy.textContent = `${failureText}${audioText} ${videoText}`;
+    setTextIfChanged(connectionPopoverCopy, `${failureText}${audioText} ${videoText}`);
   }
-  connectionPopover.dataset.level = level || "connecting";
+  const levelValue = level || "connecting";
+  if (connectionPopover.dataset.level !== levelValue) connectionPopover.dataset.level = levelValue;
   syncConnectionPopoverStats();
 }
 
