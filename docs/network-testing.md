@@ -204,8 +204,9 @@ what should change. Fixing an issue means flipping that assertion.
   packet as a sign of life (`lastPacketAt`, read by `hasRecentPacket`), so
   it kept choosing P1's medium layer for P3, which wanted it, and held back
   the low layer; P3 received nothing of P1. Where the layer went silent
-  instead, the SFU fell back to low after 3 s and P3 showed 180 px. The SFU
-  now counts a layer live only for a packet of a newer frame
+  instead, the SFU fell back to low after 3 s and P3 showed 180 px. (Since
+  the layer liveness change, a silent layer stops counting after 1 s:
+  `cameraLayerStallWindow`; see the section below.) The SFU now counts a layer live only for a packet of a newer frame
   (`noteVideoPacket`: an RTP timestamp past the newest, and a step back of
   more than 10 s as a new base), with
   `TestResentPacketsDoNotKeepAStoppedCameraLayerSelected`.
@@ -465,7 +466,9 @@ what should change. Fixing an issue means flipping that assertion.
     It drives the quality ladder and, since the fix under
     `simulcast-mixed-room` above, counts in the receiver's camera layer
     choice too (`cameraLayerLossPct`: the higher of it and the camera's own
-    inbound loss); not the pause. The loss is counted before NACK
+    inbound loss, which since the camera-layer change is first discounted by
+    each sender's reported uplink loss, `cameraStreamsLossPct`); not the
+    pause. The loss is counted before NACK
     repair (since the fix below), so a 12 % download reads about 12 % steadily
     and crosses the 10 % critical bar in most samples, and pausing the own
     camera cannot help a download: when it drove the pause too, the camera was
@@ -770,7 +773,9 @@ what should change. Fixing an issue means flipping that assertion.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
-    picture together cost the encoder one keyframe.
+    picture together cost the encoder one keyframe. (Since the per-receiver
+    limit, a receiver's relayed PLI/FIR is also at most one a second,
+    `receiverKeyFrameRequestInterval`; see the section below.)
     `TestSubscriberKeyFrameRequestsFanInToPublisher`,
     `TestLayerTransitionKeyFrameRetriesPerReceiver`.
   - B3, frames over 128 packets dropped whole: `maxFramePackets` is 512, so a
@@ -907,6 +912,59 @@ what should change. Fixing an issue means flipping that assertion.
   (no participant may hear total silence from the room for more than
   `SOAK_STRICT_ROOM_SILENCE_MS`, default 3000) and counts reconnects from
   the moment the tiers are armed.
+
+### Clean viewer, two bad peers (4-person room)
+
+Changes for a clean viewer with two impaired peers in the same room. The
+server side is in `internal/media/router.go`, the client side in
+`web/js/app.js` and `web/js/adaptation-policy.js`.
+
+- **Keyframe requests stay on the receiver's layer.** After a completed
+  renegotiation, `requestVideoKeyFrame` asks only the simulcast layer selected
+  for that receiver, not every layer.
+  `TestRenegotiationKeyFrameRequestOnlyReachesTheReceiversLayer`.
+- **Late marker frames are counted.** A frame discarded because a newer frame
+  started before its marker arrived increments
+  `slowmeet_video_frames_dropped_total{reason="incomplete"}` and triggers the
+  drop keyframe repair. `TestLateMarkerFrameIsCountedAndAsksForAKeyFrame`.
+- **Receiver REMB is not relayed.** `routeRTCPFeedback` drops it like the other
+  subscriber-side feedback, and it is counted in metrics only.
+  `TestReceiverREMBIsNotRelayedToPublisher`.
+- **Receiver PLI/FIR is limited per receiver.** At most one is relayed per
+  second per receiver (`receiverKeyFrameRequestInterval`), and the slot is used
+  only when the shared budget grants the request.
+  `TestReceiverKeyFrameRequestsAreLimitedPerReceiver`.
+- **Simulcast layer liveness.** `cameraLayerStallWindow` (1 s) is how long a
+  layer may go without a new frame before it stops counting as live.
+  `cameraLayerRecoverWindow` (2 s) is how long a layer that went stale must
+  keep delivering before it is preferred again. `cameraLayerFallbackWindow`
+  (3 s) is the last-resort window. `selectedCameraLayerLocked` runs three
+  passes: strict (live and recovered), then any layer with a frame within 1 s,
+  then any layer with a frame within 3 s.
+  `TestPreferredCameraLayerFallsBackAfterStallWindow`,
+  `TestResumedCameraLayerWaitsForRecoverWindow`,
+  `TestSparseSoleCameraLayerStaysSelected`,
+  `TestMediumResumesFirstThenHighWaitsForItsRecoverWindow`.
+- **Camera layer on the client.** The layer a viewer requests is chosen from
+  its camera loss after `cameraStreamsLossPct` removes each sender's reported
+  uplink loss, so a sender's own uplink does not read as this viewer's
+  download loss. `scripts/test-adaptation.js` and
+  `scripts/test-room-network-scenarios.js`.
+- **Remote tile badges.** `classifyRemoteParticipantQuality` ignores the local
+  RTT, keeps the current badge on windows under 10 packets, and reads poor for
+  an empty window from a subscribed sender that should be sending. A local
+  connection drop shows on the local tile; remote badges go neutral and are not
+  reclassified while the local link is down.
+  `scripts/test-room-network-scenarios.js`.
+- **Video stalled.** A remote camera that is on but has decoded no frame for
+  3 s gets `data-video-stalled` and a "Video stalled" chip. The avatar shows,
+  and the hidden video keeps playing. `web/js/app.js`.
+
+Still deferred: a per-sender camera layer (the receiver picks one layer per
+camera, not per sender), partial-frame forwarding (an incomplete frame is
+dropped whole), switching layers at a keyframe (a layer change does not wait
+for a keyframe on the new layer), a "reconnecting" state during the grace
+window, and Opus RED.
 
 ### Opt-in resilience tests
 
