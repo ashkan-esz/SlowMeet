@@ -3768,10 +3768,11 @@ function applySpeakerState(participantID, speaking) {
 // flips in one frame; each flip must update state only, with exactly one
 // layout pass afterwards.
 function refreshPrimarySpeaker() {
-  const eligible = new Map([...speakerLevels].filter(([id]) => {
+  const eligible = new Map();
+  for (const [id, level] of speakerLevels) {
     const item = participantElements.get(id)?.item;
-    return activeSpeakers.has(id) && item?.dataset.mic !== "off";
-  }));
+    if (activeSpeakers.has(id) && item?.dataset.mic !== "off") eligible.set(id, level);
+  }
   meetingViewState.activeSpeakerId = typeof chooseActiveSpeaker === "function"
     ? chooseActiveSpeaker(eligible)
     : [...eligible.keys()].sort()[0] || null;
