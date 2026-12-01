@@ -124,20 +124,34 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		cfg := store.Current()
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"max_participants":          cfg.MaxParticipants,
-			"default_video_quality":     cfg.DefaultVideoQuality,
-			"video_codecs":              cfg.EffectiveVideoCodecs(),
-			"default_video_codec":       cfg.EffectiveDefaultVideoCodec(),
-			"max_video_quality":         cfg.EffectiveMaxVideoQuality(),
-			"default_video_fps":         cfg.DefaultVideoFPS,
-			"default_audio_bitrate":     cfg.DefaultAudioBitrate,
-			"max_video_bitrate":         cfg.MaxVideoBitrate,
-			"max_video_fps":             cfg.MaxVideoFPS,
-			"max_audio_bitrate":         cfg.MaxAudioBitrate,
-			"screen_share_enabled":      cfg.EnableScreenShare,
-			"retain_chat_history":       cfg.RetainChatHistory,
-			"meeting_password_required": cfg.MeetingPassword != "",
+		_ = json.NewEncoder(w).Encode(struct {
+			DefaultAudioBitrate     int      `json:"default_audio_bitrate"`
+			DefaultVideoCodec       string   `json:"default_video_codec"`
+			DefaultVideoFPS         int      `json:"default_video_fps"`
+			DefaultVideoQuality     string   `json:"default_video_quality"`
+			MaxAudioBitrate         int      `json:"max_audio_bitrate"`
+			MaxParticipants         int      `json:"max_participants"`
+			MaxVideoBitrate         int      `json:"max_video_bitrate"`
+			MaxVideoFPS             int      `json:"max_video_fps"`
+			MaxVideoQuality         string   `json:"max_video_quality"`
+			MeetingPasswordRequired bool     `json:"meeting_password_required"`
+			RetainChatHistory       bool     `json:"retain_chat_history"`
+			ScreenShareEnabled      bool     `json:"screen_share_enabled"`
+			VideoCodecs             []string `json:"video_codecs"`
+		}{
+			DefaultAudioBitrate:     cfg.DefaultAudioBitrate,
+			DefaultVideoCodec:       cfg.EffectiveDefaultVideoCodec(),
+			DefaultVideoFPS:         cfg.DefaultVideoFPS,
+			DefaultVideoQuality:     cfg.DefaultVideoQuality,
+			MaxAudioBitrate:         cfg.MaxAudioBitrate,
+			MaxParticipants:         cfg.MaxParticipants,
+			MaxVideoBitrate:         cfg.MaxVideoBitrate,
+			MaxVideoFPS:             cfg.MaxVideoFPS,
+			MaxVideoQuality:         cfg.EffectiveMaxVideoQuality(),
+			MeetingPasswordRequired: cfg.MeetingPassword != "",
+			RetainChatHistory:       cfg.RetainChatHistory,
+			ScreenShareEnabled:      cfg.EnableScreenShare,
+			VideoCodecs:             cfg.EffectiveVideoCodecs(),
 		})
 	})
 	participantPreview := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -621,26 +635,66 @@ func (s *Server) Close() {
 	s.hub.Close()
 }
 
+// publicConfigBody is the configuration returned to admin clients. Its fields
+// are declared in JSON key order, which is the order encoding/json writes.
+type publicConfigBody struct {
+	DefaultAudioBitrate      int      `json:"default_audio_bitrate"`
+	DefaultVideoCodec        string   `json:"default_video_codec"`
+	DefaultVideoFPS          int      `json:"default_video_fps"`
+	DefaultVideoQuality      string   `json:"default_video_quality"`
+	EnabledConnectionMethods []string `json:"enabled_connection_methods"`
+	MaxAudioBitrate          int      `json:"max_audio_bitrate"`
+	MaxParticipants          int      `json:"max_participants"`
+	MaxVideoBitrate          int      `json:"max_video_bitrate"`
+	MaxVideoFPS              int      `json:"max_video_fps"`
+	MaxVideoQuality          string   `json:"max_video_quality"`
+	RetainChatHistory        bool     `json:"retain_chat_history"`
+	ScreenShareEnabled       bool     `json:"screen_share_enabled"`
+	VideoCodecs              []string `json:"video_codecs"`
+}
+
+func newPublicConfigBody(cfg config.Config) publicConfigBody {
+	return publicConfigBody{
+		DefaultAudioBitrate:      cfg.DefaultAudioBitrate,
+		DefaultVideoCodec:        cfg.EffectiveDefaultVideoCodec(),
+		DefaultVideoFPS:          cfg.DefaultVideoFPS,
+		DefaultVideoQuality:      cfg.DefaultVideoQuality,
+		EnabledConnectionMethods: cfg.EffectiveEnabledConnectionMethods(),
+		MaxAudioBitrate:          cfg.MaxAudioBitrate,
+		MaxParticipants:          cfg.MaxParticipants,
+		MaxVideoBitrate:          cfg.MaxVideoBitrate,
+		MaxVideoFPS:              cfg.MaxVideoFPS,
+		MaxVideoQuality:          cfg.EffectiveMaxVideoQuality(),
+		RetainChatHistory:        cfg.RetainChatHistory,
+		ScreenShareEnabled:       cfg.EnableScreenShare,
+		VideoCodecs:              cfg.EffectiveVideoCodecs(),
+	}
+}
+
 func writePublicConfig(w http.ResponseWriter, cfg config.Config) {
-	writePublicConfigWithFields(w, cfg, nil)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(newPublicConfigBody(cfg))
 }
 
 // writePublicConfigWithFields writes the public configuration plus extra
-// top-level fields, such as the persistence flag on admin saves.
+// top-level fields, such as the persistence flag on admin saves. Extra keys
+// are dynamic, so the typed body is merged through a map; UseNumber keeps
+// numbers byte-for-byte so the output matches the typed encoding.
 func writePublicConfigWithFields(w http.ResponseWriter, cfg config.Config, extra map[string]any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	fields := map[string]any{
-		"max_participants": cfg.MaxParticipants, "max_video_bitrate": cfg.MaxVideoBitrate,
-		"default_video_quality": cfg.DefaultVideoQuality,
-		"video_codecs":          cfg.EffectiveVideoCodecs(),
-		"default_video_codec":   cfg.EffectiveDefaultVideoCodec(),
-		"max_video_quality":     cfg.EffectiveMaxVideoQuality(),
-		"default_video_fps":     cfg.DefaultVideoFPS, "default_audio_bitrate": cfg.DefaultAudioBitrate,
-		"max_video_fps": cfg.MaxVideoFPS, "max_audio_bitrate": cfg.MaxAudioBitrate,
-		"screen_share_enabled":       cfg.EnableScreenShare,
-		"retain_chat_history":        cfg.RetainChatHistory,
-		"enabled_connection_methods": cfg.EffectiveEnabledConnectionMethods(),
+	data, err := json.Marshal(newPublicConfigBody(cfg))
+	if err != nil {
+		http.Error(w, "encode configuration", http.StatusInternalServerError)
+		return
+	}
+	fields := make(map[string]any, len(extra))
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		http.Error(w, "encode configuration", http.StatusInternalServerError)
+		return
 	}
 	for key, value := range extra {
 		fields[key] = value
@@ -790,17 +844,24 @@ func writeICEConfig(w http.ResponseWriter, cfg config.Config, iceServers []brows
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ice_servers":          iceServers,
-		"ice_transport_policy": iceTransportPolicy,
-		"simulcast_enabled":    cfg.SimulcastEnabled,
+	_ = json.NewEncoder(w).Encode(struct {
+		ConnectionMethods    []browserConnectionMethod `json:"connection_methods"`
+		ICEServers           []browserICEServer        `json:"ice_servers"`
+		ICETransportPolicy   string                    `json:"ice_transport_policy"`
+		OpusDTXEnabled       bool                      `json:"opus_dtx_enabled"`
+		SimulcastEnabled     bool                      `json:"simulcast_enabled"`
+		TURNTCPRotateSeconds int                       `json:"turn_tcp_rotate_seconds"`
+	}{
+		ConnectionMethods:  browserConnectionMethods(cfg, iceServers),
+		ICEServers:         iceServers,
+		ICETransportPolicy: iceTransportPolicy,
 		// The server's default for Opus DTX; each participant can override
 		// it for their own audio in Settings.
-		"opus_dtx_enabled":   cfg.OpusDTXEnabled,
-		"connection_methods": browserConnectionMethods(cfg, iceServers),
+		OpusDTXEnabled:   cfg.OpusDTXEnabled,
+		SimulcastEnabled: cfg.SimulcastEnabled,
 		// Whole seconds between relay-rotation ICE restarts on TURN/TCP and
 		// TURN/TLS paths; 0 disables rotation in the browser.
-		"turn_tcp_rotate_seconds": int(cfg.TURNTCPRotateInterval / time.Second),
+		TURNTCPRotateSeconds: int(cfg.TURNTCPRotateInterval / time.Second),
 	})
 }
 
