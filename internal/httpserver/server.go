@@ -678,23 +678,23 @@ func writePublicConfig(w http.ResponseWriter, cfg config.Config) {
 }
 
 // writePublicConfigWithFields writes the public configuration plus extra
-// top-level fields, such as the persistence flag on admin saves. Extra keys
-// are dynamic, so the typed body is merged through a map; UseNumber keeps
-// numbers byte-for-byte so the output matches the typed encoding.
+// top-level fields, such as the persistence flag on admin saves. The extra
+// keys are dynamic, so this path stays a map; keep its keys in step with
+// publicConfigBody.
 func writePublicConfigWithFields(w http.ResponseWriter, cfg config.Config, extra map[string]any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	data, err := json.Marshal(newPublicConfigBody(cfg))
-	if err != nil {
-		http.Error(w, "encode configuration", http.StatusInternalServerError)
-		return
-	}
-	fields := make(map[string]any, len(extra))
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if err := decoder.Decode(&fields); err != nil {
-		http.Error(w, "encode configuration", http.StatusInternalServerError)
-		return
+	fields := map[string]any{
+		"max_participants": cfg.MaxParticipants, "max_video_bitrate": cfg.MaxVideoBitrate,
+		"default_video_quality": cfg.DefaultVideoQuality,
+		"video_codecs":          cfg.EffectiveVideoCodecs(),
+		"default_video_codec":   cfg.EffectiveDefaultVideoCodec(),
+		"max_video_quality":     cfg.EffectiveMaxVideoQuality(),
+		"default_video_fps":     cfg.DefaultVideoFPS, "default_audio_bitrate": cfg.DefaultAudioBitrate,
+		"max_video_fps": cfg.MaxVideoFPS, "max_audio_bitrate": cfg.MaxAudioBitrate,
+		"screen_share_enabled":       cfg.EnableScreenShare,
+		"retain_chat_history":        cfg.RetainChatHistory,
+		"enabled_connection_methods": cfg.EffectiveEnabledConnectionMethods(),
 	}
 	for key, value := range extra {
 		fields[key] = value
