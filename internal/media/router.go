@@ -227,7 +227,9 @@ func (t *publicationTarget) writeAudio(packet *rtp.Packet) error {
 		return err
 	}
 	t.lastAudio.Store(uint64(packet.SequenceNumber)<<32 | uint64(packet.Timestamp))
-	t.hasLastAudio.Store(true)
+	if !t.hasLastAudio.Load() {
+		t.hasLastAudio.Store(true)
+	}
 	return nil
 }
 
@@ -2075,12 +2077,17 @@ func (r *Router) requestVideoKeyFrameForPublication(pub *publication, receiverID
 // A receiver is therefore never held back by the recover window alone, and
 // never handed a layer silent for longer than a fresher one it could take.
 func (r *Router) selectedCameraLayerLocked(pub *publication, receiverID string, now time.Time) string {
+	preferred := r.cameraLayers[receiverID]
+	if !validCameraLayer(preferred) {
+		preferred = "medium"
+	}
+	preferredRank := cameraLayerRank(preferred)
 	for _, live := range [...]func(*publication, time.Time) bool{
 		(*publication).hasRecentPacket,
 		(*publication).hasFrameWithinStall,
 		(*publication).hasFrameWithin,
 	} {
-		if layer := r.nearestCameraLayerLocked(pub, receiverID, now, live); layer != "" {
+		if layer := r.nearestCameraLayerLocked(pub, receiverID, now, preferredRank, live); layer != "" {
 			return layer
 		}
 	}
@@ -2090,18 +2097,13 @@ func (r *Router) selectedCameraLayerLocked(pub *publication, receiverID string, 
 // nearestCameraLayerLocked returns the layer nearest the receiver's preferred
 // one among the publication's layers that live reports as live, or "" when
 // none is.
-func (r *Router) nearestCameraLayerLocked(pub *publication, receiverID string, now time.Time, live func(*publication, time.Time) bool) string {
-	preferred := r.cameraLayers[receiverID]
-	if !validCameraLayer(preferred) {
-		preferred = "medium"
-	}
-	preferredRank := cameraLayerRank(preferred)
+func (r *Router) nearestCameraLayerLocked(pub *publication, receiverID string, now time.Time, preferredRank int, live func(*publication, time.Time) bool) string {
 	selected := ""
 	selectedDistance := len(cameraLayersByQuality)
 	selectedRank := len(cameraLayersByQuality)
 	for rank, layer := range cameraLayersByQuality {
 		candidate := r.pubs[pub.layerKeys[rank]]
-		if candidate == nil || candidate.tracks[receiverID] == nil || !live(candidate, now) {
+		if candidate == nil || !live(candidate, now) || candidate.tracks[receiverID] == nil {
 			continue
 		}
 		distance := rank - preferredRank

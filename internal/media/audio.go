@@ -89,6 +89,9 @@ func (q *audioMailbox) enqueueSized(packet *rtp.Packet, bytes int) bool {
 func (q *audioMailbox) next() *rtp.Packet {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.count == 0 {
+		return nil
+	}
 	q.expireLocked(q.now())
 	if q.count == 0 {
 		return nil

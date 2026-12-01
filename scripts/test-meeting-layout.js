@@ -221,6 +221,95 @@ if (chooseActiveSpeaker(new Map([["muted", 9], ["quiet", 2], ["loud", 4]]), new 
   throw new Error("muted speakers must not win active-speaker selection");
 }
 
+// Reference copy of the original sort-based chooseActiveSpeaker. The single-pass
+// implementation must return identical results for every input.
+function legacyChooseActiveSpeaker(levels, mutedIds = new Set()) {
+  return [...(levels instanceof Map ? levels : new Map())]
+    .filter(([id, level]) => !mutedIds.has(id) && Number.isFinite(level))
+    .sort((left, right) => right[1] - left[1] || String(left[0]).localeCompare(String(right[0])))[0]?.[0] || null;
+}
+
+function assertActiveSpeakerMatchesLegacy(levels, mutedIds, label) {
+  const expected = legacyChooseActiveSpeaker(levels, mutedIds);
+  const actual = chooseActiveSpeaker(levels, mutedIds);
+  if (!Object.is(actual, expected)) {
+    throw new Error(`chooseActiveSpeaker ${label}: expected ${String(expected)} but got ${String(actual)}`);
+  }
+}
+
+{
+  const noMuted = new Set();
+  const mutedA = new Set(["a"]);
+  const mutedNumeric = new Set([0, 10]);
+  const nonMapInputs = [undefined, null, 0, "abc", [["a", 1]], { a: 1 }, new Set(["a"])];
+  nonMapInputs.forEach((input, index) => {
+    assertActiveSpeakerMatchesLegacy(input, noMuted, `non-Map input ${index}`);
+    assertActiveSpeakerMatchesLegacy(input, mutedA, `non-Map input ${index} with muted`);
+  });
+  assertActiveSpeakerMatchesLegacy(undefined, undefined, "undefined muted default");
+
+  const fixedCases = [
+    ["empty map", new Map()],
+    ["single entry", new Map([["x", 1]])],
+    ["single NaN entry", new Map([["x", NaN]])],
+    ["NaN, Infinity and -Infinity levels", new Map([["a", NaN], ["b", Infinity], ["c", -Infinity], ["d", 3]])],
+    ["only non-finite levels", new Map([["a", NaN], ["b", Infinity], ["c", -Infinity]])],
+    ["negative levels", new Map([["a", -1], ["b", -0.5], ["c", -3]])],
+    ["-0 before 0", new Map([["b", -0], ["a", 0]])],
+    ["0 before -0", new Map([["b", 0], ["a", -0]])],
+    ["zero id wins by level", new Map([[0, 9], [1, 2]])],
+    ["numeric ids tie", new Map([[2, 5], [10, 5], [1, 5]])],
+    ["zero id ties", new Map([[0, 5], [1, 5]])],
+    ["empty string id", new Map([["", 4], ["a", 4]])],
+    ["empty string id alone", new Map([["", 4]])],
+    ["muted winner", new Map([["muted", 9], ["quiet", 2], ["loud", 4]])]
+  ];
+  for (const [label, levels] of fixedCases) {
+    assertActiveSpeakerMatchesLegacy(levels, noMuted, label);
+    assertActiveSpeakerMatchesLegacy(levels, mutedA, `${label} with muted a`);
+    assertActiveSpeakerMatchesLegacy(levels, new Set(["muted"]), `${label} with muted`);
+    assertActiveSpeakerMatchesLegacy(levels, mutedNumeric, `${label} with numeric muted`);
+  }
+
+  // Every insertion order of tied levels exercises Map-order tie-breaking.
+  const tiedIds = ["b", "a", "B", "é", "e"];
+  const permute = (items) => (items.length <= 1
+    ? [items]
+    : items.flatMap((item, index) => permute([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [item, ...rest])));
+  for (const order of permute(tiedIds)) {
+    const levels = new Map(order.map((id) => [id, 5]));
+    assertActiveSpeakerMatchesLegacy(levels, noMuted, `tie order ${order.join(",")}`);
+    assertActiveSpeakerMatchesLegacy(levels, new Set(["a"]), `tie order ${order.join(",")} with muted a`);
+    assertActiveSpeakerMatchesLegacy(levels, new Set(["e", "B"]), `tie order ${order.join(",")} with muted e,B`);
+  }
+  // Exact localeCompare equality keeps the first entry in Map order.
+  assertActiveSpeakerMatchesLegacy(new Map([["same", 1], ["same2", 1]]), noMuted, "distinct ids tie");
+  assertActiveSpeakerMatchesLegacy(new Map([[1, 3], ["1", 3]]), noMuted, "number and string with same text");
+  assertActiveSpeakerMatchesLegacy(new Map([["1", 3], [1, 3]]), noMuted, "string then number with same text");
+
+  // Deterministic randomized comparison (LCG, fixed seed).
+  let seed = 20260429;
+  const nextRandom = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+  const pick = (items) => items[Math.floor(nextRandom() * items.length)];
+  const idAlphabet = ["a", "b", "A", "e", "é", "0", "10", ""];
+  const levelChoices = [-1, -0, 0, 1, 2, 0.5, NaN, Infinity, -Infinity];
+  for (let iteration = 0; iteration < 500; iteration += 1) {
+    const size = Math.floor(nextRandom() * 7);
+    const levels = new Map();
+    for (let index = 0; index < size; index += 1) {
+      levels.set(pick(idAlphabet), pick(levelChoices));
+    }
+    const muted = new Set();
+    for (const id of idAlphabet) {
+      if (nextRandom() < 0.25) muted.add(id);
+    }
+    assertActiveSpeakerMatchesLegacy(levels, muted, `random iteration ${iteration}`);
+  }
+}
+
 const indexSource = fs.readFileSync(path.join(__dirname, "..", "web/index.html"), "utf8");
 const appSource = fs.readFileSync(path.join(__dirname, "..", "web/js/app.js"), "utf8");
 const addParticipantStart = appSource.indexOf("function addParticipant(participant) {");

@@ -55,8 +55,13 @@ func (c Config) EffectiveDefaultVideoCodec() string {
 	if c.DefaultVideoCodec != "" {
 		return c.DefaultVideoCodec
 	}
-	if allowed := c.EffectiveVideoCodecs(); len(allowed) > 0 {
-		return allowed[0]
+	if c.VideoCodecs == nil {
+		return videoCodecOrder[0]
+	}
+	for _, codec := range videoCodecOrder {
+		if slices.Contains(c.VideoCodecs, codec) {
+			return codec
+		}
 	}
 	return VideoCodecVP8
 }
