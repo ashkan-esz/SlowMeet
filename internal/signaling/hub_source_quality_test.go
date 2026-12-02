@@ -117,6 +117,75 @@ func TestSourceQualityKeepaliveDoesNotResendStaleSelfReport(t *testing.T) {
 	}
 }
 
+// In a mixed case the SFU measures audio loss but not video loss, so the video
+// loss is the sender's own report. The keepalive re-sends the measured audio
+// while the report is fresh, which keeps the self-reported video loss fresh in
+// the browser too. Once the sender stops reporting, that self-report must age
+// out, so the keepalive stops re-sending it.
+func TestSourceQualityKeepaliveMixedCaseAgesOutStaleSelfReport(t *testing.T) {
+	t.Parallel()
+	measure := [4]int{0, -1, -1, -1} // audio loss measured; video loss and jitter are not
+	h, sender, receiver := newKeepaliveHub(t, &measure)
+	h.mu.Lock()
+	h.refreshSourceQualityFn = func() {} // no refresh timer: the test drives the clock
+	h.mu.Unlock()
+	start := time.Now()
+
+	h.noteSourceQuality(sender, 80, -1, -1, start)
+	if got := len(receiver.outbound); got != 1 {
+		t.Fatalf("self-report: receiver got %d frames, want 1", got)
+	}
+	<-receiver.outbound
+
+	// The report is fresh at +2 s, so the steady measured uplink is re-sent.
+	h.relaySourceQuality("p0", start.Add(sourceQualityKeepaliveInterval))
+	if got := len(receiver.outbound); got != 1 {
+		t.Fatalf("mixed case with a fresh report at +2 s: receiver got %d frames, want 1", got)
+	}
+	if frame := <-receiver.outbound; frame.msg == nil || frame.msg.UplinkLoss10 != 80 || frame.msg.AudioLoss10 != 0 {
+		t.Fatalf("keepalive frame = %+v, want audio loss 0 and the self-reported loss 80", frame.msg)
+	}
+
+	// The sender has stopped reporting: the report is stale at +6 s and +10 s.
+	for _, elapsed := range []time.Duration{6 * time.Second, 10 * time.Second} {
+		h.relaySourceQuality("p0", start.Add(elapsed))
+		if got := len(receiver.outbound); got != 0 {
+			t.Fatalf("stale self-report re-sent at +%s: receiver got %d frames, want 0", elapsed, got)
+		}
+	}
+}
+
+// The same mixed case with the sender still reporting about once a second keeps
+// its self-reported value fresh, so the keepalive keeps re-sending it every
+// sourceQualityKeepaliveInterval.
+func TestSourceQualityKeepaliveMixedCaseKeepsFreshSelfReport(t *testing.T) {
+	t.Parallel()
+	measure := [4]int{0, -1, -1, -1}
+	h, sender, receiver := newKeepaliveHub(t, &measure)
+	h.mu.Lock()
+	h.refreshSourceQualityFn = func() {} // no refresh timer: the test drives the clock
+	h.mu.Unlock()
+	start := time.Now()
+
+	h.noteSourceQuality(sender, 80, -1, -1, start)
+	for len(receiver.outbound) > 0 {
+		<-receiver.outbound
+	}
+	for sec := 1; sec <= 10; sec++ {
+		h.noteSourceQuality(sender, 80, -1, -1, start.Add(time.Duration(sec)*time.Second))
+		want := 0
+		if sec%2 == 0 {
+			want = 1
+		}
+		if got := len(receiver.outbound); got != want {
+			t.Fatalf("report at +%ds: receiver got %d frames, want %d", sec, got, want)
+		}
+		for len(receiver.outbound) > 0 {
+			<-receiver.outbound
+		}
+	}
+}
+
 func (p *testParticipant) sourceQualityFor(participantID string) []Message {
 	p.mu.Lock()
 	defer p.mu.Unlock()
