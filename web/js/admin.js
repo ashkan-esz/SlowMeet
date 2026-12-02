@@ -236,8 +236,9 @@ function captureFormBaseline() {
   formBaseline = JSON.stringify(collectSettings());
 }
 
+// A missing baseline counts as dirty so server values can never replace input we have not snapshotted.
 function hasUnsavedEdits() {
-  return formBaseline !== null && JSON.stringify(collectSettings()) !== formBaseline;
+  return formBaseline === null || JSON.stringify(collectSettings()) !== formBaseline;
 }
 
 // Server values replace the form only when the admin has no unsaved edits to lose.
@@ -547,5 +548,7 @@ updateActiveNav();
 if (!location.hash || location.hash === "#overview") {
   window.scrollTo(0, 0);
 }
+// Snapshot the form before any async load can run, so early edits are seen as unsaved.
+captureFormBaseline();
 loadPublicPolicy();
 refreshStatus();

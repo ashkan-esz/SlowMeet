@@ -98,7 +98,9 @@ assert.match(adminSource, /applyLoadedSettings\(settingsValues\)/);
 assert.match(adminSource, /if \(!password\.value\) return Promise\.resolve\(false\);/);
 // Blurring the password must not revert unsaved edits, and a settings GET that
 // raced a save must not overwrite the saved state.
-assert.match(adminSource, /function hasUnsavedEdits\(\) \{\n  return formBaseline !== null && JSON\.stringify\(collectSettings\(\)\) !== formBaseline;\n\}/);
+assert.match(adminSource, /function hasUnsavedEdits\(\) \{\n  return formBaseline === null \|\| JSON\.stringify\(collectSettings\(\)\) !== formBaseline;\n\}/);
+assert.doesNotMatch(adminSource, /formBaseline !== null && /);
+assert.match(adminSource, /captureFormBaseline\(\);\nloadPublicPolicy\(\);/);
 assert.match(adminSource, /function applyLoadedSettings\(values\) \{\n  if \(hasUnsavedEdits\(\)\) return false;/);
 assert.match(adminSource, /const applied = applyLoadedSettings\(values\);/);
 assert.match(adminSource, /if \(generation !== settingsGeneration\) return false;/);
