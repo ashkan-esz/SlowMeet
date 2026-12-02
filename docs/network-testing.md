@@ -143,12 +143,6 @@ namespace:
 These tests pin today's behaviour and say in a `KNOWN ISSUE (Bn)` comment
 what should change. Fixing an issue means flipping that assertion.
 
-- **B26 — the resend of a frame that was lost whole is dropped at the SFU.**
-  `TestRouterForwardsTheResendOfAFrameLostWhole` (skipped unless
-  `SLOWMEET_KNOWN_FAILING=1`; with it, it fails 3 of 3: the publisher
-  resends, the receiver never gets the packet). What it costs is measured
-  under "Open: B26" below.
-
 - **B10 — a ghost tile after a signaling stall.** In
   `signaling-stall-during-churn` one participant's signaling is held while
   another leaves and rejoins; when the held `participant_left`,
@@ -354,38 +348,22 @@ what should change. Fixing an issue means flipping that assertion.
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
-- **Open: B26, on a lossy upload most resends are thrown away at the
-  SFU.** Three cameras on 10 % upload loss for 30 s, a fourth participant
-  watching (`resends-under-upload-loss`, the limit of B25 in place):
+- **Open, measured: on upload loss the ladder now costs more than it
+  saves.** With B26 fixed, three cameras held at a fixed "high" profile on
+  10 % upload loss reach the viewer at 40 to 41 of 45 frames a second; on
+  Automatic their ladders still fall to level 0 (about 5 frames a second
+  and 240x160 each) and the viewer gets 20 to 21. The ladder steps down on
+  upload loss over 5 % because loss used to mean frames that never came
+  back; whether it should still do so for loss that resends repair is not
+  decided here. Random loss on an emulated link, a test camera.
 
-  | senders | encoded, three cameras | the viewer gets | frozen, summed | thrown away incomplete | keyframes |
-  | --- | --- | --- | --- | --- | --- |
-  | Automatic (the ladder goes to level 0, about 5 fps each) | 15-18 fps | 12.6, 14.4 fps | 25, 27 s | 9, 11 | 15, 18 |
-  | fixed "high" | 45 fps | 9.4, 10.9 fps | 69, 60 s | 20, 18 | 30, 28 |
-  | fixed "normal" | 45 fps | 8.6 fps | 68 s | 17 | 29 |
+- **Open: a frame that lost only its last packet** is thrown away when the
+  next frame starts, with the packets of it that did arrive, and its resend
+  completes nothing (10 to 20 frames in 30 s in the runs of B26, and 12
+  to 20 keyframes). Keeping such a frame until the resend comes
+  means holding frames back.
 
-  So the ladder stepping down is the better answer as things are: four in
-  five of the few frames it sends arrive, against one in five of the many.
-  Asking for a lost packet sooner does not help (the generator looking
-  every 20 or 40 ms instead of 100: 9.7 to 14.5 fps and 32 to 42 s frozen
-  in two runs each, against 12.6 and 14.4 fps and 25 and 27 s at 100 ms),
-  and frames "thrown away incomplete" are few. The test camera's frames are
-  about one packet each, so a lost packet is a whole frame that never
-  arrived: the server learns of it only when the next frame comes, and when
-  the resend arrives its frame is not one the server has forwarded, so
-  `queueVideoPacket` (`internal/media/video_repair.go`) drops it; a late
-  packet is passed on only into a frame that went out without it. The
-  viewers then wait for a keyframe, about one every three seconds per
-  sender. The same holds for a frame of several packets that lost its last
-  one: it is thrown away when the next frame starts, and the resend with
-  it. `TestRouterForwardsTheResendOfAFrameLostWhole` shows the first case
-  by itself (a frame of one packet lost, resent by the publisher, never
-  delivered to the receiver; 3 of 3). Not changed: passing such a resend on means the frame pipeline
-  forwards a packet for a frame it never sent, late and out of order, which
-  wants its own tests. A real camera's frames are several packets; what
-  share of its losses are of this kind is not measured.
-
-- **Fixed: B1–B9 and B11–B25.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B26.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -850,6 +828,37 @@ what should change. Fixing an issue means flipping that assertion.
     cause, and not shown not to add to it.
     Not done: telling the generator that a resend arrived, so that it stops
     at once. One browser, a test camera, random loss on an emulated link.
+  - B26, the resend of a frame that never reached the SFU was dropped: a
+    frame lost whole on a publisher's upload (the test camera's frames are
+    about one packet each, so every lost packet is one) is noticed only
+    when the next frame arrives. The publisher resends it, and
+    `queueVideoPacket` (`internal/media/video_repair.go`) dropped the
+    resend, because it passed a late packet on only into a frame that had
+    gone out without it. The viewers waited for a keyframe, about one every
+    three seconds per sender. Asking sooner did not help (the generator
+    looking every 20 or 40 ms instead of 100: 9.7 to 14.5 fps against 12.6
+    and 14.4), since the hole is seen only when the next frame comes.
+    The frame history now knows which frames the server threw away itself
+    (frame-rate limit, full queue, too large, incomplete when the next
+    frame began: their packets stay dropped, as B8 wants) and passes a late
+    packet of any other missing frame on as a one-packet frame, once, when
+    an older frame went out within the repair window (`passOnMissingFrame`).
+    Three cameras on 10 % upload loss for 30 s, a fourth participant
+    watching (`resends-under-upload-loss`), two runs each:
+
+    | senders | the viewer got, before | after | frozen, summed, before | after | keyframes, before | after |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | fixed "high" (45 fps encoded) | 9.4, 10.9 fps | 40.2, 41.0 fps | 69, 60 s | 11.3, 7.3 s | 30, 28 | 20, 12 |
+    | Automatic (the ladder at level 0) | 12.6, 14.4 fps | 21.1, 19.5 fps | 25, 27 s | 12.5, 10.0 s | 15, 18 | 17, 15 |
+
+    The senders resent 13 to 25 kbps each in every run.
+    `TestRouterForwardsTheResendOfAFrameLostWhole` (the publisher resends,
+    the receiver gets the packet; it never did before),
+    `TestResendOfAFrameThatNeverArrivedIsPassedOnOnce`,
+    `TestResendOfAFrameThrownAwayOnPurposeIsNotReplayed`,
+    `TestResendFromOutsideTheForwardedFramesIsNotReplayed`.
+    Measured with one-packet frames, the best case for it: a real camera's
+    frames are several packets and it loses whole frames less often.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
