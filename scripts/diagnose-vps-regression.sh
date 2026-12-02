@@ -132,7 +132,11 @@ capture_cpu() {
   ice_min="${ICE_UDP_PORT_MIN:-50000}"
   ice_max="${ICE_UDP_PORT_MAX:-50100}"
   docker exec "$CONTAINER" sh -c 'cat /proc/net/udp /proc/net/udp6 2>/dev/null' 2>/dev/null \
-    | awk -v min="$ice_min" -v max="$ice_max" '{split($2,a,":"); port=strtonum("0x" a[2]); if (port>=min && port<=max) n++} END {print "ice_udp_sockets=" n+0 " range=" min "-" max}' \
+    | awk -v min="$ice_min" -v max="$ice_max" '
+        # mawk (the Debian/Ubuntu default awk) has no strtonum, so parse the hex port here.
+        function hexval(s,   i, v) { v = 0; s = tolower(s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
+        { split($2, a, ":"); port = hexval(a[2]); if (port >= min && port <= max) n++ }
+        END { print "ice_udp_sockets=" n + 0 " range=" min "-" max }' \
     >"$1/udp-sockets.txt" 2>/dev/null || echo 'ice_udp_sockets=unknown' >"$1/udp-sockets.txt"
 }
 

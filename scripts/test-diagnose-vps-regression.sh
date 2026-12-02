@@ -117,8 +117,34 @@ test_profile_failure_not_reported() {
   fi
 }
 
+# 50: the UDP socket count must not depend on gawk. Debian and Ubuntu ship mawk
+# as awk, which rejects strtonum(), so the check runs with mawk when present.
+test_udp_socket_count_portable_awk() {
+  mkdir -p "$tmp/awkbin"
+  if command -v mawk >/dev/null 2>&1; then
+    ln -sf "$(command -v mawk)" "$tmp/awkbin/awk"
+  fi
+  # Ports 0xC350 (50000) and 0xC364 (50020) are in range; 0x1F90 (8080) is not.
+  cat >"$tmp/udp" <<'EOF'
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+   0: 00000000:C350 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 1 2 3 4
+   1: 00000000:C364 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 5 2 3 4
+   2: 00000000:1F90 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 6 2 3 4
+EOF
+  out="$(export PATH="$tmp/awkbin:$bin:$PATH" FAKE_UDP="$tmp/udp"; run_script baseline 2>&1)"
+  rc=$?
+  outdir="$(printf '%s\n' "$out" | sed -n 's/^baseline saved in \(.*\) (snapshot.*/\1/p')"
+  got="$(cat "${outdir:-/nonexistent}/udp-sockets.txt" 2>/dev/null)"
+  if [ "$rc" -eq 0 ] && [ "$got" = "ice_udp_sockets=2 range=50000-50100" ]; then
+    pass "UDP socket count is computed with mawk"
+  else
+    fail "UDP socket count is computed with mawk (rc=$rc, got '$got')"
+  fi
+}
+
 test_profile_port_from_env
 test_profile_failure_not_reported
+test_udp_socket_count_portable_awk
 
 echo
 if [ "$failures" -eq 0 ]; then
