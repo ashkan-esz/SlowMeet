@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtp"
 	pion "github.com/pion/webrtc/v4"
 
 	"SlowMeet/internal/webrtc"
@@ -70,5 +71,25 @@ func TestNewReceiverSenderRestartsRunningKeyFrameSeries(t *testing.T) {
 	defer stopVideoKeyFrameRetry(router, key)
 	if series.startedAt <= pub.lastKeyFrameForward.Load() {
 		t.Fatal("the running series predates the keyframe, so the newly bound receiver was not asked")
+	}
+}
+
+// A second swap that lands before the first resumed packet reached the middle
+// target must still continue the receiver's audio stream from the last packet
+// the receiver got, not restart it at the new source's own numbering (item 26).
+func TestAudioRebaseChainContinuesPastSilentPredecessor(t *testing.T) {
+	t.Parallel()
+	first := &publicationTarget{}
+	first.lastAudio.Store(uint64(100)<<32 | uint64(5000))
+	first.hasLastAudio.Store(true)
+	middle := &publicationTarget{audioRebase: &audioRebase{predecessor: first}}
+	last := &publicationTarget{audioRebase: &audioRebase{predecessor: middle}}
+
+	out := last.audioRebase.apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 7, Timestamp: 9000}})
+	if out.SequenceNumber != 101 {
+		t.Fatalf("sequence number = %d, want 101 (continuing the receiver's stream)", out.SequenceNumber)
+	}
+	if out.Timestamp != 5960 {
+		t.Fatalf("timestamp = %d, want 5960 (one frame after the last packet)", out.Timestamp)
 	}
 }

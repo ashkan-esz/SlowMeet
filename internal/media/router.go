@@ -223,16 +223,31 @@ const audioRebaseFrameTicks = 960
 // forwards (Opus) when the rebase does not know the track's own rate.
 const audioRebaseClockRate = 48000
 
+// lastAudioSource returns the target whose last audio packet the receiver's
+// stream continues from. That is the predecessor, or, when the predecessor
+// never wrote audio, the target it replaced: the receiver never saw a target
+// that wrote nothing, so a swap in between must not reset the stream. A target
+// drops its link once it has written audio (writeAudio).
+func (rebase *audioRebase) lastAudioSource() *publicationTarget {
+	source := rebase.predecessor
+	for source != nil && !source.hasLastAudio.Load() {
+		if source.audioRebase == nil {
+			return nil
+		}
+		source = source.audioRebase.predecessor
+	}
+	return source
+}
+
 func (rebase *audioRebase) apply(packet *rtp.Packet) *rtp.Packet {
 	if !rebase.started {
 		rebase.started = true
-		if rebase.predecessor.hasLastAudio.Load() {
-			last := rebase.predecessor.lastAudio.Load()
+		if source := rebase.lastAudioSource(); source != nil {
+			last := source.lastAudio.Load()
 			rebase.sequenceOffset = uint16(last>>32) + 1 - packet.SequenceNumber
-			ticks := rebase.gapTicks(rebase.predecessor.lastAudioAt.Load(), time.Now())
+			ticks := rebase.gapTicks(source.lastAudioAt.Load(), time.Now())
 			rebase.timestampOffset = uint32(last) + ticks - packet.Timestamp
 		}
-		rebase.predecessor = nil
 	}
 	// The packet is shared by every target of the publication: rewrite a copy.
 	// The copy is reused by the next call (only the target's writer calls
@@ -281,6 +296,11 @@ func (t *publicationTarget) writeAudio(packet *rtp.Packet) error {
 	t.lastAudioAt.Store(time.Now().UnixNano())
 	if !t.hasLastAudio.Load() {
 		t.hasLastAudio.Store(true)
+		// From here on the receiver's stream continues from this target, so
+		// the link to the targets it replaced is no longer needed.
+		if t.audioRebase != nil {
+			t.audioRebase.predecessor = nil
+		}
 	}
 	return nil
 }
