@@ -3551,11 +3551,16 @@ async function scenarioLightSendersAfterDisturbance() {
         secondsUnder220: under.length,
         lastUnder220At: under.length ? Math.round((under.at(-1).t - disturbedAt) * 10) / 10 : null,
         poorAfter: after.filter((sample) => sample.poor).length,
-        // From 3 s after the disturbance ended its round trip no longer
+        // From 5 s after the disturbance ended its round trip no longer
         // shows in the samples: seconds with the estimate under the bar,
-        // and seconds read as "poor".
-        starvedOnQuietLink: under.filter((sample) => sample.t > liftedAt + 3).length,
-        poorOnQuietLink: after.filter((sample) => sample.t > liftedAt + 3 && sample.poor).length,
+        // and seconds read as "poor". The last "poor" second came up to
+        // 2.4 s after the end in 16 runs on a developer machine and 3.4 s
+        // after it in one on CI (a muted participant with the camera off,
+        // which sends 8 kbps and measures its round trip late), where a
+        // bar of 3 s failed the check. The estimate stays starved for
+        // 30 s and more, so the rule is still checked for all but 5 s.
+        starvedOnQuietLink: under.filter((sample) => sample.t > liftedAt + 5).length,
+        poorOnQuietLink: after.filter((sample) => sample.t > liftedAt + 5 && sample.poor).length,
         minLevelAfter: after.length ? Math.min(...after.map((sample) => sample.level)) : null,
         levelAtEnd: after.at(-1)?.level ?? null,
         chips: [...new Set(samples.map((sample) => sample.chip))],
