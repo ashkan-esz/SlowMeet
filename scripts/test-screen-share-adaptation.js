@@ -514,6 +514,27 @@ async function main() {
     }
   }
 
+  // A participant raising the screen-share frame-rate limit gets the new rate
+  // at once (reset), while a plain budget refresh keeps the learned rate and
+  // recovers in steps.
+  {
+    const capped = makeSenderHarness();
+    try {
+      await capped.adaptation.update(600000, 30);
+      await capped.adaptation.update(600000, 5);
+      assert.equal(capped.adaptation.state().frameRate, 5);
+      await capped.adaptation.update(600000, 30);
+      assert.equal(capped.adaptation.state().frameRate, 5, "without reset the learned rate is kept");
+      await capped.adaptation.update(600000, 30, { reset: true });
+      assert.equal(capped.adaptation.state().frameRate, 30, "reset starts at the full new rate");
+      assert.equal(capped.parameters.encodings[0].maxFramerate, 30);
+      await capped.adaptation.update(600000, 30, { reset: true });
+      assert.equal(capped.adaptation.state().frameRate, 30, "a same-budget reset still applies");
+    } finally {
+      capped.adaptation.stop();
+    }
+  }
+
   console.log("Screen-share adaptation tests passed");
 }
 

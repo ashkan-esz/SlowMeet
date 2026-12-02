@@ -22,7 +22,7 @@ func TestTargetVideoLossBoundaries(t *testing.T) {
 	}
 	losses := target.videoLosses.Load()
 	losses.mu.Lock()
-	losses.slots[int(packet.SequenceNumber)%len(losses.slots)].expires = time.Now().Add(-time.Second)
+	losses.slots[int(packet.SequenceNumber)%len(losses.slots)].expires = lossClock(time.Now().Add(-time.Second))
 	losses.mu.Unlock()
 	if target.hasVideoLoss(packet, time.Now()) {
 		t.Fatal("an expired loss must not match")

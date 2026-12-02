@@ -1477,17 +1477,17 @@ func (r *Router) applyTrackOps(ops []pendingTrackOp) {
 			_ = op.peer.RemoveTrack(sender)
 			continue
 		}
+		target := r.newTarget(local, op.pub)
+		// A new sender: packets sent before the receiver's answer are lost,
+		// so its next completed negotiation asks the publisher for a keyframe.
+		target.needsNegotiationKeyFrame.Store(true)
+		target.egress = newEgressHeaderExtensions(op.peer, sender)
 		r.mu.Lock()
 		valid := r.pubs[op.pub.key] == op.pub &&
 			r.peers[op.targetID] == op.peer &&
 			op.pub.tracks[op.targetID] == nil &&
 			r.shouldSubscribeLocked(op.pub, op.targetID)
 		if valid {
-			target := r.newTarget(local, op.pub)
-			// A new sender: packets sent before the receiver's answer are lost,
-			// so its next completed negotiation asks the publisher for a keyframe.
-			target.needsNegotiationKeyFrame.Store(true)
-			target.egress = newEgressHeaderExtensions(op.peer, sender)
 			op.pub.tracks[op.targetID] = target
 			op.pub.senders[op.targetID] = sender
 			if op.pub.source != nil && op.pub.remote != nil {
@@ -1969,7 +1969,10 @@ func (r *Router) forwardVideo(pub *publication) {
 				continue
 			}
 		}
-		pub.noteVideoPacket(packet, time.Now())
+		// Skip the clock read for packets noteVideoPacket would ignore anyway.
+		if !pub.videoPacketOfKnownFrame(packet) {
+			pub.noteVideoPacket(packet, time.Now())
+		}
 		if pub.paused.Load() {
 			if !wasPaused {
 				history = videoFrameHistory{}
@@ -2314,8 +2317,9 @@ func (r *Router) resolveFrameTargets(pub *publication) ([]*publicationTarget, []
 		}
 	} else {
 		now := time.Now()
+		layers := r.cameraLayerPublicationsLocked(pub)
 		for targetID, target := range pub.tracks {
-			if r.selectedCameraLayerLocked(pub, targetID, now) != pub.layer {
+			if r.selectedCameraLayerAmongLocked(&layers, pub.sourceID, targetID, now) != pub.layer {
 				// The receiver is receiving another layer right now; clear the
 				// marker so returning to this layer requests a fresh keyframe.
 				if target.lastSentLayer == pub.layer {
@@ -2359,21 +2363,39 @@ func (r *Router) requestVideoKeyFrameForPublication(pub *publication, receiverID
 // A receiver is therefore never held back by the recover window alone, and
 // never handed a layer silent for longer than a fresher one it could take.
 func (r *Router) selectedCameraLayerLocked(pub *publication, receiverID string, now time.Time) string {
+	layers := r.cameraLayerPublicationsLocked(pub)
+	return r.selectedCameraLayerAmongLocked(&layers, pub.sourceID, receiverID, now)
+}
+
+// selectedCameraLayerAmongLocked is selectedCameraLayerLocked for a source whose
+// layer publications are already in layers, so a caller that loops over the
+// receivers of one frame looks them up once.
+func (r *Router) selectedCameraLayerAmongLocked(layers *[len(cameraLayersByQuality)]*publication, sourceID, receiverID string, now time.Time) string {
 	preferred := r.cameraLayers[receiverID]
 	if !validCameraLayer(preferred) {
 		preferred = "medium"
 	}
 	// A per-source override replaces the receiver's default for that source.
-	if override, ok := r.cameraLayerOverrides[receiverID][pub.sourceID]; ok {
+	if override, ok := r.cameraLayerOverrides[receiverID][sourceID]; ok {
 		preferred = override
 	}
 	preferredRank := cameraLayerRank(preferred)
 	for pass := 0; pass < 3; pass++ {
-		if layer := r.nearestCameraLayerLocked(pub, receiverID, now, preferredRank, pass); layer != "" {
+		if layer := nearestCameraLayer(layers, receiverID, now, preferredRank, pass); layer != "" {
 			return layer
 		}
 	}
 	return ""
+}
+
+// cameraLayerPublicationsLocked returns the publication of each layer of pub's
+// camera source by rank, nil where the layer is not published. The caller must
+// hold r.mu, and the result is valid only while it does.
+func (r *Router) cameraLayerPublicationsLocked(pub *publication) (layers [len(cameraLayersByQuality)]*publication) {
+	for rank := range layers {
+		layers[rank] = r.pubs[pub.layerKeys[rank]]
+	}
+	return layers
 }
 
 // cameraLayerLive reports whether a candidate layer passes the liveness check
@@ -2389,15 +2411,15 @@ func cameraLayerLive(p *publication, now time.Time, pass int) bool {
 	}
 }
 
-// nearestCameraLayerLocked returns the layer nearest the receiver's preferred
-// one among the publication's layers that pass the liveness check for pass,
-// or "" when none does.
-func (r *Router) nearestCameraLayerLocked(pub *publication, receiverID string, now time.Time, preferredRank int, pass int) string {
+// nearestCameraLayer returns the layer nearest the receiver's preferred
+// one among the source's layer publications that pass the liveness check for
+// pass, or "" when none does.
+func nearestCameraLayer(layers *[len(cameraLayersByQuality)]*publication, receiverID string, now time.Time, preferredRank int, pass int) string {
 	selected := ""
 	selectedDistance := len(cameraLayersByQuality)
 	selectedRank := len(cameraLayersByQuality)
 	for rank, layer := range cameraLayersByQuality {
-		candidate := r.pubs[pub.layerKeys[rank]]
+		candidate := layers[rank]
 		if candidate == nil || !cameraLayerLive(candidate, now, pass) || candidate.tracks[receiverID] == nil {
 			continue
 		}
@@ -2430,6 +2452,18 @@ func cameraLayerRank(layer string) int {
 // A larger step back is a new timestamp base, not a resend.
 const staleVideoTimestampWindow = 10 * 90000
 
+// videoPacketOfKnownFrame reports whether noteVideoPacket ignores packet: it
+// belongs to the newest frame seen, or to one less than
+// staleVideoTimestampWindow behind it (a resend or probe). Only the read loop
+// calls it.
+func (pub *publication) videoPacketOfKnownFrame(packet *rtp.Packet) bool {
+	if !pub.hasNewestTimestamp {
+		return false
+	}
+	behind := int32(pub.newestTimestamp - packet.Timestamp)
+	return behind >= 0 && behind < staleVideoTimestampWindow
+}
+
 // noteVideoPacket stamps lastPacketAt only for a packet of a frame newer than
 // every one before it. A browser whose encoder stopped a simulcast layer for
 // its bandwidth estimate can keep sending that layer's recent packets again
@@ -2438,11 +2472,8 @@ const staleVideoTimestampWindow = 10 * 90000
 // got neither it nor the layer below, and its tile showed nothing (the "0 px"
 // failure of simulcast-mixed-room in docs/network-testing.md).
 func (pub *publication) noteVideoPacket(packet *rtp.Packet, now time.Time) {
-	if pub.hasNewestTimestamp {
-		behind := int32(pub.newestTimestamp - packet.Timestamp)
-		if behind >= 0 && behind < staleVideoTimestampWindow {
-			return
-		}
+	if pub.videoPacketOfKnownFrame(packet) {
+		return
 	}
 	pub.newestTimestamp = packet.Timestamp
 	pub.hasNewestTimestamp = true

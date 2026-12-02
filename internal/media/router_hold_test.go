@@ -67,6 +67,47 @@ func TestAudioRebaseContinuesSwappedStream(t *testing.T) {
 	}
 }
 
+// gapTicks sizes the timestamp step across a swap: never less than one 20 ms
+// Opus frame, otherwise the wall-clock gap at the codec clock rate.
+func TestAudioRebaseGapTicks(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0)
+	ago := func(d time.Duration) int64 { return now.Add(-d).UnixNano() }
+	// 2^32+101 ticks at 48 kHz is 1431655799 * 62500 ns exactly, so the gap
+	// is the whole wrapped value before truncation.
+	const wrapElapsed = time.Duration(1431655799) * 62500
+	tests := []struct {
+		name      string
+		clockRate uint32
+		lastAt    int64
+		want      uint32
+	}{
+		{name: "no last packet time", clockRate: 48000, lastAt: 0, want: audioRebaseFrameTicks},
+		{name: "last packet at now", clockRate: 48000, lastAt: now.UnixNano(), want: audioRebaseFrameTicks},
+		{name: "last packet in the future", clockRate: 48000, lastAt: now.Add(time.Second).UnixNano(), want: audioRebaseFrameTicks},
+		{name: "zero clock rate falls back to 48 kHz", clockRate: 0, lastAt: ago(time.Second), want: 48000},
+		{name: "5 ms gap keeps the 20 ms floor", clockRate: 48000, lastAt: ago(5 * time.Millisecond), want: audioRebaseFrameTicks},
+		{name: "gap of exactly the floor", clockRate: 48000, lastAt: ago(20 * time.Millisecond), want: audioRebaseFrameTicks},
+		{name: "1 s gap at 48 kHz", clockRate: 48000, lastAt: ago(time.Second), want: 48000},
+		{name: "1 s gap at 16 kHz", clockRate: 16000, lastAt: ago(time.Second), want: 16000},
+		{name: "1 h gap at 48 kHz does not truncate", clockRate: 48000, lastAt: ago(time.Hour), want: 3600 * 48000},
+		// Current behaviour, asserted as it is: the floor check runs on the
+		// untruncated uint64 gap, so a gap of 2^32+101 ticks (about 24.9 h)
+		// returns uint32(2^32+101) = 101, below audioRebaseFrameTicks, even
+		// though the gapTicks doc says the step is never less than that.
+		{name: "gap of 2^32+101 ticks wraps below the floor", clockRate: 48000, lastAt: ago(wrapElapsed), want: 101},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rebase := &audioRebase{clockRate: tt.clockRate}
+			if got := rebase.gapTicks(tt.lastAt, now); got != tt.want {
+				t.Fatalf("gapTicks = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 // A publication whose media ends is kept while its publisher is in the
 // reconnect grace window and after it resumed onto a new peer, so the resume
 // swaps into the same receiver senders (B9); it is removed when the media

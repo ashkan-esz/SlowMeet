@@ -210,6 +210,40 @@ func appendDownlinkQuality(dst []byte, participantID string, packetLoss10, jitte
 	return append(dst, '}')
 }
 
+// appendSourceQuality appends the source_quality message for participantID to
+// dst. The bytes are exactly what json.Marshal produces for the Message that
+// sourceQualityMessage builds: version and type are always present,
+// participant_id, uplink_loss10, uplink_jitter_ms, audio_uplink_jitter_ms and
+// audio_loss10 are omitted when empty or zero, and fields appear in struct
+// order. The tests compare against json.Marshal so the two cannot drift apart.
+func appendSourceQuality(dst []byte, participantID string, uplinkLoss10, uplinkJitterMs, audioUplinkJitterMs, audioLoss10 int) []byte {
+	dst = append(dst, `{"version":`...)
+	dst = strconv.AppendInt(dst, ProtocolVersion, 10)
+	dst = append(dst, `,"type":`...)
+	dst = appendJSONString(dst, TypeSourceQuality)
+	if participantID != "" {
+		dst = append(dst, `,"participant_id":`...)
+		dst = appendJSONString(dst, participantID)
+	}
+	if uplinkLoss10 != 0 {
+		dst = append(dst, `,"uplink_loss10":`...)
+		dst = strconv.AppendInt(dst, int64(uplinkLoss10), 10)
+	}
+	if uplinkJitterMs != 0 {
+		dst = append(dst, `,"uplink_jitter_ms":`...)
+		dst = strconv.AppendInt(dst, int64(uplinkJitterMs), 10)
+	}
+	if audioUplinkJitterMs != 0 {
+		dst = append(dst, `,"audio_uplink_jitter_ms":`...)
+		dst = strconv.AppendInt(dst, int64(audioUplinkJitterMs), 10)
+	}
+	if audioLoss10 != 0 {
+		dst = append(dst, `,"audio_loss10":`...)
+		dst = strconv.AppendInt(dst, int64(audioLoss10), 10)
+	}
+	return append(dst, '}')
+}
+
 // appendJSONString appends s as a JSON string. Plain printable ASCII is copied
 // as is; anything else (control bytes, quotes, backslashes, HTML characters,
 // non-ASCII) takes the encoder's own path so the escaping matches json.Marshal.

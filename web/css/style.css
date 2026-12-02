@@ -539,6 +539,9 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .device-row label, .setting-line label, .stats-list dt { color: var(--lm-text-dim); font-size: 11px; }
 .meeting-sidebar select { min-width: 0; max-width: 170px; padding: 7px 9px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); font-size: 11px; }
 .setting-note { color: var(--lm-text-dim); font-size: 11px; line-height: 1.45; }
+.settings-advanced { margin-block: 10px; }
+.settings-advanced summary { cursor: pointer; font-size: 12px; color: var(--lm-text); }
+.settings-advanced[open] summary { margin-block-end: 6px; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block-start: 14px; cursor: pointer; }
 .switch-row strong, .switch-row small { display: block; }
 .switch-row strong { font-size: 12px; }

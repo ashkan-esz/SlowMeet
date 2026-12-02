@@ -1,0 +1,128 @@
+// Participant-chosen video limits: the Custom profile's ceilings for the
+// outgoing camera, screen-share ceilings, and a cap on the incoming camera
+// layer. Every value here is an upper bound. The server's MAX_VIDEO_* limits
+// still win, and adaptation still steps down underneath on a poor network.
+(function exposeVideoQuality(root) {
+  // Option values as the Settings selects carry them. Frame rates are in
+  // frames per second, bitrates in kbit/s; "auto" means no participant limit.
+  const capOptions = Object.freeze({
+    videoFps: Object.freeze(["auto", "60", "30", "24", "15", "10", "5"]),
+    videoBitrate: Object.freeze(["auto", "3000", "2000", "1500", "1000", "650", "400", "250", "150"]),
+    screenFps: Object.freeze(["auto", "30", "15", "10", "5"]),
+    screenBitrate: Object.freeze(["auto", "3000", "1500", "1000", "600", "300"]),
+    receive: Object.freeze(["auto", "high", "medium", "low"])
+  });
+  const cameraLayerRank = Object.freeze({ low: 0, medium: 1, high: 2 });
+  const bitrateKinds = new Set(["videoBitrate", "screenBitrate"]);
+  const fpsKinds = new Set(["videoFps", "screenFps"]);
+
+  // A stored or selected value, or "auto" when it is not one of the options.
+  function normalizeCap(kind, value) {
+    const options = capOptions[kind];
+    if (!options) return "auto";
+    const text = typeof value === "number" ? String(value) : value;
+    return options.includes(text) ? text : "auto";
+  }
+
+  // The numeric ceiling of an option: frames per second, or bits per second
+  // for a bitrate. null for "auto", anything unknown, and the receive cap.
+  function capNumber(kind, value) {
+    const normalized = normalizeCap(kind, value);
+    if (normalized === "auto" || !(bitrateKinds.has(kind) || fpsKinds.has(kind))) return null;
+    const number = Number(normalized);
+    return bitrateKinds.has(kind) ? number * 1000 : number;
+  }
+
+  // Whether the server's limits leave room for an option. "auto" always fits;
+  // an unknown limit (not yet loaded) allows everything.
+  function optionAllowed(kind, value, hostLimits) {
+    const number = capNumber(kind, value);
+    if (number === null) return true;
+    const limit = bitrateKinds.has(kind) ? Number(hostLimits?.maxVideoBitrate) : Number(hostLimits?.maxVideoFPS);
+    return !(limit > 0) || number <= limit;
+  }
+
+  // The numeric option nearest to a value in the option's unit (fps, or
+  // bits per second for a bitrate); ties go to the lower option.
+  function nearestCapOption(kind, value) {
+    const target = Number(value);
+    if (!Number.isFinite(target) || target <= 0) return "auto";
+    let best = "auto";
+    let bestDistance = Infinity;
+    for (const option of capOptions[kind] || []) {
+      const number = capNumber(kind, option);
+      if (number === null) continue;
+      const distance = Math.abs(number - target);
+      if (distance < bestDistance || (distance === bestDistance && number < capNumber(kind, best))) {
+        best = option;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  // The top step of the Custom ladder. preset is the camera capture preset
+  // ({width, height, fps}); fpsCap and bitrateCap are numbers or null.
+  // Resolution never exceeds the server's maximum quality (profiles[maxIndex]).
+  // Without a frame-rate cap the preset's rate is used; without a bitrate cap,
+  // the bitrate of the first built-in profile tall enough for the preset.
+  // audioBitrate (the app passes Automatic's top) keeps the video limits from
+  // changing the audio; without it the tall-enough profile's audio is used.
+  function customTopLevel({ profiles, preset, fpsCap = null, bitrateCap = null, hostLimits = {}, maxIndex = -1, audioBitrate = null }) {
+    if (!Array.isArray(profiles) || profiles.length === 0 || !preset) return null;
+    const limitIndex = maxIndex >= 0 && maxIndex < profiles.length ? maxIndex : profiles.length - 1;
+    const allowed = profiles.slice(0, limitIndex + 1);
+    const limitProfile = allowed[allowed.length - 1];
+    const tallEnough = allowed.find((item) => item.height >= preset.height) || limitProfile;
+    const shrink = preset.height > limitProfile.height;
+    const width = shrink ? limitProfile.width : preset.width;
+    const height = shrink ? limitProfile.height : preset.height;
+    const hostFps = Number(hostLimits.maxVideoFPS) > 0 ? Number(hostLimits.maxVideoFPS) : Infinity;
+    const hostBitrate = Number(hostLimits.maxVideoBitrate) > 0 ? Number(hostLimits.maxVideoBitrate) : Infinity;
+    const fps = Math.min(fpsCap > 0 ? fpsCap : preset.fps, hostFps);
+    const bitrate = Math.min(bitrateCap > 0 ? bitrateCap : tallEnough.bitrate, hostBitrate);
+    return { name: "custom", width, height, fps, bitrate, audioBitrate: audioBitrate > 0 ? audioBitrate : tallEnough.audioBitrate };
+  }
+
+  // The Custom ladder: every built-in step that is below the top on both
+  // bitrate and size, then the top. Profiles rise in both, so the built-in
+  // part is always a prefix of the profile list. No step runs faster than
+  // the top's frame rate.
+  function customLadder(profiles, top) {
+    if (!top) return [];
+    return (profiles || [])
+      .filter((item) => item.bitrate < top.bitrate && item.height <= top.height)
+      .map((item) => (item.fps > top.fps ? { ...item, fps: top.fps } : item))
+      .concat(top);
+  }
+
+  // The screen-share budget under the participant's screen ceilings (numbers
+  // or null).
+  function capScreenBudget({ bitrate, fps }, caps = {}) {
+    return {
+      bitrate: caps.bitrate > 0 ? Math.min(bitrate, caps.bitrate) : bitrate,
+      fps: caps.fps > 0 ? Math.min(fps, caps.fps) : fps
+    };
+  }
+
+  // A camera layer no higher than the participant's incoming cap.
+  function clampCameraLayer(layer, cap) {
+    if (!(layer in cameraLayerRank)) return layer;
+    if (!(cap in cameraLayerRank)) return layer;
+    return cameraLayerRank[layer] > cameraLayerRank[cap] ? cap : layer;
+  }
+
+  const utilities = Object.freeze({
+    capOptions,
+    normalizeCap,
+    capNumber,
+    optionAllowed,
+    nearestCapOption,
+    customTopLevel,
+    customLadder,
+    capScreenBudget,
+    clampCameraLayer
+  });
+  root.SlowMeetVideoQuality = utilities;
+  if (typeof module !== "undefined" && module.exports) module.exports = utilities;
+})(globalThis);

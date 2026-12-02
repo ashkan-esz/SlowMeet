@@ -151,9 +151,9 @@ assert.match(appSource, /while \(chatMessages\.children\.length > 300\) chatMess
 
 // Screen-share adaptation keeps learned degradation across same-budget
 // refreshes (profile/config changes) and only resets when the budget changes.
-const adaptationUpdate = slice(adaptationSource, "async update(bitrate, fps) {", "},\n      sample,");
-assert.match(adaptationUpdate, /if \(nextBitrate === maxBitrate && nextFrameRate === maxFrameRate\) \{/,
-  "same-budget updates must preserve the adapted frame rate and resolution");
+const adaptationUpdate = slice(adaptationSource, "async update(bitrate, fps, options = {}) {", "},\n      sample,");
+assert.match(adaptationUpdate, /if \(!reset && nextBitrate === maxBitrate && nextFrameRate === maxFrameRate\) \{/,
+  "same-budget updates must preserve the adapted frame rate and resolution unless the participant reset them");
 
 // Pass 2: a microphone enabled after a failed join-time capture must adopt
 // the reserved recvonly audio transceiver and renegotiate.
@@ -213,10 +213,10 @@ assert.match(appSource,
 
 // Profile refreshes while a screen share is active must resolve against the
 // screen stream so the camera-quality preset cannot cap the share's fps.
-assert.ok((appSource.match(/applyProfile\(profile\.value, peer, screenStream \|\| localStream\)/g) || []).length >= 5,
+assert.ok((appSource.match(/applyProfile\(profile\.value, peer, screenStream \|\| localStream(?:, \{[^}]*\})?\)/g) || []).length >= 5,
   "profile change, config_update, adaptation, and the pre-existing sites must resolve against the active stream");
 assert.match(appSource,
-  /await applyProfile\(profiles\[adaptationLevel\]\.name, peer, screenStream \|\| localStream\);/,
+  /await applyProfile\((?:profile\.value === "custom" \? "custom" : )?profiles\[adaptationLevel\]\.name, peer, screenStream \|\| localStream\);/,
   "the auto-ladder step must resolve against the active screen stream, not the camera preset");
 
 // A failed screen-share start must restore the camera only after the start
@@ -295,7 +295,7 @@ assert.match(setSenderEncodingActiveSource,
 const adaptationTick = slice(appSource, "const { poor, good, transportHealthy } = networkCondition;",
   "} else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable))");
 assert.match(adaptationTick,
-  /const atFloorProfile = profile\.value === "auto" && adaptationLevel === 0;/,
+  /const atFloorProfile = isAdaptiveProfile\(\) && adaptationLevel === 0;/,
   "the floor profile must be detected for ungated video recovery");
 assert.match(adaptationTick,
   /const recoverable = pauseCondition\.good \|\| \(atFloorProfile && !pauseCondition\.poor && !critical\) \|\| suspendedHealthy;/,
@@ -365,11 +365,12 @@ assert.match(restoreCatch, /await new Promise\(\(resolve\) => setTimeout\(resolv
   "a failed camera restore must retry once before dropping the intent");
 
 // Auto-profile down-steps skip live capture reconfiguration; the encoder's
-// degradation preference shrinks resolution without stalling the track.
+// degradation preference shrinks resolution without stalling the track. A
+// participant's own change (userInitiated) reconfigures capture either way.
 assert.match(appSource, /function isCaptureDownStep\(videoTrack, targetHeight\) \{/,
   "down-step detection must exist");
 assert.match(appSource,
-  /if \(!options\.captureConstraintsApplied && !isCaptureDownStep\(videoTrack, height\)\) \{\s*\n\s*await applyVideoCaptureConstraints/,
+  /if \(!options\.captureConstraintsApplied && \(options\.userInitiated \|\| !isCaptureDownStep\(videoTrack, height\)\)\) \{\s*\n\s*await applyVideoCaptureConstraints/,
   "down-steps must skip capture reconfiguration");
 
 // Inbound stat ownership: direct track and receiver owners win over the
@@ -566,6 +567,18 @@ assert.match(reactionOffsetSource, /reaction\.style\.setProperty\("--reaction-st
   "the badge offset must use the 4-column grid");
 assert.match(reactionOffsetSource, /bubble\.style\.setProperty\("--reaction-stage-offset-y", `\$\{Math\.floor\(fallbackIndex \/ 4\) \* 44\}px`\);/,
   "the bubble offset must use the same 4-column grid as the badge");
+
+// Audio senders get high priority over the camera on a thin uplink, set in the
+// same setParameters write as the audio bitrate cap (no extra call, no delay).
+const audioSenderLoop = slice(appSource, "for (const sender of targetPeer.getSenders()) {\n    if (sender.track?.kind !== \"audio\") continue;",
+  "\n}\n\n// isCaptureDownStep");
+assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.maxBitrate = audioBitrate;/,
+  "the audio sender path must keep its bitrate cap");
+assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.priority = "high";/,
+  "the audio sender path must set priority high");
+assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.networkPriority = "high";/,
+  "the audio sender path must set networkPriority high");
+
 
 checkSpeakerOutputSinks().then(() => {
   console.log("Media fix checks passed (pass 4)");
