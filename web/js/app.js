@@ -6610,7 +6610,7 @@ async function runDiagnosticsUpdate() {
     // straight back down.
     if (ladder.reset !== null) {
       adaptationLevel = ladder.level;
-      await applyProfile(profiles[adaptationLevel].name);
+      await applyProfile(profiles[adaptationLevel].name, peer, screenStream || localStream);
     }
   }
   // Video recovery must not be gated on the BWE threshold inside `good`:

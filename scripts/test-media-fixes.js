@@ -204,6 +204,9 @@ assert.match(appSource,
 // screen stream so the camera-quality preset cannot cap the share's fps.
 assert.ok((appSource.match(/applyProfile\(profile\.value, peer, screenStream \|\| localStream\)/g) || []).length >= 5,
   "profile change, config_update, adaptation, and the pre-existing sites must resolve against the active stream");
+assert.match(appSource,
+  /await applyProfile\(profiles\[adaptationLevel\]\.name, peer, screenStream \|\| localStream\);/,
+  "the auto-ladder step must resolve against the active screen stream, not the camera preset");
 
 // Successful reconnects must increment the visible reconnects metric.
 assert.match(appSource, /wasReconnectResume = Boolean\(reconnectToken\);/,
