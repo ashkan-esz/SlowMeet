@@ -1177,6 +1177,16 @@ func (r *Router) requestVideoKeyFrame(receiverID string, onError func(error), al
 		if pub.layer != "" && r.selectedCameraLayerLocked(pub, receiverID, now) != pub.layer {
 			continue
 		}
+		if newSender {
+			// A keyframe the pacer took before this receiver's sender was bound
+			// never reached it, and the running series would stop once that
+			// keyframe is seen forwarded. Restart the series so it asks again.
+			key := videoKeyFrameRequestKey{publicationKey: pub.key}
+			if existing := r.videoKeyFrameRetries[key]; existing != nil && existing.publication == pub {
+				existing.timer.Stop()
+				delete(r.videoKeyFrameRetries, key)
+			}
+		}
 		if request := r.scheduleVideoKeyFrameRetryLocked(pub, receiverID, onError); request != nil {
 			requests = append(requests, request)
 		}

@@ -44,3 +44,31 @@ func TestKeptPublicationLatestResumeSetsExpiry(t *testing.T) {
 	}
 	waitKeptPublicationRemoved(t, func() bool { return !registered() })
 }
+
+// A receiver whose sender is bound while a keyframe series for the same
+// publication is running must be asked for a keyframe of its own: the keyframe
+// the series is waiting on may have been taken by the pacer before the new
+// sender was bound (item 24).
+func TestNewReceiverSenderRestartsRunningKeyFrameSeries(t *testing.T) {
+	t.Parallel()
+	router, pub := newVideoKeyFrameRetryPublication(t, "a", "b")
+	pub.tracks = map[string]*publicationTarget{
+		"a": newPublicationTarget(nil, 1),
+		"b": newPublicationTarget(nil, 1),
+	}
+	pub.tracks["a"].needsNegotiationKeyFrame.Store(true)
+	pub.tracks["b"].needsNegotiationKeyFrame.Store(true)
+
+	router.RequestVideoKeyFrame("a")
+	onlyVideoKeyFrameRetry(t, router)
+	time.Sleep(time.Millisecond)
+	// The pacer forwards the requested keyframe before b's sender is bound.
+	pub.lastKeyFrameForward.Store(time.Now().UnixNano())
+
+	router.RequestVideoKeyFrame("b")
+	key, series := onlyVideoKeyFrameRetry(t, router)
+	defer stopVideoKeyFrameRetry(router, key)
+	if series.startedAt <= pub.lastKeyFrameForward.Load() {
+		t.Fatal("the running series predates the keyframe, so the newly bound receiver was not asked")
+	}
+}
