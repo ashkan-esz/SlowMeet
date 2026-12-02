@@ -209,13 +209,17 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		history.throwAway(packet.Timestamp)
 	}
 	if frame.discarded != discarded {
-		// A newer frame pushed an incomplete one out before its marker: its
-		// packets were never forwarded, so receivers lost it like any other
-		// dropped frame and need the same keyframe repair.
-		pub.videoDrops.FrameIncomplete()
-		pub.keyFrameAfterDrop.Store(true)
-		if assembling {
-			history.throwAway(assemblingTimestamp)
+		// A newer frame began before this one's marker came: its last packet
+		// was lost on the way up, or is late. The packets that did arrive go
+		// out now, as a frame with a hole in the middle goes out when its
+		// marker comes, and the resend of the end follows it through the late
+		// branch above. Throwing them away instead cost the viewers the frame
+		// and a keyframe for one lost packet: one frame in ten on 10 % upload
+		// loss with frames of five packets (B28).
+		if partial := frame.takePushedOut(); assembling && len(partial) > 0 {
+			forwardFrameWithoutEnd(pub, frame, history, frames, partial, assemblingTimestamp, packet.SequenceNumber)
+		} else {
+			frame.packetPool.put(partial)
 		}
 	}
 	switch {
@@ -245,6 +249,61 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		}
 	}
 	return false
+}
+
+// forwardFrameWithoutEnd sends on a frame whose marker had not arrived when
+// the next frame began, and records it so that the packets still missing are
+// passed on when they come. next is the sequence number of the packet that
+// began the next frame. A frame the frame-rate limit or a full queue refuses
+// is dropped like any other, keyframe request included.
+func forwardFrameWithoutEnd(pub *publication, frame *videoFrameBuffer, history *videoFrameHistory,
+	frames chan<- videoFrame, packets []*rtp.Packet, timestamp uint32, next uint16,
+) {
+	if !pub.limiter.allowFrame(timestamp) {
+		history.throwAway(timestamp)
+		frame.packetPool.put(packets)
+		pub.videoDrops.FrameFPSLimit()
+		pub.keyFrameAfterDrop.Store(true)
+		return
+	}
+	// As for a complete frame: the record is built before the send, since
+	// the pacer may recycle the packets once it has them.
+	now := time.Now()
+	repair := newVideoRepairFrameWithoutEnd(packets, timestamp, next)
+	if !enqueueVideoFrame(frames, videoFrame{
+		packets:  packets,
+		keyFrame: pub.keyFrameTimestamp.Load() == keyFrameStamp(timestamp),
+		recycle:  true,
+	}) {
+		history.throwAway(timestamp)
+		frame.packetPool.put(packets)
+		pub.videoDrops.FrameQueueFull()
+		pub.keyFrameAfterDrop.Store(true)
+		return
+	}
+	history.store(repair, now)
+}
+
+// frameEndSearch is how far past the last packet that arrived the end of a
+// frame forwarded without it is looked for.
+const frameEndSearch = 64
+
+// newVideoRepairFrameWithoutEnd records a frame forwarded without its marker.
+// packets are in sequence order. Where the frame ends is not known; the
+// packet before the one that began the next frame (next) is the latest it
+// can end when that packet came in order, and the record reaches that far.
+// Otherwise it ends at the last packet that arrived, and a later one is
+// passed on as the packet of a missing frame (passOnMissingFrame).
+func newVideoRepairFrameWithoutEnd(packets []*rtp.Packet, timestamp uint32, next uint16) videoRepairFrame {
+	end := packets[len(packets)-1].SequenceNumber
+	if ahead := next - 1 - end; ahead < frameEndSearch {
+		end = next - 1
+	}
+	frame := videoRepairFrame{timestamp: timestamp, marker: end}
+	for _, packet := range packets {
+		frame.markSeen(packet.SequenceNumber)
+	}
+	return frame
 }
 
 // keyFrameStamp is an RTP timestamp as stored in publication.keyFrameTimestamp;

@@ -435,11 +435,13 @@ func TestVideoFrameBufferWaitsForCompleteFrame(t *testing.T) {
 	}
 }
 
-// TestLateMarkerFrameIsCountedAndAsksForAKeyFrame: frame A loses its marker, so
-// a newer frame B pushes it out unforwarded. Receivers lost A like any dropped
-// frame, so the drop is counted and the publication is marked for the same
-// keyframe repair as a frame the SFU dropped itself.
-func TestLateMarkerFrameIsCountedAndAsksForAKeyFrame(t *testing.T) {
+// TestFrameWithoutItsMarkerIsForwardedWhenTheNextBegins: frame A loses its
+// marker, so a newer frame B pushes it out. A's packets that did arrive are
+// forwarded then, as they are for a frame with a hole in the middle, and its
+// end follows when the publisher resends it. Nothing was dropped, so nothing
+// is counted and no keyframe is asked for (B28; before, A was thrown away and
+// answered with a keyframe).
+func TestFrameWithoutItsMarkerIsForwardedWhenTheNextBegins(t *testing.T) {
 	t.Parallel()
 	var drops metrics.VideoDrops
 	pub := &publication{limiter: newBitrateLimiterAt(0, time.Now), videoDrops: &drops}
@@ -460,28 +462,41 @@ func TestLateMarkerFrameIsCountedAndAsksForAKeyFrame(t *testing.T) {
 		t.Fatal("an incomplete frame was forwarded or marked for repair before a newer frame arrived")
 	}
 
-	queue(20, 3, false)
-	if got := drops.Snapshot().FramesIncomplete; got != 1 {
-		t.Fatalf("incomplete frames counted = %d, want 1", got)
-	}
-	if !pub.keyFrameAfterDrop.Load() {
-		t.Fatal("the discarded frame did not mark a keyframe after drop")
-	}
-	if !pub.keyFrameAfterDropDue(time.Now()) {
-		t.Fatal("the keyframe repair for the discarded frame is not due")
-	}
-
-	queue(20, 4, true)
+	queue(20, 4, false)
 	select {
 	case got := <-frames:
-		if len(got.packets) != 2 || got.packets[0].SequenceNumber != 3 || got.packets[1].SequenceNumber != 4 {
+		if len(got.packets) != 2 || got.packets[0].SequenceNumber != 1 || got.packets[1].SequenceNumber != 2 {
+			t.Fatalf("forwarded frame has %d packets, want the two of the frame without its marker", len(got.packets))
+		}
+	default:
+		t.Fatal("the frame without its marker was not forwarded when the next frame began")
+	}
+	if pub.keyFrameAfterDrop.Load() {
+		t.Fatal("a keyframe was asked for a frame that was forwarded")
+	}
+
+	queue(20, 5, true)
+	select {
+	case got := <-frames:
+		if len(got.packets) != 2 || got.packets[0].SequenceNumber != 4 || got.packets[1].SequenceNumber != 5 {
 			t.Fatalf("forwarded frame has %d packets, want only the newer frame's two", len(got.packets))
 		}
 	default:
 		t.Fatal("the newer complete frame was not forwarded")
 	}
-	if got := drops.Snapshot(); got.FramesIncomplete != 1 || got.FramesTooLarge != 0 || got.FramesQueueFull != 0 {
-		t.Fatalf("drops = %+v, want only the one incomplete frame", got)
+
+	// The marker of frame A, resent.
+	queue(10, 3, true)
+	select {
+	case got := <-frames:
+		if got.single == nil || got.single.SequenceNumber != 3 {
+			t.Fatalf("passed on %+v, want the resent marker alone", got)
+		}
+	default:
+		t.Fatal("the resent marker of the forwarded frame was not passed on")
+	}
+	if got := drops.Snapshot(); got.FramesIncomplete != 0 || got.FramesTooLarge != 0 || got.FramesQueueFull != 0 {
+		t.Fatalf("drops = %+v, want none: every packet was forwarded", got)
 	}
 }
 

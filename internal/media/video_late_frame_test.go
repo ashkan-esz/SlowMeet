@@ -128,23 +128,27 @@ func TestResendOfAFrameThrownAwayOnPurposeIsNotReplayed(t *testing.T) {
 		}
 	})
 
-	t.Run("incomplete when the next frame began", func(t *testing.T) {
+	t.Run("without its end when the next frame began, and refused by a full queue", func(t *testing.T) {
 		pub := &publication{limiter: newBitrateLimiter(0)}
 		var frame videoFrameBuffer
 		var history videoFrameHistory
-		queue := make(chan videoFrame, 8)
+		queue := make(chan videoFrame, 1)
 		queueVideoPacket(pub, &frame, &history, queue, oneFramePacket(3000, 10))
-		<-queue
 		first := oneFramePacket(6000, 11)
 		first.Marker = false
 		queueVideoPacket(pub, &frame, &history, queue, first) // its marker, 12, is lost
+		// Frame 3000 still fills the queue, so the frame without its end
+		// is refused when frame 9000 begins.
 		queueVideoPacket(pub, &frame, &history, queue, oneFramePacket(9000, 13))
+		if !pub.keyFrameAfterDrop.Load() {
+			t.Fatal("a frame refused by a full queue must be answered with a keyframe")
+		}
 		<-queue
 		// The marker's resend: the frame's first packet was thrown away
 		// with the frame, so the marker alone completes nothing.
 		queueVideoPacket(pub, &frame, &history, queue, oneFramePacket(6000, 12))
 		if len(queue) != 0 {
-			t.Fatal("the resent marker of a frame thrown away as incomplete was replayed")
+			t.Fatal("the resent marker of a frame thrown away at a full queue was replayed")
 		}
 	})
 }
@@ -195,16 +199,15 @@ func fivePacketFrame(timestamp uint32, first uint16) []*rtp.Packet {
 }
 
 // B28: a frame whose last packet is lost on the way up has no marker when
-// the next frame begins. Its four packets that did arrive are thrown away,
-// the resend of the fifth completes nothing, and the viewers wait for a
+// the next frame begins. Its four packets that did arrive were thrown away,
+// the resend of the fifth completed nothing, and the viewers waited for a
 // keyframe. With frames of five packets on 10 % upload loss that is one
-// frame in ten (measured: 103 and 108 such frames and 66 and 67 keyframes
-// from three cameras in 30 s; the viewer got 26 of 45 frames a second).
-// The viewers must get all five packets: the four when the next frame
+// frame in ten (measured: 100 to 108 such frames and 66 to 71 keyframes
+// from three cameras in 30 s; the viewer got 26 to 28 of 45 frames a
+// second). The viewers get all five packets: the four when the next frame
 // begins, the fifth when its resend comes.
 func TestFrameThatLostItsLastPacketReachesTheViewers(t *testing.T) {
 	t.Parallel()
-	knownFailing(t, "B28: a frame without its marker is thrown away when the next frame begins")
 	pub := &publication{limiter: newBitrateLimiter(0)}
 	var frame videoFrameBuffer
 	var history videoFrameHistory
@@ -250,6 +253,68 @@ func TestFrameThatLostItsLastPacketReachesTheViewers(t *testing.T) {
 	}
 	if pub.keyFrameAfterDrop.Load() {
 		t.Error("a keyframe was asked for although every packet of the frame reached the viewers")
+	}
+
+	// The server asks twice, so the last packet can come twice, and a
+	// packet that did arrive can be resent too. Neither goes to everyone
+	// again: a second copy is the caller's business (true).
+	for _, again := range []*rtp.Packet{lossy[4], lossy[2]} {
+		if !queueVideoPacket(pub, &frame, &history, queue, again) {
+			t.Errorf("a second copy of packet %d must count as a duplicate", again.SequenceNumber)
+		}
+	}
+	drain()
+	if forwarded[19] != 1 || forwarded[17] != 1 {
+		t.Errorf("second copies were forwarded to everyone: packet 19 %d times, packet 17 %d times", forwarded[19], forwarded[17])
+	}
+}
+
+// The next frame can lose its first packet too, and a frame can lose more
+// than its last packet: every packet of the frame that comes later is still
+// passed on, once.
+func TestFrameThatLostItsEndAndTheNextItsStartReachesTheViewers(t *testing.T) {
+	t.Parallel()
+	pub := &publication{limiter: newBitrateLimiter(0)}
+	var frame videoFrameBuffer
+	var history videoFrameHistory
+	queue := make(chan videoFrame, 8)
+	forwarded := map[uint16]int{}
+	drain := func() {
+		for {
+			select {
+			case next := <-queue:
+				var one [1]*rtp.Packet
+				for _, packet := range next.packetList(&one) {
+					forwarded[packet.SequenceNumber]++
+				}
+			default:
+				return
+			}
+		}
+	}
+
+	for _, packet := range fivePacketFrame(3000, 10) {
+		queueVideoPacket(pub, &frame, &history, queue, packet)
+	}
+	lossy := fivePacketFrame(6000, 15)
+	following := fivePacketFrame(9000, 20)
+	// Packets 18 and 19 of frame 6000 and packet 20 of frame 9000 are lost.
+	for _, packet := range append(append([]*rtp.Packet{}, lossy[:3]...), following[1:]...) {
+		queueVideoPacket(pub, &frame, &history, queue, packet)
+	}
+	for _, resend := range []*rtp.Packet{lossy[3], lossy[4], following[0]} {
+		if queueVideoPacket(pub, &frame, &history, queue, resend) {
+			t.Errorf("the first resend of packet %d is not a duplicate", resend.SequenceNumber)
+		}
+	}
+	drain()
+	for sequence := uint16(10); sequence <= 24; sequence++ {
+		if forwarded[sequence] != 1 {
+			t.Errorf("packet %d was forwarded %d times; want once", sequence, forwarded[sequence])
+		}
+	}
+	if pub.keyFrameAfterDrop.Load() {
+		t.Error("a keyframe was asked for although every packet reached the viewers")
 	}
 }
 
