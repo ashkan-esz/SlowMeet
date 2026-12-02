@@ -348,14 +348,18 @@ what should change. Fixing an issue means flipping that assertion.
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
-- **Open, measured: on upload loss the ladder now costs more than it
-  saves.** With B26 fixed, three cameras held at a fixed "high" profile on
-  10 % upload loss reach the viewer at 40 to 41 of 45 frames a second; on
-  Automatic their ladders still fall to level 0 (about 5 frames a second
-  and 240x160 each) and the viewer gets 20 to 21. The ladder steps down on
-  upload loss over 5 % because loss used to mean frames that never came
-  back; whether it should still do so for loss that resends repair is not
-  decided here. Random loss on an emulated link, a test camera.
+- **Open, measured: at 20 % random upload loss the ladder still costs
+  frames.** B27 keeps a sender's level on upload loss only while its send
+  estimate is at least twice what it sends. At 20 % and 30 % the browser
+  has cut the estimate to the send rate, the link reads as full and the
+  ladder walks to the floor as before. One run each, three cameras, held
+  at a fixed "high" profile against Automatic: 34.1 against 16.0 frames a
+  second of 45 at 20 %, with 26.9 against 17.9 s of frozen picture; 23.3
+  against 14.3 at 30 %, with 47.8 against 23.6 s frozen. Held, the viewer
+  gets more frames and more seconds of frozen picture; the listener loses
+  18 to 31 % of the audio either way. No sign the page has separates this from a link that is
+  full (the round trip is flat at 20 ms in both, but it is also under its
+  bar on the thin link below), so the rule was left there.
 
 - **Open: a frame that lost only its last packet** is thrown away when the
   next frame starts, with the packets of it that did arrive, and its resend
@@ -363,7 +367,7 @@ what should change. Fixing an issue means flipping that assertion.
   to 20 keyframes). Keeping such a frame until the resend comes
   means holding frames back.
 
-- **Fixed: B1–B9 and B11–B26.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B27.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -859,6 +863,50 @@ what should change. Fixing an issue means flipping that assertion.
     `TestResendFromOutsideTheForwardedFramesIsNotReplayed`.
     Measured with one-packet frames, the best case for it: a real camera's
     frames are several packets and it loses whole frames less often.
+  - B27, the ladder walking to the floor on upload loss that resends
+    repair: a sample with more than 5 % upload loss (the SFU's receiver
+    reports, counted before any resend) was a poor sample whatever else the
+    page knew, so two in a row stepped the sender down and no climb was
+    counted while it lasted. Right while a lost frame stayed lost, and
+    right on a link that loses packets because it is full. Since B26 a
+    link that loses them at random with room to spare is repaired without
+    sending less, and the floor only costs frames. What separates the two
+    on the sender's own page is the browser's send estimate against what
+    is being sent (video and audio), medians over the 30 s, per sender:
+
+    | the three senders' link | held at | sent | estimate | upload loss read | round trip |
+    | --- | --- | --- | --- | --- | --- |
+    | 5 % at random | "high" | 221–232 kbps | 919–962 | 4.2–5.0 % | 20 ms |
+    | 10 % at random | "high" | 219–263 kbps | 913–1810 | 5.0–7.7 % | 20 ms |
+    | 20 % at random | "high" | 200–235 kbps | 200–309 | 9.4–10.7 % | 20 ms |
+    | 30 % at random | "high" | 161–230 kbps | 159–228 | 14.3–14.8 % | 20 ms |
+    | 300 kbit and 8 % (`thin-uplink`) | "high" | 143–167 kbps | 145 | 14.3–20.5 % | 90–116 ms |
+    | 300 kbit and 8 % (`thin-uplink`) | Automatic, at the floor | 81–85 kbps | 77–87 | 0–11.1 % | 60–69 ms |
+
+    The round trip does not separate them (on the thin link it stays under
+    its poor bar). Upload loss over 5 % is now a poor sample, and holds
+    back a climb, only while the estimate is under twice what is sent
+    (`uploadLossShowsAFullLink`); with no estimate or nothing sent the loss
+    alone decides, as before. What the viewer of the three cameras got in
+    the 30 s, of 45 frames a second (`resends-under-upload-loss`):
+
+    | the three senders' link | held at "high" | Automatic, before | Automatic, after |
+    | --- | --- | --- | --- |
+    | 5 % at random | 43.7 fps, 2.8 s frozen | 36.5 fps, 4.5 s (levels 2, 0, 1) | 44.6 fps, 3.6 s (level 3) |
+    | 10 % at random | 40.2, 41.0, 43.5 fps; 11.3, 7.3, 12.2 s | 21.1, 19.5 fps; 12.5, 10.0 s (level 0) | 44.2, 41.9 fps; 6.6, 11.3 s (level 3) |
+    | 300 kbit and 8 % | 6.1, 9.0 fps; 67.5, 63.9 s; audio loss 27–61 % | 13.4, 14.9 fps; 13.2, 14.1 s; audio loss 8–10 % | 13.5, 12.4 fps; 15.8, 22.2 s; audio loss 10–12 % (level 0) |
+
+    On the thin link the ladder is the cure and still acts: those samples
+    are poor on the estimate itself (under 220 kbps) for 23 to 28 of the
+    30 s. The audio loss the listener hears from a sender on 10 % random
+    loss is 8 to 10 % held or not: audio is not resent.
+    Unit cases in `scripts/test-adaptation.js` and
+    `scripts/test-room-network-scenarios.js` (loss with room to spare
+    holds the level and does not hold back a climb; the same loss with the
+    estimate near the send rate walks to the floor; no estimate, the old
+    rule). Random loss on an emulated link and a test camera of about
+    110 kbps at "high": real loss comes in bursts, and a real camera sends
+    more, so its estimate has less room over it.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
