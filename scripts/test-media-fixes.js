@@ -168,7 +168,11 @@ assert.match(replaceLocalDeviceSource,
 for (const resetSite of appSource.matchAll(/videoTransceiver = undefined;/g)) {
   // both reset sites (reconnect teardown and leave) must clear the audio
   // transceiver alongside the video one
+  assert.match(appSource.slice(resetSite.index, resetSite.index + 120), /audioTransceiver = undefined;/,
+    "each videoTransceiver reset must also clear audioTransceiver");
 }
+assert.equal((appSource.match(/videoTransceiver = undefined;/g) || []).length, 2,
+  "the video transceiver must be reset on reconnect teardown and leave");
 assert.equal((appSource.match(/audioTransceiver = undefined;/g) || []).length, 2,
   "the audio transceiver must be reset on reconnect teardown and leave");
 
