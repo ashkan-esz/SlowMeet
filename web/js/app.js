@@ -7415,9 +7415,14 @@ async function toggleScreenShare() {
     return stopScreenShare();
   }
   if (screen.disabled || audioOnly?.checked || !peer || (screenShareOwner && screenShareOwner !== localParticipantID)) return;
-  screenShareStartPromise = startScreenShare().finally(() => {
+  screenShareStartPromise = startScreenShare().then(async (restoreCamera) => {
     screenShareStartPromise = undefined;
     setLocalMediaControls();
+    if (restoreCamera) await requestCameraState(true).catch(() => {});
+  }, (error) => {
+    screenShareStartPromise = undefined;
+    setLocalMediaControls();
+    throw error;
   });
   setLocalMediaControls();
   return screenShareStartPromise;
@@ -7512,13 +7517,13 @@ async function startScreenShare() {
     if (local) local.screenVideo.srcObject = null;
     setLocalVideoMirror(true);
     updateScreenShareUI();
-    // The camera was disabled to make room for the share; a failed start must
-    // not leave it off when the user had it on.
-    if (cameraWasRequested && cameraCaptureWasLive && !cameraRequested &&
-        !screenStream && error.name !== "NotAllowedError") {
-      await requestCameraState(true).catch(() => {});
-    }
     if (error.name !== "NotAllowedError") showStatus(`Screen share unavailable: ${error.message}`);
+    // The camera was disabled to make room for the share; a failed start must
+    // not leave it off when the user had it on. The caller restores it once
+    // the start promise has cleared, because requestCameraState refuses to
+    // run while a share is starting.
+    return cameraWasRequested && cameraCaptureWasLive && !cameraRequested &&
+      !screenStream && error.name !== "NotAllowedError";
   }
 }
 

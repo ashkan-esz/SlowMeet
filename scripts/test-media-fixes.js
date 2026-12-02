@@ -208,6 +208,18 @@ assert.match(appSource,
   /await applyProfile\(profiles\[adaptationLevel\]\.name, peer, screenStream \|\| localStream\);/,
   "the auto-ladder step must resolve against the active screen stream, not the camera preset");
 
+// A failed screen-share start must restore the camera only after the start
+// promise has cleared; requestCameraState refuses to run while it is pending.
+const toggleScreenShareSource = slice(appSource, "async function toggleScreenShare(",
+  "\nasync function stopScreenShare()");
+assert.match(toggleScreenShareSource,
+  /startScreenShare\(\)\.then\(async \(restoreCamera\) => \{[\s\S]*?screenShareStartPromise = undefined;[\s\S]*?if \(restoreCamera\) await requestCameraState\(true\)/,
+  "the camera restore must run after the share start promise is cleared");
+const startScreenShareSource = slice(appSource, "async function startScreenShare(",
+  "\nasync function toggleScreenShare()");
+assert.doesNotMatch(startScreenShareSource, /await requestCameraState\(true\)/,
+  "startScreenShare must not restore the camera while its own start promise is pending");
+
 // Status-only connection updates must not mark metrics as sampled ("Live").
 assert.match(appSource, /lastSampleAt: values\.timestamp \|\| connectionMetrics\.lastSampleAt,/,
   "a status-only metrics update must keep the previous sample time");
