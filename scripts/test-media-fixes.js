@@ -397,13 +397,13 @@ const speakerSandbox = {
   showToast: () => assert.fail("a supported speaker change must not show the unsupported toast"),
 };
 vm.runInNewContext(`${setSpeakerOutputSource}\nthis.setSpeakerOutput = setSpeakerOutput;`, speakerSandbox);
-(async () => {
+async function checkSpeakerOutputSinks() {
   await speakerSandbox.setSpeakerOutput("headset-1");
   assert.deepEqual(speakerSinkCalls.context, ["headset-1"],
     "a speaker change must set the AudioContext sink so analyzed remote audio follows it");
   assert.deepEqual(speakerSinkCalls.element, ["headset-1"],
     "a speaker change must still set each remote element's sink");
-})();
+}
 
 // Hiding self-view while another participant is pinned must drop only the
 // local pin; the invalid-id branch used to clear the whole pin list.
@@ -517,4 +517,9 @@ assert.match(reactionOffsetSource, /reaction\.style\.setProperty\("--reaction-st
 assert.match(reactionOffsetSource, /bubble\.style\.setProperty\("--reaction-stage-offset-y", `\$\{Math\.floor\(fallbackIndex \/ 4\) \* 44\}px`\);/,
   "the bubble offset must use the same 4-column grid as the badge");
 
-console.log("Media fix checks passed (pass 4)");
+checkSpeakerOutputSinks().then(() => {
+  console.log("Media fix checks passed (pass 4)");
+}, (error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
