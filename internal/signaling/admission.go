@@ -36,6 +36,12 @@ func (h *Hub) admit(c *client, participant meeting.Participant, response Message
 		return errors.New("admission expired")
 	}
 	h.roomMembers[c] = struct{}{}
+	// A resumed participant's uplink state now belongs to this connection.
+	// relaySourceQuality withholds every change while the bound client is not
+	// a room member, so the old connection must not keep the binding.
+	if state := h.sourceQuality[participant.ID]; state != nil {
+		state.client = c
+	}
 	// The refresher also tells each member its own downlink.
 	h.armSourceQualityRefreshLocked()
 	if !activeTakeover {

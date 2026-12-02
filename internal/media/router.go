@@ -65,12 +65,18 @@ type publication struct {
 	lastPacketAt atomic.Int64
 	// recovering is set when a video layer resumes after a gap longer than
 	// cameraLayerStallWindow; frameRunStart is when that resumed run of
-	// frames began. Until the run has lasted cameraLayerRecoverWindow, the
-	// layer is not live (hasRecentPacket). Both are written by
+	// frames began. Until the run has lasted the layer's recover window
+	// (recoverWindowDuration), the layer is not live (hasRecentPacket). Both are
+	// written by
 	// noteVideoPacket before lastPacketAt, so a reader that sees the new
 	// lastPacketAt sees them too.
 	recovering    atomic.Bool
 	frameRunStart atomic.Int64
+	// recoverWindow is the recover window (nanoseconds) the layer's next
+	// resumed run must last; 0 means cameraLayerRecoverWindow. It doubles while
+	// the layer keeps flapping (settleRecoverWindow). Written by noteVideoPacket
+	// before frameRunStart, so a reader that sees the new run sees its window.
+	recoverWindow atomic.Int64
 	paused        atomic.Bool
 	// newestTimestamp is the newest RTP timestamp of this video
 	// publication's packets. Only its read loop touches it (noteVideoPacket).
@@ -161,12 +167,21 @@ type publicationTarget struct {
 	// the layer mid-GOP triggers a keyframe request. Written only by the
 	// publication's single forwarding goroutine.
 	lastSentLayer string
-	stopOnce      sync.Once
+	// needsNegotiationKeyFrame is set when this target's sender is new to its
+	// receiver: created by applyTrackOps, or moved onto a new publication by
+	// migrateTargetsLocked. Packets sent before the receiver's answer are lost,
+	// so the next completed negotiation of the receiver asks the publisher for
+	// a keyframe (requestVideoKeyFrame), which clears the flag.
+	needsNegotiationKeyFrame atomic.Bool
+	stopOnce                 sync.Once
 	// lastAudio is the sequence number (high 32 bits) and timestamp (low 32
 	// bits) of the last audio packet written, valid once hasLastAudio is set.
 	// A publication swap reads it to continue the receiver's stream.
 	lastAudio    atomic.Uint64
 	hasLastAudio atomic.Bool
+	// lastAudioAt is when (Unix nanoseconds) that packet was written. A swap
+	// reads it to size the timestamp step across the gap (audioRebase.gapTicks).
+	lastAudioAt atomic.Int64
 	// audioRebase is set on a target that took over a receiver's sender in a
 	// publication swap; written only by the target's writer goroutine.
 	audioRebase *audioRebase
@@ -185,6 +200,7 @@ type audioRebase struct {
 	// when the first packet of the new source arrives, after the swap stopped
 	// the predecessor's writer, so a packet it was still flushing is counted.
 	predecessor     *publicationTarget
+	clockRate       uint32
 	started         bool
 	sequenceOffset  uint16
 	timestampOffset uint32
@@ -193,9 +209,16 @@ type audioRebase struct {
 	scratch rtp.Packet
 }
 
-// audioRebaseFrameTicks is the timestamp step assumed between the last packet
+// audioRebaseFrameTicks is the minimum timestamp step between the last packet
 // before a swap and the first one after it: one 20 ms Opus frame at 48 kHz.
+// A longer wall-clock gap advances the timestamp by its real length instead
+// (gapTicks), so the receiver's jitter buffer does not see seconds of audio
+// compressed into 20 ms.
 const audioRebaseFrameTicks = 960
+
+// audioRebaseClockRate is the RTP clock of the audio codec this server
+// forwards (Opus) when the rebase does not know the track's own rate.
+const audioRebaseClockRate = 48000
 
 func (rebase *audioRebase) apply(packet *rtp.Packet) *rtp.Packet {
 	if !rebase.started {
@@ -203,7 +226,8 @@ func (rebase *audioRebase) apply(packet *rtp.Packet) *rtp.Packet {
 		if rebase.predecessor.hasLastAudio.Load() {
 			last := rebase.predecessor.lastAudio.Load()
 			rebase.sequenceOffset = uint16(last>>32) + 1 - packet.SequenceNumber
-			rebase.timestampOffset = uint32(last) + audioRebaseFrameTicks - packet.Timestamp
+			ticks := rebase.gapTicks(rebase.predecessor.lastAudioAt.Load(), time.Now())
+			rebase.timestampOffset = uint32(last) + ticks - packet.Timestamp
 		}
 		rebase.predecessor = nil
 	}
@@ -214,6 +238,30 @@ func (rebase *audioRebase) apply(packet *rtp.Packet) *rtp.Packet {
 	rebase.scratch.SequenceNumber += rebase.sequenceOffset
 	rebase.scratch.Timestamp += rebase.timestampOffset
 	return &rebase.scratch
+}
+
+// gapTicks returns the RTP timestamp step from the predecessor's last packet,
+// written at lastAt (Unix nanoseconds, 0 when unknown), to a packet arriving
+// at now: the wall-clock gap at the codec clock rate, and never less than
+// audioRebaseFrameTicks. The step is modular like RTP timestamps.
+func (rebase *audioRebase) gapTicks(lastAt int64, now time.Time) uint32 {
+	ticks := uint32(audioRebaseFrameTicks)
+	if lastAt == 0 {
+		return ticks
+	}
+	elapsed := now.UnixNano() - lastAt
+	if elapsed <= 0 {
+		return ticks
+	}
+	clockRate := uint64(rebase.clockRate)
+	if clockRate == 0 {
+		clockRate = audioRebaseClockRate
+	}
+	gap := uint64(elapsed) * clockRate / uint64(time.Second)
+	if gap > uint64(ticks) {
+		return uint32(gap)
+	}
+	return ticks
 }
 
 // writeAudio writes one audio packet to the receiver, continuing its stream
@@ -227,6 +275,7 @@ func (t *publicationTarget) writeAudio(packet *rtp.Packet) error {
 		return err
 	}
 	t.lastAudio.Store(uint64(packet.SequenceNumber)<<32 | uint64(packet.Timestamp))
+	t.lastAudioAt.Store(time.Now().UnixNano())
 	if !t.hasLastAudio.Load() {
 		t.hasLastAudio.Store(true)
 	}
@@ -234,12 +283,13 @@ func (t *publicationTarget) writeAudio(packet *rtp.Packet) error {
 }
 
 // continueAudioFrom makes t continue predecessor's audio stream to the same
-// receiver. Called in a publication swap before t's writer starts.
-func (t *publicationTarget) continueAudioFrom(predecessor *publicationTarget) {
+// receiver. Called in a publication swap before t's writer starts. clockRate
+// is the RTP clock of the audio track (0 for the Opus default).
+func (t *publicationTarget) continueAudioFrom(predecessor *publicationTarget, clockRate uint32) {
 	if t.audio == nil || predecessor == nil {
 		return
 	}
-	t.audioRebase = &audioRebase{predecessor: predecessor}
+	t.audioRebase = &audioRebase{predecessor: predecessor, clockRate: clockRate}
 }
 
 const (
@@ -409,6 +459,19 @@ const (
 	// selected on its first frame (selectedCameraLayerLocked). A layer that
 	// has never gone stale is live as soon as its first frame arrives.
 	cameraLayerRecoverWindow = 2 * time.Second
+	// cameraLayerRecoverMax caps the recover window a flapping layer backs off
+	// to. Each flap that follows a recovery doubles the window from
+	// cameraLayerRecoverWindow (2, 4, 8, 16, then this cap), so a layer that
+	// keeps stopping and resuming stops pulling receivers back and forth every
+	// few seconds.
+	cameraLayerRecoverMax = 30 * time.Second
+	// cameraLayerFlapWindow is how soon after recovering a layer that goes
+	// stale again counts as a flap, doubling its recover window.
+	cameraLayerFlapWindow = 10 * time.Second
+	// cameraLayerStableWindow is how long a resumed run must stay live without a
+	// gap longer than cameraLayerStallWindow before the layer's recover window
+	// goes back to cameraLayerRecoverWindow.
+	cameraLayerStableWindow = 30 * time.Second
 	// cameraLayerFallbackWindow is how long a layer's last frame still counts
 	// when no layer is live under the strict rule. A badly congested publisher
 	// can send its only layer below 1 fps, and with the 1 s stall window the
@@ -435,7 +498,11 @@ type Router struct {
 	videoSubscriptions    map[string]map[string]struct{}
 	videoSubscriptionsSet map[string]bool
 	cameraLayers          map[string]string
-	videoKeyFrameRetries  map[videoKeyFrameRequestKey]*videoKeyFrameRetry
+	// cameraLayerOverrides holds, per receiver, the layer it prefers for
+	// individual camera sources (receiver ID to source ID to layer). It
+	// replaces cameraLayers for those sources only.
+	cameraLayerOverrides map[string]map[string]string
+	videoKeyFrameRetries map[videoKeyFrameRequestKey]*videoKeyFrameRetry
 	// senderFeedback holds where each relay goroutine sends a receiver's RTCP
 	// feedback: the publisher peer and its ingress SSRC. Publication swaps
 	// reuse the receiver's sender and replace the route in place, so the
@@ -474,6 +541,7 @@ func NewRouter(config ...Limits) *Router {
 		videoSubscriptions:     make(map[string]map[string]struct{}),
 		videoSubscriptionsSet:  make(map[string]bool),
 		cameraLayers:           make(map[string]string),
+		cameraLayerOverrides:   make(map[string]map[string]string),
 		videoKeyFrameRetries:   make(map[videoKeyFrameRequestKey]*videoKeyFrameRetry),
 		senderFeedback:         make(map[*pion.RTPSender]*atomic.Pointer[feedbackRoute]),
 		heldSources:            make(map[string]struct{}),
@@ -641,6 +709,7 @@ func (r *Router) Unregister(id string) {
 	delete(r.videoSubscriptionsSet, id)
 	delete(r.receiverVideoCodecs, id)
 	delete(r.cameraLayers, id)
+	delete(r.cameraLayerOverrides, id)
 	for _, subscriptions := range r.videoSubscriptions {
 		delete(subscriptions, id)
 	}
@@ -736,6 +805,9 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 
 	offers := make(map[string]Offerer)
 	var ops []pendingTrackOp
+	// migrated is the replacement whose receivers were moved onto it with
+	// ReplaceTrack; it needs a keyframe without any negotiation.
+	var migrated *publication
 	r.mu.Lock()
 	if existing, exists := r.pubs[key]; exists && existing != pub {
 		if existing.remote == remote {
@@ -760,6 +832,7 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 			// removing and re-adding tracks would leak one orphaned transceiver
 			// per receiver per swap and force a full renegotiation each time.
 			r.migrateTargetsLocked(existing, pub)
+			migrated = pub
 		}
 		r.removePublicationLocked(existing, offers, &ops)
 	}
@@ -775,6 +848,9 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 	r.mu.Unlock()
 	r.applyTrackOps(ops)
 	dispatchOffers(offers)
+	if migrated != nil {
+		r.requestReplacementKeyFrame(migrated)
+	}
 
 	go r.forward(pub)
 }
@@ -783,11 +859,29 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 // receiver's preferred simulcast layer. Layer changes only affect packet
 // forwarding; subscribed layer tracks are negotiated when the camera appears.
 func (r *Router) SetVideoSubscriptionsWithLayer(receiverID string, cameraParticipantIDs []string, cameraLayer string) {
+	r.SetVideoSubscriptionsWithOverrides(receiverID, cameraParticipantIDs, cameraLayer, nil)
+}
+
+// SetVideoSubscriptionsWithOverrides is SetVideoSubscriptionsWithLayer with
+// per-source preferences: a camera listed in overrides is received on its own
+// layer instead of cameraLayer. The overrides replace the previous ones, so
+// nil clears them. Invalid layers and the receiver's own ID are ignored.
+func (r *Router) SetVideoSubscriptionsWithOverrides(receiverID string, cameraParticipantIDs []string, cameraLayer string, overrides map[string]string) {
 	desired := make(map[string]struct{}, len(cameraParticipantIDs))
 	for _, participantID := range cameraParticipantIDs {
 		if participantID != "" && participantID != receiverID {
 			desired[participantID] = struct{}{}
 		}
+	}
+	var layers map[string]string
+	for sourceID, layer := range overrides {
+		if sourceID == "" || sourceID == receiverID || !validCameraLayer(layer) {
+			continue
+		}
+		if layers == nil {
+			layers = make(map[string]string, len(overrides))
+		}
+		layers[sourceID] = layer
 	}
 
 	var offer Offerer
@@ -800,6 +894,11 @@ func (r *Router) SetVideoSubscriptionsWithLayer(receiverID string, cameraPartici
 	r.videoSubscriptions[receiverID] = desired
 	r.videoSubscriptionsSet[receiverID] = true
 	r.cameraLayers[receiverID] = cameraLayer
+	if layers == nil {
+		delete(r.cameraLayerOverrides, receiverID)
+	} else {
+		r.cameraLayerOverrides[receiverID] = layers
+	}
 	changed = r.reconcileReceiverLocked(receiverID, &ops)
 	if changed {
 		offer = r.offerers[receiverID]
@@ -890,17 +989,31 @@ func (r *Router) SetPublicationActive(sourceID string, role SourceRole, active b
 	}
 }
 
-// RequestVideoKeyFrame asks active camera and screen publishers with a
-// track sent to receiverID to send a fresh frame after negotiation signaling.
-// retries a bounded number of times and cancels retries when either peer or
-// the publication is removed. onError is optional and reports RTCP write
+// RequestVideoKeyFrame asks the camera and screen publishers whose senders to
+// receiverID are new since its last completed negotiation (flagged by
+// needsNegotiationKeyFrame) for a fresh frame, after negotiation signaling.
+// Senders that already existed keep their decoder state and are not asked.
+// It retries a bounded number of times and cancels retries when either peer
+// or the publication is removed. onError is optional and reports RTCP write
 // failures from the initial request or a retry.
 func (r *Router) RequestVideoKeyFrame(receiverID string, onError ...func(error)) {
 	var reportError func(error)
 	if len(onError) > 0 {
 		reportError = onError[0]
 	}
-	r.requestVideoKeyFrame(receiverID, reportError)
+	r.requestVideoKeyFrame(receiverID, reportError, false)
+}
+
+// RequestVideoKeyFrameAfterRestart asks every selected camera and screen
+// publisher for a fresh frame for receiverID, as RequestVideoKeyFrame does
+// for new senders. An ICE restart that is not a pure relay rotation may have
+// lost packets on every sender, so it needs all of them.
+func (r *Router) RequestVideoKeyFrameAfterRestart(receiverID string, onError ...func(error)) {
+	var reportError func(error)
+	if len(onError) > 0 {
+		reportError = onError[0]
+	}
+	r.requestVideoKeyFrame(receiverID, reportError, true)
 }
 
 // RequestVideoKeyFrameForPublisher asks each active camera or screen
@@ -916,12 +1029,20 @@ func (r *Router) RequestVideoKeyFrameForPublisher(sourceID string, onError ...fu
 
 	var requests []*videoKeyFrameRetry
 	r.mu.Lock()
+	now := time.Now()
 	for _, pub := range r.pubs {
 		if pub.sourceID != sourceID || (pub.role != SourceRoleCamera && pub.role != SourceRoleScreen) ||
 			pub.source == nil || pub.remote == nil || pub.paused.Load() {
 			continue
 		}
-		if !hasVideoKeyFrameSubscriber(pub) {
+		// Every simulcast layer holds a sender for each receiver, so the
+		// sender check alone asks all three layers. Only a layer some receiver
+		// is currently selected on needs a keyframe.
+		if pub.layer != "" {
+			if !r.hasSelectedCameraLayerSubscriberLocked(pub, now) {
+				continue
+			}
+		} else if !hasVideoKeyFrameSubscriber(pub) {
 			continue
 		}
 		if request := r.scheduleVideoKeyFrameRetryLocked(pub, "", reportError); request != nil {
@@ -935,6 +1056,67 @@ func (r *Router) RequestVideoKeyFrameForPublisher(sourceID string, onError ...fu
 	}
 }
 
+// senderNegotiated reports whether sender has a negotiated media section on
+// peer's connection, that is, its transceiver has a mid. A sender added since
+// the connection's last local description has none yet. A router without a
+// real connection (tests) is taken as negotiated.
+func senderNegotiated(peer *webrtc.Peer, sender *pion.RTPSender) bool {
+	if peer == nil || sender == nil {
+		return true
+	}
+	connection := peer.Connection()
+	if connection == nil {
+		return true
+	}
+	for _, transceiver := range connection.GetTransceivers() {
+		if transceiver.Sender() == sender {
+			return transceiver.Mid() != ""
+		}
+	}
+	return false
+}
+
+// requestReplacementKeyFrame asks the publisher of a replacement publication
+// for a keyframe after its receivers' senders were moved onto it with
+// ReplaceTrack. That swap renegotiates nothing, so no completed negotiation
+// would ask: without this request the receivers decode nothing from the new
+// source until its own keyframe. The migrated targets' flags are cleared,
+// since this request covers them. A simulcast layer is asked only when some
+// receiver is selected on it, as in requestVideoKeyFrame.
+func (r *Router) requestReplacementKeyFrame(pub *publication) {
+	r.mu.Lock()
+	for _, target := range pub.tracks {
+		target.needsNegotiationKeyFrame.Store(false)
+	}
+	var request *videoKeyFrameRetry
+	if pub.source != nil && pub.remote != nil && len(pub.tracks) > 0 &&
+		(pub.layer == "" || r.hasSelectedCameraLayerSubscriberLocked(pub, time.Now())) {
+		request = r.scheduleVideoKeyFrameRetryLocked(pub, "", nil)
+	}
+	r.mu.Unlock()
+	if request != nil {
+		r.writeFirstVideoKeyFrame(pub, nil)
+	}
+}
+
+// dropKeyFrameWanted reports whether the read loop should ask pub's publisher
+// for a keyframe now, after a dropped frame or a recovered layer. The request
+// must be due (keyFrameAfterDropDue), and for a simulcast layer some receiver
+// must be selected on it: a layer nobody takes is not asked, and the
+// receiver's switch to it asks (requestVideoKeyFrameForPublication). A due
+// request that is skipped for that reason is consumed like one sent.
+func (r *Router) dropKeyFrameWanted(pub *publication, now time.Time) bool {
+	if !pub.keyFrameAfterDropDue(now) {
+		return false
+	}
+	if pub.layer == "" {
+		return true
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.hasSelectedCameraLayerSubscriberLocked(pub, now)
+}
+
 // writeFirstVideoKeyFrame sends the first request of a series, unless a
 // keyframe is already on its way to the receivers (keyFrameComing). The
 // repeats still follow and ask if that keyframe never goes out.
@@ -945,14 +1127,21 @@ func (r *Router) writeFirstVideoKeyFrame(pub *publication, onError func(error)) 
 	r.writeVideoKeyFrame(pub, onError)
 }
 
-// requestVideoKeyFrame asks for a keyframe for receiverID after its
-// negotiation completed. Each simulcast layer is its own publication, but the
-// receiver only gets the layer it is selected for (resolveFrameTargets), so
-// only that layer's publisher is asked: asking every layer made each
-// renegotiation of one bad receiver cost a keyframe on all three layers of
-// every good publisher. A layer the receiver is not on is asked for when the
-// receiver switches to it (requestVideoKeyFrameForPublication).
-func (r *Router) requestVideoKeyFrame(receiverID string, onError func(error)) {
+// requestVideoKeyFrame asks for keyframes for receiverID after its negotiation
+// completed. Only a publication whose sender to receiverID is new is asked
+// (its target's needsNegotiationKeyFrame flag): the receiver's other senders
+// already have their decoder state, and a keyframe for each one costs the
+// publisher bitrate on every renegotiation, including one that only removed a
+// track. With allSelected every publication the receiver is selected for is
+// asked instead. The flag is cleared either way, so a sender is asked once.
+//
+// Each simulcast layer is its own publication, but the receiver only gets the
+// layer it is selected for (resolveFrameTargets), so only that layer's
+// publisher is asked: asking every layer made each renegotiation of one bad
+// receiver cost a keyframe on all three layers of every good publisher. A
+// layer the receiver is not on is asked for when the receiver switches to it
+// (requestVideoKeyFrameForPublication), so a flag on it is cleared here.
+func (r *Router) requestVideoKeyFrame(receiverID string, onError func(error), allSelected bool) {
 	var requests []*videoKeyFrameRetry
 	r.mu.Lock()
 	now := time.Now()
@@ -961,6 +1150,18 @@ func (r *Router) requestVideoKeyFrame(receiverID string, onError func(error)) {
 			continue
 		}
 		if pub.senders[receiverID] == nil {
+			continue
+		}
+		// The flag is cleared only once the sender is negotiated: a completion
+		// of an offer made before the sender was added does not carry it, and
+		// the keyframe belongs to the completion that does.
+		newSender := false
+		if target := pub.tracks[receiverID]; target != nil && target.needsNegotiationKeyFrame.Load() &&
+			senderNegotiated(r.peers[receiverID], pub.senders[receiverID]) {
+			target.needsNegotiationKeyFrame.Store(false)
+			newSender = true
+		}
+		if !newSender && !allSelected {
 			continue
 		}
 		// An empty selection means no layer reaches the receiver right now,
@@ -1097,6 +1298,18 @@ func hasVideoKeyFrameSubscriber(pub *publication) bool {
 	return false
 }
 
+// hasSelectedCameraLayerSubscriberLocked reports whether some receiver with a
+// sender on the simulcast layer pub is selected on that layer at now. The
+// caller must hold r.mu.
+func (r *Router) hasSelectedCameraLayerSubscriberLocked(pub *publication, now time.Time) bool {
+	for receiverID, sender := range pub.senders {
+		if sender != nil && r.selectedCameraLayerLocked(pub, receiverID, now) == pub.layer {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Router) currentLimits() Limits {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -1148,8 +1361,11 @@ func (r *Router) migrateTargetsLocked(existing, replacement *publication) {
 			continue
 		}
 		target := r.newTarget(local, replacement)
+		// The receiver's sender now carries a publication it has not decoded
+		// from yet, so its next negotiation asks for a keyframe.
+		target.needsNegotiationKeyFrame.Store(true)
 		target.egress = newEgressHeaderExtensions(r.peers[targetID], sender)
-		target.continueAudioFrom(oldTarget)
+		target.continueAudioFrom(oldTarget, replacement.codec.ClockRate)
 		replacement.tracks[targetID] = target
 		replacement.senders[targetID] = sender
 		if route := r.senderFeedback[sender]; route != nil {
@@ -1222,6 +1438,9 @@ func (r *Router) applyTrackOps(ops []pendingTrackOp) {
 			r.shouldSubscribeLocked(op.pub, op.targetID)
 		if valid {
 			target := r.newTarget(local, op.pub)
+			// A new sender: packets sent before the receiver's answer are lost,
+			// so its next completed negotiation asks the publisher for a keyframe.
+			target.needsNegotiationKeyFrame.Store(true)
 			target.egress = newEgressHeaderExtensions(op.peer, sender)
 			op.pub.tracks[op.targetID] = target
 			op.pub.senders[op.targetID] = sender
@@ -1702,7 +1921,7 @@ func (r *Router) forwardVideo(pub *publication) {
 				enqueueVideoFrame(frames, videoFrame{single: packet, repairTargets: targets})
 			}
 		}
-		if pub.keyFrameAfterDrop.Load() && pub.keyFrameAfterDropDue(time.Now()) {
+		if pub.keyFrameAfterDrop.Load() && r.dropKeyFrameWanted(pub, time.Now()) {
 			r.writeVideoKeyFrame(pub, nil)
 		}
 	}
@@ -2081,6 +2300,10 @@ func (r *Router) selectedCameraLayerLocked(pub *publication, receiverID string, 
 	if !validCameraLayer(preferred) {
 		preferred = "medium"
 	}
+	// A per-source override replaces the receiver's default for that source.
+	if override, ok := r.cameraLayerOverrides[receiverID][pub.sourceID]; ok {
+		preferred = override
+	}
 	preferredRank := cameraLayerRank(preferred)
 	for _, live := range [...]func(*publication, time.Time) bool{
 		(*publication).hasRecentPacket,
@@ -2151,10 +2374,24 @@ func (pub *publication) noteVideoPacket(packet *rtp.Packet, now time.Time) {
 	}
 	pub.newestTimestamp = packet.Timestamp
 	pub.hasNewestTimestamp = true
-	if last := pub.lastPacketAt.Load(); last != 0 && now.UnixNano()-last > int64(cameraLayerStallWindow) {
-		// The layer had stopped: this frame starts a new run of frames.
+	last := pub.lastPacketAt.Load()
+	if last == 0 {
+		// The publication's first frame starts its first run.
+		pub.frameRunStart.Store(now.UnixNano())
+	} else if now.UnixNano()-last > int64(cameraLayerStallWindow) {
+		// The layer had stopped: this frame starts a new run of frames. The
+		// run that ended sets the window this one must last first.
+		pub.settleRecoverWindow(last)
 		pub.frameRunStart.Store(now.UnixNano())
 		pub.recovering.Store(true)
+		// The frames after a whole-frame gap build on a reference the
+		// receivers no longer have, so the layer's receivers need a keyframe
+		// (the same repair as a dropped frame; the read loop sends it, rate
+		// limited). Only simulcast layers: a screen share that is idle for
+		// over a second would otherwise cost a keyframe per idle gap.
+		if pub.layer != "" {
+			pub.keyFrameAfterDrop.Store(true)
+		}
 	}
 	pub.lastPacketAt.Store(now.UnixNano())
 }
@@ -2178,11 +2415,43 @@ func (pub *publication) frameWithin(now time.Time, window time.Duration) bool {
 	return lastPacketAt != 0 && now.UnixNano()-lastPacketAt <= int64(window)
 }
 
+// settleRecoverWindow sets the recover window the next resumed run of a video
+// layer must last, as the run that ended at last closes. A run live for
+// cameraLayerStableWindow resets the window to cameraLayerRecoverWindow. A
+// resumed run that lasted its whole window and then went stale within
+// cameraLayerFlapWindow of becoming live is a flap: the window doubles, up to
+// cameraLayerRecoverMax. Only the read loop calls it, before it stores the
+// next run's frameRunStart.
+func (pub *publication) settleRecoverWindow(last int64) {
+	runStart := pub.frameRunStart.Load()
+	if runStart == 0 || last <= runStart {
+		return
+	}
+	runLength := last - runStart
+	window := pub.recoverWindowDuration()
+	switch {
+	case runLength >= int64(cameraLayerStableWindow):
+		pub.recoverWindow.Store(0)
+	case pub.recovering.Load() && runLength >= int64(window) &&
+		runLength-int64(window) <= int64(cameraLayerFlapWindow):
+		pub.recoverWindow.Store(int64(min(2*window, cameraLayerRecoverMax)))
+	}
+}
+
+// recoverWindowDuration is the recover window the layer's current run must
+// last: cameraLayerRecoverWindow unless a flapping layer has backed off.
+func (pub *publication) recoverWindowDuration() time.Duration {
+	if window := pub.recoverWindow.Load(); window != 0 {
+		return time.Duration(window)
+	}
+	return cameraLayerRecoverWindow
+}
+
 // hasRecentPacket reports whether a video layer is live at now under the
 // strict rule: it has a frame within cameraLayerStallWindow, and if it went
-// stale before, its current run of frames has lasted cameraLayerRecoverWindow.
-// Audio and hand-stamped test publications never set recovering, so they are
-// live as soon as lastPacketAt is recent.
+// stale before, its current run of frames has lasted the layer's recover
+// window (recoverWindowDuration). Audio and hand-stamped test publications
+// never set recovering, so they are live as soon as lastPacketAt is recent.
 func (pub *publication) hasRecentPacket(now time.Time) bool {
 	if !pub.frameWithin(now, cameraLayerStallWindow) {
 		return false
@@ -2190,7 +2459,7 @@ func (pub *publication) hasRecentPacket(now time.Time) bool {
 	if !pub.recovering.Load() {
 		return true
 	}
-	return now.UnixNano()-pub.frameRunStart.Load() >= int64(cameraLayerRecoverWindow)
+	return now.UnixNano()-pub.frameRunStart.Load() >= int64(pub.recoverWindowDuration())
 }
 
 type videoFrameBuffer struct {

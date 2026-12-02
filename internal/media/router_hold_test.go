@@ -40,6 +40,31 @@ func TestAudioRebaseContinuesSwappedStream(t *testing.T) {
 	if untouched.SequenceNumber != 9 || untouched.Timestamp != 10 {
 		t.Fatalf("packet without a predecessor stream = seq %d ts %d, want unchanged", untouched.SequenceNumber, untouched.Timestamp)
 	}
+
+	// The timestamp step follows the wall-clock gap at the Opus clock: after
+	// 2 s of silence the stream advances about 96000 ticks, and sequence
+	// numbers still continue by one.
+	gapped := &publicationTarget{}
+	gapped.lastAudio.Store(uint64(7)<<32 | uint64(1000))
+	gapped.hasLastAudio.Store(true)
+	gapped.lastAudioAt.Store(time.Now().Add(-2 * time.Second).UnixNano())
+	stretched := (&audioRebase{predecessor: gapped, clockRate: 48000}).apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 500, Timestamp: 42}})
+	if stretched.SequenceNumber != 8 {
+		t.Fatalf("sequence after a 2 s gap = %d, want 8 (continues by one)", stretched.SequenceNumber)
+	}
+	if advance := stretched.Timestamp - 1000; advance < 96000 || advance > 96000+4800 {
+		t.Fatalf("timestamp advance after a 2 s gap = %d, want about 96000", advance)
+	}
+
+	// A short gap keeps the 20 ms step.
+	brief := &publicationTarget{}
+	brief.lastAudio.Store(uint64(7)<<32 | uint64(1000))
+	brief.hasLastAudio.Store(true)
+	brief.lastAudioAt.Store(time.Now().Add(-5 * time.Millisecond).UnixNano())
+	briefPacket := (&audioRebase{predecessor: brief, clockRate: 48000}).apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 500, Timestamp: 42}})
+	if advance := briefPacket.Timestamp - 1000; advance != audioRebaseFrameTicks {
+		t.Fatalf("timestamp advance after a 5 ms gap = %d, want %d", advance, audioRebaseFrameTicks)
+	}
 }
 
 // A publication whose media ends is kept while its publisher is in the

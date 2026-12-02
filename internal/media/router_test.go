@@ -1072,6 +1072,150 @@ func TestSetVideoSubscriptionsLayerSwitchDoesNotRenegotiate(t *testing.T) {
 	}
 }
 
+// newTestSourceLayers registers one camera source's simulcast layers in
+// router and returns them keyed by layer. Each layer has a frame at now, so
+// it is live for every receiver it has a target for.
+func newTestSourceLayers(router *Router, sourceID string, now time.Time) map[string]*publication {
+	layers := make(map[string]*publication, len(cameraLayersByQuality))
+	for _, layer := range cameraLayersByQuality {
+		key := publicationKey(sourceID, SourceRoleCamera, layer)
+		pub := &publication{
+			key: key, sourceID: sourceID, role: SourceRoleCamera, layer: layer,
+			trackID: sourceID + "|camera|" + layer, streamID: "slowmeet-" + sourceID + "-camera",
+			codec:  pion.RTPCodecCapability{MimeType: pion.MimeTypeVP8, ClockRate: 90000},
+			tracks: make(map[string]*publicationTarget), senders: make(map[string]*pion.RTPSender),
+		}
+		for rank, quality := range cameraLayersByQuality {
+			pub.layerKeys[rank] = publicationKey(sourceID, SourceRoleCamera, quality)
+		}
+		router.pubs[key] = pub
+		layers[layer] = pub
+	}
+	return layers
+}
+
+// newCameraOverrideTest returns a router with a registered receiver and two
+// camera sources, "slow" and "fast", each with all three layers live.
+func newCameraOverrideTest(t *testing.T, now time.Time) (*Router, map[string]*publication, map[string]*publication) {
+	t.Helper()
+	peer, err := webrtc.NewPeer(nil)
+	if err != nil {
+		t.Fatalf("create receiver peer: %v", err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	router := NewRouter()
+	router.Register("receiver", peer, func() error { return nil })
+	slow := newTestSourceLayers(router, "slow", now)
+	fast := newTestSourceLayers(router, "fast", now)
+	for _, layers := range []map[string]*publication{slow, fast} {
+		for _, pub := range layers {
+			pub.noteVideoPacket(layerFrame(1000), now)
+		}
+	}
+	return router, slow, fast
+}
+
+// selectedLayerFor reports the layer the receiver is selected on for the
+// source whose layers are given.
+func selectedLayerFor(router *Router, layers map[string]*publication, receiverID string, now time.Time) string {
+	router.mu.RLock()
+	defer router.mu.RUnlock()
+	return router.selectedCameraLayerLocked(layers["high"], receiverID, now)
+}
+
+// A per-source override moves only its own camera: the other camera keeps
+// the receiver's default layer.
+func TestCameraLayerOverrideAppliesOnlyToItsSource(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	router, slow, fast := newCameraOverrideTest(t, now)
+
+	router.SetVideoSubscriptionsWithOverrides("receiver", []string{"slow", "fast"}, "high", map[string]string{"slow": "low"})
+	if got := selectedLayerFor(router, slow, "receiver", now); got != "low" {
+		t.Errorf("overridden source selected layer %q, want low", got)
+	}
+	if got := selectedLayerFor(router, fast, "receiver", now); got != "high" {
+		t.Errorf("source without an override selected layer %q, want the default high", got)
+	}
+}
+
+// Each subscription message replaces the overrides: an omitted map clears
+// them, and invalid entries (bad layer, the receiver itself) are dropped.
+func TestCameraLayerOverridesReplacedByEachMessage(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	router, slow, fast := newCameraOverrideTest(t, now)
+	ids := []string{"slow", "fast"}
+
+	router.SetVideoSubscriptionsWithOverrides("receiver", ids, "high", map[string]string{"slow": "low"})
+	router.SetVideoSubscriptionsWithOverrides("receiver", ids, "high", nil)
+	if _, ok := router.cameraLayerOverrides["receiver"]; ok {
+		t.Fatal("omitted camera layer map left overrides in place")
+	}
+	if got := selectedLayerFor(router, slow, "receiver", now); got != "high" {
+		t.Errorf("source selected layer %q after overrides were cleared, want default high", got)
+	}
+
+	router.SetVideoSubscriptionsWithOverrides("receiver", ids, "high", map[string]string{
+		"slow":     "ultra",
+		"fast":     "low",
+		"receiver": "low",
+	})
+	if got := router.cameraLayerOverrides["receiver"]; len(got) != 1 || got["fast"] != "low" {
+		t.Fatalf("stored overrides = %v, want only fast=low", got)
+	}
+	if got := selectedLayerFor(router, fast, "receiver", now); got != "low" {
+		t.Errorf("fast selected layer %q, want low", got)
+	}
+	if got := selectedLayerFor(router, slow, "receiver", now); got != "high" {
+		t.Errorf("slow selected layer %q, want default high after an invalid override", got)
+	}
+}
+
+// Removing the receiver drops its overrides with the rest of its state.
+func TestCameraLayerOverridesClearedOnUnregister(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	router, _, _ := newCameraOverrideTest(t, now)
+	router.SetVideoSubscriptionsWithOverrides("receiver", []string{"slow"}, "high", map[string]string{"slow": "low"})
+	router.Unregister("receiver")
+	if _, ok := router.cameraLayerOverrides["receiver"]; ok {
+		t.Fatal("unregistered receiver kept its camera layer overrides")
+	}
+}
+
+// An override change takes effect like a default change: the receiver
+// leaves the old layer, and the new layer starts with its own keyframe.
+func TestCameraLayerOverrideChangeSwitchesLayerLikeDefault(t *testing.T) {
+	t.Parallel()
+	router := NewRouter()
+	router.videoSubscriptionsSet["receiver"] = true
+	router.videoSubscriptions["receiver"] = map[string]struct{}{"publisher": {}}
+	router.cameraLayers["receiver"] = "medium"
+
+	now := time.Now()
+	medium := newTestLayerPublication(t, router, "medium")
+	low := newTestLayerPublication(t, router, "low")
+	medium.lastPacketAt.Store(now.UnixNano())
+	low.lastPacketAt.Store(now.UnixNano())
+	forwardTestFrame(t, router, medium, &rtp.Packet{Header: rtp.Header{Timestamp: 100, Marker: true}})
+	if len(medium.tracks["receiver"].pending) != 1 {
+		t.Fatal("selected layer packet was not enqueued for the receiver")
+	}
+
+	router.mu.Lock()
+	router.cameraLayerOverrides["receiver"] = map[string]string{"publisher": "low"}
+	router.mu.Unlock()
+	forwardTestFrame(t, router, medium, &rtp.Packet{Header: rtp.Header{Timestamp: 101, Marker: true}})
+	if medium.tracks["receiver"].lastSentLayer != "" {
+		t.Fatal("medium layer marker was not cleared after the override moved the receiver away")
+	}
+	forwardTestFrame(t, router, low, &rtp.Packet{Header: rtp.Header{Timestamp: 102, Marker: true}})
+	if len(low.tracks["receiver"].pending) != 1 {
+		t.Fatal("receiver did not receive packets from the overridden layer")
+	}
+}
+
 func TestRemovePublicationDoesNotDeleteReplacement(t *testing.T) {
 	t.Parallel()
 	router := NewRouter()
@@ -1275,6 +1419,55 @@ func TestPublisherKeyFrameRetryStopsWithoutSubscribers(t *testing.T) {
 	}
 }
 
+// A renegotiation that only removed a track asks no keyframe: the receiver's
+// remaining sender already has its decoder state, and the removed one is gone.
+// An ICE restart, which may have lost packets on every sender, still asks it.
+func TestRenegotiationThatOnlyRemovesATrackRequestsNoKeyFrame(t *testing.T) {
+	t.Parallel()
+	router, pub := newVideoKeyFrameRetryPublication(t, "kept")
+	pub.tracks = map[string]*publicationTarget{"kept": newPublicationTarget(nil, 1)}
+
+	router.RequestVideoKeyFrame("kept")
+	router.RequestVideoKeyFrame("removed")
+	router.mu.RLock()
+	scheduled := len(router.videoKeyFrameRetries)
+	router.mu.RUnlock()
+	if scheduled != 0 {
+		t.Fatalf("a renegotiation that only removed a track scheduled %d keyframe series, want none", scheduled)
+	}
+
+	router.RequestVideoKeyFrameAfterRestart("kept")
+	if key, _ := onlyVideoKeyFrameRetry(t, router); key.publicationKey != pub.key {
+		t.Fatalf("ICE restart asked publication %q, want %q", key.publicationKey, pub.key)
+	}
+}
+
+// A renegotiation that added a track asks a keyframe from that track's
+// publication only, and clears the flag, so the receiver's other publications
+// and later renegotiations ask nothing for it.
+func TestAddedTrackRequestsKeyFrameFromItsPublisherOnly(t *testing.T) {
+	t.Parallel()
+	router, added := newVideoKeyFrameRetryPublication(t, "receiver")
+	added.tracks = map[string]*publicationTarget{"receiver": newPublicationTarget(nil, 1)}
+	added.tracks["receiver"].needsNegotiationKeyFrame.Store(true)
+	other := &publication{
+		key: "other/camera", sourceID: "other", role: SourceRoleCamera,
+		source: added.source, remote: &pion.TrackRemote{},
+		senders: map[string]*pion.RTPSender{"receiver": {}},
+		tracks:  map[string]*publicationTarget{"receiver": newPublicationTarget(nil, 1)},
+	}
+	router.pubs[other.key] = other
+
+	router.RequestVideoKeyFrame("receiver")
+	key, _ := onlyVideoKeyFrameRetry(t, router)
+	if key.publicationKey != added.key {
+		t.Fatalf("keyframe asked publication %q, want the added track's %q", key.publicationKey, added.key)
+	}
+	if added.tracks["receiver"].needsNegotiationKeyFrame.Load() {
+		t.Fatal("the added track's flag survived its keyframe request")
+	}
+}
+
 // TestRenegotiationKeyFrameRequestOnlyReachesTheReceiversLayer: one receiver
 // renegotiates repeatedly while it receives the low layer of a simulcast
 // publisher. Only the low layer's publisher may be asked for a keyframe, and
@@ -1312,6 +1505,12 @@ func TestRenegotiationKeyFrameRequestOnlyReachesTheReceiversLayer(t *testing.T) 
 		}
 		return got
 	}
+	// Each layer's receiver sender is new, as after the receiver's first
+	// subscription, so the first renegotiation asks the layer it is on. Only
+	// new senders are asked, and each is asked once.
+	for _, pub := range layers {
+		pub.tracks["receiver"].needsNegotiationKeyFrame.Store(true)
+	}
 	series := rtcpFanInBeforeRetryTimer(t, func() map[videoKeyFrameRequestKey]*videoKeyFrameRetry {
 		for range 10 {
 			router.RequestVideoKeyFrame("receiver")
@@ -1328,11 +1527,20 @@ func TestRenegotiationKeyFrameRequestOnlyReachesTheReceiversLayer(t *testing.T) 
 		t.Fatalf("the low layer's series = %+v, want one series with %d repeats left", series, videoKeyFrameRequestCount-1)
 	}
 
-	// Once the receiver moves to medium, a renegotiation asks medium instead.
+	// Once the receiver moves to medium, a renegotiation asks medium instead,
+	// and only when medium's sender is new to the receiver.
 	for _, pub := range layers {
 		pub.lastKeyFrameRequest.Store(0)
 	}
 	router.SetVideoSubscriptionsWithLayer("receiver", []string{"publisher"}, "medium")
+	rtcpFanInBeforeRetryTimer(t, func() struct{} {
+		router.RequestVideoKeyFrame("receiver")
+		return struct{}{}
+	})
+	if got := requested(); len(got) != 0 {
+		t.Fatalf("a renegotiation with no new medium sender asked layers %v, want none", got)
+	}
+	layers["medium"].tracks["receiver"].needsNegotiationKeyFrame.Store(true)
 	rtcpFanInBeforeRetryTimer(t, func() struct{} {
 		router.RequestVideoKeyFrame("receiver")
 		return struct{}{}
@@ -1655,9 +1863,11 @@ func TestResentPacketsDoNotKeepAStoppedCameraLayerSelected(t *testing.T) {
 	}
 
 	// A step back of more than the resend window (10 s at 90 kHz) is a new
-	// timestamp base, not a resend, so it starts medium's new run. Medium
-	// counts again 2 s after that.
-	for tick := 0; tick <= 40; tick++ {
+	// timestamp base, not a resend, so it starts medium's new run. Medium's
+	// previous run was live for its 2 s window and went silent within 10 s of
+	// that, a flap, so the window doubled to 4 s: medium counts again 4 s after
+	// the restart (TestFlappingCameraLayerBacksOffRecoverWindow).
+	for tick := 0; tick <= 80; tick++ {
 		now := restart.Add(time.Duration(tick) * layerTick)
 		if tick == 0 {
 			mediumTS = 1000
@@ -1668,12 +1878,236 @@ func TestResentPacketsDoNotKeepAStoppedCameraLayerSelected(t *testing.T) {
 		medium.noteVideoPacket(packet(mediumTS), now)
 		low.noteVideoPacket(packet(lowTS), now)
 		want := "low"
-		if tick >= 40 {
+		if tick >= 80 {
 			want = "medium"
 		}
 		if got := selected(now); got != want {
 			t.Fatalf("selected %q %v after medium restarted its timestamps, want %q", got, time.Duration(tick)*layerTick, want)
 		}
+	}
+}
+
+// A flagged sender is not cleared until a local description carries it: the
+// completion of an offer made before the sender was added must leave the
+// keyframe for the completion that negotiates the sender.
+func TestNewSenderKeyFrameWaitsForNegotiatedSender(t *testing.T) {
+	t.Parallel()
+	router, pub := newVideoKeyFrameRetryPublication(t, "receiver")
+	peer, err := webrtc.NewPeer(nil)
+	if err != nil {
+		t.Fatalf("create receiver peer: %v", err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	track, err := pion.NewTrackLocalStaticRTP(
+		pion.RTPCodecCapability{MimeType: pion.MimeTypeVP8, ClockRate: 90000}, "publisher|camera", "slowmeet-publisher-camera")
+	if err != nil {
+		t.Fatalf("create track: %v", err)
+	}
+	sender, err := peer.Connection().AddTrack(track)
+	if err != nil {
+		t.Fatalf("add sender: %v", err)
+	}
+	router.mu.Lock()
+	router.peers["receiver"] = peer
+	pub.senders["receiver"] = sender
+	pub.tracks = map[string]*publicationTarget{"receiver": newPublicationTarget(nil, 1)}
+	pub.tracks["receiver"].needsNegotiationKeyFrame.Store(true)
+	router.mu.Unlock()
+	flagged := func() bool { return pub.tracks["receiver"].needsNegotiationKeyFrame.Load() }
+
+	// No local description carries the sender yet: a completion now is not
+	// the one that negotiates it.
+	router.RequestVideoKeyFrame("receiver")
+	router.mu.RLock()
+	scheduled := len(router.videoKeyFrameRetries)
+	router.mu.RUnlock()
+	if scheduled != 0 || !flagged() {
+		t.Fatalf("completion before the sender is negotiated scheduled %d series, flag cleared %t; want none and flag kept", scheduled, !flagged())
+	}
+
+	offer, err := peer.Connection().CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("create offer: %v", err)
+	}
+	if err := peer.Connection().SetLocalDescription(offer); err != nil {
+		t.Fatalf("set local offer: %v", err)
+	}
+	router.RequestVideoKeyFrame("receiver")
+	onlyVideoKeyFrameRetry(t, router)
+	if flagged() {
+		t.Fatal("the negotiated sender's flag survived its keyframe request")
+	}
+}
+
+// A simulcast layer that recovers while no receiver is selected on it is not
+// asked for a keyframe; the layer the receiver is on is.
+func TestRecoveredLayerNoOneSelectsIsNotAskedForKeyFrame(t *testing.T) {
+	t.Parallel()
+	router := NewRouter()
+	router.cameraLayers["receiver"] = "high"
+	high := newTestLayerPublication(t, router, "high")
+	medium := newTestLayerPublication(t, router, "medium")
+	now := time.Now()
+	for _, pub := range []*publication{high, medium} {
+		pub.lastPacketAt.Store(now.UnixNano())
+		pub.senders = map[string]*pion.RTPSender{"receiver": {}}
+	}
+	medium.keyFrameAfterDrop.Store(true)
+	if router.dropKeyFrameWanted(medium, now) {
+		t.Fatal("a recovered layer no receiver selects asked for a keyframe")
+	}
+	high.keyFrameAfterDrop.Store(true)
+	if !router.dropKeyFrameWanted(high, now) {
+		t.Fatal("the layer the receiver is selected on was not asked for a keyframe after a drop")
+	}
+}
+
+// A replacement publication whose receivers were moved onto it by ReplaceTrack
+// asks its publisher for a keyframe at once: the swap renegotiates nothing, so
+// no completed negotiation would. The migrated flags are cleared with it.
+func TestReplacementSwapRequestsKeyFrameWithoutNegotiation(t *testing.T) {
+	t.Parallel()
+	router, pub := newVideoKeyFrameRetryPublication(t, "receiver")
+	pub.tracks = map[string]*publicationTarget{"receiver": newPublicationTarget(nil, 1)}
+	pub.tracks["receiver"].needsNegotiationKeyFrame.Store(true)
+
+	router.requestReplacementKeyFrame(pub)
+	if key, _ := onlyVideoKeyFrameRetry(t, router); key.publicationKey != pub.key {
+		t.Fatalf("swap asked publication %q, want the replacement %q", key.publicationKey, pub.key)
+	}
+	if pub.tracks["receiver"].needsNegotiationKeyFrame.Load() {
+		t.Fatal("a migrated target kept its flag after the swap's keyframe request")
+	}
+}
+
+// A replacement simulcast layer that no receiver is selected on is not asked.
+func TestReplacementSwapSkipsUnselectedLayer(t *testing.T) {
+	t.Parallel()
+	router, pub := newVideoKeyFrameRetryPublication(t, "receiver")
+	pub.layer = "high"
+	pub.senders = nil
+	pub.tracks = map[string]*publicationTarget{"receiver": newPublicationTarget(nil, 1)}
+
+	router.requestReplacementKeyFrame(pub)
+	router.mu.RLock()
+	scheduled := len(router.videoKeyFrameRetries)
+	router.mu.RUnlock()
+	if scheduled != 0 {
+		t.Fatalf("swap of an unselected layer scheduled %d keyframe series, want none", scheduled)
+	}
+}
+
+// backoffTick is the frame interval of the flapping layer in the recover
+// backoff tests.
+const backoffTick = 100 * time.Millisecond
+
+// deliverRun delivers a frame of pub every backoffTick from start through
+// start+length, advancing the RTP timestamp *ts, and returns the time of the
+// last frame.
+func deliverRun(pub *publication, ts *uint32, start time.Time, length time.Duration) time.Time {
+	var last time.Time
+	for offset := time.Duration(0); offset <= length; offset += backoffTick {
+		*ts += 3000
+		last = start.Add(offset)
+		pub.noteVideoPacket(layerFrame(*ts), last)
+	}
+	return last
+}
+
+// requireRecoverWindow resumes pub at start and checks that the resumed run is
+// not live until window has passed and is live once it has. It returns the
+// time the layer became live.
+func requireRecoverWindow(t *testing.T, pub *publication, ts *uint32, start time.Time, window time.Duration) time.Time {
+	t.Helper()
+	before := deliverRun(pub, ts, start, window-backoffTick)
+	if pub.hasRecentPacket(before) {
+		t.Fatalf("resumed layer live %v into its run, want not live before its %v recover window", window-backoffTick, window)
+	}
+	live := start.Add(window)
+	deliverRun(pub, ts, live, 0)
+	if !pub.hasRecentPacket(live) {
+		t.Fatalf("resumed layer not live after its %v recover window", window)
+	}
+	return live
+}
+
+// flapLayer completes one flap: the layer resumes at start, must last window
+// to count as live, stays live for half a second, and stops. It returns the
+// time of its last frame.
+func flapLayer(t *testing.T, pub *publication, ts *uint32, start time.Time, window time.Duration) time.Time {
+	t.Helper()
+	live := requireRecoverWindow(t, pub, ts, start, window)
+	return deliverRun(pub, ts, live.Add(backoffTick), 400*time.Millisecond)
+}
+
+// A layer that goes stale again within cameraLayerFlapWindow of becoming live
+// is flapping: each flap doubles the recover window the next resumed run must
+// last, 2 s, 4 s, 8 s, 16 s, and then cameraLayerRecoverMax (30 s). A run that
+// lasted cameraLayerStableWindow is not a flap, so the 30 s run, which lasts
+// 30 s itself, resets the window (TestStableCameraLayerResetsRecoverWindow).
+func TestFlappingCameraLayerBacksOffRecoverWindow(t *testing.T) {
+	t.Parallel()
+	pub := &publication{}
+	var ts uint32
+	start := time.Now()
+	deliverRun(pub, &ts, start, 0)
+	resume := start.Add(1500 * time.Millisecond)
+	for _, window := range []time.Duration{2, 4, 8, 16, 30} {
+		stopped := flapLayer(t, pub, &ts, resume, window*time.Second)
+		resume = stopped.Add(1500 * time.Millisecond)
+	}
+}
+
+// A layer that stays live for cameraLayerStableWindow without a gap gets its
+// recover window back to cameraLayerRecoverWindow, after the flaps raised it.
+func TestStableCameraLayerResetsRecoverWindow(t *testing.T) {
+	t.Parallel()
+	pub := &publication{}
+	var ts uint32
+	start := time.Now()
+	deliverRun(pub, &ts, start, 0)
+	resume := start.Add(1500 * time.Millisecond)
+	resume = flapLayer(t, pub, &ts, resume, 2*time.Second).Add(1500 * time.Millisecond)
+	resume = flapLayer(t, pub, &ts, resume, 4*time.Second).Add(1500 * time.Millisecond)
+
+	live := requireRecoverWindow(t, pub, &ts, resume, 8*time.Second)
+	stopped := deliverRun(pub, &ts, live.Add(backoffTick), cameraLayerStableWindow)
+	requireRecoverWindow(t, pub, &ts, stopped.Add(1500*time.Millisecond), cameraLayerRecoverWindow)
+}
+
+// A flapping layer that is the only one a receiver has is still selected while
+// its recover window runs: it is taken on a frame within the stall window, and
+// once silent it is held for the fallback window.
+func TestLoneFlappingCameraLayerIsSelectedByFallback(t *testing.T) {
+	t.Parallel()
+	router := NewRouter()
+	router.cameraLayers["receiver"] = "high"
+	high := newTestLayerPublication(t, router, "high")
+	selected := func(now time.Time) string {
+		router.mu.RLock()
+		defer router.mu.RUnlock()
+		return router.selectedCameraLayerLocked(high, "receiver", now)
+	}
+	var ts uint32
+	start := time.Now()
+	deliverRun(high, &ts, start, 0)
+	resume := start.Add(1500 * time.Millisecond)
+	resume = flapLayer(t, high, &ts, resume, 2*time.Second).Add(1500 * time.Millisecond)
+	last := flapLayer(t, high, &ts, resume, 4*time.Second)
+
+	// The next resumed run needs 8 s, so it is not live for a while, but it
+	// is the only layer and is selected on its frames within the stall window.
+	resume = last.Add(1500 * time.Millisecond)
+	lastFrame := deliverRun(high, &ts, resume, time.Second)
+	if got := selected(lastFrame); got != "high" {
+		t.Fatalf("selected %q 1 s into a flapping lone layer's 8 s recover window, want high", got)
+	}
+	// Silent for 3 s is still inside the fallback window, but not beyond it.
+	if got := selected(lastFrame.Add(3 * time.Second)); got != "high" {
+		t.Fatalf("selected %q 3 s after a lone layer's last frame, want high within the fallback window", got)
+	}
+	if got := selected(lastFrame.Add(3500 * time.Millisecond)); got != "" {
+		t.Fatalf("selected %q 3.5 s after a lone layer's last frame, want none past the fallback window", got)
 	}
 }
 
@@ -1791,6 +2225,81 @@ func TestNewCameraLayerIsSelectableAtOnce(t *testing.T) {
 	high.noteVideoPacket(layerFrame(1000), first)
 	if got := selected(first); got != "high" {
 		t.Fatalf("selected %q on the first frame of a new high layer, want high", got)
+	}
+}
+
+// A resumed simulcast layer asks its publisher for a keyframe, once. A new
+// layer's first frame and a layer's continuous frames do not. Screen and
+// other non-simulcast video are not asked on a gap, since an idle screen share
+// would otherwise cost a keyframe per gap.
+func TestResumedSimulcastLayerRequestsKeyFrame(t *testing.T) {
+	t.Parallel()
+	router := NewRouter()
+	medium := newTestLayerPublication(t, router, "medium")
+	screen := &publication{key: publicationKey("publisher", SourceRoleScreen, ""), sourceID: "publisher", role: SourceRoleScreen}
+	start := time.Now()
+	medium.noteVideoPacket(layerFrame(1000), start)
+	screen.noteVideoPacket(layerFrame(1000), start)
+	if medium.keyFrameAfterDrop.Load() || screen.keyFrameAfterDrop.Load() {
+		t.Fatal("the first frame of a new publication asked for a keyframe")
+	}
+	medium.noteVideoPacket(layerFrame(2000), start.Add(layerTick))
+	if medium.keyFrameAfterDrop.Load() {
+		t.Fatal("continuous frames asked for a keyframe")
+	}
+
+	resumed := start.Add(layerTick + 1500*time.Millisecond)
+	medium.noteVideoPacket(layerFrame(3000), resumed)
+	screen.noteVideoPacket(layerFrame(2000), resumed)
+	if !medium.keyFrameAfterDrop.Load() {
+		t.Fatal("a simulcast layer resumed after a 1.5 s gap did not ask for a keyframe")
+	}
+	if screen.keyFrameAfterDrop.Load() {
+		t.Fatal("a screen share resumed after a gap asked for a keyframe")
+	}
+	medium.keyFrameAfterDrop.Store(false)
+	medium.noteVideoPacket(layerFrame(4000), resumed.Add(layerTick))
+	if medium.keyFrameAfterDrop.Load() {
+		t.Fatal("frames of the resumed run asked for another keyframe")
+	}
+}
+
+// A publisher's keyframe request (after its ICE restart or camera resume)
+// asks only the simulcast layers some receiver is selected on: with receivers
+// on low and medium, high is not asked, although every layer holds a sender
+// for each receiver.
+func TestPublisherKeyFrameRequestAsksOnlySelectedLayers(t *testing.T) {
+	t.Parallel()
+	source, err := webrtc.NewPeer(nil)
+	if err != nil {
+		t.Fatalf("create source peer: %v", err)
+	}
+	t.Cleanup(func() { _ = source.Close() })
+	router := NewRouter()
+	router.cameraLayers["low-receiver"] = "low"
+	router.cameraLayers["medium-receiver"] = "medium"
+	now := time.Now()
+	for _, layer := range cameraLayersByQuality {
+		pub := newTestLayerPublication(t, router, layer)
+		pub.source = source
+		pub.remote = &pion.TrackRemote{}
+		pub.senders = map[string]*pion.RTPSender{}
+		for _, receiverID := range []string{"low-receiver", "medium-receiver"} {
+			pub.tracks[receiverID] = newTestPublicationTarget(nil)
+			pub.senders[receiverID] = &pion.RTPSender{}
+		}
+		pub.noteVideoPacket(layerFrame(1000), now)
+	}
+
+	router.RequestVideoKeyFrameForPublisher("publisher")
+	router.mu.RLock()
+	asked := make(map[string]bool)
+	for _, request := range router.videoKeyFrameRetries {
+		asked[request.publication.layer] = true
+	}
+	router.mu.RUnlock()
+	if !asked["low"] || !asked["medium"] || asked["high"] || len(asked) != 2 {
+		t.Fatalf("keyframe requests went to layers %v, want low and medium only", asked)
 	}
 }
 

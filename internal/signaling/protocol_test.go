@@ -2,6 +2,8 @@ package signaling
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -292,6 +294,93 @@ func TestVideoSubscriptionsMessageIsBoundedAndAllowsEmptyList(t *testing.T) {
 			t.Errorf("invalid camera subscription list %v was accepted", ids)
 		}
 	}
+}
+
+func TestVideoSubscriptionsCameraLayerOverrides(t *testing.T) {
+	t.Parallel()
+	ids := []string{"camera-1", "camera-2"}
+	valid := Message{
+		Version: ProtocolVersion, Type: TypeVideoSubscriptions,
+		CameraParticipantIDs: ids, CameraLayer: "medium",
+		CameraLayers: map[string]string{"camera-1": "high", "camera-2": "low"},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid camera layer overrides rejected: %v", err)
+	}
+	payload, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatalf("marshal camera layer overrides: %v", err)
+	}
+	var decoded Message
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("unmarshal camera layer overrides: %v", err)
+	}
+	if decoded.CameraLayers["camera-1"] != "high" || decoded.CameraLayers["camera-2"] != "low" {
+		t.Fatalf("decoded camera layers = %v", decoded.CameraLayers)
+	}
+	// Omitted from the JSON when empty, so older clients' messages are unchanged.
+	if strings.Contains(string(mustMarshal(t, Message{Version: ProtocolVersion, Type: TypeVideoSubscriptions})), "camera_layers") {
+		t.Fatal("empty camera_layers was serialized")
+	}
+
+	invalid := map[string]Message{
+		"unknown layer": {CameraParticipantIDs: ids, CameraLayers: map[string]string{"camera-1": "ultra"}},
+		"empty layer":   {CameraParticipantIDs: ids, CameraLayers: map[string]string{"camera-1": ""}},
+		"blank id":      {CameraParticipantIDs: ids, CameraLayers: map[string]string{"  ": "low"}},
+		"oversized id":  {CameraParticipantIDs: ids, CameraLayers: map[string]string{string(make([]byte, 129)): "low"}},
+		"more entries than cameras": {
+			CameraParticipantIDs: ids,
+			CameraLayers:         map[string]string{"camera-1": "low", "camera-2": "low", "camera-3": "low"},
+		},
+		"overrides without cameras": {CameraLayers: map[string]string{"camera-1": "low"}},
+		"too many entries": {
+			CameraParticipantIDs: numberedCameraIDs(MaxCameraLayerOverrides + 1),
+			CameraLayers:         numberedCameraLayers(MaxCameraLayerOverrides + 1),
+		},
+	}
+	for name, message := range invalid {
+		message.Version = ProtocolVersion
+		message.Type = TypeVideoSubscriptions
+		if err := message.Validate(); err == nil {
+			t.Errorf("%s: invalid camera layer overrides were accepted", name)
+		}
+	}
+	// The cap itself is allowed when every entry is a listed camera.
+	capped := Message{
+		Version: ProtocolVersion, Type: TypeVideoSubscriptions,
+		CameraParticipantIDs: numberedCameraIDs(MaxCameraLayerOverrides),
+		CameraLayers:         numberedCameraLayers(MaxCameraLayerOverrides),
+	}
+	if err := capped.Validate(); err != nil {
+		t.Fatalf("camera layer overrides at the cap rejected: %v", err)
+	}
+}
+
+// numberedCameraIDs returns n distinct camera participant IDs.
+func numberedCameraIDs(n int) []string {
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("camera-%d", i)
+	}
+	return ids
+}
+
+// numberedCameraLayers maps each of numberedCameraIDs(n) to "low".
+func numberedCameraLayers(n int) map[string]string {
+	layers := make(map[string]string, n)
+	for _, id := range numberedCameraIDs(n) {
+		layers[id] = "low"
+	}
+	return layers
+}
+
+func mustMarshal(t *testing.T, message Message) []byte {
+	t.Helper()
+	payload, err := json.Marshal(message)
+	if err != nil {
+		t.Fatalf("marshal message: %v", err)
+	}
+	return payload
 }
 
 func TestValidateRejectsEmptySDPAndCandidate(t *testing.T) {

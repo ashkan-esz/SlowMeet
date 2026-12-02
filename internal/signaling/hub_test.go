@@ -508,6 +508,9 @@ func TestRouterOfferWaitsUntilBrowserAnswerIsWritten(t *testing.T) {
 	}
 }
 
+// The first completed negotiation after a camera sender is created asks its
+// publisher for a keyframe, and a later negotiation that adds no sender does
+// not.
 func TestCompletedNegotiationsRequestCameraKeyFrames(t *testing.T) {
 	t.Parallel()
 	serverConnections := make(chan *websocket.Conn, 1)
@@ -695,7 +698,14 @@ func TestCompletedNegotiationsRequestCameraKeyFrames(t *testing.T) {
 		Type:    TypeAnswer,
 		SDP:     receiverBrowser.LocalDescription().SDP,
 	})
-	awaitPLIRequests("server-offer answer")
+	// The server offer adds no sender, so the completed negotiation asks no
+	// keyframe: the receiver already has its camera sender's decoder state.
+	// Only a sender new to the receiver is asked (the first negotiation above).
+	select {
+	case <-pliReceived:
+		t.Fatal("a negotiation that added no sender asked the camera publisher for a keyframe")
+	case <-time.After(500 * time.Millisecond):
+	}
 }
 
 func TestICERestartBuffersCandidatesUntilAnswer(t *testing.T) {

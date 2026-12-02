@@ -296,3 +296,52 @@ func TestHubRelaysChangeMeasuredDuringReconnectAfterResume(t *testing.T) {
 		return len(messages) >= 2 && messages[len(messages)-1].UplinkLoss10 == 400
 	})
 }
+
+// A resumed participant's uplink changes reach the room on the next refresh,
+// without waiting for the resumed client to send a network_state. Admission
+// rebinds the participant's source-quality state to the new connection; the
+// binding used to stay on the old, no longer admitted, connection, and every
+// change was withheld until the resumed client reported.
+func TestHubRelaysSourceQualityAfterResumeWithoutNetworkState(t *testing.T) {
+	t.Parallel()
+	var measured struct {
+		sync.Mutex
+		videoLoss10 int
+	}
+	set := func(videoLoss10 int) {
+		measured.Lock()
+		measured.videoLoss10 = videoLoss10
+		measured.Unlock()
+	}
+	_, socketURL := newFourSeatHub(t, 5*time.Second, func(h *Hub) {
+		h.forwardQualityForTest = func(string) (int, int, int, int) {
+			measured.Lock()
+			defer measured.Unlock()
+			return 0, measured.videoLoss10, 2, 2
+		}
+	})
+	sender := joinTestParticipant(t, socketURL, "Avery", "")
+	receiver := joinTestParticipant(t, socketURL, "Blake", "")
+	waitForRoster(t, []*testParticipant{sender, receiver})
+	if err := sender.conn.WriteJSON(Message{Version: ProtocolVersion, Type: TypeNetworkState, ParticipantID: sender.id,
+		RTTMs: 40, VideoKbps: 300, AudioKbps: 30}); err != nil {
+		t.Fatalf("send network state: %v", err)
+	}
+	waitWithin(t, 3*time.Second, "the first value is relayed", func() bool {
+		return len(receiver.sourceQualityFor(sender.id)) == 1
+	})
+
+	senderID, token := sender.id, sender.token
+	sender.reset()
+	back := joinTestParticipant(t, socketURL, "Avery", token)
+	if back.id != senderID {
+		t.Fatalf("resume changed the participant id from %s to %s", senderID, back.id)
+	}
+
+	// The resumed client sends nothing; the SFU's own measurement worsens.
+	set(400)
+	waitWithin(t, 3*time.Second, "the resumed participant's worse uplink is relayed without a network_state", func() bool {
+		messages := receiver.sourceQualityFor(senderID)
+		return len(messages) >= 2 && messages[len(messages)-1].UplinkLoss10 == 400
+	})
+}

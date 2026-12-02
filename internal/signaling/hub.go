@@ -62,11 +62,18 @@ const (
 	videoSubscriptionsBurstLimit  = 30
 	videoSubscriptionsBurstWindow = 10 * time.Second
 
-	// Media, hand, network and screen-share state fan out to every member, so
-	// a flooding client could fill the queues of the others until they are
-	// disconnected. Normal clients send network state about once a second.
+	// Media, hand and screen-share state fan out to every member, so a
+	// flooding client could fill the queues of the others until they are
+	// disconnected. A rejected media_state is kept and applied once the window
+	// reopens (see handleMediaState), since a dropped "camera resumed" would
+	// leave viewers showing the peer paused.
 	roomStateBurstLimit  = 20
 	roomStateBurstWindow = 5 * time.Second
+
+	// Network state is a periodic report (about once a second per client), so
+	// it has its own budget rather than sharing the room-state one.
+	networkStateBurstLimit  = 20
+	networkStateBurstWindow = 5 * time.Second
 
 	// A browser renegotiates only a few times per session; this bounds the
 	// SetRemoteOffer and CreateAnswer work a flood of client offers can cause.
@@ -168,8 +175,27 @@ type client struct {
 	videoSubscriptionsCount       int
 	roomStateWindowStart          time.Time
 	roomStateCount                int
+	networkStateWindowStart       time.Time
+	networkStateCount             int
 	offerWindowStart              time.Time
 	offerCount                    int
+	// deferMu guards the rate counters above for the room-state and
+	// subscription budgets, and the deferred updates below. A timer retries a
+	// deferred update on its own goroutine, so both paths take deferMu, and
+	// an apply runs under it so a deferred update never overtakes a newer one.
+	deferMu     sync.Mutex
+	deferClosed bool // guarded by deferMu; set when the connection ends
+	// videoSubsDeferred and mediaStateDeferred are the latest updates a rate
+	// limit rejected (guarded by deferMu). A newer accepted update clears them.
+	videoSubsDeferred  *deferredUpdate
+	mediaStateDeferred *deferredUpdate
+}
+
+// deferredUpdate is a room or subscription update a rate limit rejected. Only
+// the latest one is kept; its timer retries once the budget window reopens.
+type deferredUpdate struct {
+	msg   Message
+	timer *time.Timer
 }
 
 type offerPeer interface {
@@ -245,13 +271,16 @@ type Hub struct {
 	// downlinkQualityForTest replaces the router's downlink measurement in
 	// tests.
 	downlinkQualityForTest func(participantID string) (loss10, jitterMs int)
-	metrics                *metrics.Metrics
-	screenSharer           *client
-	chatHistory            map[string]*roomChatHistory
-	closed                 bool
-	pendingConnections     int
-	maxPendingConnections  int
-	joinTimeout            time.Duration
+	// setVideoSubscriptionsForTest replaces the router call for a
+	// subscription update, so tests can see which update was applied.
+	setVideoSubscriptionsForTest func(receiverID string, cameraParticipantIDs []string, cameraLayer string, cameraLayers map[string]string)
+	metrics                      *metrics.Metrics
+	screenSharer                 *client
+	chatHistory                  map[string]*roomChatHistory
+	closed                       bool
+	pendingConnections           int
+	maxPendingConnections        int
+	joinTimeout                  time.Duration
 	// Liveness and resume timings. NewHub sets them from the package
 	// constants; tests shorten them on a hub before serving it.
 	pongWait             time.Duration
@@ -552,6 +581,9 @@ func (h *Hub) expireChatHistory(roomID string, history *roomChatHistory, depth i
 }
 
 func (h *Hub) disconnect(c *client) {
+	// Pending media and subscription updates must not outlive the connection:
+	// a retry after the room dropped the participant would announce it again.
+	c.cancelDeferred()
 	if c.participant.ID == "" {
 		return
 	}
@@ -1310,8 +1342,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				c.intentionalLeave = true
 				return
 			}
-			if (msg.Type == TypeMediaState || msg.Type == TypeHandState ||
-				msg.Type == TypeNetworkState || msg.Type == TypeScreenShare) && !c.allowRoomState() {
+			if msg.Type == TypeNetworkState && !c.allowNetworkState() {
+				// Network state has its own budget, so a flood of other room
+				// state cannot starve the periodic network report.
+				h.Logger.Warn("network_state_rate_limited", "participant_id", c.participant.ID)
+				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "network state rate limit exceeded", Code: ErrorCodeRoomStateRateLimited})
+				continue
+			}
+			if (msg.Type == TypeHandState || msg.Type == TypeScreenShare) && !c.allowRoomStateSerialized() {
 				// Room-wide state is not self-correcting, so the sender is told
 				// its update did not go through, as with chat.
 				h.Logger.Warn("room_state_rate_limited", "participant_id", c.participant.ID, "msg_type", msg.Type)
@@ -1319,31 +1357,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if msg.Type == TypeMediaState {
-				msg = roomMessage(c, msg)
-				msg.prepare()
-				h.mu.Lock()
-				previousState, hadPreviousState := h.mediaStates[c.participant.ID]
-				h.mediaStates[c.participant.ID] = msg
-				h.mu.Unlock()
-				h.broadcastExcept(c, msg)
-				if hadPreviousState && videoMediaStateBecameActive(previousState, msg) {
-					h.router.RequestVideoKeyFrameForPublisher(c.participant.ID, func(err error) {
-						h.Logger.Error("video_keyframe_request_failed", "participant_id", c.participant.ID,
-							"direction", "publisher", "trigger", "media_state_resume", "error", err)
-					})
-				}
+				h.handleMediaState(c, msg)
 				continue
 			}
 			if msg.Type == TypeVideoSubscriptions {
-				if !c.allowVideoSubscriptions() {
-					// Subscription state is self-correcting on the next update,
-					// but the drop is silent to the client: log it so bursts of
-					// lost subscriptions are visible in production.
-					h.Logger.Warn("video_subscriptions_rate_limited", "participant_id", c.participant.ID,
-						"camera_participants", len(msg.CameraParticipantIDs))
-					continue
-				}
-				h.router.SetVideoSubscriptionsWithLayer(c.participant.ID, msg.CameraParticipantIDs, msg.CameraLayer)
+				h.handleVideoSubscriptions(c, msg)
 				continue
 			}
 			if msg.Type == TypeHandState {
@@ -1639,6 +1657,176 @@ func (c *client) allowVideoSubscriptions() bool {
 	return true
 }
 
+func (c *client) allowNetworkState() bool {
+	now := time.Now()
+	if c.networkStateWindowStart.IsZero() || now.Sub(c.networkStateWindowStart) >= networkStateBurstWindow {
+		c.networkStateWindowStart = now
+		c.networkStateCount = 0
+	}
+	if c.networkStateCount >= networkStateBurstLimit {
+		return false
+	}
+	c.networkStateCount++
+	return true
+}
+
+// allowRoomStateSerialized is allowRoomState for the read loop's hand and
+// screen-share updates. The media-state retry timer shares this budget, so
+// the counter is taken under deferMu.
+func (c *client) allowRoomStateSerialized() bool {
+	c.deferMu.Lock()
+	defer c.deferMu.Unlock()
+	return c.allowRoomState()
+}
+
+// handleMediaState applies a media_state, or keeps it as the pending update
+// when the room-state budget is spent. The latest rejected state is applied
+// by a timer when the window reopens, so a dropped "camera resumed" is not
+// lost; the sender gets no error because the update is still going out.
+func (h *Hub) handleMediaState(c *client, msg Message) {
+	c.deferMu.Lock()
+	defer c.deferMu.Unlock()
+	if c.deferClosed {
+		return
+	}
+	msg = roomMessage(c, msg)
+	msg.prepare()
+	if !c.allowRoomState() {
+		h.Logger.Warn("media_state_rate_limited", "participant_id", msg.ParticipantID)
+		c.deferLocked(&c.mediaStateDeferred, msg, roomStateRetryDelay(c), func() { h.flushMediaState(c) })
+		return
+	}
+	c.clearDeferredLocked(&c.mediaStateDeferred)
+	h.applyMediaState(c, msg)
+}
+
+func (h *Hub) flushMediaState(c *client) {
+	c.deferMu.Lock()
+	defer c.deferMu.Unlock()
+	pending := c.mediaStateDeferred
+	if c.deferClosed || pending == nil {
+		return
+	}
+	if !c.allowRoomState() {
+		c.deferLocked(&c.mediaStateDeferred, pending.msg, roomStateRetryDelay(c), func() { h.flushMediaState(c) })
+		return
+	}
+	c.clearDeferredLocked(&c.mediaStateDeferred)
+	h.applyMediaState(c, pending.msg)
+}
+
+// applyMediaState records and fans out a prepared media_state. Callers hold
+// c.deferMu. It reads only msg, never c.participant, because the retry timer
+// runs on its own goroutine.
+func (h *Hub) applyMediaState(c *client, msg Message) {
+	h.mu.Lock()
+	previousState, hadPreviousState := h.mediaStates[msg.ParticipantID]
+	h.mediaStates[msg.ParticipantID] = msg
+	h.mu.Unlock()
+	h.broadcastExcept(c, msg)
+	if hadPreviousState && videoMediaStateBecameActive(previousState, msg) {
+		h.router.RequestVideoKeyFrameForPublisher(msg.ParticipantID, func(err error) {
+			h.Logger.Error("video_keyframe_request_failed", "participant_id", msg.ParticipantID,
+				"direction", "publisher", "trigger", "media_state_resume", "error", err)
+		})
+	}
+}
+
+// handleVideoSubscriptions applies a subscription update, or keeps it as the
+// pending update when the subscription budget is spent. Subscriptions are
+// self-correcting only if the client sends again, and a client that finished
+// its burst never does, so the pending update is applied by a timer.
+func (h *Hub) handleVideoSubscriptions(c *client, msg Message) {
+	c.deferMu.Lock()
+	defer c.deferMu.Unlock()
+	if c.deferClosed {
+		return
+	}
+	msg.ParticipantID = c.participant.ID
+	if !c.allowVideoSubscriptions() {
+		h.Logger.Warn("video_subscriptions_rate_limited", "participant_id", msg.ParticipantID,
+			"camera_participants", len(msg.CameraParticipantIDs))
+		c.deferLocked(&c.videoSubsDeferred, msg, videoSubscriptionsRetryDelay(c), func() { h.flushVideoSubscriptions(c) })
+		return
+	}
+	c.clearDeferredLocked(&c.videoSubsDeferred)
+	h.applyVideoSubscriptions(msg)
+}
+
+func (h *Hub) flushVideoSubscriptions(c *client) {
+	c.deferMu.Lock()
+	defer c.deferMu.Unlock()
+	pending := c.videoSubsDeferred
+	if c.deferClosed || pending == nil {
+		return
+	}
+	if !c.allowVideoSubscriptions() {
+		c.deferLocked(&c.videoSubsDeferred, pending.msg, videoSubscriptionsRetryDelay(c), func() { h.flushVideoSubscriptions(c) })
+		return
+	}
+	c.clearDeferredLocked(&c.videoSubsDeferred)
+	h.applyVideoSubscriptions(pending.msg)
+}
+
+// applyVideoSubscriptions hands a subscription update to the router. It reads
+// only msg, for the same reason applyMediaState does. A deferred update keeps
+// its camera layer overrides because the whole message is what is deferred.
+func (h *Hub) applyVideoSubscriptions(msg Message) {
+	if h.setVideoSubscriptionsForTest != nil {
+		h.setVideoSubscriptionsForTest(msg.ParticipantID, msg.CameraParticipantIDs, msg.CameraLayer, msg.CameraLayers)
+		return
+	}
+	h.router.SetVideoSubscriptionsWithOverrides(msg.ParticipantID, msg.CameraParticipantIDs, msg.CameraLayer, msg.CameraLayers)
+}
+
+// roomStateRetryDelay is the time until the room-state window reopens. It is
+// only meaningful right after allowRoomState refused, with deferMu held.
+func roomStateRetryDelay(c *client) time.Duration {
+	return time.Until(c.roomStateWindowStart.Add(roomStateBurstWindow))
+}
+
+// videoSubscriptionsRetryDelay is the time until the subscription window
+// reopens. It is only meaningful right after allowVideoSubscriptions refused,
+// with deferMu held.
+func videoSubscriptionsRetryDelay(c *client) time.Duration {
+	return time.Until(c.videoSubscriptionsWindowStart.Add(videoSubscriptionsBurstWindow))
+}
+
+// deferLocked keeps msg as the client's pending update in slot and arms its
+// timer to call retry after delay, replacing any older pending update. Callers
+// hold c.deferMu.
+func (c *client) deferLocked(slot **deferredUpdate, msg Message, delay time.Duration, retry func()) {
+	if *slot != nil {
+		(*slot).timer.Stop()
+	}
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	pending := &deferredUpdate{msg: msg}
+	pending.timer = time.AfterFunc(delay, retry)
+	*slot = pending
+}
+
+// clearDeferredLocked drops the pending update in slot, if any, because a newer
+// update was accepted. Callers hold c.deferMu.
+func (c *client) clearDeferredLocked(slot **deferredUpdate) {
+	if *slot != nil {
+		(*slot).timer.Stop()
+		*slot = nil
+	}
+}
+
+// cancelDeferred drops every pending update and stops their timers when the
+// connection ends. A retry that fires later does nothing, so it cannot
+// announce a participant the room has already removed.
+func (c *client) cancelDeferred() {
+	c.deferMu.Lock()
+	defer c.deferMu.Unlock()
+	c.deferClosed = true
+	c.clearDeferredLocked(&c.videoSubsDeferred)
+	c.clearDeferredLocked(&c.mediaStateDeferred)
+}
+
 // readMessage reads one text frame into frame, a per-connection buffer that
 // is reused across frames, and decodes it. The decoded strings are copies, so
 // the buffer can be overwritten by the next frame.
@@ -1760,12 +1948,19 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 		if err != nil {
 			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 		} else if !rotationOnly {
-			h.router.RequestVideoKeyFrame(c.participant.ID, func(err error) {
-				h.Logger.Error("video_keyframe_request_failed", "participant_id", c.participant.ID, "error", err)
-			})
 			if completedICERestart {
+				// A restart that is not a pure rotation may have lost packets on
+				// every sender, so every selected publisher is asked, not only the
+				// new senders.
+				h.router.RequestVideoKeyFrameAfterRestart(c.participant.ID, func(err error) {
+					h.Logger.Error("video_keyframe_request_failed", "participant_id", c.participant.ID, "error", err)
+				})
 				h.router.RequestVideoKeyFrameForPublisher(c.participant.ID, func(err error) {
 					h.Logger.Error("video_keyframe_request_failed", "participant_id", c.participant.ID, "direction", "publisher", "error", err)
+				})
+			} else {
+				h.router.RequestVideoKeyFrame(c.participant.ID, func(err error) {
+					h.Logger.Error("video_keyframe_request_failed", "participant_id", c.participant.ID, "error", err)
 				})
 			}
 		}
