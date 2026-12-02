@@ -142,9 +142,27 @@ EOF
   fi
 }
 
+# 52: when the watch window ends, the `docker logs -f` stream must stop too,
+# not only the subshell that started it.
+test_watch_stops_log_stream() {
+  rm -f "$tmp/logs.pid"
+  run_script watch 1 >"$tmp/watch.out" 2>&1
+  rc=$?
+  pid="$(cat "$tmp/logs.pid" 2>/dev/null)"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null
+    fail "watch leaves docker logs -f running after the window (rc=$rc)"
+  elif [ "$rc" -eq 0 ] && [ -n "$pid" ]; then
+    pass "watch stops docker logs -f when the window ends"
+  else
+    fail "watch stops docker logs -f when the window ends (rc=$rc, pid='$pid')"
+  fi
+}
+
 test_profile_port_from_env
 test_profile_failure_not_reported
 test_udp_socket_count_portable_awk
+test_watch_stops_log_stream
 
 echo
 if [ "$failures" -eq 0 ]; then

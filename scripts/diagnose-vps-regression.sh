@@ -164,14 +164,20 @@ case "${1:-}" in
   watch)
     find_container; outdir
     echo "== watching $CONTAINER logs for ${DURATION}s — reproduce the Reconnecting cycle NOW =="
-    docker logs -f -t --since 1s "$CONTAINER" 2>&1 \
-      | grep -E "$EVENT_RE" --line-buffered \
-      | while IFS= read -r line; do echo "$line" | tee -a "$OUT/logs-during-repro.txt"; done &
+    # The pipeline runs inside a subshell so its members are its children; killing
+    # only the subshell would leave docker logs -f and grep running.
+    (
+      docker logs -f -t --since 1s "$CONTAINER" 2>&1 \
+        | grep -E "$EVENT_RE" --line-buffered \
+        | while IFS= read -r line; do echo "$line" | tee -a "$OUT/logs-during-repro.txt"; done
+    ) &
     WATCH_PID=$!
     sleep 2
     capture_cpu "$OUT"
     sleep "$DURATION"
-    kill $WATCH_PID 2>/dev/null
+    pkill -P "$WATCH_PID" 2>/dev/null
+    kill "$WATCH_PID" 2>/dev/null
+    wait "$WATCH_PID" 2>/dev/null
     capture_cpu "$OUT"
     echo "repro window captured: $OUT/logs-during-repro.txt ($(wc -l < "$OUT/logs-during-repro.txt" 2>/dev/null || echo 0) lines)"
     ;;
