@@ -34,7 +34,7 @@ ladders recovered once the tiers were lifted. A slice is one second plus six
 | # | Option | Kind | Impact | Effort | Risk | Priority | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | New e2e scenario `two-fast-two-bad`: P1/P4 on the fast tier, P2 moderate, P3 severe; hard asserts on the good pair's level, frames, audio and peer identity | test | 5 | 2 | 1 | 12 | implemented |
-| 2 | Promote the clean-pair `expectStrict` checks in `mixed-quality-room` to hard asserts (needs strict runs first to measure pass rates) | test | 4 | 1 | 3 | 8 | open: measure first |
+| 2 | Promote the clean-pair `expectStrict` checks in `mixed-quality-room` to hard asserts (needs strict runs first to measure pass rates) | test | 4 | 1 | 3 | 8 | done (non-simulcast checks) |
 | 3 | Bound the good pair's audio gap and assert its peer identity during the impaired window | test | 4 | 3 | 2 | 7 | in #1 |
 | 4 | Router test: two saturated and two healthy audio targets; the healthy pair gets every packet in order | test | 3 | 2 | 1 | 6 | implemented |
 | 5 | Tighten `mixed-quality-room`: good pair at the top level in 90 % of samples, bad-sender cap in 90 % (not 60 %), bound cap changes | test | 3 | 1 | 2 | 6 | open: measure first |

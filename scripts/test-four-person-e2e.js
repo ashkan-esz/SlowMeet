@@ -2031,26 +2031,27 @@ async function scenarioMixedQualityRoom() {
     const steady = await sampleCleanViewerSteadyState(pages.get("P1"), names[3], { durationMs: 15000, selfName: names[0] });
     const warm = steady.filter((sample) => sample.atMs >= 5000);
     assert.ok(warm.length >= 5, `too few steady-state samples for P1's view of P4 (${warm.length})`);
+    // Promoted from expectStrict after 6 of 6 strict runs passed (simulcast off).
     const goodShare = warm.filter((sample) => sample.quality === "good").length / warm.length;
-    expectStrict(goodShare >= 0.8,
+    assert.ok(goodShare >= 0.8,
       `clean P4 read "good" on P1's tile in only ${Math.round(goodShare * 100)}% of steady samples: ${warm.map((s) => s.quality).join(",")}`);
-    expectStrict(!warm.some((sample) => sample.quality === "poor"),
+    assert.ok(!warm.some((sample) => sample.quality === "poor"),
       `clean P4 read "poor" on P1's tile during steady state: ${warm.map((s) => s.quality).join(",")}`);
-    expectStrict(!steady.some((sample) => sample.stalled),
+    assert.ok(!steady.some((sample) => sample.stalled),
       "clean P4's tile carried data-video-stalled=\"true\" on P1's page");
     const badStatus = /reconnect|restarting|switching to relay|unable to connect|offline/i;
-    expectStrict(!warm.some((sample) => badStatus.test(sample.status)),
+    assert.ok(!warm.some((sample) => badStatus.test(sample.status)),
       `P1's own status line showed a connection problem during steady state: ${[...new Set(warm.map((s) => s.status))].join(" | ")}`);
-    expectStrict(!steady.some((sample) => sample.selfConnection === "disconnected"),
+    assert.ok(!steady.some((sample) => sample.selfConnection === "disconnected"),
       `P1's own tile reached dataset.connection="disconnected" during steady state: ${[...new Set(steady.map((s) => s.selfConnection))].join(",")}`);
     // The clean viewer's own camera is never the one the room pauses.
-    expectStrict(!warm.some((sample) => sample.selfCamera === "paused"),
+    assert.ok(!warm.some((sample) => sample.selfCamera === "paused"),
       `P1's own tile reached dataset.camera="paused" during steady state: ${[...new Set(warm.map((s) => s.selfCamera))].join(",")}`);
     // Outbound video on P1 keeps encoding across the window (skipped when the
     // page exposes no camera sender stats).
     const encodedSamples = warm.map((sample) => sample.encoded).filter((value) => value !== null);
     if (encodedSamples.length >= 2) {
-      expectStrict(encodedSamples.at(-1) > encodedSamples[0],
+      assert.ok(encodedSamples.at(-1) > encodedSamples[0],
         `P1's outbound video framesEncoded did not increase across steady state: ${encodedSamples.join(",")}`);
     } else {
       console.log("[mixed] no outbound camera stats on P1; skipped the framesEncoded check");
