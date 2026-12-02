@@ -64,7 +64,7 @@ func (h *videoFrameHistory) store(frame videoRepairFrame, now time.Time) {
 func (h *videoFrameHistory) find(packet *rtp.Packet, now time.Time) *videoRepairFrame {
 	for i := range h.frames {
 		frame := &h.frames[i]
-		if frame.forwarded.IsZero() || frame.timestamp != packet.Timestamp ||
+		if frame.timestamp != packet.Timestamp || frame.forwarded.IsZero() ||
 			now.Sub(frame.forwarded) > videoRepairWindow ||
 			uint16(frame.marker-packet.SequenceNumber) >= maxFramePackets {
 			continue
