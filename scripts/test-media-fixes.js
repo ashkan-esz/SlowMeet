@@ -380,4 +380,29 @@ const removeSpeakerSource = slice(appSource, "function removeSpeakerAnalyzer(",
 assert.match(removeSpeakerSource, /speakerLevels\.delete\(participantID\)/,
   "removing a speaker analyzer must drop its stored level");
 
+// Remote voices run through the AudioContext once it wraps their element, so a
+// speaker change must move the context's sink as well as the element's.
+const setSpeakerOutputSource = slice(appSource, "async function setSpeakerOutput(",
+  "\nasync function replaceLocalDevice(");
+const speakerSinkCalls = { element: [], context: [] };
+const speakerContext = {
+  setSinkId: (id) => { speakerSinkCalls.context.push(id); return Promise.resolve(); },
+};
+const speakerSandbox = {
+  audioContext: speakerContext,
+  remoteAudioElements: new Set([{
+    setSinkId: (id) => { speakerSinkCalls.element.push(id); return Promise.resolve(); },
+  }]),
+  setSelectedDevice: () => {},
+  showToast: () => assert.fail("a supported speaker change must not show the unsupported toast"),
+};
+vm.runInNewContext(`${setSpeakerOutputSource}\nthis.setSpeakerOutput = setSpeakerOutput;`, speakerSandbox);
+(async () => {
+  await speakerSandbox.setSpeakerOutput("headset-1");
+  assert.deepEqual(speakerSinkCalls.context, ["headset-1"],
+    "a speaker change must set the AudioContext sink so analyzed remote audio follows it");
+  assert.deepEqual(speakerSinkCalls.element, ["headset-1"],
+    "a speaker change must still set each remote element's sink");
+})();
+
 console.log("Media fix checks passed (pass 4)");

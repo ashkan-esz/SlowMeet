@@ -2992,6 +2992,15 @@ async function setSpeakerOutput(deviceID) {
     }
     await audio.setSinkId(deviceID || "").catch(() => { unsupported = true; });
   }
+  // Remote voices are routed through the AudioContext for level detection, so the
+  // element's sink no longer decides where they play; the context's sink must follow.
+  if (audioContext) {
+    if (typeof audioContext.setSinkId !== "function") {
+      unsupported = true;
+    } else {
+      await audioContext.setSinkId(deviceID || "").catch(() => { unsupported = true; });
+    }
+  }
   if (unsupported && deviceID) showToast("This browser cannot change the speaker output.");
 }
 
@@ -3523,7 +3532,12 @@ function ensureAudioContext() {
   if (!audioContext) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return undefined;
-    audioContext = new AudioContextClass();
+    const speakerID = selectedDeviceIDs.speaker;
+    try {
+      audioContext = speakerID ? new AudioContextClass({ sinkId: speakerID }) : new AudioContextClass();
+    } catch (_) {
+      audioContext = new AudioContextClass();
+    }
   }
   audioContext.resume().catch(() => {});
   return audioContext;
