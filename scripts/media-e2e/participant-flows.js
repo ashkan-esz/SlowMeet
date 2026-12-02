@@ -433,6 +433,55 @@ const scenarios = [
     }
   },
   {
+    name: "audio upload quality caps the audio sender alone and stays local",
+    async run(fixture) {
+      await joinPair(fixture);
+      const pageA = pageFor(fixture, "A");
+      const pageB = pageFor(fixture, "B");
+      await fixture.openSidebar("A", "#more");
+      const remoteAudioQualityBefore = await pageB.locator("#audio-upload-quality").inputValue();
+
+      // What the profile pass writes on the camera sender; an automatic
+      // congestion pause may flip `active`, so that is left out. Queued
+      // sender-parameter writes finish first: app.js serializes them on the
+      // global senderParameterChain.
+      const cameraEncodings = () => pageA.evaluate(async () => {
+        await senderParameterChain;
+        const peer = window.__slowMeetTest.peerConnections.at(-1);
+        return peer.getSenders().filter((sender) => sender.track?.kind === "video")
+          .map((sender) => (sender.getParameters().encodings || []).map((encoding) => ({
+            maxBitrate: encoding.maxBitrate,
+            maxFramerate: encoding.maxFramerate,
+            scaleResolutionDownBy: encoding.scaleResolutionDownBy
+          })));
+      });
+      const audioCapIs = (bitrate) => pageA.waitForFunction((want) => {
+        const peer = window.__slowMeetTest.peerConnections.at(-1);
+        const audioSenders = peer.getSenders().filter((sender) => sender.track?.kind === "audio");
+        return audioSenders.length > 0 &&
+          audioSenders.every((sender) => sender.getParameters().encodings?.[0]?.maxBitrate === want);
+      }, bitrate, { timeout: 10000 });
+      const hostMax = await pageA.evaluate(() => hostLimits.maxAudioBitrate);
+
+      const before = await cameraEncodings();
+      for (const [value, bitrate] of [["low", 24000], ["best", 96000], ["standard", 32000]]) {
+        await pageA.locator("#audio-upload-quality").selectOption(value);
+        await pageA.waitForFunction((want) => localStorage.getItem("meeting.audioUploadQuality") === want, value);
+        await audioCapIs(Math.min(bitrate, hostMax));
+        assert.equal(await pageB.locator("#audio-upload-quality").inputValue(), remoteAudioQualityBefore);
+      }
+      assert.deepEqual(await cameraEncodings(), before,
+        "an audio upload quality change must leave the camera sender's encodings alone");
+
+      // Automatic hands the audio cap back to the video profile.
+      await pageA.locator("#profile").selectOption("very-slow");
+      await pageA.locator("#audio-upload-quality").selectOption("auto");
+      await pageA.waitForFunction(() => localStorage.getItem("meeting.audioUploadQuality") === "auto");
+      await audioCapIs(Math.min(24000, hostMax));
+      await fixture.assertPeersConnected("audio upload quality settings");
+    }
+  },
+  {
     name: "keyboard shortcuts, focus restoration, and sidebar focus trap",
     async run(fixture) {
       await fixture.join("A", "Alice");

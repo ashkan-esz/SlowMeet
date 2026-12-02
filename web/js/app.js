@@ -45,6 +45,7 @@ const connectionHistoryModel = window.SlowMeetConnectionHistory?.createConnectio
 const enableAudio = document.querySelector("#enable-audio");
 const profile = document.querySelector("#profile");
 const cameraQuality = document.querySelector("#camera-quality");
+const audioUploadQuality = document.querySelector("#audio-upload-quality");
 const effectiveProfile = document.querySelector("#effective-profile");
 const settingsMic = document.querySelector("#settings-mic");
 const settingsCamera = document.querySelector("#settings-camera");
@@ -2919,6 +2920,11 @@ const cameraQualityPresets = {
 const cameraQualityOptions = Object.keys(cameraQualityPresets).concat("off");
 const storedCameraQuality = readStoredValue("meeting.cameraQuality");
 let selectedCameraQuality = cameraQualityOptions.includes(storedCameraQuality) ? storedCameraQuality : "360p";
+// Outgoing audio bitrate choice, separate from the video upload quality.
+// "auto" keeps the audio bitrate the video profile carries (see
+// resolveAudioUploadBitrate in adaptation-policy.js).
+const storedAudioUploadQuality = readStoredValue("meeting.audioUploadQuality");
+let selectedAudioUploadQuality = isAudioUploadQuality(storedAudioUploadQuality) ? storedAudioUploadQuality : "auto";
 const profiles = [
   { name: "very-slow", width: 240, height: 160, fps: 5, bitrate: 90000, audioBitrate: 24000 },
   { name: "slow", width: 360, height: 240, fps: 10, bitrate: 180000, audioBitrate: 32000 },
@@ -3102,6 +3108,9 @@ async function replaceLocalDevice(kind, deviceID) {
         await audioTransceiver.sender.replaceTrack(nextTrack);
         audioTransceiver.sender.setStreams?.(localStream);
         await renegotiateLocalMedia();
+        // The join-time profile passes skipped this sender (it had no track),
+        // so give it the audio upload cap now.
+        await applyProfile(profile.value, peer, screenStream || localStream, { audioOnly: true });
       }
       removeSpeakerAnalyzer(localParticipantID);
       attachLocalMicrophoneAnalyzer();
@@ -4236,6 +4245,7 @@ if (storedProfile && [...profile.options].some((option) => option.value === stor
   profile.value = storedProfile;
 }
 if (cameraQuality) cameraQuality.value = selectedCameraQuality;
+if (audioUploadQuality) audioUploadQuality.value = selectedAudioUploadQuality;
 
 let roomRosterRefreshTimer;
 let roomRosterDebounceTimer;
@@ -6841,7 +6851,7 @@ function resolveVideoProfile(name, targetStream = localStream) {
   const fps = Math.min(requested.fps, hostLimits.maxVideoFPS, capturePreset?.fps || requested.fps);
   const width = capturePreset ? Math.min(requested.width, capturePreset.width) : requested.width;
   const height = capturePreset ? Math.min(requested.height, capturePreset.height) : requested.height;
-  const audioBitrate = Math.min(requested.audioBitrate, hostLimits.maxAudioBitrate);
+  const audioBitrate = resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate);
   return { selected, requested, capturePreset, bitrate, fps, width, height, audioBitrate };
 }
 
@@ -6876,12 +6886,25 @@ function applyProfile(name, targetPeer = peer, targetStream = localStream, optio
 async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
   const resolvedProfile = options.resolvedProfile || resolveVideoProfile(name, targetStream);
   if (!resolvedProfile) return;
-  const { selected, requested, bitrate, fps, width, height, audioBitrate } = resolvedProfile;
+  const { selected, requested, bitrate, fps, width, height } = resolvedProfile;
+  // The audio cap is resolved here, not taken from resolvedProfile: a caller
+  // may have resolved its profile before awaiting capture setup (the camera
+  // start path), and a newer audio upload quality choice made meanwhile must
+  // not be overwritten by the one current at that time.
+  const audioBitrate = resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate);
   if (effectiveProfile) {
     effectiveProfile.textContent =
       `Requested: ${selected?.name || "unknown"}; effective: ${requested.name} ` +
       `${Math.round(width)}x${Math.round(height)} / ` +
-      `${fps} FPS / ${Math.round(bitrate / 1000)} kbps video / ${Math.round(audioBitrate / 1000)} kbps audio`;
+      `${fps} FPS / ${Math.round(bitrate / 1000)} kbps video / ` +
+      `${Math.round(audioBitrate / 1000)} kbps audio (${selectedAudioUploadQuality})`;
+  }
+  // An audio-only pass (the audio upload quality picker) rewrites the audio
+  // senders alone: it must not reconfigure the live camera capture or touch
+  // the camera, simulcast or screen-share encodings.
+  if (options.audioOnly) {
+    await applyAudioSenderBitrate(targetPeer, audioBitrate);
+    return;
   }
   const videoTrack = targetStream?.getVideoTracks().find((track) => track.readyState === "live")
     || targetStream?.getVideoTracks()[0];
@@ -6925,6 +6948,10 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
     }
     await sender.setParameters(parameters).catch(() => {});
   }
+  await applyAudioSenderBitrate(targetPeer, audioBitrate);
+}
+
+async function applyAudioSenderBitrate(targetPeer, audioBitrate) {
   for (const sender of targetPeer.getSenders()) {
     if (sender.track?.kind !== "audio") continue;
     const parameters = sender.getParameters();
@@ -6972,6 +6999,15 @@ cameraQuality?.addEventListener("change", async () => {
   }
   await applyProfile(profile.value, peer, screenStream || localStream);
   showToast(value === "off" ? "Camera turned off" : `Camera quality set to ${value}`);
+});
+
+// The audio upload quality changes only the audio senders' bitrate cap: the
+// video ladder, its streaks and the camera capture stay as they are.
+audioUploadQuality?.addEventListener("change", async () => {
+  const value = isAudioUploadQuality(audioUploadQuality.value) ? audioUploadQuality.value : "auto";
+  selectedAudioUploadQuality = value;
+  writeStoredValue("meeting.audioUploadQuality", value);
+  await applyProfile(profile.value, peer, screenStream || localStream, { audioOnly: true });
 });
 
 function addParticipant(participant) {
