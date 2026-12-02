@@ -4481,7 +4481,6 @@ function connectSocket(name, password) {
       updateVideoOrientation(previousScreenShareOwner);
       updateVideoOrientation(screenShareOwner);
       updateScreenShareUI();
-      renderMeetingLayout();
       if (screenShareRequest) {
         const granted = screenShareRequest.active
           ? screenShareOwner === localParticipantID
@@ -7305,7 +7304,6 @@ function addParticipant(participant) {
   updateRaisedHandsUI();
   updateParticipantCount();
   updateScreenShareUI();
-  renderMeetingLayout();
   if (localParticipantID) updateParticipantPagination();
 }
 
@@ -7717,7 +7715,6 @@ async function startScreenShare() {
     meetingViewState.activeScreenShareId = localParticipantID;
     sendMediaState();
     updateScreenShareUI();
-    renderMeetingLayout();
   } catch (error) {
     const failedSender = screenSender;
     const failedSenderPeer = screenSenderPeer;
@@ -7814,7 +7811,6 @@ async function stopScreenShare() {
     await setVideoSending(!videoSuspended, wasAutomaticallySuspended).catch(() => {});
     sendMediaState();
     updateScreenShareUI();
-    renderMeetingLayout();
     negotiation?.catch(() => {
       showStatus("Screen share stopped; media renegotiation failed.");
     });
