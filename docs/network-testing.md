@@ -348,6 +348,16 @@ what should change. Fixing an issue means flipping that assertion.
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
+- **Open, seen twice: the fast participant of `one-fast-three-bad-uplinks`
+  steps down once as the three bad links begin.** In the first two seconds
+  it reads about 10 % and then 6 % loss on its own link, two poor samples,
+  goes from level 3 to 2 and is back after five seconds; the check wants no
+  step ("stepped its ladder down 1 times with three bad uplinks (B1)").
+  Once in 8 strict runs with two requests for a lost packet (and a third
+  run with one such sample, 9.4 %), once in 9 runs with three, 8 of them
+  the scenario alone. The senders' own loss reaches the reader a moment
+  after the loss itself, it seems; not looked into further.
+
 - **Closed, a fault of the test: `fluctuating-link` timed out in its room
   setup once** ("page.waitForFunction: Timeout 15000ms exceeded" in
   `enableCameras`, 1 of 7 strict runs of that scenario after its two
@@ -380,8 +390,9 @@ what should change. Fixing an issue means flipping that assertion.
   changed. The test pattern of B27's own runs sends 110 kbps and leaves
   the estimate four times over it.
 
-- **Measured and left as it is: how soon and how often the server asks for
-  a lost packet** (every 100 ms, twice, B25). With the busy camera of B28,
+- **Measured: how soon the server asks for a lost packet stays, how often
+  went from twice to three times** (every 100 ms; B25 and B29). The table
+  is from before B29, with two requests as the setting. With the busy camera of B28,
   three senders on 10 % upload loss held at "high", two runs each, what the
   viewer got of 45 frames a second:
 
@@ -397,12 +408,18 @@ what should change. Fixing an issue means flipping that assertion.
   clearly worse, and why is not known (the senders resent as much, so the
   requests were answered). Four requests on the slow round trip gave 1 to
   8 frames a second more in runs that differ by 6 among themselves, for
-  twice the resends; not enough to undo B25's limit. On the slow round
+  twice the resends; not enough by itself, and B29 then measured the short
+  round trip. On the slow round
   trip the picture stops 89 to 120 times in the 30 s whatever is asked:
   every lost packet holds its frame for the request and the round trip,
   and the viewer's browser does not wait for it, since its own round trip
-  to the server is short. Telling it to (a playout delay on what the
-  server forwards from a sender with a lossy upload) is not tried.
+  to the server is short. Making it wait was measured and is not wanted:
+  with the viewer's video buffer held at 200 or 400 ms and more
+  (`jitterBufferTarget`; the page sets it to the browser's own minimum, 70
+  ms in these runs) the stops went from 34 to 5 to 7 on the short round
+  trip and from 89 to 108 down to 7 on the slow one, the frozen seconds
+  stayed at 15 to 25, and every frame came 180 to 375 ms later. Delay is
+  not traded for a smoother picture here.
   `MEDIA_E2E_RESEND_DELAY` sets the delay of the bad link in
   `resends-under-upload-loss`.
 
@@ -413,7 +430,7 @@ what should change. Fixing an issue means flipping that assertion.
   (`videoFrameBuffer.add`). The server asks twice, 100 ms apart, so the
   second resend usually gets through. Not measured.
 
-- **Fixed: B1–B9 and B11–B28.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B29.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -859,12 +876,12 @@ what should change. Fixing an issue means flipping that assertion.
     gone with or without a limit; afterwards the viewer got 9.6 fps without
     one and 18.9 and 23.5 with 2 and 4, and without one the senders went on
     resending 848 to 1332 kbps.
-    The limit is 2 (`MaxNacksPerLostPacket` in `internal/webrtc/peer.go`).
-    Runs with 2, 3 and 4 could not be told apart by picture (two runs of one
-    limit differ as much as two limits do; when each sender's ladder steps
-    down decides more), so it is the smallest: two requests repair 99 % of
-    what a random 10 % loss takes, and on a slow link every further request
-    is a duplicate resend.
+    The limit was 2 (`MaxNacksPerLostPacket` in `internal/webrtc/peer.go`)
+    and is 3 since B29. Runs with 2, 3 and 4 could not be told apart by
+    picture here (two runs of one limit differ as much as two limits do;
+    when each sender's ladder steps down decides more), so it was the
+    smallest: two requests repair 99 % of what a random 10 % loss takes,
+    and on a slow link every further request is a duplicate resend.
     `TestIngressAsksForALostVideoPacketAFewTimesOnly` (15 or 16 requests in
     1.5 s of silence without the limit).
     Checked for what the resends may have been hiding: the Go weak-network
@@ -989,6 +1006,37 @@ what should change. Fixing an issue means flipping that assertion.
     `TestFrameWithoutItsMarkerIsForwardedWhenTheNextBegins`.
     Random loss on an emulated link, and a noisy picture that always fills
     the profile's bitrate, which a real camera's picture does not.
+  - B29, two requests leaving a viewer frozen for three seconds at a time:
+    what was left after B28 at 10 % loss was not the wait for resends but a
+    few long stops, about two a camera in 30 s. Two requests leave one lost
+    packet in a hundred unrepaired at 10 % loss; the viewer's browser then
+    waits about three seconds before it asks for a keyframe. B25 chose 2
+    with a camera of a packet a frame, before the server passed resends
+    on, when 2, 3 and 4 could not be told apart. With the busy camera of
+    B28 they can. Three senders held at "high" on random upload loss for
+    30 s, what the viewer got of 45 frames a second:
+
+    | upload loss | requests | the viewer got | frozen, summed | keyframes | resent per sender |
+    | --- | --- | --- | --- | --- | --- |
+    | 5 % | 2 | 40.4 fps | 8.0 s | 3 | 60–68 kbps |
+    | 5 % | 3 | 44.9 fps | 2.1 s | 0 | 86–105 kbps |
+    | 10 % | 2 | 33.8, 36.9, 35.4 fps | 27.3, 20.4, 26.5 s | 7, 5 | 119–142 kbps |
+    | 10 % | 3 | 41.7, 43.4 fps | 14.0, 9.7 s | 2, 1 | 155–208 kbps |
+    | 10 % | 4 | 45.0, 45.0 fps | 7.4, 10.2 s | 0, 0 | 217–256 kbps |
+    | 20 % | 2 | 22.0 fps | 40.0 s | 11 | 29–96 kbps |
+    | 20 % | 3 | 42.0 fps | 18.1 s | 1 | 97–149 kbps |
+
+    The streams are about 1000 kbps at 5 and 10 % and 270 to 400 at 20 %,
+    where the browser has cut its estimate. On a link that is full
+    (`thin-uplink`, 300 kbit and 8 %, Automatic, the senders at the floor)
+    the limits could not be told apart: 8.2 and 9.4 fps with 2, 7.1 with 3,
+    5.3 and 11.6 with 4; 22 to 38 s frozen and 8 to 15 % audio loss in
+    every setting. The viewer's buffer held a frame 70 to 72 ms in every
+    run. The limit is 3: most of the gain for a third more resends. 4
+    measured better at 10 %; the server still asks for packets whose
+    resend has arrived, so with four requests three resends in four bring
+    a packet it already has, and it is left until that is mended.
+    `TestIngressAsksForALostVideoPacketAFewTimesOnly` follows the constant.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
