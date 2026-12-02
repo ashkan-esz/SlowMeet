@@ -1789,7 +1789,7 @@ rotationSuggestDismiss?.addEventListener("click", () => {
 });
 chatMessages?.addEventListener("scroll", () => {
   chatPinnedToBottom = chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < 24;
-  if (chatPinnedToBottom && newMessages) newMessages.hidden = true;
+  if (chatPinnedToBottom && newMessages && newMessages.hidden !== true) newMessages.hidden = true;
 });
 newMessages?.addEventListener("click", () => {
   chatMessages.scrollTop = chatMessages.scrollHeight;
