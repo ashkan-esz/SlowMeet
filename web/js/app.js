@@ -1519,8 +1519,9 @@ function renderReaction(message) {
     bubble.textContent = message.emoji;
     if (!tileVisible) {
       bubble.classList.add("participant-reaction-bubble--stage");
-      bubble.style.setProperty("--reaction-stage-offset-x", `${fallbackIndex * 44}px`);
-      bubble.style.setProperty("--reaction-stage-offset-y", `${fallbackIndex * 44}px`);
+      // Same grid as the badge above, so the bubble rises from the cell its badge occupies.
+      bubble.style.setProperty("--reaction-stage-offset-x", `${(fallbackIndex % 4) * 44}px`);
+      bubble.style.setProperty("--reaction-stage-offset-y", `${Math.floor(fallbackIndex / 4) * 44}px`);
     }
     const bubbleTarget = tileVisible ? senderTile : reactionOverlay;
     const bubbleLanes = [0, -28, 28, -48, 48];

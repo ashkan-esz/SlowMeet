@@ -510,4 +510,11 @@ stageFocusSandbox.document.activeElement = "tile-in-host";
 assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), true,
   "focus still inside the meeting layout may be restored");
 
+// Off-screen reaction bubbles must fan out on the same 4-column grid as their badge.
+const reactionOffsetSource = slice(appSource, "  let fallbackIndex = 0;", "\n    const bubbleTarget = tileVisible");
+assert.match(reactionOffsetSource, /reaction\.style\.setProperty\("--reaction-stage-offset-y", `\$\{Math\.floor\(fallbackIndex \/ 4\) \* 44\}px`\);/,
+  "the badge offset must use the 4-column grid");
+assert.match(reactionOffsetSource, /bubble\.style\.setProperty\("--reaction-stage-offset-y", `\$\{Math\.floor\(fallbackIndex \/ 4\) \* 44\}px`\);/,
+  "the bubble offset must use the same 4-column grid as the badge");
+
 console.log("Media fix checks passed (pass 4)");
