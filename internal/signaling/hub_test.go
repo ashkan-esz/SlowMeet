@@ -298,10 +298,10 @@ func TestChatHistoryRetentionIsRoomScopedCappedAndExpiring(t *testing.T) {
 	}
 
 	hub.scheduleChatHistoryExpiry("room-a")
-	time.Sleep(50 * time.Millisecond)
-	if got := hub.chatHistorySnapshot("room-a"); got != nil {
-		t.Fatalf("expired room history = %#v, want nil", got)
-	}
+	// Poll rather than sleep: the 20 ms expiry timer can fire late under load.
+	waitForHubCondition(t, "room-a chat history expires", func() bool {
+		return hub.chatHistorySnapshot("room-a") == nil
+	})
 }
 
 func TestChatHistoryIsReplayedToNewRoomMembers(t *testing.T) {
@@ -2372,26 +2372,31 @@ func TestHubChatRecordedDuringJoinIsDeliveredExactlyOnce(t *testing.T) {
 	go func() {
 		defer close(writes)
 		for i := 0; i < concurrentChats; i++ {
-			writeTestMessage(t, first, Message{
+			// t.Fatal must not run off the test goroutine: report the write
+			// error and stop, so the reader fails on its own deadline.
+			if err := first.WriteJSON(Message{
 				Version: ProtocolVersion, Type: TypeChat,
 				ParticipantID: firstJoined.Participant.ID, ChatText: fmt.Sprintf("burst %d", i),
-			})
+			}); err != nil {
+				t.Errorf("write burst %d: %v", i, err)
+				return
+			}
 		}
 	}()
 	writeTestMessage(t, second, Message{Version: ProtocolVersion, Type: TypeJoin, Name: "Ali"})
 	<-writes
 
+	// Replay entries carry server-generated IDs that live broadcasts do not,
+	// so both paths are keyed by chat text. A chat delivered twice, once per
+	// path, then shows up as a count of 2.
 	seen := make(map[string]int)
-	collect := func(entry ChatHistoryEntry) {
-		seen[entry.ID]++
-	}
 	var joined Message
 	readTestMessage(t, second, &joined)
 	if joined.Type != TypeParticipant {
 		t.Fatalf("second join response = %+v", joined)
 	}
 	for _, entry := range joined.ChatHistory {
-		collect(entry)
+		seen[entry.Text]++
 	}
 	for len(seen) < concurrentChats {
 		var broadcast Message
@@ -2399,11 +2404,24 @@ func TestHubChatRecordedDuringJoinIsDeliveredExactlyOnce(t *testing.T) {
 		if broadcast.Type != TypeChat {
 			continue
 		}
-		collect(ChatHistoryEntry{ID: broadcast.ChatText})
+		seen[broadcast.ChatText]++
 	}
-	for id, count := range seen {
+	// A duplicate can arrive after the last distinct chat, so drain briefly.
+	for {
+		if err := second.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+			t.Fatalf("set read deadline: %v", err)
+		}
+		var broadcast Message
+		if err := second.ReadJSON(&broadcast); err != nil {
+			break
+		}
+		if broadcast.Type == TypeChat {
+			seen[broadcast.ChatText]++
+		}
+	}
+	for text, count := range seen {
 		if count != 1 {
-			t.Fatalf("chat %q reached the joiner %d times, want exactly once", id, count)
+			t.Fatalf("chat %q reached the joiner %d times, want exactly once", text, count)
 		}
 	}
 }
