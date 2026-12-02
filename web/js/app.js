@@ -3253,6 +3253,7 @@ async function enableCameraOnce({ negotiate = true, markRequested = true } = {})
       // The parked capture died (device unplugged or permission revoked).
       // Discard it so the fresh-capture path below acquires a live one and
       // the usual NotFoundError retry logic applies.
+      if (localCameraTrack) localStream?.removeTrack(localCameraTrack);
       localCameraTrack = undefined;
       localCameraStream = undefined;
     }
@@ -6817,7 +6818,8 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
       `${Math.round(width)}x${Math.round(height)} / ` +
       `${fps} FPS / ${Math.round(bitrate / 1000)} kbps video / ${Math.round(audioBitrate / 1000)} kbps audio`;
   }
-  const videoTrack = targetStream?.getVideoTracks()[0];
+  const videoTrack = targetStream?.getVideoTracks().find((track) => track.readyState === "live")
+    || targetStream?.getVideoTracks()[0];
   if (!options.captureConstraintsApplied && !isCaptureDownStep(videoTrack, height)) {
     await applyVideoCaptureConstraints(videoTrack, resolvedProfile);
   }

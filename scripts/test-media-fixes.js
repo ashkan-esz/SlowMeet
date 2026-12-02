@@ -193,6 +193,12 @@ assert.match(enableCameraOnceSource,
 assert.match(enableCameraOnceSource,
   /localCameraTrack = undefined;\n\s*localCameraStream = undefined;/,
   "a dead parked capture must be discarded");
+assert.match(enableCameraOnceSource,
+  /if \(localCameraTrack\) localStream\?\.removeTrack\(localCameraTrack\);\n\s*localCameraTrack = undefined;/,
+  "a dead parked capture must also leave the local stream");
+assert.match(appSource,
+  /targetStream\?\.getVideoTracks\(\)\.find\(\(track\) => track\.readyState === "live"\)/,
+  "profile constraints must target a live video track, not an ended one");
 
 // Profile refreshes while a screen share is active must resolve against the
 // screen stream so the camera-quality preset cannot cap the share's fps.
