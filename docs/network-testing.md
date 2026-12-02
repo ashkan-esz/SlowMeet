@@ -380,6 +380,32 @@ what should change. Fixing an issue means flipping that assertion.
   changed. The test pattern of B27's own runs sends 110 kbps and leaves
   the estimate four times over it.
 
+- **Measured and left as it is: how soon and how often the server asks for
+  a lost packet** (every 100 ms, twice, B25). With the busy camera of B28,
+  three senders on 10 % upload loss held at "high", two runs each, what the
+  viewer got of 45 frames a second:
+
+  | the server asks | round trip | the viewer got | frozen, summed | keyframes | resent per sender |
+  | --- | --- | --- | --- | --- | --- |
+  | every 100 ms, twice (as it is) | 20 ms | 33.8, 36.9 fps | 27.3, 20.4 s | 7, 5 | 119–142 kbps |
+  | every 50 ms, twice | 20 ms | 32.3, 38.6 fps | 26.2, 13.0 s | 8, 4 | 114–134 kbps |
+  | every 20 ms, twice | 20 ms | 15.7, 21.8 fps | 51.0, 47.6 s | 18, 15 | 109–137 kbps |
+  | every 100 ms, twice (as it is) | 160 ms | 36.3, 42.8 fps | 39.9, 35.8 s | 5, 1 | 75–91 kbps |
+  | every 100 ms, four times | 160 ms | 43.2, 44.6 fps | 37.0, 35.6 s | 1, 0 | 120–166 kbps |
+
+  Asking every 50 ms is inside the spread of two runs; every 20 ms is
+  clearly worse, and why is not known (the senders resent as much, so the
+  requests were answered). Four requests on the slow round trip gave 1 to
+  8 frames a second more in runs that differ by 6 among themselves, for
+  twice the resends; not enough to undo B25's limit. On the slow round
+  trip the picture stops 89 to 120 times in the 30 s whatever is asked:
+  every lost packet holds its frame for the request and the round trip,
+  and the viewer's browser does not wait for it, since its own round trip
+  to the server is short. Telling it to (a playout delay on what the
+  server forwards from a sender with a lossy upload) is not tried.
+  `MEDIA_E2E_RESEND_DELAY` sets the delay of the bad link in
+  `resends-under-upload-loss`.
+
 - **Open, from the code: a resend that comes while the next frame but one
   is arriving is dropped.** A late packet is passed on when its timestamp
   is not after the last frame that went out; one whose frame lies between

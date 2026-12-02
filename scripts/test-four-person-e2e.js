@@ -3801,7 +3801,13 @@ async function scenarioResendsUnderUploadLoss() {
       // (default lossy-uplink: 10 % upload loss and nothing else).
       const badTier = process.env.MEDIA_E2E_RESEND_TIER || "lossy-uplink";
       // MEDIA_E2E_RESEND_LOSS (for example "20%") replaces that tier's loss.
-      if (process.env.MEDIA_E2E_RESEND_LOSS) netemTiers.setTierLink(badTier, { loss: process.env.MEDIA_E2E_RESEND_LOSS });
+      // MEDIA_E2E_RESEND_DELAY (for example "150ms") replaces its delay.
+      if (process.env.MEDIA_E2E_RESEND_LOSS || process.env.MEDIA_E2E_RESEND_DELAY) {
+        netemTiers.setTierLink(badTier, {
+          ...(process.env.MEDIA_E2E_RESEND_LOSS ? { loss: process.env.MEDIA_E2E_RESEND_LOSS } : {}),
+          ...(process.env.MEDIA_E2E_RESEND_DELAY ? { delay: process.env.MEDIA_E2E_RESEND_DELAY } : {})
+        });
+      }
       await phase("30 s on a lossy upload, cameras on", async () => {
         for (const role of idle) {
           for (const port of await pageLocalIcePorts(pages.get(role))) netemTiers.applyParticipantTierOverride(port, badTier);
