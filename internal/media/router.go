@@ -1907,7 +1907,10 @@ func (r *Router) forwardVideo(pub *publication) {
 				continue
 			}
 		}
-		pub.noteVideoPacket(packet, time.Now())
+		// Skip the clock read for packets noteVideoPacket would ignore anyway.
+		if !pub.videoPacketOfKnownFrame(packet) {
+			pub.noteVideoPacket(packet, time.Now())
+		}
 		if pub.paused.Load() {
 			if !wasPaused {
 				history = videoFrameHistory{}
@@ -2367,6 +2370,18 @@ func cameraLayerRank(layer string) int {
 // A larger step back is a new timestamp base, not a resend.
 const staleVideoTimestampWindow = 10 * 90000
 
+// videoPacketOfKnownFrame reports whether noteVideoPacket ignores packet: it
+// belongs to the newest frame seen, or to one less than
+// staleVideoTimestampWindow behind it (a resend or probe). Only the read loop
+// calls it.
+func (pub *publication) videoPacketOfKnownFrame(packet *rtp.Packet) bool {
+	if !pub.hasNewestTimestamp {
+		return false
+	}
+	behind := int32(pub.newestTimestamp - packet.Timestamp)
+	return behind >= 0 && behind < staleVideoTimestampWindow
+}
+
 // noteVideoPacket stamps lastPacketAt only for a packet of a frame newer than
 // every one before it. A browser whose encoder stopped a simulcast layer for
 // its bandwidth estimate can keep sending that layer's recent packets again
@@ -2375,11 +2390,8 @@ const staleVideoTimestampWindow = 10 * 90000
 // got neither it nor the layer below, and its tile showed nothing (the "0 px"
 // failure of simulcast-mixed-room in docs/network-testing.md).
 func (pub *publication) noteVideoPacket(packet *rtp.Packet, now time.Time) {
-	if pub.hasNewestTimestamp {
-		behind := int32(pub.newestTimestamp - packet.Timestamp)
-		if behind >= 0 && behind < staleVideoTimestampWindow {
-			return
-		}
+	if pub.videoPacketOfKnownFrame(packet) {
+		return
 	}
 	pub.newestTimestamp = packet.Timestamp
 	pub.hasNewestTimestamp = true
