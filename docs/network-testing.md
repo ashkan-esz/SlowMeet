@@ -1249,8 +1249,9 @@ Commits `30aa0d5` (server) and `411e37b` (client).
 - **Audio rebase after resume.** The rebased RTP timestamp advances by the
   wall-clock gap since the predecessor's last packet (`audioRebase.gapTicks`),
   so the receiver's jitter buffer does not see seconds of audio.
-  `gapTicks` has no direct test; `TestAudioRebaseContinuesSwappedStream` covers
-  the rebase.
+  `TestAudioRebaseGapTicks` covers `gapTicks` directly (floor, zero clock rate,
+  1 s gap, wrapped gap); `TestAudioRebaseContinuesSwappedStream` covers the
+  rebase.
 - **Client quick rejoin and stale peers.** A reused tile resets its quality
   badge, stalled flag and per-sender state (`tileReuseResetPlan`) and restores
   a pin the leave dropped. A diagnostics tick is skipped when its peer or camera
