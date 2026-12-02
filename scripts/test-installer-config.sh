@@ -331,9 +331,13 @@ https_reason=
 FAIL_CADDY_RELOAD_ONCE=yes
 RELOAD_COUNT_FILE="$TEMP_DIR/caddy/unrelated-reload-failed"
 export FAIL_CADDY_RELOAD_ONCE RELOAD_COUNT_FILE
-if (HTTPS_CONFLICTS=; activate_caddy_site final "$caddyfile") >/dev/null 2>&1; then
+if caddy_err=$( (HTTPS_CONFLICTS=; activate_caddy_site final "$caddyfile") 2>&1 >/dev/null ); then
     fail 'a Caddy activation failure without a 443 conflict was accepted'
 fi
+case "$caddy_err" in
+    *'for a reason other than a TCP port 443 conflict'*) ;;
+    *) fail "a Caddy activation failure without a 443 conflict did not report that reason: $caddy_err" ;;
+esac
 unset FAIL_CADDY_RELOAD_ONCE RELOAD_COUNT_FILE
 
 # COMPOSE_FILE in the install directory's .env makes every installer Compose
@@ -360,8 +364,8 @@ printf 'HTTP_PUBLISH_PORT=1111\nCOMPOSE_FILE=docker-compose.yml:deploy/compose.h
 PATH="$TEMP_DIR/bin:$PATH" compose up -d --build
 assert_not_contains "$DOCKER_ARGS_FILE" ' -f '
 assert_contains "$DOCKER_ARGS_FILE" 'compose up -d --build'
-grep -Fq 'HTTP_ADDR##*:' "$INSTALLER" \
-    || fail 'the readiness check must use the port the app listens on, not a fixed 8080'
+grep -Fq '"http://$h:${HTTP_ADDR##*:}/ready"' "$INSTALLER" \
+    || fail 'the readiness check must probe /ready on the port the app listens on, not a fixed 8080'
 
 # The installer chooses host networking by itself only where it is safe, and
 # records it as COMPOSE_FILE so later runs keep it.
