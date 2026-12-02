@@ -1973,12 +1973,15 @@ prompt_admin_password() {
         else
             IFS= read -r -s -p 'Confirm admin password: ' second <&3
             printf '\n' >&3
-            if [[ "$first" == "$second" && ${#first} -ge 12 && ${#first} -le 128 && "$first" != *$'\n'* && "$first" != *$'\r'* ]]; then
+            # A backslash is refused: Compose reads a single-quoted .env value
+            # with backslashes kept, so one at the end or before an apostrophe
+            # leaves the value unterminated and breaks every later compose run.
+            if [[ "$first" == "$second" && ${#first} -ge 12 && ${#first} -le 128 && "$first" != *$'\n'* && "$first" != *$'\r'* && "$first" != *\\* ]]; then
                 admin_password=$first
                 return
             fi
         fi
-        log 'Passwords must match and contain 12 to 128 characters; try again.'
+        log 'Passwords must match, contain 12 to 128 characters, and contain no backslash; try again.'
     done
 }
 
