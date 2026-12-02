@@ -257,6 +257,32 @@ function cameraStreamsLossPct(streams, senderUplink, pooledLossPct) {
   return selectOwnLinkMeasurements(cameraStreams, { pooledLossPct, senderUplink }).lossPct;
 }
 
+// cameraDropPctForLayer is the camera's decoded-frame drop rate for the layer
+// decision, over the senders that can speak for this receiver's download. The
+// same bad uplink that loses packets also starves a sender's frames, so the
+// raw sum over every camera stream moved the one shared layer down for a good
+// receiver (drops charged to the network). perSender holds each remote
+// sender's camera framesDropped and framesDecoded deltas for the sample:
+// { participantID, droppedDelta, decodedDelta }. A sender whose reported video
+// uplink loses maxSenderLossPct or more is left out; an unknown uplink counts
+// as good. Null when no sender qualifies or no frame was counted: no
+// information, which the layer decision reads as no drop signal.
+function cameraDropPctForLayer(perSender, senderUplink, maxSenderLossPct = 2) {
+  let droppedFrames = 0;
+  let decodedFrames = 0;
+  for (const sender of Array.isArray(perSender) ? perSender : []) {
+    if (!sender) continue;
+    const uplink = typeof senderUplink === "function" && sender.participantID
+      ? senderUplink(sender.participantID, { kind: "video" })
+      : null;
+    if (Number.isFinite(uplink?.lossPct) && uplink.lossPct >= maxSenderLossPct) continue;
+    droppedFrames += Number.isFinite(sender.droppedDelta) ? Math.max(0, sender.droppedDelta) : 0;
+    decodedFrames += Number.isFinite(sender.decodedDelta) ? Math.max(0, sender.decodedDelta) : 0;
+  }
+  if (droppedFrames + decodedFrames === 0) return null;
+  return Number((droppedFrames / (droppedFrames + decodedFrames) * 100).toFixed(1));
+}
+
 function chooseCameraLayer(layer, poorSamples, goodSamples, packetLossPct, droppedFramesPct) {
   const layers = ["low", "medium", "high"];
   const current = layers.includes(layer) ? layer : "medium";
@@ -281,6 +307,69 @@ function chooseCameraLayer(layer, poorSamples, goodSamples, packetLossPct, dropp
     };
   }
   return { layer: current, poorSamples: 0, goodSamples: 0 };
+}
+
+// Per-sender camera caps. One layer shared by every remote camera cannot keep
+// a sender on a good uplink on high while asking a sender on a bad uplink for
+// low: the bad sender's top layer flaps and costs keyframes. For each visible
+// remote camera, chooseSenderCameraLayers returns the layer to ask that sender
+// for: the global layer, unless the sender's own reported video uplink loss,
+// or its automatic pause for bandwidth, caps it lower. It is never above the
+// global layer. A cap that tightens applies at once; a cap that loosens needs
+// raiseSamples consecutive reports that support the higher layer, so a link on
+// the edge does not flap. A report with no loss figure supports the global
+// layer. `layers` holds only the senders whose layer differs from globalLayer,
+// which keeps the subscription payload small. `state` carries each sender's
+// cap and raise streak to the next sample; senders no longer listed drop out.
+const cameraLayerNames = ["low", "medium", "high"];
+const senderCameraCapThresholds = { lowLossPct: 5, mediumLossPct: 2, raiseSamples: 3 };
+
+// reportedCameraCapRank is the highest layer rank (0 low, 1 medium, 2 high) the
+// sender's own report supports. A paused camera caps at low.
+function reportedCameraCapRank(sender, thresholds) {
+  if (sender.paused === true) return 0;
+  const loss = Number.isFinite(sender.videoLossPct) && sender.videoLossPct >= 0 ? sender.videoLossPct : null;
+  if (loss === null) return 2;
+  if (loss >= thresholds.lowLossPct) return 0;
+  if (loss >= thresholds.mediumLossPct) return 1;
+  return 2;
+}
+
+function chooseSenderCameraLayers({
+  globalLayer,
+  senders = [],
+  previous = {},
+  thresholds = senderCameraCapThresholds
+} = {}) {
+  const globalRank = cameraLayerNames.indexOf(globalLayer) >= 0 ? cameraLayerNames.indexOf(globalLayer) : 1;
+  const layers = {};
+  const state = {};
+  for (const sender of Array.isArray(senders) ? senders : []) {
+    if (!sender || typeof sender.id !== "string" || sender.id === "" || Object.hasOwn(state, sender.id)) continue;
+    const prior = previous && Object.hasOwn(previous, sender.id) ? previous[sender.id] : null;
+    const priorRank = cameraLayerNames.indexOf(prior?.cap);
+    let capRank = priorRank >= 0 ? priorRank : 2;
+    let raiseStreak = Number.isInteger(prior?.raiseStreak) && prior.raiseStreak > 0 ? prior.raiseStreak : 0;
+    const reportedRank = reportedCameraCapRank(sender, thresholds);
+    if (reportedRank < capRank) {
+      // Tightening is immediate.
+      capRank = reportedRank;
+      raiseStreak = 0;
+    } else if (reportedRank > capRank) {
+      // Loosening waits for consecutive supporting reports.
+      raiseStreak += 1;
+      if (raiseStreak >= thresholds.raiseSamples) {
+        capRank = reportedRank;
+        raiseStreak = 0;
+      }
+    } else {
+      raiseStreak = 0;
+    }
+    state[sender.id] = { cap: cameraLayerNames[capRank], raiseStreak };
+    const effectiveRank = Math.min(capRank, globalRank);
+    if (effectiveRank !== globalRank) layers[sender.id] = cameraLayerNames[effectiveRank];
+  }
+  return { layers, state };
 }
 
 // planCameraSimulcast fits the camera's three simulcast encodings (rids low,
@@ -662,8 +751,18 @@ function shouldPauseVideo(isAutomaticProfile, adaptationLevel, criticalSamples, 
 // streams (lossPct and jitterMs null, unmeasurable true), not the pooled
 // value they would pollute. The round trip and the send path still judge
 // the link.
+//
+// The raw pooled loss is a fallback only when it is itself measurable. Two
+// cases make it polluted, and both now withhold the loss (lossPct null, jitterMs
+// as before): the pool holds fewer than minimumPooledPackets received + lost
+// (pooledPackets, flagged poolTooSmall), and a stream too small to measure
+// (skipped below) belongs to a sender whose uplink loses 2 % or more (flagged
+// unmeasurable, as the near-outage case): its pool is the bad senders' own
+// upload loss, with no minimum.
+// Without pooledPackets (null) the pool's size is not checked.
 function selectOwnLinkMeasurements(streams, {
   pooledLossPct = null,
+  pooledPackets = null,
   fallbackJitterMs = null,
   minimumPackets = 5,
   senderUplink = null,
@@ -686,12 +785,20 @@ function selectOwnLinkMeasurements(streams, {
   let reportedExpectedOwnPath = 0;
   let bestJitter = null;
   let unmeasuredStreams = false;
+  // A stream too small to measure still says something about its sender: a
+  // sender losing 2 % or more upstream means the pooled fallback would carry
+  // its upload loss, so the fallback is then refused (see the return below).
+  let noisySkippedStreams = false;
   for (const stream of Array.isArray(streams) ? streams : []) {
-    if (!stream || !Number.isFinite(stream.receivedDelta) || stream.receivedDelta < minimumPackets) continue;
+    if (!stream || !Number.isFinite(stream.receivedDelta)) continue;
     const uplink = typeof senderUplink === "function" && stream.participantID
       ? senderUplink(stream.participantID, stream)
       : null;
     const reported = Number.isFinite(uplink?.lossPct) && uplink.lossPct >= 0;
+    if (stream.receivedDelta < minimumPackets) {
+      if (reported && uplink.lossPct >= Math.min(maxSenderLossPct, 2)) noisySkippedStreams = true;
+      continue;
+    }
     if (reported && uplink.lossPct >= maxSenderLossPct) {
       unmeasuredStreams = true;
       continue;
@@ -725,13 +832,30 @@ function selectOwnLinkMeasurements(streams, {
   if (bestLoss === null && bestJitter === null && unmeasuredStreams) {
     return { lossPct: null, jitterMs: null, unmeasurable: true };
   }
+  // The pooled fallback is refused when the pool is too small (fewer than
+  // minimumPooledPackets received + lost, a handful of late packets at an
+  // outage onset) or when a too-small stream belongs to a lossy sender: the
+  // pool then carries the bad senders' own upload loss with no measured
+  // minimum. The noisy-stream case reads as unmeasurable; a too-small pool
+  // alone is flagged poolTooSmall (loss withheld, jitter kept).
+  const poolTooSmall = Number.isFinite(pooledPackets) && pooledPackets < minimumPooledPackets;
+  const pooledUnsafe = noisySkippedStreams || poolTooSmall;
+  const fallbackUnsafe = unmeasuredStreams || pooledUnsafe;
+  const jitterMs = bestJitter !== null ? bestJitter
+    : (Number.isFinite(fallbackJitterMs) && fallbackJitterMs >= 0 ? fallbackJitterMs : null);
+  if (bestLoss === null && pooledUnsafe) {
+    // Two different reasons, two flags. Near-outage (noisy skipped) streams
+    // mean the link is unjudgeable from the streams: unmeasurable, so the app
+    // also drops the jitter. A too-small pool alone (a quiet room, the first
+    // tick) only withholds the loss: the jitter of the streams still stands.
+    return { lossPct: null, jitterMs, unmeasurable: noisySkippedStreams, poolTooSmall };
+  }
   // Streams that could not be measured (near-outage senders, a pool too
   // small) must not fall back to the pooled loss they would pollute.
   return {
     lossPct: bestLoss !== null ? bestLoss
-      : (!unmeasuredStreams && Number.isFinite(pooledLossPct) && pooledLossPct >= 0 ? pooledLossPct : null),
-    jitterMs: bestJitter !== null ? bestJitter
-      : (Number.isFinite(fallbackJitterMs) && fallbackJitterMs >= 0 ? fallbackJitterMs : null)
+      : (!fallbackUnsafe && Number.isFinite(pooledLossPct) && pooledLossPct >= 0 ? pooledLossPct : null),
+    jitterMs
   };
 }
 
@@ -864,6 +988,45 @@ function nextDecodeProgress(prev, decoded, nowMs, active, thresholdMs = 3000) {
   return { progress, stalled };
 }
 
+// Drops per-stream samples whose stat id is absent from this tick's stats
+// report. A receiver that left the report (track ended, transceiver reused)
+// must not keep its jitter-buffer baseline for the rest of the session.
+function pruneStaleSamples(samples, liveIDs) {
+  let removed = 0;
+  for (const id of samples.keys()) {
+    if (liveIDs.has(id)) continue;
+    samples.delete(id);
+    removed += 1;
+  }
+  return removed;
+}
+
+// A receiver rebound to a new owner must not keep the previous owner's jitter
+// target. null is the unset value of RTCRtpReceiver.jitterBufferTarget.
+function clearVideoJitterBufferTarget(receiver) {
+  if (!receiver || !("jitterBufferTarget" in receiver)) return false;
+  try {
+    receiver.jitterBufferTarget = null;
+    return receiver.jitterBufferTarget === null;
+  } catch (_) {
+    return false;
+  }
+}
+
+// What a quick rejoin resets on a participant tile that was still waiting out
+// its removal timer. The tile keeps its element, so the stale badge, stall chip
+// and sample streaks must be cleared explicitly. The pin comes back only when it
+// was dropped by the leave and the user has not pinned or unpinned since.
+function tileReuseResetPlan({ pinnedBeforeLeave = false, pinnedNow = false } = {}) {
+  return {
+    quality: "unknown",
+    videoStalled: false,
+    clearDecodeProgress: true,
+    clearQualitySamples: true,
+    restorePin: Boolean(pinnedBeforeLeave) && !pinnedNow
+  };
+}
+
 // A remote sender is expected to deliver packets while its microphone is on,
 // or while its camera is on and this client receives that tile's video.
 function remoteSendingExpected({ micOn, cameraOn, subscribed } = {}) {
@@ -896,8 +1059,10 @@ if (typeof module !== "undefined") {
     createClimbBackoff,
     shouldRecoverVideo,
     chooseCameraLayer,
+    chooseSenderCameraLayers,
     cameraLayerLossPct,
     cameraStreamsLossPct,
+    cameraDropPctForLayer,
     planCameraSimulcast,
     fitCameraSimulcastEncodings,
     applyServerDefaults,
@@ -908,6 +1073,9 @@ if (typeof module !== "undefined") {
     selectedCandidatePairRTT,
     sampleMinimumJitterBufferTarget,
     setVideoJitterBufferTarget,
+    pruneStaleSamples,
+    clearVideoJitterBufferTarget,
+    tileReuseResetPlan,
     formatRTT,
     classifyNetworkSample,
     sendEstimateForVerdict,
