@@ -4472,18 +4472,6 @@ async function scenarioOneFastThreeBadUplinks() {
 // cameras at the baseline rate, keep hearing each other and both bad
 // participants, and keep their peer connections. The bad cameras recover on
 // lift.
-async function waitForPeerAudioBytes(page, participantID, label, timeoutMs = 45000) {
-  const deadline = Date.now() + timeoutMs;
-  let previous = await tileAudioBytes(page, participantID);
-  while (Date.now() < deadline) {
-    await delay(1000);
-    const current = await tileAudioBytes(page, participantID);
-    if (previous >= 0 && current > previous) return;
-    previous = current;
-  }
-  assert.fail(`${label}: no inbound audio bytes advanced in ${timeoutMs} ms`);
-}
-
 async function scenarioTwoFastTwoBad() {
   const tag = "two-fast-two-bad";
   await setupRoom();
@@ -4537,9 +4525,38 @@ async function scenarioTwoFastTwoBad() {
     const windowStart = Date.now();
     const impairedA = await framesDecodedOn();
     sampler = startAdaptationSampler(fastRoles);
-    await delay(30000);
+
+    // Audio is sampled through the whole impaired window, one slice per second,
+    // so a dropout inside the window is seen and not only one after it. A pair
+    // counts as advancing in a slice when its inbound audio bytes grew.
+    // P1 and P4 hear each other and both bad participants.
+    const audioPairs = [["P1", "P4"], ["P4", "P1"], ["P1", "P2"], ["P1", "P3"], ["P4", "P2"], ["P4", "P3"]];
+    const audioKey = ([observer, sender]) => `${observer}<-${sender}`;
+    const audio = Object.fromEntries(audioPairs.map((pair) => [audioKey(pair), { advances: 0, slices: 0, run: 0, longestGap: 0, previous: -1 }]));
+    for (const pair of audioPairs) {
+      audio[audioKey(pair)].previous = await tileAudioBytes(observers[pair[0]], peerIDOn[pair[0]][pair[1]]);
+    }
+    for (let slice = 0; slice < 30; slice++) {
+      await delay(1000);
+      for (const pair of audioPairs) {
+        const [observer, sender] = pair;
+        const stat = audio[audioKey(pair)];
+        const current = await tileAudioBytes(observers[observer], peerIDOn[observer][sender]);
+        stat.slices++;
+        if (stat.previous >= 0 && current > stat.previous) {
+          stat.advances++;
+          stat.run = 0;
+        } else {
+          stat.run++;
+          stat.longestGap = Math.max(stat.longestGap, stat.run);
+        }
+        stat.previous = current;
+      }
+    }
     const impairedB = await framesDecodedOn();
     const windowSeconds = (Date.now() - windowStart) / 1000;
+    const sampled = await sampler.stop();
+    sampler = null;
     for (const [observer, sender] of pairs) {
       const key = `${observer}<-${sender}`;
       assert.ok(impairedA[key] !== null && impairedB[key] !== null, `${key} has no inbound camera stats in the impaired window`);
@@ -4549,14 +4566,22 @@ async function scenarioTwoFastTwoBad() {
         `${key} decoded ${impairedFps.toFixed(1)} fps with P2 and P3 impaired, under 0.8x the ${baselineFps[key].toFixed(1)} fps baseline`);
     }
 
-    // Audio: P1 and P4 hear each other and both bad participants.
-    for (const [observer, sender] of [["P1", "P4"], ["P4", "P1"], ["P1", "P2"], ["P1", "P3"], ["P4", "P2"], ["P4", "P3"]]) {
-      await waitForPeerAudioBytes(observers[observer], peerIDOn[observer][sender],
-        `${observer} receiving audio from ${sender} with P2 and P3 impaired`);
+    for (const pair of audioPairs) {
+      const key = audioKey(pair);
+      const stat = audio[key];
+      console.log(`[${tag}] ${key} audio: longest gap ${stat.longestGap} slices without advancing, advanced in ${stat.advances} of ${stat.slices} slices with P2 and P3 impaired`);
+    }
+    for (const pair of [["P1", "P4"], ["P4", "P1"]]) {
+      const key = audioKey(pair);
+      assert.ok(audio[key].longestGap <= 2,
+        `${key} audio went ${audio[key].longestGap} consecutive seconds without advancing with P2 and P3 impaired`);
+    }
+    for (const pair of audioPairs.filter(([, sender]) => badRoles.includes(sender))) {
+      const key = audioKey(pair);
+      assert.ok(audio[key].advances * 2 >= audio[key].slices,
+        `${key} audio advanced in only ${audio[key].advances} of ${audio[key].slices} slices with P2 and P3 impaired`);
     }
 
-    const sampled = await sampler.stop();
-    sampler = null;
     for (const role of fastRoles) {
       const samples = sampled.timeline.get(role);
       const summary = summarizeAdaptationTimeline(samples);
