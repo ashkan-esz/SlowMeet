@@ -66,12 +66,20 @@ func validName(name string) bool {
 		}
 		// Format characters (bidi overrides and isolates, zero-width spaces)
 		// make the stored name render differently from how it reads. Zero-width
-		// joiners stay allowed because they glue emoji sequences together.
-		if unicode.Is(unicode.Cf, char) && char != '‌' && char != '‍' {
+		// joiners stay allowed because they glue emoji sequences together, and
+		// the tag block (U+E0020-U+E007F) stays allowed because subdivision flags
+		// such as England or Scotland are built from it.
+		if unicode.Is(unicode.Cf, char) && char != '‌' && char != '‍' && !isEmojiTagChar(char) {
 			return false
 		}
 	}
 	return true
+}
+
+// isEmojiTagChar reports whether char is in the Unicode tag block used by
+// emoji tag sequences (subdivision flags and the cancel tag U+E007F).
+func isEmojiTagChar(char rune) bool {
+	return char >= 0xE0020 && char <= 0xE007F
 }
 
 func (m *Meeting) Leave(id string) bool {
