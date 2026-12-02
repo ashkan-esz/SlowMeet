@@ -448,4 +448,48 @@ const pushToTalkBlurSource = slice(appSource, "window.addEventListener(\"blur\",
 assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTalkActive = false;\s*mic\.click\(\);/,
   "losing window focus must end an active push-to-talk and mute the microphone");
 
+// A screen share on another page reveals that page once; Previous and Next must
+// still move the user afterwards instead of snapping back on every pass.
+const paginationSource = [
+  slice(appSource, "function updateParticipantPagination(", "\nfunction setParticipantPage("),
+  slice(appSource, "function setParticipantPage(", "\nfunction setPipPosition("),
+].join("\n");
+const paginationElements = new Map();
+for (let index = 0; index < 12; index += 1) {
+  paginationElements.set(`remote-${index}`, { item: { hidden: false, classList: { toggle() {}, remove() {} } } });
+}
+paginationElements.set("me", { item: { hidden: false, classList: { toggle() {}, remove() {} } } });
+const paginationSandbox = {
+  participants: { classList: { toggle() {} }, dataset: {} },
+  participantElements: paginationElements,
+  hiddenParticipantIDs: new Set(),
+  localParticipantID: "me",
+  selfViewVisible: false,
+  screenShareOwner: "remote-10",
+  revealedScreenShareOwner: undefined,
+  pinnedParticipantIDs: [],
+  revealedPinnedKey: "",
+  participantPage: 0,
+  participantPageSize: 9,
+  focusedParticipantID: undefined,
+  participantMenuOwner: undefined,
+  participantPagination: null,
+  participantPageStatus: null,
+  participantPagePrevious: null,
+  participantPageNext: null,
+  receiveVideoEnabled: true,
+  requestParticipantLayout: () => {},
+  closeParticipantMenu: () => {},
+  updateParticipantAriaLabel: () => {},
+  sendVideoSubscriptions: () => {},
+};
+vm.runInNewContext(`${paginationSource}\nthis.updateParticipantPagination = updateParticipantPagination;` +
+  "\nthis.setParticipantPage = setParticipantPage;", paginationSandbox);
+paginationSandbox.updateParticipantPagination();
+assert.equal(paginationSandbox.participantPage, 1,
+  "a screen share on another page must reveal that page once");
+paginationSandbox.setParticipantPage(-1);
+assert.equal(paginationSandbox.participantPage, 0,
+  "Previous must move off the sharer's page while the share continues");
+
 console.log("Media fix checks passed (pass 4)");

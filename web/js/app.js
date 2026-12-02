@@ -361,6 +361,10 @@ const { hashName, initialsFor } = window.SlowMeetParticipantIdentity;
 const pipPositions = ["top-left", "top-right", "bottom-left", "bottom-right"];
 const participantPageSize = 9;
 let participantPage = 0;
+// The page is revealed to the sharer or pinned remotes only when those change,
+// so Previous and Next still work while a share or pin sits on another page.
+let revealedScreenShareOwner;
+let revealedPinnedKey = "";
 let focusedParticipantID;
 let pinnedParticipantIDs = [];
 // Participants whose pin was dropped by participant_left while their tile still
@@ -957,9 +961,11 @@ function updateParticipantPagination() {
   const remoteEntries = [...participantElements.entries()]
     .filter(([participantID]) => participantID !== localParticipantID && !hiddenParticipantIDs.has(participantID));
   const pageCount = Math.max(1, Math.ceil(remoteEntries.length / participantPageSize));
-  if (screenShareOwner && remoteEntries.length > participantPageSize) {
+  if (!screenShareOwner) revealedScreenShareOwner = undefined;
+  if (screenShareOwner && screenShareOwner !== revealedScreenShareOwner && remoteEntries.length > participantPageSize) {
     const ownerIndex = remoteEntries.findIndex(([participantID]) => participantID === screenShareOwner);
-    if (ownerIndex >= 0 && Math.floor(ownerIndex / participantPageSize) !== participantPage) {
+    if (ownerIndex >= 0) {
+      revealedScreenShareOwner = screenShareOwner;
       participantPage = Math.floor(ownerIndex / participantPageSize);
     }
   }
@@ -967,7 +973,10 @@ function updateParticipantPagination() {
     .filter((participantID) => participantID !== localParticipantID)
     .map((participantID) => remoteEntries.findIndex(([id]) => id === participantID))
     .filter((index) => index >= 0);
-  if (pinnedRemoteIndexes.length > 0 && remoteEntries.length > participantPageSize) {
+  const pinnedKey = pinnedParticipantIDs.join("\n");
+  const pinnedChanged = pinnedKey !== revealedPinnedKey;
+  revealedPinnedKey = pinnedKey;
+  if (pinnedChanged && pinnedRemoteIndexes.length > 0 && remoteEntries.length > participantPageSize) {
     const firstPinnedPage = Math.floor(pinnedRemoteIndexes[0] / participantPageSize);
     if (pinnedRemoteIndexes.some((index) => Math.floor(index / participantPageSize) !== participantPage)) {
       participantPage = firstPinnedPage;
