@@ -754,23 +754,14 @@ function renderPeopleList() {
   if (!peopleList) return;
   // The list rebuilds from hot paths (media state, connection state, hands);
   // skip the DOM rebuild when nothing it renders has changed.
-  const signatureParts = [];
+  let signature = "";
   participantElements.forEach((element, participantID) => {
-    signatureParts.push([
-      participantID,
-      element.name.textContent,
-      participantID === localParticipantID ? 1 : 0,
-      element.item.dataset.connection || "",
-      element.item.dataset.mic || "",
-      element.item.dataset.camera || "",
-      element.item.dataset.quality || "",
-      element.item.dataset.handRaised || "",
-      element.item.dataset.handOrder || "",
-      receiveVideoEnabled ? 1 : 0,
-      hiddenParticipantIDs.has(participantID) ? 1 : 0
-    ].join(":"));
+    if (signature !== "") signature += "|";
+    signature += `${participantID}:${element.name.textContent}:${participantID === localParticipantID ? 1 : 0}:` +
+      `${element.item.dataset.connection || ""}:${element.item.dataset.mic || ""}:${element.item.dataset.camera || ""}:` +
+      `${element.item.dataset.quality || ""}:${element.item.dataset.handRaised || ""}:${element.item.dataset.handOrder || ""}:` +
+      `${receiveVideoEnabled ? 1 : 0}:${hiddenParticipantIDs.has(participantID) ? 1 : 0}`;
   });
-  const signature = signatureParts.join("|");
   if (signature === peopleListSignature) return;
   peopleListSignature = signature;
   peopleList.replaceChildren();
