@@ -179,6 +179,22 @@ async function main() {
     }
   }
   {
+    // A frame-rate cap below the 5 fps floor is a hard ceiling: a budget cut must
+    // not raise the encoder's maxFramerate above it.
+    const harness = makeSenderHarness();
+    try {
+      await harness.adaptation.update(500_000, 3);
+      await harness.adaptation.sample();
+      harness.report = { bytesSent: 100_000, timestamp: 1_000 };
+      await harness.adaptation.sample();
+      await harness.adaptation.update(200_000, 3);
+      assert.ok(harness.adaptation.state().frameRate <= 3, "the adapted frame rate stays within a 3 fps cap");
+      assert.ok(harness.parameters.encodings[0].maxFramerate <= 3, "the encoder maxFramerate stays within a 3 fps cap");
+    } finally {
+      harness.adaptation.stop();
+    }
+  }
+  {
     // Over-cap share: 800 kbps measured, cut to 400 kbps. Expected
     // ceil(15 × 400/800) = 8.
     const harness = makeSenderHarness();
