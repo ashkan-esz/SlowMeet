@@ -232,7 +232,8 @@ create_env_file() {
 
     IFS= read -r -s -p 'Admin password: ' admin_password <&3
     printf '\n' >&2
-    [[ -n "$admin_password" ]] || fail 'Admin password cannot be empty.'
+    [[ ${#admin_password} -ge 12 && ${#admin_password} -le 128 ]] \
+        || fail 'Admin password must contain 12 to 128 characters.'
     IFS= read -r -s -p 'Confirm admin password: ' confirm_admin_password <&3
     printf '\n' >&2
     [[ "$admin_password" == "$confirm_admin_password" ]] || fail 'Admin password confirmation did not match.'
