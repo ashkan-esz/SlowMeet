@@ -99,7 +99,8 @@ test_profile_port_from_env() {
   : >"$tmp/curl.log"
   out="$(export SLOWMEET_ENV_FILE="$tmp/env" FAKE_CURL_PORT=18080; run_script profile 2>&1)"
   rc=$?
-  if [ "$rc" -eq 0 ] && grep -q '127.0.0.1:18080/debug/pprof/profile' "$tmp/curl.log"; then
+  if [ "$rc" -eq 0 ] && grep -q '127.0.0.1:18080/debug/pprof/profile' "$tmp/curl.log" \
+    && grep -q 'X-Admin-Password: sekret' "$tmp/curl.log"; then
     pass "profile uses HTTP_PUBLISH_PORT from .env"
   else
     fail "profile uses HTTP_PUBLISH_PORT from .env (rc=$rc)"; echo "$out" | sed 's/^/  /'
@@ -177,11 +178,36 @@ test_baseline_pointer_in_user_state() {
   [ -n "$dir" ] && rm -rf "$dir"
 }
 
+# 58: an interrupted profile must not leave the admin password on disk. The
+# script is stopped with SIGTERM while the (slow) profile request is running.
+test_no_password_file_after_interrupt() {
+  rm -f "$tmp/tmpdir"/* 2>/dev/null
+  (
+    export FAKE_CURL_PORT=8080 FAKE_CURL_HANG=1 SLOWMEET_ENV_FILE="$tmp/none.env"
+    exec env -u HTTP_PUBLISH_PORT PATH="$bin:$PATH" HOME="$tmp/home" TMPDIR="$tmp/tmpdir" \
+      SLOWMEET_CONTAINER=fakecontainer SLOWMEET_ADMIN_PASSWORD=sekret \
+      FAKE_CURL_LOG="$tmp/curl.log" FAKE_UDP="$tmp/udp" FAKE_LOGS_PID="$tmp/logs.pid" \
+      bash "$script" profile
+  ) >"$tmp/int.out" 2>&1 &
+  pid=$!
+  sleep 1
+  kill -TERM "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  sleep 3
+  left="$(ls -A "$tmp/tmpdir")"
+  if [ -z "$left" ]; then
+    pass "interrupted profile leaves no password header file"
+  else
+    fail "interrupted profile leaves no password header file (left: $left)"
+  fi
+}
+
 test_profile_port_from_env
 test_profile_failure_not_reported
 test_udp_socket_count_portable_awk
 test_watch_stops_log_stream
 test_baseline_pointer_in_user_state
+test_no_password_file_after_interrupt
 
 echo
 if [ "$failures" -eq 0 ]; then

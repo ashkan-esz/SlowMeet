@@ -84,15 +84,11 @@ inspect_redacted() {
   fi
 }
 
-# curl reads the admin password from a 0600 header file, so it never appears
-# in argv (visible to other users through ps).
+# curl reads the admin password from stdin (a pipe), so it never appears in argv
+# (visible to other users through ps) and is never written to disk, even when
+# the script is interrupted mid-request.
 admin_curl() {
-  local hdr rc=0
-  hdr="$(mktemp)" || return 1
-  printf 'X-Admin-Password: %s\n' "$ADMIN_PASSWORD" >"$hdr"
-  curl -sf -H "@$hdr" "$@" || rc=$?
-  rm -f "$hdr"
-  return "$rc"
+  curl -sf -H @/dev/stdin "$@" < <(printf 'X-Admin-Password: %s\n' "$ADMIN_PASSWORD")
 }
 
 cgroup_cpu_stat() {
