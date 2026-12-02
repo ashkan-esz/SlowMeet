@@ -168,9 +168,9 @@ assert.match(replaceLocalDeviceSource,
 // The device test must check the camera and microphone selected in Settings.
 const runDeviceTestSource = slice(appSource, "async function runDeviceTest()",
   "\nfunction setLocalMediaControls()");
-assert.match(runDeviceTestSource, /getUserMediaWithDeviceFallback\(\s*"video",\s*selectedDeviceIDs\.video,/,
+assert.match(runDeviceTestSource, /deviceId: \{ exact: selectedDeviceIDs\.video \}/,
   "the device test must request the selected camera");
-assert.match(runDeviceTestSource, /getUserMediaWithDeviceFallback\(\s*"audio",\s*selectedDeviceIDs\.audio,/,
+assert.match(runDeviceTestSource, /navigator\.mediaDevices\.getUserMedia\(audioCaptureConstraints\(selectedDeviceIDs\.audio\)\)/,
   "the device test must request the selected microphone");
 for (const resetSite of appSource.matchAll(/videoTransceiver = undefined;/g)) {
   // both reset sites (reconnect teardown and leave) must clear the audio

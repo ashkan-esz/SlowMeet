@@ -3109,17 +3109,15 @@ async function runDeviceTest() {
 
   try {
     // Test the camera the user selected in Settings, not the system default.
-    const videoStream = await getUserMediaWithDeviceFallback(
-      "video",
-      selectedDeviceIDs.video,
-      {
-        video: {
-          ...cameraConstraints,
-          ...(selectedDeviceIDs.video ? { deviceId: { exact: selectedDeviceIDs.video } } : {})
-        }
-      },
-      { video: { ...cameraConstraints } }
-    );
+    const videoStream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        ...cameraConstraints,
+        ...(selectedDeviceIDs.video ? { deviceId: { exact: selectedDeviceIDs.video } } : {})
+      }
+    }).catch((error) => {
+      if (!selectedDeviceIDs.video || !isUnavailableDeviceError(error)) throw error;
+      return navigator.mediaDevices.getUserMedia({ video: { ...cameraConstraints } });
+    });
     if (mediaTestStream !== testStream) {
       videoStream.getTracks().forEach((track) => track.stop());
       return;
@@ -3134,12 +3132,11 @@ async function runDeviceTest() {
   }
 
   try {
-    const audioStream = await getUserMediaWithDeviceFallback(
-      "audio",
-      selectedDeviceIDs.audio,
-      audioCaptureConstraints(selectedDeviceIDs.audio),
-      { audio: true }
-    );
+    const audioStream = await navigator.mediaDevices.getUserMedia(audioCaptureConstraints(selectedDeviceIDs.audio))
+      .catch((error) => {
+        if (!selectedDeviceIDs.audio || !isUnavailableDeviceError(error)) throw error;
+        return navigator.mediaDevices.getUserMedia({ audio: true });
+      });
     if (mediaTestStream !== testStream) {
       audioStream.getTracks().forEach((track) => track.stop());
       return;
