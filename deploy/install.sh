@@ -2227,8 +2227,10 @@ remove_xray_fallback_from_config() {
             else . end
         )
     ' "$config" > "$temp" || xray_fallback_abort 'Could not prepare the Xray fallback removal.'
-    chmod --reference="$config" "$temp"
-    chown --reference="$config" "$temp"
+    chmod --reference="$config" "$temp" \
+        || xray_fallback_abort 'Could not copy the Xray config permissions to the fallback removal file.'
+    chown --reference="$config" "$temp" \
+        || xray_fallback_abort 'Could not copy the Xray config owner to the fallback removal file.'
     if cmp -s "$config" "$temp"; then
         rm -f -- "$temp"
         temp=
@@ -2238,8 +2240,10 @@ remove_xray_fallback_from_config() {
     command -v xray >/dev/null || xray_fallback_abort 'The xray executable is required to validate fallback removal.'
     xray run -test -config "$temp" >/dev/null \
         || xray_fallback_abort 'Xray rejected the proposed fallback removal; its active config was left unchanged.'
-    backup=$(mktemp "$(dirname "$config")/.xray-slowmeet.backup.XXXXXX")
-    cp -p -- "$config" "$backup"
+    backup=$(mktemp "$(dirname "$config")/.xray-slowmeet.backup.XXXXXX") \
+        || xray_fallback_abort 'Could not create a backup for the Xray fallback removal.'
+    cp -p -- "$config" "$backup" \
+        || xray_fallback_abort 'Could not back up the Xray config before removing the fallback.'
     mv -f -- "$temp" "$config"
     temp=
     if ! systemctl restart xray.service; then
