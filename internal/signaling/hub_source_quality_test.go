@@ -89,6 +89,34 @@ func TestSourceQualityKeepaliveSkipsUnmeasuredSender(t *testing.T) {
 	}
 }
 
+// The keepalive keeps only SFU-measured values fresh. A sender whose SFU
+// measurements are all unmeasured (-1) but whose own report says loss 80 gets
+// that report relayed once; it is not re-sent on the keepalive, so the browser
+// ages the stale self-report out as before.
+func TestSourceQualityKeepaliveDoesNotResendStaleSelfReport(t *testing.T) {
+	t.Parallel()
+	measure := [4]int{-1, -1, -1, -1}
+	h, sender, receiver := newKeepaliveHub(t, &measure)
+	h.mu.Lock()
+	h.refreshSourceQualityFn = func() {} // no refresh timer: the test drives the clock
+	h.mu.Unlock()
+	start := time.Now()
+
+	h.noteSourceQuality(sender, 80, -1, -1, start)
+	if got := len(receiver.outbound); got != 1 {
+		t.Fatalf("self-report: receiver got %d frames, want 1", got)
+	}
+	if frame := <-receiver.outbound; frame.msg == nil || frame.msg.UplinkLoss10 != 80 {
+		t.Fatalf("self-report relayed as %+v, want loss 80", frame.msg)
+	}
+	for _, elapsed := range []time.Duration{sourceQualityKeepaliveInterval, 2 * sourceQualityKeepaliveInterval, 10 * time.Second} {
+		h.relaySourceQuality("p0", start.Add(elapsed))
+		if got := len(receiver.outbound); got != 0 {
+			t.Fatalf("stale self-report re-sent at +%s: receiver got %d frames, want 0", elapsed, got)
+		}
+	}
+}
+
 func (p *testParticipant) sourceQualityFor(participantID string) []Message {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -1032,8 +1032,9 @@ func (h *Hub) measuredSourceQuality(participantID string) (audioLoss10, videoLos
 // An unchanged value is re-sent once sourceQualityKeepaliveInterval has
 // passed since the last send, as a freshness keepalive: the browser ages out
 // a sender's report after 5 s and then lifts that sender's camera cap, which
-// is the wrong way round for a steady bad uplink. Nothing is re-sent while
-// every value is unmeasured (-1), so no value is invented. Called on every
+// is the wrong way round for a steady bad uplink. Only the SFU's measurements
+// are kept fresh: nothing is re-sent while every SFU value is unmeasured (-1),
+// so a sender's own report is never re-sent and ages out in the browser. Called on every
 // refresh tick (refreshSourceQuality), so the keepalive needs no sender
 // report.
 func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
@@ -1044,6 +1045,10 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 	if state == nil || h.closed {
 		return
 	}
+	// Whether the SFU measured anything, read before the sender's own report
+	// fills in the unmeasured values. Only a measured value may be kept fresh
+	// by the keepalive: a stale self-report must age out in the browser.
+	measuredBySFU := audioLoss10 >= 0 || videoLoss10 >= 0 || audioJitterMs >= 0 || videoJitterMs >= 0
 	if videoLoss10 < 0 {
 		videoLoss10 = state.reportedLoss10
 	}
@@ -1064,8 +1069,7 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 		absInt(audioJitterMs-state.sentAudioJitterMs) >= sourceQualityJitterStepMs ||
 		(videoLoss10 < 0) != (state.sentLoss10 < 0) || (audioLoss10 < 0) != (state.sentAudioLoss10 < 0)
 	if !changed {
-		measured := videoLoss10 >= 0 || audioLoss10 >= 0 || videoJitterMs >= 0 || audioJitterMs >= 0
-		if !measured || now.Sub(state.sentAt) < sourceQualityKeepaliveInterval {
+		if !measuredBySFU || now.Sub(state.sentAt) < sourceQualityKeepaliveInterval {
 			return
 		}
 	} else if !first && !worse && now.Sub(state.sentAt) < sourceQualityMinInterval {

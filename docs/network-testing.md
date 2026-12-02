@@ -1180,11 +1180,14 @@ server side is in `internal/media/router.go`, the client side in
   3 s gets `data-video-stalled` and a "Video stalled" chip. The avatar shows,
   and the hidden video keeps playing. `web/js/app.js`.
 - **Steady uplink keeps its freshness.** `relaySourceQuality` re-sends an
-  unchanged measured value every `sourceQualityKeepaliveInterval` (2 s), so a
-  steady bad sender is not aged out after the browser's 5 s
-  `remoteSourceQualityMaxAgeMs`, which would lift its camera cap. An unmeasured
-  sender is not re-sent. `TestSourceQualityKeepaliveReSendsSteadyValueAfterInterval`
-  and `TestSourceQualityKeepaliveSkipsUnmeasuredSender`.
+  unchanged SFU-measured value every `sourceQualityKeepaliveInterval` (2 s), so
+  a steady bad sender is not aged out after the browser's 5 s
+  `remoteSourceQualityMaxAgeMs`, which would lift its camera cap. Only SFU-measured
+  values are kept fresh: a sender whose SFU measurements are all unmeasured is
+  not re-sent, so its own report ages out in the browser as before.
+  `TestSourceQualityKeepaliveReSendsSteadyValueAfterInterval`,
+  `TestSourceQualityKeepaliveSkipsUnmeasuredSender` and
+  `TestSourceQualityKeepaliveDoesNotResendStaleSelfReport`.
 
 #### Round 2: per-sender layers, signaling and keyframes
 
