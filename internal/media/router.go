@@ -1431,17 +1431,17 @@ func (r *Router) applyTrackOps(ops []pendingTrackOp) {
 			_ = op.peer.RemoveTrack(sender)
 			continue
 		}
+		target := r.newTarget(local, op.pub)
+		// A new sender: packets sent before the receiver's answer are lost,
+		// so its next completed negotiation asks the publisher for a keyframe.
+		target.needsNegotiationKeyFrame.Store(true)
+		target.egress = newEgressHeaderExtensions(op.peer, sender)
 		r.mu.Lock()
 		valid := r.pubs[op.pub.key] == op.pub &&
 			r.peers[op.targetID] == op.peer &&
 			op.pub.tracks[op.targetID] == nil &&
 			r.shouldSubscribeLocked(op.pub, op.targetID)
 		if valid {
-			target := r.newTarget(local, op.pub)
-			// A new sender: packets sent before the receiver's answer are lost,
-			// so its next completed negotiation asks the publisher for a keyframe.
-			target.needsNegotiationKeyFrame.Store(true)
-			target.egress = newEgressHeaderExtensions(op.peer, sender)
 			op.pub.tracks[op.targetID] = target
 			op.pub.senders[op.targetID] = sender
 			if op.pub.source != nil && op.pub.remote != nil {
