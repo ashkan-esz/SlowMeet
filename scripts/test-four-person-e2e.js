@@ -4514,8 +4514,33 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
   let armer;
   let badArmer;
   let sampler;
+  let capSampling = null;
+  let restoreQuality = null;
   installRoomQdisc({ include });
   try {
+    if (simulcast) {
+      // Force a layered camera sender on every page: the cap checks below read
+      // senderLayers, which stays empty unless a sender publishes two layers.
+      // Only the camera quality is set; the profile stays on Automatic because
+      // the checks below require each sample's selected profile to be "auto".
+      restoreQuality = new Map();
+      for (const [role, page] of pages) {
+        restoreQuality.set(role, await page.evaluate(() => document.querySelector("#camera-quality").value));
+        await openSettingsPanel(page);
+        await page.selectOption("#camera-quality", "360p");
+      }
+      for (const [role, page] of pages) {
+        const deadline = Date.now() + 30000;
+        let heights = {};
+        while (Date.now() < deadline) {
+          heights = await cameraLayerHeights(page);
+          if (heights.low === 180 && heights.medium === 360 && !heights.high) break;
+          await delay(1000);
+        }
+        assert.deepEqual(heights, { low: 180, medium: 360 },
+          `${role}'s 360p camera does not send a 180 px and a 360 px layer`);
+      }
+    }
     armer = armParticipantTiers(fastTierByRole);
     for (const role of fastRoles) await waitForShapedLink(role, 15);
     await restartAutomaticLadders();
@@ -4548,7 +4573,7 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     const badA = await badFramesOn();
     // With simulcast on, each fast viewer samples its own per-sender camera
     // caps and subscription payloads across the same impaired window.
-    const capSampling = simulcast ? Promise.all([
+    capSampling = simulcast ? Promise.all([
       sampleCleanViewerSteadyState(observers.P1, names[3], { selfName: names[0], durationMs: 30000 }),
       sampleCleanViewerSteadyState(observers.P4, names[0], { selfName: names[3], durationMs: 30000 })
     ]) : null;
@@ -4603,7 +4628,7 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     for (const [observer, sender] of badCameraPairs) {
       const key = `${observer}<-${sender}`;
       assert.ok(badA[key] !== null && badB[key] !== null, `${key} has no camera tile in the impaired window`);
-      const advanced = badB[key] - badA[key];
+      const advanced = Math.max(0, badB[key] - badA[key]);
       const fps = advanced / windowSeconds;
       const marked = (await degradedTileIDs(observers[observer])).includes(peerIDOn[observer][sender]);
       console.log(`[${tag}] ${key} bad camera frames per second with P2 and P3 impaired: ${fps.toFixed(1)} (marked paused or degraded at window end: ${marked})`);
@@ -4690,9 +4715,19 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     console.log(`[${tag}] P2 and P3 cameras and both fast ladders recovered after the bad tiers were lifted`);
   } finally {
     if (sampler) await sampler.stop();
+    // Wait for the 30 s cap sampling so it cannot run into the next scenario
+    // when an assertion above throws; a sampling rejection is handled here.
+    if (capSampling) await capSampling.catch(() => {});
     if (badArmer) badArmer.stopped = true;
     if (armer) armer.stopped = true;
     clearRoomProfiles();
+    if (restoreQuality) {
+      for (const [role, quality] of restoreQuality) {
+        const page = pages.get(role);
+        await openSettingsPanel(page).catch(() => {});
+        await page.selectOption("#camera-quality", quality).catch(() => {});
+      }
+    }
   }
   await assertMedia();
 }
