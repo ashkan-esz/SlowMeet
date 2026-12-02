@@ -1,7 +1,10 @@
 package signaling
 
 import (
+	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -406,6 +409,92 @@ func TestHubRelaysChangeMeasuredDuringReconnectAfterResume(t *testing.T) {
 		messages := receiver.sourceQualityFor(senderID)
 		return len(messages) >= 2 && messages[len(messages)-1].UplinkLoss10 == 400
 	})
+}
+
+// newSocketBackedClient is a room member on a real WebSocket connection whose
+// peer never reads. Its outbound queue is one frame long and already full, so
+// the next frame queued for it closes the connection, as a stalled receiver's
+// would. (A zero websocket.Conn cannot be closed, so the overflow path needs a
+// real socket.)
+func newSocketBackedClient(t *testing.T, participantID string) *client {
+	t.Helper()
+	serverConns := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConns <- conn
+	}))
+	t.Cleanup(server.Close)
+	peer, _, err := websocket.DefaultDialer.Dial("ws"+server.URL[len("http"):], nil)
+	if err != nil {
+		t.Fatalf("dial stalled receiver: %v", err)
+	}
+	t.Cleanup(func() { peer.Close() })
+	c := &client{conn: <-serverConns, outbound: make(chan outFrame, 1), participant: meeting.Participant{ID: participantID}}
+	c.outbound <- outFrame{raw: []byte("{}")}
+	return c
+}
+
+// drainQueuedMessages returns every message queued for c so far, decoding the
+// pre-encoded downlink frames.
+func drainQueuedMessages(t *testing.T, c *client) []Message {
+	t.Helper()
+	var out []Message
+	for {
+		select {
+		case frame := <-c.outbound:
+			if frame.msg != nil {
+				out = append(out, *frame.msg)
+				continue
+			}
+			var msg Message
+			if err := json.Unmarshal(frame.raw, &msg); err != nil {
+				t.Fatalf("queued frame %q: %v", frame.raw, err)
+			}
+			out = append(out, msg)
+		default:
+			return out
+		}
+	}
+}
+
+// One stalled receiver in the room, whose queue is full, does not hold back a
+// refresh tick: the healthy receivers get this tick's source_quality for the
+// sender and their own downlink_quality at once, within one refresh interval.
+func TestRefreshTickRelaysReachHealthyReceiversBehindStalledOne(t *testing.T) {
+	t.Parallel()
+	measure := [4]int{0, 80, 2, 2} // audio loss, video loss, audio jitter, video jitter
+	h, _, healthy := newKeepaliveHub(t, &measure)
+	h.downlinkQualityForTest = func(string) (int, int) { return 30, 20 }
+	h.refreshSourceQualityFn = func() {} // no refresh timer: the test drives the tick
+	stalled := newSocketBackedClient(t, "p2")
+	h.mu.Lock()
+	h.roomMembers[stalled] = struct{}{}
+	h.mu.Unlock()
+
+	start := time.Now()
+	h.refreshSourceQuality()
+	if elapsed := time.Since(start); elapsed > sourceQualityRefreshInterval {
+		t.Fatalf("refresh tick took %s with a stalled receiver, want within one refresh interval (%s)", elapsed, sourceQualityRefreshInterval)
+	}
+
+	var sourceQuality, downlink []Message
+	for _, msg := range drainQueuedMessages(t, healthy) {
+		switch msg.Type {
+		case TypeSourceQuality:
+			sourceQuality = append(sourceQuality, msg)
+		case TypeDownlinkQuality:
+			downlink = append(downlink, msg)
+		}
+	}
+	if len(sourceQuality) != 1 || sourceQuality[0].ParticipantID != "p0" || sourceQuality[0].UplinkLoss10 != 80 {
+		t.Fatalf("healthy receiver source_quality = %+v, want one for p0 with loss 80", sourceQuality)
+	}
+	if len(downlink) != 1 || downlink[0].ParticipantID != "p1" || downlink[0].PacketLoss10 != 30 {
+		t.Fatalf("healthy receiver downlink_quality = %+v, want one for p1 with loss 30", downlink)
+	}
 }
 
 // A resumed participant's uplink changes reach the room on the next refresh,
