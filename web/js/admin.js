@@ -73,6 +73,10 @@ let refreshTimer;
 let refreshInFlight;
 let settingsRequest;
 let publicPolicyRequest;
+// Snapshot of the form as last loaded or saved; differs from the form only by unsaved edits.
+let formBaseline = null;
+// Bumped when a save starts or succeeds so a settings GET that began earlier cannot overwrite it.
+let settingsGeneration = 0;
 
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
@@ -197,7 +201,7 @@ function loadPublicPolicy() {
       if (!response.ok) return false;
       const values = await response.json();
       settingsValues = {...values, ...settingsValues};
-      applySettingsToForm(settingsValues);
+      applyLoadedSettings(settingsValues);
       renderPolicySummary(settingsValues);
       return true;
     } catch (_) {
@@ -226,6 +230,22 @@ function collectSettings() {
       .filter(([, field]) => field.checked)
       .map(([method]) => method)
   };
+}
+
+function captureFormBaseline() {
+  formBaseline = JSON.stringify(collectSettings());
+}
+
+function hasUnsavedEdits() {
+  return formBaseline !== null && JSON.stringify(collectSettings()) !== formBaseline;
+}
+
+// Server values replace the form only when the admin has no unsaved edits to lose.
+function applyLoadedSettings(values) {
+  if (hasUnsavedEdits()) return false;
+  applySettingsToForm(values);
+  captureFormBaseline();
+  return true;
 }
 
 function applySettingsToForm(values) {
@@ -389,6 +409,7 @@ function scheduleRefresh() {
 function loadSettings({silent = false} = {}) {
   if (!password.value) return Promise.resolve(false);
   if (settingsRequest) return settingsRequest;
+  const generation = settingsGeneration;
   settingsRequest = (async () => {
     try {
       const response = await fetch("/admin/config", {
@@ -407,11 +428,13 @@ function loadSettings({silent = false} = {}) {
         return false;
       }
       const values = await response.json();
+      // A save started after this request was sent; its response is the newer state.
+      if (generation !== settingsGeneration) return false;
       settingsValues = {...settingsValues, ...values};
-      applySettingsToForm(values);
+      const applied = applyLoadedSettings(values);
       renderValidation({});
       renderPolicySummary(values);
-      if (!silent) status.textContent = "Loaded.";
+      if (!silent) status.textContent = applied ? "Loaded." : "Loaded. Unsaved edits were kept.";
       document.querySelector("#save-state").textContent = "Authenticated";
       recordEvent("Settings loaded");
       return true;
@@ -433,6 +456,7 @@ form.addEventListener("submit", async (event) => {
     status.textContent = "Review the highlighted settings before saving.";
     return;
   }
+  settingsGeneration += 1;
   save.disabled = true;
   delete status.dataset.level;
   status.textContent = "Saving…";
@@ -455,7 +479,9 @@ form.addEventListener("submit", async (event) => {
     } else {
       const confirmed = await response.json();
       settingsValues = {...settingsValues, ...confirmed};
+      settingsGeneration += 1;
       applySettingsToForm(confirmed);
+      captureFormBaseline();
       renderValidation({});
       renderPolicySummary(settingsValues);
       if (confirmed.persisted === false) {

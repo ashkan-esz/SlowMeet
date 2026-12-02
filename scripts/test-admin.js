@@ -89,8 +89,15 @@ assert.match(adminSource, /fetch\("\/config", \{cache: "no-store"\}\)/);
 assert.match(adminSource, /const confirmed = await response\.json\(\);/);
 assert.match(adminSource, /last_network_sample_timestamp_seconds/);
 assert.match(adminSource, /document\.addEventListener\("visibilitychange"/);
-assert.match(adminSource, /applySettingsToForm\(settingsValues\)/);
+assert.match(adminSource, /applyLoadedSettings\(settingsValues\)/);
 assert.match(adminSource, /if \(!password\.value\) return Promise\.resolve\(false\);/);
+// Blurring the password must not revert unsaved edits, and a settings GET that
+// raced a save must not overwrite the saved state.
+assert.match(adminSource, /function hasUnsavedEdits\(\) \{\n  return formBaseline !== null && JSON\.stringify\(collectSettings\(\)\) !== formBaseline;\n\}/);
+assert.match(adminSource, /function applyLoadedSettings\(values\) \{\n  if \(hasUnsavedEdits\(\)\) return false;/);
+assert.match(adminSource, /const applied = applyLoadedSettings\(values\);/);
+assert.match(adminSource, /if \(generation !== settingsGeneration\) return false;/);
+assert.doesNotMatch(adminSource, /applySettingsToForm\(values\);\n      renderValidation/);
 assert.match(adminMarkup, /id="health-check"/);
 assert.match(adminMarkup, /id="ready-check"/);
 assert.match(adminMarkup, /id="network-health-status"/);
