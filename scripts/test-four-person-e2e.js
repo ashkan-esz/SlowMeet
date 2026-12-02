@@ -127,6 +127,10 @@ async function startServer({ profile = "default", port } = {}) {
       if (child.exitCode !== null) break;
       await delay(250);
     }
+    if (!ready) {
+      // The detached server would outlive a failed readiness check.
+      try { process.kill(-child.pid, "SIGKILL"); } catch (_) { child.kill("SIGKILL"); }
+    }
     assert.ok(ready, `local server did not become ready\n${handle.output.join("").slice(-8000)}`);
     handle.child = child;
   };
@@ -5938,6 +5942,10 @@ function scenarioFilter() {
   const selected = scenarios.filter(({ name, group }) =>
     (group && groups.includes(group)) ||
     raw.some((entry) => group ? name === entry : (name === entry || name.includes(entry))));
+  // An entry that names nothing would otherwise be dropped while the rest run.
+  const unknown = raw.filter((entry) => !scenarios.some(({ name, group }) =>
+    group ? name === entry : (name === entry || name.includes(entry))));
+  assert.ok(!unknown.length, `unknown MEDIA_E2E_FOUR_SCENARIO entries: ${unknown.join(", ")}; known scenarios:\n  ${scenarios.map((scenario) => scenario.name).join("\n  ")}`);
   assert.ok(selected.length, `no scenario matches MEDIA_E2E_FOUR_SCENARIO=${process.env.MEDIA_E2E_FOUR_SCENARIO || ""} MEDIA_E2E_FOUR_GROUP=${process.env.MEDIA_E2E_FOUR_GROUP || ""}; known scenarios:\n  ${scenarios.map((scenario) => scenario.name).join("\n  ")}`);
   return shardOf(selected);
 }

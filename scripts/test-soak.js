@@ -132,6 +132,10 @@ async function startServer() {
     if (child.exitCode !== null) break;
     await delay(250);
   }
+    if (!ready) {
+      // The detached server would outlive a failed readiness check.
+      try { process.kill(-child.pid, "SIGKILL"); } catch (_) { child.kill("SIGKILL"); }
+    }
   assert.ok(ready, `local server did not become ready\n${output.join("").slice(-8000)}`);
   return {
     url, port, profileDir: artifactsDir,
@@ -560,11 +564,17 @@ function formatBytes(bytes) {
     (async () => {
       while (sampling) {
         const participants = [];
-        for (const page of pages) participants.push(await audioBytes(page));
-        audioTimeline.push({ at: Date.now() - timelineEpoch, participants });
+        const at = Date.now() - timelineEpoch;
+        try {
+          for (const page of pages) participants.push(await audioBytes(page));
+          audioTimeline.push({ at, participants });
+        } catch (error) {
+          // Keep sampling: one failed evaluate must not end the timeline silently.
+          audioTimeline.push({ at, participants, error: String((error && error.message) || error) });
+        }
         await delay(1000);
       }
-    })().catch(() => {});
+    })().catch((error) => console.error(`audio sampler stopped: ${error && error.message || error}`));
 
     fs.mkdirSync(artifactsDir, { recursive: true });
     // Allocation-rate windows: the two allocs snapshots bracket the CPU
