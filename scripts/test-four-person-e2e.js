@@ -4474,12 +4474,23 @@ async function scenarioOneFastThreeBadUplinks() {
 // participants, and keep their peer connections. The bad cameras recover on
 // lift.
 async function scenarioTwoFastTwoBad() {
-  const tag = "two-fast-two-bad";
+  return runTwoFastTwoBad({ tag: "two-fast-two-bad", badTiers: { P2: "moderate", P3: "severe" }, include: ["fast-4"] });
+}
+
+// The shared body of the two-good/two-bad scenarios. badTiers maps the two
+// bad roles to their tiers; include names the opt-in tiers that must be
+// installed (fast-4, plus any opt-in bad tier).
+async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
   await setupRoom();
   await unmuteAllForAudioGuarantee();
   await clearStaleVideoSuspensions();
+  if (simulcast) {
+    for (const [role, page] of pages) {
+      assert.equal(await page.evaluate(() => simulcastEnabled), true, `${role} did not get simulcast from the server`);
+    }
+  }
   const fastRoles = ["P1", "P4"];
-  const badRoles = ["P2", "P3"];
+  const badRoles = Object.keys(badTiers);
   const fastTierByRole = { P1: "fast", P4: "fast-4" };
   const observers = { P1: pages.get("P1"), P4: pages.get("P4") };
   const peerIDOn = {
@@ -4494,11 +4505,43 @@ async function scenarioTwoFastTwoBad() {
     const frames = await tileVideoFrames(observers[observer], peerIDOn[observer][sender]);
     return [`${observer}<-${sender}`, frames < 0 ? null : frames];
   })));
+  // The bad cameras must reach the good pair too (or be marked as paused or
+  // degraded on the observer's tile), so they are read in the impaired window.
+  const badCameraPairs = [["P1", "P2"], ["P1", "P3"], ["P4", "P2"], ["P4", "P3"]];
+  const badFramesOn = async () => Object.fromEntries(await Promise.all(badCameraPairs.map(async ([observer, sender]) => {
+    const frames = await tileVideoFrames(observers[observer], peerIDOn[observer][sender]);
+    return [`${observer}<-${sender}`, frames < 0 ? null : frames];
+  })));
   let armer;
   let badArmer;
   let sampler;
-  installRoomQdisc({ include: ["fast-4"] });
+  let capSampling = null;
+  let restoreQuality = null;
+  installRoomQdisc({ include });
   try {
+    if (simulcast) {
+      // Force a layered camera sender on every page: the cap checks below read
+      // senderLayers, which stays empty unless a sender publishes two layers.
+      // Only the camera quality is set; the profile stays on Automatic because
+      // the checks below require each sample's selected profile to be "auto".
+      restoreQuality = new Map();
+      for (const [role, page] of pages) {
+        restoreQuality.set(role, await page.evaluate(() => document.querySelector("#camera-quality").value));
+        await openSettingsPanel(page);
+        await page.selectOption("#camera-quality", "360p");
+      }
+      for (const [role, page] of pages) {
+        const deadline = Date.now() + 30000;
+        let heights = {};
+        while (Date.now() < deadline) {
+          heights = await cameraLayerHeights(page);
+          if (heights.low === 180 && heights.medium === 360 && !heights.high) break;
+          await delay(1000);
+        }
+        assert.deepEqual(heights, { low: 180, medium: 360 },
+          `${role}'s 360p camera does not send a 180 px and a 360 px layer`);
+      }
+    }
     armer = armParticipantTiers(fastTierByRole);
     for (const role of fastRoles) await waitForShapedLink(role, 15);
     await restartAutomaticLadders();
@@ -4525,9 +4568,19 @@ async function scenarioTwoFastTwoBad() {
 
     // P2 turns moderate and P3 severe. Only their traffic is moved (override
     // filters): rebuilding the qdisc would step the fast participants' delay.
-    badArmer = armParticipantTiers({ P2: "moderate", P3: "severe" }, undefined, { override: true });
+    badArmer = armParticipantTiers(badTiers, undefined, { override: true });
     const windowStart = Date.now();
     const impairedA = await framesDecodedOn();
+    const badA = await badFramesOn();
+    // With simulcast on, each fast viewer samples its own per-sender camera
+    // caps and subscription payloads across the same impaired window.
+    capSampling = simulcast ? Promise.all([
+      sampleCleanViewerSteadyState(observers.P1, names[3], { selfName: names[0], durationMs: 30000 }),
+      sampleCleanViewerSteadyState(observers.P4, names[0], { selfName: names[3], durationMs: 30000 })
+    ]) : null;
+    // Read below once the window ends; this keeps an earlier failure from
+    // leaving the sampling rejection unhandled.
+    capSampling?.catch(() => {});
     sampler = startAdaptationSampler(fastRoles);
 
     // Audio is sampled through the whole impaired window, one slice per second,
@@ -4558,6 +4611,7 @@ async function scenarioTwoFastTwoBad() {
       }
     }
     const impairedB = await framesDecodedOn();
+    const badB = await badFramesOn();
     const windowSeconds = (Date.now() - windowStart) / 1000;
     const sampled = await sampler.stop();
     sampler = null;
@@ -4568,6 +4622,19 @@ async function scenarioTwoFastTwoBad() {
       console.log(`[${tag}] ${key} camera frames per second with P2 and P3 impaired: ${impairedFps.toFixed(1)} (baseline ${baselineFps[key].toFixed(1)})`);
       assert.ok(impairedFps >= 0.8 * baselineFps[key],
         `${key} decoded ${impairedFps.toFixed(1)} fps with P2 and P3 impaired, under 0.8x the ${baselineFps[key].toFixed(1)} fps baseline`);
+    }
+    // The bad cameras reach the good pair: each P2/P3 camera either advanced
+    // in the window or is marked paused or degraded on the observer's tile
+    // (a severe sender may be auto-paused by protect-audio).
+    for (const [observer, sender] of badCameraPairs) {
+      const key = `${observer}<-${sender}`;
+      assert.ok(badA[key] !== null && badB[key] !== null, `${key} has no camera tile in the impaired window`);
+      const advanced = Math.max(0, badB[key] - badA[key]);
+      const fps = advanced / windowSeconds;
+      const marked = (await degradedTileIDs(observers[observer])).includes(peerIDOn[observer][sender]);
+      console.log(`[${tag}] ${key} bad camera frames per second with P2 and P3 impaired: ${fps.toFixed(1)} (marked paused or degraded at window end: ${marked})`);
+      assert.ok(advanced >= 1 || marked,
+        `${key} decoded no camera frames with P2 and P3 impaired and its tile was not marked paused or degraded`);
     }
 
     for (const pair of audioPairs) {
@@ -4602,6 +4669,31 @@ async function scenarioTwoFastTwoBad() {
         `${role} saw ${fastPeer[role]}'s camera degraded at ${fastDegraded?.t}s while P2 and P3 were impaired`);
     }
 
+    // Simulcast: the good peer is never capped below the global camera layer
+    // on the other fast viewer's page (senderLayers, or camera_layers in the
+    // last subscription payload). How often P2 and P3 are capped is logged only.
+    if (simulcast) {
+      const capturedSamples = await capSampling;
+      for (const [index, role] of fastRoles.entries()) {
+        const samples = capturedSamples[index];
+        const goodID = peerIDOn[role][fastPeer[role]];
+        assert.ok(samples.length >= 10, `${role} produced only ${samples.length} camera-layer samples in the impaired window`);
+        assert.ok(!samples.some((sample) => goodID in sample.senderLayers),
+          `${role} capped the good ${fastPeer[role]} below the global camera layer: ${samples.map((s) => JSON.stringify(s.senderLayers)).join(" ")}`);
+        const lastSubscription = samples.at(-1)?.subscription || "";
+        if (lastSubscription.includes("camera_layers")) {
+          const { camera_layers: cameraLayers = {} } = JSON.parse(lastSubscription);
+          assert.ok(!(goodID in cameraLayers),
+            `${role}'s last video subscription listed the good ${fastPeer[role]} in camera_layers: ${lastSubscription}`);
+        }
+        for (const bad of badRoles) {
+          const badID = peerIDOn[role][bad];
+          const capped = samples.filter((sample) => badID in sample.senderLayers).length;
+          console.log(`[${tag}] ${role} caps ${bad} below the global camera layer in ${capped} of ${samples.length} samples (logged only)`);
+        }
+      }
+    }
+
     // Each fast participant's peer connection and signaling socket survive the window.
     for (const role of fastRoles) {
       const after = await connectionIdentity(observers[role]);
@@ -4624,9 +4716,19 @@ async function scenarioTwoFastTwoBad() {
     console.log(`[${tag}] P2 and P3 cameras and both fast ladders recovered after the bad tiers were lifted`);
   } finally {
     if (sampler) await sampler.stop();
+    // Wait for the 30 s cap sampling so it cannot run into the next scenario
+    // when an assertion above throws; a sampling rejection is handled here.
+    if (capSampling) await capSampling.catch(() => {});
     if (badArmer) badArmer.stopped = true;
     if (armer) armer.stopped = true;
     clearRoomProfiles();
+    if (restoreQuality) {
+      for (const [role, quality] of restoreQuality) {
+        const page = pages.get(role);
+        await openSettingsPanel(page).catch(() => {});
+        await page.selectOption("#camera-quality", quality).catch(() => {});
+      }
+    }
   }
   await assertMedia();
 }
@@ -6060,7 +6162,9 @@ const scenarios = [
   { name: "delay-and-jitter-links", description: "A pure-latency link (RTT ~350 ms, poor-not-critical) degrades interactivity while throughput survives, and a jitter-only link steps the ladder down without suspending video; the clean pair stays unaffected and everything recovers.", run: scenarioDelayAndJitterLinks, netns: true },
   { name: "all-fast-link-top-quality", description: "All four participants on a shaped-but-fast link (20 mbit, RTT ~20 ms, no loss): every Automatic ladder reaches the top level and holds it with the top profile's sender bitrate, no pause, and no degraded tile; while one link turns moderate the other three hold the top level, and after it lifts the whole room returns to the top level.", run: scenarioAllFastLinkTopQuality, netns: true },
   { name: "one-fast-three-bad-uplinks", description: "One fast link and three participants impaired in both directions (moderate/severe/moderate): audio flows for everyone and from every bad publisher, the good camera reaches each bad participant as a trickle or a degradation reaction, the bad cameras degrade on the good participant, the severe participant leaving does not disturb the good participant's connection, and the room recovers on lift.", run: scenarioOneFastThreeBadUplinks, netns: true },
+  { name: "two-fast-two-bad-uplinks", group: "resilience", description: "Two fast links and two bad uploads (P2 lossy-uplink: 10 % loss on a 10 gbit link, P3 thin-uplink: 300 kbit with 8 % loss, both upload-only): P1 and P4 keep the top Automatic level, never pause their cameras, keep decoding each other's cameras at 0.8x their baseline rate and keep their peer connections, P1 and P4 hear each other and both bad participants, and the bad cameras and ladders recover on lift.", run: () => runTwoFastTwoBad({ tag: "two-fast-two-bad-uplinks", badTiers: { P2: "lossy-uplink", P3: "thin-uplink" }, include: ["fast-4", "lossy-uplink", "thin-uplink"] }), netns: true },
   { name: "two-fast-two-bad", group: "resilience", description: "Two fast links and two bad uplinks (P2 moderate, P3 severe, both directions): P1 and P4 keep the top Automatic level, never pause their cameras, keep decoding each other's cameras at 0.8x their baseline rate and keep their peer connections, P1 and P4 hear each other and both bad participants, and the bad cameras and ladders recover on lift.", run: scenarioTwoFastTwoBad, netns: true },
+  { name: "two-fast-two-bad-simulcast", group: "resilience", server: "simulcast", description: "The two-fast-two-bad room (P2 moderate, P3 severe, both directions) with simulcast on: the same good-pair checks apply, and across the impaired window P1 and P4 never cap the other fast participant's camera below the global layer (senderLayers or camera_layers); how often P2 and P3 are capped is logged.", run: () => runTwoFastTwoBad({ tag: "two-fast-two-bad-simulcast", badTiers: { P2: "moderate", P3: "severe" }, include: ["fast-4"], simulcast: true }), netns: true },
   { name: "bad-downlink-among-bad-senders", description: "One participant's own download loses 12 % (no rate cap, clean uplink) while the other three send over uploads losing 10 %: the discount for the senders' own loss must not hide the receiver's, so its link still reads poor and its ladder steps down, and the room recovers.", run: scenarioBadDownlinkAmongBadSenders, netns: true },
   { name: "lossy-downlink-clean-senders", description: "One participant's download loses 12 % and carries only video, from three senders on clean links: the SFU measures the loss although every lost packet is resent, and the room recovers.", run: scenarioLossyDownlinkCleanSenders, netns: true },
   { name: "all-four-impaired", description: "All four participants on a moderate link of their own at once: audio keeps flowing everywhere, the impairment does not turn into a peer-rebuild storm, and every camera and Automatic ladder recovers when the links lift.", run: scenarioAllFourImpaired, netns: true },
