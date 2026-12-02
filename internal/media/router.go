@@ -2254,8 +2254,9 @@ func (r *Router) resolveFrameTargets(pub *publication) ([]*publicationTarget, []
 		}
 	} else {
 		now := time.Now()
+		layers := r.cameraLayerPublicationsLocked(pub)
 		for targetID, target := range pub.tracks {
-			if r.selectedCameraLayerLocked(pub, targetID, now) != pub.layer {
+			if r.selectedCameraLayerAmongLocked(&layers, pub.sourceID, targetID, now) != pub.layer {
 				// The receiver is receiving another layer right now; clear the
 				// marker so returning to this layer requests a fresh keyframe.
 				if target.lastSentLayer == pub.layer {
@@ -2299,21 +2300,39 @@ func (r *Router) requestVideoKeyFrameForPublication(pub *publication, receiverID
 // A receiver is therefore never held back by the recover window alone, and
 // never handed a layer silent for longer than a fresher one it could take.
 func (r *Router) selectedCameraLayerLocked(pub *publication, receiverID string, now time.Time) string {
+	layers := r.cameraLayerPublicationsLocked(pub)
+	return r.selectedCameraLayerAmongLocked(&layers, pub.sourceID, receiverID, now)
+}
+
+// selectedCameraLayerAmongLocked is selectedCameraLayerLocked for a source whose
+// layer publications are already in layers, so a caller that loops over the
+// receivers of one frame looks them up once.
+func (r *Router) selectedCameraLayerAmongLocked(layers *[len(cameraLayersByQuality)]*publication, sourceID, receiverID string, now time.Time) string {
 	preferred := r.cameraLayers[receiverID]
 	if !validCameraLayer(preferred) {
 		preferred = "medium"
 	}
 	// A per-source override replaces the receiver's default for that source.
-	if override, ok := r.cameraLayerOverrides[receiverID][pub.sourceID]; ok {
+	if override, ok := r.cameraLayerOverrides[receiverID][sourceID]; ok {
 		preferred = override
 	}
 	preferredRank := cameraLayerRank(preferred)
 	for pass := 0; pass < 3; pass++ {
-		if layer := r.nearestCameraLayerLocked(pub, receiverID, now, preferredRank, pass); layer != "" {
+		if layer := nearestCameraLayer(layers, receiverID, now, preferredRank, pass); layer != "" {
 			return layer
 		}
 	}
 	return ""
+}
+
+// cameraLayerPublicationsLocked returns the publication of each layer of pub's
+// camera source by rank, nil where the layer is not published. The caller must
+// hold r.mu, and the result is valid only while it does.
+func (r *Router) cameraLayerPublicationsLocked(pub *publication) (layers [len(cameraLayersByQuality)]*publication) {
+	for rank := range layers {
+		layers[rank] = r.pubs[pub.layerKeys[rank]]
+	}
+	return layers
 }
 
 // cameraLayerLive reports whether a candidate layer passes the liveness check
@@ -2329,15 +2348,15 @@ func cameraLayerLive(p *publication, now time.Time, pass int) bool {
 	}
 }
 
-// nearestCameraLayerLocked returns the layer nearest the receiver's preferred
-// one among the publication's layers that pass the liveness check for pass,
-// or "" when none does.
-func (r *Router) nearestCameraLayerLocked(pub *publication, receiverID string, now time.Time, preferredRank int, pass int) string {
+// nearestCameraLayer returns the layer nearest the receiver's preferred
+// one among the source's layer publications that pass the liveness check for
+// pass, or "" when none does.
+func nearestCameraLayer(layers *[len(cameraLayersByQuality)]*publication, receiverID string, now time.Time, preferredRank int, pass int) string {
 	selected := ""
 	selectedDistance := len(cameraLayersByQuality)
 	selectedRank := len(cameraLayersByQuality)
 	for rank, layer := range cameraLayersByQuality {
-		candidate := r.pubs[pub.layerKeys[rank]]
+		candidate := layers[rank]
 		if candidate == nil || !cameraLayerLive(candidate, now, pass) || candidate.tracks[receiverID] == nil {
 			continue
 		}
