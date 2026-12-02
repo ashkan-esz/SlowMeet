@@ -256,12 +256,16 @@
     }
 
     return {
-      async update(bitrate, fps) {
+      // options.reset: the participant changed a screen-share limit, so the
+      // new budget starts at its full frame rate and finest allowed scale
+      // instead of recovering in +25 % steps over minutes.
+      async update(bitrate, fps, options = {}) {
         if (stopped) return;
         generation++;
         const nextBitrate = Math.max(1, Math.floor(bitrate));
         const nextFrameRate = Math.max(1, Math.floor(fps));
-        if (nextBitrate === maxBitrate && nextFrameRate === maxFrameRate) {
+        const reset = options?.reset === true;
+        if (!reset && nextBitrate === maxBitrate && nextFrameRate === maxFrameRate) {
           // The same budget (a profile or config refresh): keep the adaptation
           // the sampler has already learned for this sender.
           previousBytes = undefined;
@@ -296,6 +300,10 @@
           // the link. A share already under the new cap keeps its frame rate.
           frameRate = Math.max(minimumFrameRate, Math.min(frameRate,
             Math.ceil(maxFrameRate * Math.min(1, nextBitrate / lastMeasuredBitrate))));
+        }
+        if (reset) {
+          frameRate = maxFrameRate;
+          resolutionScale = minimumScale;
         }
         resolutionScale = Math.min(maximumResolutionScale, Math.max(1, resolutionScale));
         previousBytes = undefined;

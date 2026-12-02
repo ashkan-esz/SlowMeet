@@ -151,9 +151,9 @@ assert.match(appSource, /while \(chatMessages\.children\.length > 300\) chatMess
 
 // Screen-share adaptation keeps learned degradation across same-budget
 // refreshes (profile/config changes) and only resets when the budget changes.
-const adaptationUpdate = slice(adaptationSource, "async update(bitrate, fps) {", "},\n      sample,");
-assert.match(adaptationUpdate, /if \(nextBitrate === maxBitrate && nextFrameRate === maxFrameRate\) \{/,
-  "same-budget updates must preserve the adapted frame rate and resolution");
+const adaptationUpdate = slice(adaptationSource, "async update(bitrate, fps, options = {}) {", "},\n      sample,");
+assert.match(adaptationUpdate, /if \(!reset && nextBitrate === maxBitrate && nextFrameRate === maxFrameRate\) \{/,
+  "same-budget updates must preserve the adapted frame rate and resolution unless the participant reset them");
 
 // Pass 2: a microphone enabled after a failed join-time capture must adopt
 // the reserved recvonly audio transceiver and renegotiate.
@@ -196,7 +196,7 @@ assert.match(enableCameraOnceSource,
 
 // Profile refreshes while a screen share is active must resolve against the
 // screen stream so the camera-quality preset cannot cap the share's fps.
-assert.ok((appSource.match(/applyProfile\(profile\.value, peer, screenStream \|\| localStream\)/g) || []).length >= 5,
+assert.ok((appSource.match(/applyProfile\(profile\.value, peer, screenStream \|\| localStream(?:, \{[^}]*\})?\)/g) || []).length >= 5,
   "profile change, config_update, adaptation, and the pre-existing sites must resolve against the active stream");
 
 // Successful reconnects must increment the visible reconnects metric.
@@ -245,7 +245,7 @@ assert.match(setSenderEncodingActiveSource,
 const adaptationTick = slice(appSource, "const { poor, good, transportHealthy } = networkCondition;",
   "} else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable))");
 assert.match(adaptationTick,
-  /const atFloorProfile = profile\.value === "auto" && adaptationLevel === 0;/,
+  /const atFloorProfile = isAdaptiveProfile\(\) && adaptationLevel === 0;/,
   "the floor profile must be detected for ungated video recovery");
 assert.match(adaptationTick,
   /const recoverable = pauseCondition\.good \|\| \(atFloorProfile && !pauseCondition\.poor && !critical\) \|\| suspendedHealthy;/,
@@ -315,11 +315,12 @@ assert.match(restoreCatch, /await new Promise\(\(resolve\) => setTimeout\(resolv
   "a failed camera restore must retry once before dropping the intent");
 
 // Auto-profile down-steps skip live capture reconfiguration; the encoder's
-// degradation preference shrinks resolution without stalling the track.
+// degradation preference shrinks resolution without stalling the track. A
+// participant's own change (userInitiated) reconfigures capture either way.
 assert.match(appSource, /function isCaptureDownStep\(videoTrack, targetHeight\) \{/,
   "down-step detection must exist");
 assert.match(appSource,
-  /if \(!options\.captureConstraintsApplied && !isCaptureDownStep\(videoTrack, height\)\) \{\s*\n\s*await applyVideoCaptureConstraints/,
+  /if \(!options\.captureConstraintsApplied && \(options\.userInitiated \|\| !isCaptureDownStep\(videoTrack, height\)\)\) \{\s*\n\s*await applyVideoCaptureConstraints/,
   "down-steps must skip capture reconfiguration");
 
 // Inbound stat ownership: direct track and receiver owners win over the
