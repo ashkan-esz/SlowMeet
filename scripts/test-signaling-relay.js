@@ -94,12 +94,13 @@ function waitForClose(socket, ms) {
   first.write("slow");
   assert.equal(await receive(first, 800), "slow");
   relay.setDelay(0);
-  const delayedReply = await (async () => {
+  const { reply: delayedText, ms: delayedReply } = await (async () => {
     const started = Date.now();
     first.write("x");
-    await receive(first, 100);
-    return Date.now() - started;
+    const reply = await receive(first, 100);
+    return { reply, ms: Date.now() - started };
   })();
+  assert.equal(delayedText, "x", "delay removed: the echo arrives within the window");
   assert.ok(delayedReply < 400, `delay removed: round trip ${delayedReply} ms`);
   assert.ok(Date.now() - sentAt >= 300);
 
