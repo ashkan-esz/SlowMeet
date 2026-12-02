@@ -6657,7 +6657,9 @@ async function runDiagnosticsUpdate() {
     lastPauseCriticalSamples = criticalSamples;
     criticalSamples = 0;
     recoverySamples = 0;
-    if (!videoSuspended) {
+    // With the camera off and no screen share there is no video to pause, so
+    // do not report a pause (toast, chat line, remote "Low bandwidth" chip).
+    if (!videoSuspended && (cameraRequested || screenStream)) {
       await setVideoSending(false, true);
       addChatSystem("Auto quality dropped to audio only");
       showToast("Your video paused to protect audio");

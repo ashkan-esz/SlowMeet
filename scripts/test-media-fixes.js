@@ -220,6 +220,11 @@ const startScreenShareSource = slice(appSource, "async function startScreenShare
 assert.doesNotMatch(startScreenShareSource, /await requestCameraState\(true\)/,
   "startScreenShare must not restore the camera while its own start promise is pending");
 
+// An automatic video pause with the camera off and no share reports nothing.
+assert.match(appSource,
+  /if \(!videoSuspended && \(cameraRequested \|\| screenStream\)\) \{\s*\n\s*await setVideoSending\(false, true\);/,
+  "the automatic video pause must only engage while video is actually being sent");
+
 // Status-only connection updates must not mark metrics as sampled ("Live").
 assert.match(appSource, /lastSampleAt: values\.timestamp \|\| connectionMetrics\.lastSampleAt,/,
   "a status-only metrics update must keep the previous sample time");
