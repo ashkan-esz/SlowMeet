@@ -570,21 +570,22 @@ func (h *Hub) expireChatHistory(roomID string, history *roomChatHistory, depth i
 		// schedule/close event rather than looping indefinitely.
 		return
 	}
-	if h.Meeting.Count() != 0 {
-		h.mu.Lock()
-		if current := h.chatHistory[roomID]; current == history {
-			current.expiry = time.AfterFunc(chatHistoryExpiry, func() {
-				h.expireChatHistory(roomID, history, depth+1)
-			})
-		}
-		h.mu.Unlock()
+	// The occupancy check and the delete share one hold of h.mu. A join can
+	// land only before or after that hold, so it cannot slip between the check
+	// and the delete and find its history gone.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	current := h.chatHistory[roomID]
+	if current != history {
 		return
 	}
-	h.mu.Lock()
-	if current := h.chatHistory[roomID]; current == history {
-		delete(h.chatHistory, roomID)
+	if h.Meeting.Count() != 0 {
+		current.expiry = time.AfterFunc(chatHistoryExpiry, func() {
+			h.expireChatHistory(roomID, history, depth+1)
+		})
+		return
 	}
-	h.mu.Unlock()
+	delete(h.chatHistory, roomID)
 }
 
 func (h *Hub) disconnect(c *client) {
@@ -1502,7 +1503,17 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		participant, resumed, activeTakeover := h.reclaim(c, msg.ReconnectToken)
 		var err error
 		if !resumed {
+			// The join holds h.mu so that expireChatHistory's occupancy check
+			// cannot run between the join and the history it protects.
+			h.mu.Lock()
 			participant, err = h.Meeting.Join(msg.Name)
+			if err == nil {
+				c.participant = participant
+				c.participantID = participant.ID
+				c.reconnectToken = uuid.NewString()
+				h.activeTokens[c.reconnectToken] = c
+			}
+			h.mu.Unlock()
 			if err != nil {
 				if errors.Is(err, meeting.ErrMeetingFull) {
 					h.broadcastRoomFull()
@@ -1510,12 +1521,6 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 				continue
 			}
-			h.mu.Lock()
-			c.participant = participant
-			c.participantID = participant.ID
-			c.reconnectToken = uuid.NewString()
-			h.activeTokens[c.reconnectToken] = c
-			h.mu.Unlock()
 		}
 		h.cancelChatHistoryExpiry(chatRoomID)
 		c.opusDTX = cfg.OpusDTXEnabled

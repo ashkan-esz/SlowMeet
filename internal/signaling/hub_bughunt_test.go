@@ -44,3 +44,40 @@ func TestRoomFullNoticeIsThrottled(t *testing.T) {
 		t.Fatalf("room_full notices after the interval = %d, want 1", got)
 	}
 }
+
+func TestChatHistoryExpiryKeepsHistoryForJoinDuringExpiry(t *testing.T) {
+	h := newDeferTestHub(t)
+	history := &roomChatHistory{messages: []ChatHistoryEntry{{Text: "kept"}}}
+	h.mu.Lock()
+	h.chatHistory[chatRoomID] = history
+	h.mu.Unlock()
+
+	// Hold h.mu so expiry stalls, then join the room while it is stalled. The
+	// join's Meeting.Join runs without h.mu, as it does in the join handler.
+	// Expiry must see the participant when it checks occupancy, and so keep
+	// the history, instead of checking an empty room and deleting it.
+	h.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		h.expireChatHistory(chatRoomID, history, 0)
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if _, err := h.Meeting.Join("Ali"); err != nil {
+		h.mu.Unlock()
+		t.Fatalf("join error = %v", err)
+	}
+	h.mu.Unlock()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expireChatHistory did not return")
+	}
+	h.mu.RLock()
+	current := h.chatHistory[chatRoomID]
+	h.mu.RUnlock()
+	if current != history {
+		t.Fatal("chat history was deleted while a participant was in the room")
+	}
+}
