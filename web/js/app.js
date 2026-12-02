@@ -882,8 +882,9 @@ function updateParticipantVideoVisibility(element) {
   if (!element?.item) return;
   const videoOn = element.item.dataset.camera === "on";
   const isLocal = element.item.classList.contains("is-local");
-  const hasCameraTrack = Boolean(element.cameraVideo?.srcObject?.getVideoTracks?.()
-    .some((track) => track.readyState !== "ended"));
+  const hasCameraTrack = videoOn && (isLocal || receiveVideoEnabled) &&
+    Boolean(element.cameraVideo?.srcObject?.getVideoTracks?.()
+      .some((track) => track.readyState !== "ended"));
   const visible = videoOn && hasCameraTrack && (isLocal || receiveVideoEnabled);
   // A stalled remote camera keeps playing (pausing it could stop decoding, and
   // the stall would never clear). It is only hidden visually via CSS, with the
