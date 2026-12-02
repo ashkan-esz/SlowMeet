@@ -290,8 +290,12 @@ func TestChatHistoryRetentionIsRoomScopedCappedAndExpiring(t *testing.T) {
 			Timestamp: time.Unix(int64(index), 0).UTC(),
 		})
 	}
-	if got := hub.chatHistorySnapshot("room-a"); len(got) != chatHistoryLimit || got[0].ID != "message-5" {
-		t.Fatalf("room-a history = %d messages starting with %q, want 100 starting with message-5", len(got), got[0].ID)
+	if got := hub.chatHistorySnapshot("room-a"); len(got) != chatHistoryLimit || (len(got) > 0 && got[0].ID != "message-5") {
+		first := ""
+		if len(got) > 0 {
+			first = got[0].ID
+		}
+		t.Fatalf("room-a history = %d messages starting with %q, want 100 starting with message-5", len(got), first)
 	}
 	if got := hub.chatHistorySnapshot("room-b"); got != nil {
 		t.Fatalf("room-b history = %#v, want nil", got)
