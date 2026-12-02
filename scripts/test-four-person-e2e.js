@@ -646,32 +646,46 @@ async function tileVideoFrames(page, participantID) {
   }, participantID);
 }
 
-// tileVideoFrameGain returns the frames a tile's <video> presented over
-// durationMs, sampled once a second, or null when the tile has no camera
-// video. With simulcast the viewer re-binds the tile to another layer track,
-// which reloads the element and restarts totalVideoFrames at zero; a sample
-// on a new track therefore counts from zero instead of as a negative gain.
+// tileVideoFrameGain returns { frames, elapsedMs }: the frames a tile's <video>
+// presented between its first and last readable samples, sampled about once a
+// second until durationMs has passed, and the measured time between those two
+// samples. It returns null when no sample could read a camera tile, or when only
+// one did. A sample with no camera tile is skipped and the previous reading is
+// kept. With simulcast the viewer re-binds the tile to another layer track,
+// which reloads the element and restarts totalVideoFrames at zero; a sample on a
+// new track therefore counts from zero instead of as a negative gain.
 async function tileVideoFrameGain(page, participantID, durationMs) {
-  const sample = () => page.evaluate((id) => {
-    const video = document.querySelector(`li[data-participant-id='${id}'] video:not(.screen-video)`);
-    if (!video || typeof video.getVideoPlaybackQuality !== "function") return null;
-    return {
-      frames: video.getVideoPlaybackQuality().totalVideoFrames,
-      track: video.srcObject?.getVideoTracks?.()[0]?.id ?? ""
-    };
-  }, participantID);
-  let previous = await sample();
-  if (!previous) return null;
+  const sample = async () => {
+    const reading = await page.evaluate((id) => {
+      const video = document.querySelector(`li[data-participant-id='${id}'] video:not(.screen-video)`);
+      if (!video || typeof video.getVideoPlaybackQuality !== "function") return null;
+      return {
+        frames: video.getVideoPlaybackQuality().totalVideoFrames,
+        track: video.srcObject?.getVideoTracks?.()[0]?.id ?? ""
+      };
+    }, participantID);
+    return reading ? { ...reading, at: Date.now() } : null;
+  };
+  let first = null;
+  let previous = null;
   let gained = 0;
   const deadline = Date.now() + durationMs;
-  while (Date.now() < deadline) {
+  let current = await sample();
+  for (;;) {
+    if (current) {
+      if (!previous) {
+        first = current;
+      } else {
+        gained += current.track === previous.track ? Math.max(0, current.frames - previous.frames) : current.frames;
+      }
+      previous = current;
+    }
+    if (Date.now() >= deadline) break;
     await delay(1000);
-    const current = await sample();
-    if (!current) return null;
-    gained += current.track === previous.track ? Math.max(0, current.frames - previous.frames) : current.frames;
-    previous = current;
+    current = await sample();
   }
-  return gained;
+  if (!first || previous === first) return null;
+  return { frames: gained, elapsedMs: previous.at - first.at };
 }
 
 // --- Scenarios -------------------------------------------------------------
@@ -4597,7 +4611,7 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
       pairs.forEach(([observer, sender], index) => {
         const key = `${observer}<-${sender}`;
         assert.ok(gains[index] !== null, `${key} has no camera tile before the impairment`);
-        baselineFps[key] = gains[index] / 8;
+        baselineFps[key] = gains[index].frames / (gains[index].elapsedMs / 1000);
         assert.ok(baselineFps[key] > 0, `${key} decoded no camera frames on the fast tiers`);
       });
     } else {
@@ -4618,7 +4632,9 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     // filters): rebuilding the qdisc would step the fast participants' delay.
     badArmer = armParticipantTiers(badTiers, undefined, { override: true });
     const windowStart = Date.now();
-    const impairedA = await framesDecodedOn();
+    // With simulcast the good pair's frames are sampled across the window
+    // (tileVideoFrameGain), so a layer switch inside it cannot shrink the count.
+    const impairedA = simulcast ? null : await framesDecodedOn();
     const badA = await badFramesOn();
     // With simulcast on, each fast viewer samples its own per-sender camera
     // caps and subscription payloads across the same impaired window.
@@ -4630,6 +4646,12 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     // leaving the sampling rejection unhandled.
     capSampling?.catch(() => {});
     sampler = startAdaptationSampler(fastRoles);
+    const impairedGainRun = simulcast
+      ? Promise.all(pairs.map(([observer, sender]) => tileVideoFrameGain(observers[observer], peerIDOn[observer][sender], 30000)))
+      : null;
+    // Read after the audio loop; this keeps an earlier failure from leaving the
+    // sampling rejection unhandled.
+    impairedGainRun?.catch(() => {});
 
     // Audio is sampled through the whole impaired window, one slice per second,
     // so a dropout inside the window is seen and not only one after it. A pair
@@ -4658,15 +4680,23 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
         stat.previous = current;
       }
     }
-    const impairedB = await framesDecodedOn();
+    const impairedB = simulcast ? null : await framesDecodedOn();
+    const impairedGains = impairedGainRun ? await impairedGainRun : null;
     const badB = await badFramesOn();
     const windowSeconds = (Date.now() - windowStart) / 1000;
     const sampled = await sampler.stop();
     sampler = null;
-    for (const [observer, sender] of pairs) {
+    for (const [index, [observer, sender]] of pairs.entries()) {
       const key = `${observer}<-${sender}`;
-      assert.ok(impairedA[key] !== null && impairedB[key] !== null, `${key} has no camera tile in the impaired window`);
-      const impairedFps = (impairedB[key] - impairedA[key]) / windowSeconds;
+      let impairedFps;
+      if (simulcast) {
+        const gain = impairedGains[index];
+        assert.ok(gain !== null, `${key} has no camera tile in the impaired window`);
+        impairedFps = gain.frames / (gain.elapsedMs / 1000);
+      } else {
+        assert.ok(impairedA[key] !== null && impairedB[key] !== null, `${key} has no camera tile in the impaired window`);
+        impairedFps = (impairedB[key] - impairedA[key]) / windowSeconds;
+      }
       console.log(`[${tag}] ${key} camera frames per second with P2 and P3 impaired: ${impairedFps.toFixed(1)} (baseline ${baselineFps[key].toFixed(1)})`);
       assert.ok(impairedFps >= 0.8 * baselineFps[key],
         `${key} decoded ${impairedFps.toFixed(1)} fps with P2 and P3 impaired, under 0.8x the ${baselineFps[key].toFixed(1)} fps baseline`);
