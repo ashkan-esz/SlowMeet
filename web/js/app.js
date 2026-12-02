@@ -6401,15 +6401,15 @@ async function runDiagnosticsUpdate() {
   }
   if (previousStats && timestamp > previousStats.timestamp && hasInboundVideo) {
     const seconds = (timestamp - previousStats.timestamp) / 1000;
-    values.outboundKbps = Math.round((sentBytes - previousStats.sentBytes) * 8 / seconds / 1000);
-    values.inboundKbps = Math.round((receivedBytes - previousStats.receivedBytes) * 8 / seconds / 1000);
-    values.outboundAudioKbps = Math.round((sentAudioBytes - previousStats.sentAudioBytes) * 8 / seconds / 1000);
-    values.inboundAudioKbps = Math.round((receivedAudioBytes - previousStats.receivedAudioBytes) * 8 / seconds / 1000);
+    values.outboundKbps = Math.max(0, Math.round((sentBytes - previousStats.sentBytes) * 8 / seconds / 1000));
+    values.inboundKbps = Math.max(0, Math.round((receivedBytes - previousStats.receivedBytes) * 8 / seconds / 1000));
+    values.outboundAudioKbps = Math.max(0, Math.round((sentAudioBytes - previousStats.sentAudioBytes) * 8 / seconds / 1000));
+    values.inboundAudioKbps = Math.max(0, Math.round((receivedAudioBytes - previousStats.receivedAudioBytes) * 8 / seconds / 1000));
   } else if (previousStats && timestamp > previousStats.timestamp) {
     const seconds = (timestamp - previousStats.timestamp) / 1000;
-    values.outboundKbps = Math.round((sentBytes - previousStats.sentBytes) * 8 / seconds / 1000);
-    values.outboundAudioKbps = Math.round((sentAudioBytes - previousStats.sentAudioBytes) * 8 / seconds / 1000);
-    values.inboundAudioKbps = Math.round((receivedAudioBytes - previousStats.receivedAudioBytes) * 8 / seconds / 1000);
+    values.outboundKbps = Math.max(0, Math.round((sentBytes - previousStats.sentBytes) * 8 / seconds / 1000));
+    values.outboundAudioKbps = Math.max(0, Math.round((sentAudioBytes - previousStats.sentAudioBytes) * 8 / seconds / 1000));
+    values.inboundAudioKbps = Math.max(0, Math.round((receivedAudioBytes - previousStats.receivedAudioBytes) * 8 / seconds / 1000));
   }
   // The SFU's measurement of this download (downlink_quality) when it is
   // recent; the estimate from the inbound streams otherwise.

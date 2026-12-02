@@ -208,6 +208,13 @@ assert.match(appSource,
   /await applyProfile\(profiles\[adaptationLevel\]\.name, peer, screenStream \|\| localStream\);/,
   "the auto-ladder step must resolve against the active screen stream, not the camera preset");
 
+// A stat stream that disappears between ticks shrinks the byte sums; the
+// bitrate deltas must not go negative.
+for (const field of ["outboundKbps", "inboundKbps", "outboundAudioKbps", "inboundAudioKbps"]) {
+  assert.match(appSource, new RegExp(`values\\.${field} = Math\\.max\\(0, Math\\.round\\(`),
+    `${field} must be clamped at zero when a stats stream disappears`);
+}
+
 // Successful reconnects must increment the visible reconnects metric.
 assert.match(appSource, /wasReconnectResume = Boolean\(reconnectToken\);/,
   "the join flow must record whether it resumed a dropped session");
