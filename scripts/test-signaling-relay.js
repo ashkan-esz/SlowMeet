@@ -46,6 +46,26 @@ function receive(socket, ms) {
   });
 }
 
+// Writes with send() once listening, then resolves after ms with the text
+// received and the time from the write to the first chunk (null if none came).
+function sendAndReceiveTimed(socket, ms, send) {
+  return new Promise((resolve) => {
+    let text = "";
+    let firstAt = null;
+    const started = Date.now();
+    const onData = (chunk) => {
+      if (firstAt === null) firstAt = Date.now() - started;
+      text += chunk;
+    };
+    socket.on("data", onData);
+    send();
+    setTimeout(() => {
+      socket.off("data", onData);
+      resolve({ text, firstAt });
+    }, ms);
+  });
+}
+
 function waitForClose(socket, ms) {
   return new Promise((resolve) => {
     if (socket.destroyed) return resolve(true);
@@ -94,14 +114,13 @@ function waitForClose(socket, ms) {
   first.write("slow");
   assert.equal(await receive(first, 800), "slow");
   relay.setDelay(0);
-  const { reply: delayedText, ms: delayedReply } = await (async () => {
-    const started = Date.now();
-    first.write("x");
-    const reply = await receive(first, 100);
-    return { reply, ms: Date.now() - started };
-  })();
+  // With the delay at 150 ms per crossing the echo would take about 300 ms,
+  // so the arrival bound below separates a removed delay from one still in place.
+  const { text: delayedText, firstAt: delayedReply } = await sendAndReceiveTimed(
+    first, 400, () => first.write("x"));
   assert.equal(delayedText, "x", "delay removed: the echo arrives within the window");
-  assert.ok(delayedReply < 400, `delay removed: round trip ${delayedReply} ms`);
+  assert.notEqual(delayedReply, null, "delay removed: no echo chunk arrived");
+  assert.ok(delayedReply < 200, `delay removed: round trip ${delayedReply} ms`);
   assert.ok(Date.now() - sentAt >= 300);
 
   // A close from the server during a blackhole reaches the participant only
