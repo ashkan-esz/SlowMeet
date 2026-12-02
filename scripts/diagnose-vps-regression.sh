@@ -31,7 +31,18 @@
 set -u
 
 CONTAINER="${SLOWMEET_CONTAINER:-}"
-HTTP_PORT="${HTTP_PUBLISH_PORT:-8080}"
+ENV_FILE="${SLOWMEET_ENV_FILE:-/opt/slowmeet/.env}"
+
+# Value of KEY in the installer's .env (empty when missing or unreadable).
+env_value() {
+  [ -r "$ENV_FILE" ] || return 0
+  sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | tr -d "\"'\r"
+}
+
+# The installer stores the host port it chose in .env; the shell value wins
+# when set, and 8080 is the default when neither is present.
+HTTP_PORT="${HTTP_PUBLISH_PORT:-$(env_value HTTP_PUBLISH_PORT)}"
+HTTP_PORT="${HTTP_PORT:-8080}"
 ADMIN_PASSWORD="${SLOWMEET_ADMIN_PASSWORD:-}"
 BASELINE_DIR="${SLOWMEET_DIAG_BASELINE_DIR:-}"
 DURATION="${2:-180}"
@@ -73,7 +84,7 @@ admin_curl() {
   local hdr rc=0
   hdr="$(mktemp)" || return 1
   printf 'X-Admin-Password: %s\n' "$ADMIN_PASSWORD" >"$hdr"
-  curl -s -H "@$hdr" "$@" || rc=$?
+  curl -sf -H "@$hdr" "$@" || rc=$?
   rm -f "$hdr"
   return "$rc"
 }
@@ -166,10 +177,18 @@ case "${1:-}" in
       echo "error: set SLOWMEET_ADMIN_PASSWORD (the app's admin password)" >&2; exit 1
     fi
     echo "== capturing 30s CPU profile — keep the repro active =="
-    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/profile?seconds=30" -o "$OUT/cpu-pprof.pb"
-    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/heap?seconds=1" -o "$OUT/heap-pprof.pb"
-    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/goroutine?debug=1" \
-      | head -1 >"$OUT/goroutines.txt"
+    profile_fail() {
+      echo "error: $1 (SlowMeet is expected on 127.0.0.1:${HTTP_PORT}; set HTTP_PUBLISH_PORT if it differs)" >&2
+      exit 1
+    }
+    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/profile?seconds=30" -o "$OUT/cpu-pprof.pb" \
+      || profile_fail "CPU profile request failed"
+    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/heap?seconds=1" -o "$OUT/heap-pprof.pb" \
+      || profile_fail "heap profile request failed"
+    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/goroutine?debug=1" -o "$OUT/goroutines.raw" \
+      || profile_fail "goroutine dump request failed"
+    head -1 "$OUT/goroutines.raw" >"$OUT/goroutines.txt"
+    rm -f "$OUT/goroutines.raw"
     cat "$OUT/goroutines.txt"
     echo "profiles saved in $OUT (analyze locally with: go tool pprof -http=:0 cpu-pprof.pb)"
     ;;
