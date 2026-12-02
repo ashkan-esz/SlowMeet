@@ -1274,6 +1274,21 @@ server side is in `internal/media/router.go`, the client side in
 - **Video stalled.** A remote camera that is on but has decoded no frame for
   3 s gets `data-video-stalled` and a "Video stalled" chip. The avatar shows,
   and the hidden video keeps playing. `web/js/app.js`.
+- **Steady uplink keeps its freshness.** `relaySourceQuality` re-sends an
+  unchanged value every `sourceQualityKeepaliveInterval` (2 s), so a steady bad
+  sender is not aged out after the browser's 5 s `remoteSourceQualityMaxAgeMs`,
+  which would lift its camera cap. The keepalive runs only when the SFU measured
+  at least one value. A value the SFU did not measure is filled from the
+  sender's own last report, and that value is re-sent only while the report is
+  under 5 s old (`sourceQualityReportMaxAge`). So a mixed uplink stays fresh
+  while the sender reports, and a sender that stops reporting ages out even
+  when its audio is measured. A sender whose SFU measurements are all
+  unmeasured is not re-sent at all, so its own report ages out as before.
+  `TestSourceQualityKeepaliveReSendsSteadyValueAfterInterval`,
+  `TestSourceQualityKeepaliveSkipsUnmeasuredSender`,
+  `TestSourceQualityKeepaliveDoesNotResendStaleSelfReport`,
+  `TestSourceQualityKeepaliveMixedCaseAgesOutStaleSelfReport` and
+  `TestSourceQualityKeepaliveMixedCaseKeepsFreshSelfReport`.
 
 #### Round 2: per-sender layers, signaling and keyframes
 
@@ -1329,8 +1344,9 @@ Commits `30aa0d5` (server) and `411e37b` (client).
 - **Audio rebase after resume.** The rebased RTP timestamp advances by the
   wall-clock gap since the predecessor's last packet (`audioRebase.gapTicks`),
   so the receiver's jitter buffer does not see seconds of audio.
-  `gapTicks` has no direct test; `TestAudioRebaseContinuesSwappedStream` covers
-  the rebase.
+  `TestAudioRebaseGapTicks` covers `gapTicks` directly (floor, zero clock rate,
+  1 s gap, wrapped gap); `TestAudioRebaseContinuesSwappedStream` covers the
+  rebase.
 - **Client quick rejoin and stale peers.** A reused tile resets its quality
   badge, stalled flag and per-sender state (`tileReuseResetPlan`) and restores
   a pin the leave dropped. A diagnostics tick is skipped when its peer or camera
@@ -1352,6 +1368,9 @@ retention, Opus RED, keeping a reconnecting peer's camera targets during grace,
 and draining receiver RTCP so publishers get RTT. Forwarding a frame that lost
 its last packet landed separately (`9beeaf2`) and replaces the old
 partial-frame forwarding item; the per-sender camera layer is done (round 2).
+The options found for two good and two bad links, ranked, with what the
+`two-fast-two-bad` scenario measured, are in
+[two-good-two-bad-options.md](two-good-two-bad-options.md).
 
 ### Opt-in resilience tests
 
@@ -1365,6 +1384,22 @@ TURN/TCP fallback. None of them runs in CI. They also cover:
 - `seat-handover-churn` and `seat-handover-churn-simulcast`: a new
   participant taking a departed one's seat, with every page binding the
   newcomer to its own tile.
+- `two-fast-two-bad` (netns): P1 and P4 on the fast tiers, P2 on moderate
+  and P3 on severe, both directions. For 30 s P1 and P4 must keep the top
+  Automatic level in every sample, never pause their cameras, keep their
+  peer connections, and decode each other's cameras at 0.8x their own
+  baseline frame rate; P1 and P4 must hear each other and both bad
+  participants. After the lift both bad cameras and both ladders recover.
+- `two-fast-two-bad-uplinks` (netns): the same room with P2 on `lossy-uplink`
+  (10 % loss, 10 ms) and P3 on `thin-uplink` (300 kbit, 8 % loss, 50 ms),
+  both shaping only what those participants send. The same good-pair checks
+  apply, and each P2/P3 camera must either advance on P1 and P4 or be marked
+  paused or degraded on their tile.
+- `two-fast-two-bad-simulcast` (netns, `SIMULCAST_ENABLED=true`): the
+  `two-fast-two-bad` room with simulcast on. P1 and P4 sample their own
+  per-sender camera caps and subscription payloads through the impaired
+  window; the good peer must never be capped (in `senderLayers` or
+  `camera_layers`), and how often P2 and P3 are capped is only logged.
 - `simulcast-mixed-room`: every 360p camera sends a 180 px and a 360 px
   layer (B12); a receiver on the `narrow-downlink` tier (450 kbit, fits
   only the low layers) steps down and decodes every camera at 180 px while
