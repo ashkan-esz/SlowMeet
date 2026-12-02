@@ -1176,7 +1176,7 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 	if h.closed {
 		return
 	}
-	buf := make([]byte, 0, 128*len(readings))
+	var buf []byte
 	for _, read := range readings {
 		c := read.c
 		if _, admitted := h.roomMembers[c]; !admitted {
@@ -1190,6 +1190,9 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 		c.downlinkSentAt, c.downlinkSentLoss10, c.downlinkSentJitterMs = now, read.loss10, read.jitterMs
 		// Encoded directly, byte-for-byte as json.Marshal would encode the
 		// Message (see appendDownlinkQuality); no Message is built or escapes.
+		if buf == nil {
+			buf = make([]byte, 0, 128*len(readings))
+		}
 		start := len(buf)
 		buf = appendDownlinkQuality(buf, c.participant.ID, read.loss10, read.jitterMs)
 		frame := buf[start:len(buf):len(buf)]
