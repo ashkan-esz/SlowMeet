@@ -5231,7 +5231,7 @@ function setConnection(level, label) {
   updateConnectionSummary(normalizedLevel, normalizedLabel);
   lastConnectionLevel = normalizedLevel;
   connectionMetrics.status = normalizedLabel;
-  updateConnectionMetrics({ ice: peer?.iceConnectionState, timestamp: Date.now() });
+  updateConnectionMetrics({ ice: peer?.iceConnectionState });
   pendingConnectionLevel = "";
   pendingConnectionSamples = 0;
 }
@@ -5937,7 +5937,9 @@ function updateConnectionMetrics(values) {
   // full copy of connectionMetrics with these fields overwritten.
   const next = {
     iceState: values.ice || connectionMetrics.iceState,
-    lastSampleAt: values.timestamp || Date.now(),
+    // Only a stats sample (which carries its own timestamp) marks the
+    // connection as sampled; status-only updates keep the previous value.
+    lastSampleAt: values.timestamp || connectionMetrics.lastSampleAt,
     rttMs: values.rttMs === undefined ? connectionMetrics.rttMs : values.rttMs,
     jitterMs: values.jitterMs === undefined ? connectionMetrics.jitterMs : values.jitterMs,
     packetLossPct: values.packetLoss === undefined ? connectionMetrics.packetLossPct : values.packetLoss,

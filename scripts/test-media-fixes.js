@@ -208,6 +208,12 @@ assert.match(appSource,
   /await applyProfile\(profiles\[adaptationLevel\]\.name, peer, screenStream \|\| localStream\);/,
   "the auto-ladder step must resolve against the active screen stream, not the camera preset");
 
+// Status-only connection updates must not mark metrics as sampled ("Live").
+assert.match(appSource, /lastSampleAt: values\.timestamp \|\| connectionMetrics\.lastSampleAt,/,
+  "a status-only metrics update must keep the previous sample time");
+assert.doesNotMatch(appSource, /updateConnectionMetrics\(\{ ice: peer\?\.iceConnectionState, timestamp: Date\.now\(\) \}\)/,
+  "setConnection must not stamp a sample time");
+
 // A stat stream that disappears between ticks shrinks the byte sums; the
 // bitrate deltas must not go negative.
 for (const field of ["outboundKbps", "inboundKbps", "outboundAudioKbps", "inboundAudioKbps"]) {
