@@ -62,6 +62,12 @@ func TestChatHistoryExpiryKeepsHistoryForJoinDuringExpiry(t *testing.T) {
 		h.expireChatHistory(chatRoomID, history, 0)
 		close(done)
 	}()
+	// The assertion below holds for every interleaving: with the fix, expiry
+	// either runs before the join or waits on h.mu until the join is done, so
+	// the history survives either way. The sleep only gives the goroutine a
+	// head start to reach the occupancy check first, which is the ordering
+	// that exposed the old bug. It is not needed for correctness, and expiry
+	// exposes no hook to wait on instead.
 	time.Sleep(50 * time.Millisecond)
 	if _, err := h.Meeting.Join("Ali"); err != nil {
 		h.mu.Unlock()
