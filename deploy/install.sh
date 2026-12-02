@@ -870,12 +870,15 @@ compose_version_supports_reset() {
 # override file, and a public IPv4 that is one of this host's own addresses,
 # because the server then gathers ICE candidates only on that interface.
 enable_host_network_if_supported() {
-    local public_ip compose_version override=deploy/compose.host-network.yml
+    local public_ip compose_version addresses override=deploy/compose.host-network.yml
     [[ "$container_engine" == docker ]] || return 0
     [[ -z "$(read_env_value COMPOSE_FILE)" ]] || return 0
     [[ -f "$INSTALL_DIR/$override" ]] || return 0
     public_ip=$(read_env_value ICE_PUBLIC_IP)
-    if [[ -z "$public_ip" ]] || ! ip -4 -o addr show 2>/dev/null | grep -Fq " $public_ip/"; then
+    # Captured first: grep -q in a pipeline exits on its first match, and under
+    # pipefail `ip` then dies of SIGPIPE, which reads as "not assigned".
+    addresses=$(ip -4 -o addr show 2>/dev/null || true)
+    if [[ -z "$public_ip" ]] || ! grep -Fq " $public_ip/" <<<"$addresses"; then
         log 'Keeping the Docker bridge network: the public IPv4 is not assigned to a local interface.'
         return 0
     fi
