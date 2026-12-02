@@ -55,8 +55,11 @@ const (
 	TypeRoomFull           = "room_full"
 	TypeError              = "error"
 	MaxCameraSubscriptions = 64
-	maxReportedVideoKbps   = 25_000
-	maxReportedAudioKbps   = 1_024
+	// MaxCameraLayerOverrides caps the per-sender layer overrides one
+	// subscription message may carry (camera_layers).
+	MaxCameraLayerOverrides = 16
+	maxReportedVideoKbps    = 25_000
+	maxReportedAudioKbps    = 1_024
 )
 
 var approvedReactionEmojis = map[string]struct{}{
@@ -97,9 +100,13 @@ type Message struct {
 	ParticipantID        string   `json:"participant_id,omitempty"`
 	CameraParticipantIDs []string `json:"camera_participant_ids,omitempty"`
 	CameraLayer          string   `json:"camera_layer,omitempty"`
-	MediaStreamID        string   `json:"media_stream_id,omitempty"`
-	MediaTrackID         string   `json:"media_track_id,omitempty"`
-	Error                string   `json:"error,omitempty"`
+	// CameraLayers overrides CameraLayer for the listed camera participants
+	// (participant ID to low, medium, or high). It replaces the previous map
+	// on every subscription message, so an omitted map clears the overrides.
+	CameraLayers  map[string]string `json:"camera_layers,omitempty"`
+	MediaStreamID string            `json:"media_stream_id,omitempty"`
+	MediaTrackID  string            `json:"media_track_id,omitempty"`
+	Error         string            `json:"error,omitempty"`
 	// Code is a stable machine-readable identifier for selected errors.
 	Code string `json:"code,omitempty"`
 	// RequestType is set on an error to the type of the client message that
@@ -295,6 +302,19 @@ func (m Message) Validate() error {
 		for _, participantID := range m.CameraParticipantIDs {
 			if strings.TrimSpace(participantID) == "" || len(participantID) > 128 {
 				return fmt.Errorf("camera subscription participant_id is invalid")
+			}
+		}
+		// Overrides only make sense for listed cameras, so there are never more
+		// of them than there are subscriptions.
+		if len(m.CameraLayers) > MaxCameraLayerOverrides || len(m.CameraLayers) > len(m.CameraParticipantIDs) {
+			return fmt.Errorf("too many camera layer overrides")
+		}
+		for participantID, layer := range m.CameraLayers {
+			if strings.TrimSpace(participantID) == "" || len(participantID) > 128 {
+				return fmt.Errorf("camera layer override participant_id is invalid")
+			}
+			if layer != "low" && layer != "medium" && layer != "high" {
+				return fmt.Errorf("camera layer override must be low, medium, or high")
 			}
 		}
 	case TypeScreenShare:

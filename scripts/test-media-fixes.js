@@ -285,11 +285,15 @@ assert.match(appSource,
 
 // Decode-side frame drops must not downgrade the SFU layer when the measured
 // packet loss is zero.
-const layerDecisionSource = slice(appSource, "const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0;",
+const layerDecisionSource = slice(appSource, "const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0 ||",
   "setCameraLayer(layerDecision.layer);");
 assert.match(layerDecisionSource,
   /decodeDropsNotNetwork \? 0 : values\.cameraDroppedFramesPct/,
   "zero-loss drops must be excluded from the layer decision");
+// A server-measured download under 1 % loss excludes them too.
+assert.match(layerDecisionSource,
+  /ownLink\.source === "server" && Number\.isFinite\(ownLink\.lossPct\) && ownLink\.lossPct < 1 &&\s*!\(ownLinkEstimate\.lossPct >= 1\)/,
+  "a server-measured download under 1 % must also exclude decode-side drops");
 
 // A failed media setup closes the socket so the reconnect state machine
 // takes over instead of stranding a live socket with no peer.

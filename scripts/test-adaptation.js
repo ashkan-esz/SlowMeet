@@ -33,7 +33,10 @@ const {
   videoStalled,
   nextDecodeProgress,
   remoteSendingExpected,
-  isLinkUp
+  isLinkUp,
+  pruneStaleSamples,
+  clearVideoJitterBufferTarget,
+  tileReuseResetPlan
 } = require("../web/js/adaptation-policy.js");
 
 const transition = (level, poor, good) =>
@@ -980,8 +983,24 @@ if (singleLayout.columns !== 1 || singleLayout.rows !== 1 || singleLayout.tileWi
     [{ participantID: "unknown", lossPct: 12, receivedDelta: 200 }, { participantID: "b", lossPct: 20, receivedDelta: 200 }],
     { senderUplink }
   ).lossPct, 0, "a reported sender proves the own path even when an unreported one is lossy");
+  // The fallback to the pooled loss is refused once the pool itself cannot be
+  // measured. A pool of a few packets (here one) is noise, so the loss is
+  // withheld (null) instead of the raw 7.5 %, and flagged poolTooSmall. The
+  // link is NOT unmeasurable for that reason alone: unmeasurable is reserved
+  // for near-outage senders, because the app nulls the jitter on it and a
+  // quiet room (a tiny pool) must keep its jitter reading.
+  assert.deepEqual(selectOwnLinkMeasurements([{ lossPct: 0, receivedDelta: 1 }],
+    { pooledLossPct: 7.5, pooledPackets: 1, fallbackJitterMs: 4 }),
+    { lossPct: null, jitterMs: 4, unmeasurable: false, poolTooSmall: true },
+    "a pool under minimumPooledPackets must not fall back to the raw pooled loss");
+  const { chooseOwnLinkQuality } = require("../web/js/adaptation-policy.js");
+  assert.equal(chooseOwnLinkQuality(null, selectOwnLinkMeasurements(
+    [{ lossPct: 0, receivedDelta: 1 }], { pooledLossPct: 7.5, pooledPackets: 1, fallbackJitterMs: 4 }
+  ), 0).unmeasurable, false, "a too-small pool must not flag the own link unmeasurable (jitter kept by the app)");
+  // The pool's size is unknown without pooledPackets (other callers), so the
+  // pooled value still stands there.
   assert.equal(selectOwnLinkMeasurements([{ lossPct: 0, receivedDelta: 1 }], { pooledLossPct: 7.5 }).lossPct,
-    7.5, "with no qualifying stream, fall back to the pooled measurement");
+    7.5, "without a pool size, the pooled measurement is still the fallback");
   assert.equal(selectOwnLinkMeasurements([], { pooledLossPct: 3.3 }).lossPct, 3.3,
     "an empty stream list falls back to the pooled measurement");
   assert.equal(selectOwnLinkMeasurements([], { pooledLossPct: null }).lossPct, null,
@@ -1693,6 +1712,82 @@ if (indexSource.includes("control-button__label") ||
 }
 
 {
+  const assert = require("node:assert/strict");
+  const { senderUplinkForStream } = require("../web/js/adaptation-policy.js");
+  // Both senders near an outage, a third peer silent: their few surviving
+  // packets are too small to measure, and each small stream belongs to a
+  // sender whose uplink loses 2 % or more. The raw pool (4 lost of 10 here, the
+  // senders' own upload loss) must not become the own-link loss, which would
+  // pause a good participant's camera. Unmeasurable, the verdict falls to the
+  // server's measurement and the round trip.
+  const outagePeers = new Map([
+    ["a", { videoLossPct: 72, audioLossPct: 72, jitterMs: 0, audioJitterMs: 0 }],
+    ["b", { videoLossPct: 80, audioLossPct: 80, jitterMs: 0, audioJitterMs: 0 }]
+  ]);
+  const outageUplink = (id, stream) => senderUplinkForStream(outagePeers.get(id), stream);
+  assert.deepEqual(selectOwnLinkMeasurements([
+    { participantID: "a", kind: "video", lossPct: 60, receivedDelta: 4, jitterMs: 3 },
+    { participantID: "b", kind: "audio", lossPct: 50, receivedDelta: 4, jitterMs: 3 },
+    { participantID: "c", kind: "video", lossPct: null, receivedDelta: 0, jitterMs: null }
+  ], { pooledLossPct: 40, pooledPackets: 10, fallbackJitterMs: 3, senderUplink: outageUplink }),
+  { lossPct: null, jitterMs: 3, unmeasurable: true, poolTooSmall: true },
+  "both senders near an outage plus a silent peer: the pooled 40 % must not be the own loss");
+  // A too-small stream from a sender on a near-clean uplink (1 %) proves
+  // nothing against the pool: the pooled value still stands, with its packets.
+  const cleanUplink = (id, stream) => senderUplinkForStream({ videoLossPct: 1, audioLossPct: 1, jitterMs: 0, audioJitterMs: 0 }, stream);
+  assert.equal(selectOwnLinkMeasurements([
+    { participantID: "a", kind: "video", lossPct: 0, receivedDelta: 2, jitterMs: 3 }
+  ], { pooledLossPct: 3.4, pooledPackets: 60, senderUplink: cleanUplink }).lossPct, 3.4,
+  "a too-small stream from a sender under 2 % uplink loss keeps the pooled fallback");
+  // A pool of fewer than 20 packets is unmeasurable even when no stream is
+  // small or near an outage.
+  assert.equal(selectOwnLinkMeasurements([], { pooledLossPct: 25, pooledPackets: 19 }).lossPct, null,
+    "an empty stream list with a pool under 20 packets is unmeasurable");
+  assert.equal(selectOwnLinkMeasurements([], { pooledLossPct: 25, pooledPackets: 20 }).lossPct, 25,
+    "an empty stream list with a pool of 20 packets keeps the pooled measurement");
+}
+
+{
+  // Camera frame drops for the layer decision: only senders whose uplink
+  // loses under 2 % speak for this download. Two bad senders (8 % and 12 %,
+  // 20 % of frames dropped each) and a good one (none dropped) read as 0 %;
+  // the raw sum would read 13.3 % and step the shared layer down.
+  const assert = require("node:assert/strict");
+  const { cameraDropPctForLayer, senderUplinkForStream } = require("../web/js/adaptation-policy.js");
+  const reports = new Map([
+    ["good", { videoLossPct: 0, audioLossPct: 0, jitterMs: 0, audioJitterMs: 0 }],
+    ["bad-1", { videoLossPct: 8, audioLossPct: 8, jitterMs: 0, audioJitterMs: 0 }],
+    ["bad-2", { videoLossPct: 12, audioLossPct: 12, jitterMs: 0, audioJitterMs: 0 }]
+  ]);
+  const uplink = (id, stream) => senderUplinkForStream(reports.get(id), stream);
+  const perSender = [
+    { participantID: "good", droppedDelta: 0, decodedDelta: 100 },
+    { participantID: "bad-1", droppedDelta: 20, decodedDelta: 80 },
+    { participantID: "bad-2", droppedDelta: 20, decodedDelta: 80 }
+  ];
+  assert.equal(cameraDropPctForLayer(perSender, uplink), 0,
+    "two bad senders' drops must not count against the good receiver's camera layer");
+  assert.equal(cameraDropPctForLayer(perSender.slice(0, 2), uplink), 0,
+    "one bad sender is excluded too, leaving the good sender's clean frames");
+  assert.equal(cameraDropPctForLayer(perSender, null), 13.3,
+    "without uplink reports every sender counts (the pooled rate)");
+  assert.equal(cameraDropPctForLayer(
+    [{ participantID: "bad-1", droppedDelta: 20, decodedDelta: 80 }, { participantID: "bad-2", droppedDelta: 20, decodedDelta: 80 }],
+    uplink
+  ), null, "all senders on bad uplinks leave no drop information: null");
+  assert.equal(cameraDropPctForLayer([{ participantID: "x", droppedDelta: 10, decodedDelta: 90 }], () => null), 10,
+    "an unknown uplink counts as good");
+  assert.equal(cameraDropPctForLayer([
+    { participantID: "unknown", droppedDelta: 10, decodedDelta: 90 },
+    { participantID: "bad-2", droppedDelta: 50, decodedDelta: 50 }
+  ], uplink), 10, "an unreported sender counts while a reported bad one does not");
+  assert.equal(cameraDropPctForLayer([], uplink), null, "no sender deltas: null");
+  assert.equal(cameraDropPctForLayer(undefined, uplink), null, "missing deltas: null");
+  assert.equal(cameraDropPctForLayer([{ participantID: "good", droppedDelta: -5, decodedDelta: 100 }], uplink), 0,
+    "a counter that went backwards (a replaced stream) reads as no drops");
+}
+
+{
   // Remote badges: judged on the sender's own packets, with no round trip, and
   // a window too small to judge (or silence from a sender that is not sending)
   // says nothing: null keeps the badge and its streaks.
@@ -1865,6 +1960,210 @@ if (appSource.includes("classifyParticipantQuality(remoteStats")) {
   const setStalledBody = appSource.slice(setStalledStart, appSource.indexOf("\nfunction ", setStalledStart + 10));
   if (setStalledStart < 0 || /\.pause\(|\.play\(/.test(setStalledBody)) {
     throw new Error("setVideoStalled must not pause or play the camera element");
+  }
+}
+
+// Quick rejoin inside the removal timer: the reused tile must drop the badge,
+// stall chip and sample streaks of the session that left, and restore the pin
+// only when the leave dropped it and the user has not changed pins since.
+{
+  const reset = tileReuseResetPlan({ pinnedBeforeLeave: true, pinnedNow: false });
+  if (reset.quality !== "unknown" || reset.videoStalled !== false ||
+      reset.clearDecodeProgress !== true || reset.clearQualitySamples !== true) {
+    throw new Error("a reused tile must reset its quality badge, stall chip and sample streaks");
+  }
+  if (reset.restorePin !== true) throw new Error("a pin dropped by the leave must be restored on rejoin");
+  if (tileReuseResetPlan({ pinnedBeforeLeave: true, pinnedNow: true }).restorePin !== false) {
+    throw new Error("a pin the user re-applied meanwhile must not be restored");
+  }
+  if (tileReuseResetPlan({ pinnedBeforeLeave: false }).restorePin !== false) {
+    throw new Error("a rejoin without a dropped pin must not pin the tile");
+  }
+}
+
+// Stats samples for receivers that left the report are pruned; live ones kept.
+{
+  const samples = new Map([["in-a", { recent: [1] }], ["in-b", { recent: [2] }], ["gone", { recent: [3] }]]);
+  const removed = pruneStaleSamples(samples, new Set(["in-a", "in-b"]));
+  if (removed !== 1 || samples.has("gone") || !samples.has("in-a") || !samples.has("in-b")) {
+    throw new Error("pruneStaleSamples must drop only the receivers absent from this tick's report");
+  }
+}
+
+// A reused receiver's jitter target is cleared to null (the unset value).
+{
+  const receiver = { jitterBufferTarget: 800 };
+  if (clearVideoJitterBufferTarget(receiver) !== true || receiver.jitterBufferTarget !== null) {
+    throw new Error("clearVideoJitterBufferTarget must reset a receiver's jitter target to null");
+  }
+  if (clearVideoJitterBufferTarget({}) !== false) {
+    throw new Error("a receiver without jitterBufferTarget support must report false");
+  }
+  const throwing = {};
+  Object.defineProperty(throwing, "jitterBufferTarget", {
+    get() { return 0; },
+    set() { throw new Error("read-only"); }
+  });
+  if (clearVideoJitterBufferTarget(throwing) !== false) {
+    throw new Error("a rejected jitter target write must not throw out of the helper");
+  }
+}
+
+// Per-sender camera caps: a sender with a bad uplink is asked for a lower
+// layer, a good sender follows the global layer, recovery waits for three
+// good reports, and no sender is ever asked for more than the global layer.
+{
+  const assert = require("node:assert/strict");
+  const { chooseSenderCameraLayers } = require("../web/js/adaptation-policy.js");
+  const decide = (globalLayer, senders, previous) => chooseSenderCameraLayers({ globalLayer, senders, previous });
+
+  const first = decide("high", [
+    { id: "bad", videoLossPct: 6 },
+    { id: "good", videoLossPct: 0.2 }
+  ]);
+  assert.deepEqual(first.layers, { bad: "low" }, "a sender at 5 % or more uplink loss must be asked for low; a good sender follows the global layer");
+  assert.equal(first.state.bad.cap, "low");
+  assert.equal(first.state.good.cap, "high");
+
+  assert.equal(decide("high", [{ id: "mid", videoLossPct: 2 }]).layers.mid, "medium",
+    "2 % uplink loss caps the sender at medium");
+  assert.deepEqual(decide("high", [{ id: "edge", videoLossPct: 4.9 }]).layers, { edge: "medium" },
+    "just under the low threshold caps at medium, not low");
+  assert.deepEqual(decide("high", [{ id: "paused", videoLossPct: 0, paused: true }]).layers, { paused: "low" },
+    "a sender paused for bandwidth is capped at low");
+
+  // Never above the global layer: a cap above global changes nothing.
+  assert.deepEqual(decide("low", [{ id: "clean", videoLossPct: 0 }]).layers, {},
+    "a clean sender on a low global layer must not be asked for more");
+  assert.deepEqual(decide("low", [{ id: "mid", videoLossPct: 3 }]).layers, {},
+    "a medium cap on a low global layer must not raise or change the layer");
+  assert.deepEqual(decide("medium", [{ id: "clean", videoLossPct: 0, paused: false }],
+    { clean: { cap: "high", raiseStreak: 0 } }).layers, {},
+    "a sender with a high cap follows the medium global layer");
+
+  // Unknown loss follows the global layer. Tightening is at once; loosening
+  // needs three consecutive supporting reports, and a report without a loss
+  // figure supports the global layer.
+  assert.deepEqual(decide("high", [{ id: "y" }]).layers, {}, "a sender with no loss figure follows the global layer");
+  let unknown = decide("high", [{ id: "x", videoLossPct: 9 }]);
+  assert.equal(unknown.layers.x, "low");
+  for (let sample = 1; sample <= 2; sample++) {
+    unknown = decide("high", [{ id: "x" }], unknown.state);
+    assert.equal(unknown.layers.x, "low", `unknown-loss sample ${sample} must not raise the cap yet`);
+  }
+  unknown = decide("high", [{ id: "x" }], unknown.state);
+  assert.deepEqual(unknown.layers, {}, "the third report without a loss figure lets the sender follow the global layer");
+  // Each sample is judged against the state the previous one left behind.
+  const sample = (state, videoLossPct) => decide("high", [{ id: "x", videoLossPct }], state);
+  let recovery = sample({ x: { cap: "low", raiseStreak: 0 } }, 0);
+  assert.equal(recovery.layers.x, "low", "the first good report must not raise the cap");
+  recovery = sample(recovery.state, 0);
+  assert.equal(recovery.layers.x, "low", "the second good report must not raise the cap");
+  recovery = sample(recovery.state, 0);
+  assert.deepEqual(recovery.layers, {}, "the third good report raises the cap to high");
+  assert.equal(recovery.state.x.cap, "high");
+
+  // A bad report in the middle of a recovery restarts the streak.
+  let interrupted = sample({ x: { cap: "low", raiseStreak: 0 } }, 0);
+  interrupted = sample(interrupted.state, 0);
+  interrupted = sample(interrupted.state, 6);
+  assert.equal(interrupted.state.x.cap, "low");
+  assert.equal(interrupted.state.x.raiseStreak, 0, "a bad report must reset the raise streak");
+  interrupted = sample(interrupted.state, 0);
+  interrupted = sample(interrupted.state, 0);
+  assert.equal(interrupted.layers.x, "low", "the streak must start over after a bad report");
+
+  // A sender that left is dropped from the state; the rest keep theirs.
+  const pruned = decide("high", [{ id: "stay", videoLossPct: 0 }], { gone: { cap: "low", raiseStreak: 1 }, stay: { cap: "low", raiseStreak: 0 } });
+  assert.equal(Object.hasOwn(pruned.state, "gone"), false, "a departed sender must leave the state");
+  assert.equal(Object.hasOwn(pruned.state, "stay"), true);
+  assert.deepEqual(decide("high", [{ id: "a", videoLossPct: 1 }, { id: "", videoLossPct: 9 }]).layers, {},
+    "entries without a participant id are ignored");
+}
+
+// Wiring: the per-sender caps are sent in the subscription message only when
+// non-empty, and are part of the payload compared before each send.
+for (const behavior of [
+  "const cameraLayers = cameraLayerOverridesFor(participantIDs);",
+  "if (cameraLayers) message.camera_layers = cameraLayers;",
+  "if (socket === lastVideoSubscriptionSocket && payload === lastVideoSubscriptionPayload &&",
+  "cameraSenderLayers = {};",
+  "cameraSenderLayerState = {};"
+]) {
+  if (!appSource.includes(behavior)) {
+    throw new Error(`per-sender camera layer behavior is missing: ${behavior}`);
+  }
+}
+
+// Each check is scoped to the body of the function that must hold it: the
+// Leave path (participant_left) and resetMediaConnection both write the same
+// strings, so a whole-file match cannot prove either one still resets.
+const functionBody = (source, header) => {
+  const start = source.indexOf(header);
+  if (start < 0) return "";
+  const end = source.indexOf("\n}\n", start);
+  return end < 0 ? "" : source.slice(start, end);
+};
+{
+  const resetBody = functionBody(appSource, "function resetMediaConnection() {");
+  for (const reset of ["cameraSenderLayers = {};", "cameraSenderLayerState = {};"]) {
+    if (!resetBody.includes(reset)) {
+      throw new Error(`resetMediaConnection must clear the per-sender camera caps: ${reset}`);
+    }
+  }
+  const addBody = functionBody(appSource, "function addParticipant(participant) {");
+  const reuseStart = addBody.indexOf("if (existing) {");
+  const reuseEnd = addBody.indexOf('const item = document.createElement("li");');
+  const reuseBody = reuseStart >= 0 && reuseEnd > reuseStart ? addBody.slice(reuseStart, reuseEnd) : "";
+  for (const drop of ["delete cameraSenderLayers[participant.id];", "delete cameraSenderLayerState[participant.id];"]) {
+    if (!reuseBody.includes(drop)) {
+      throw new Error(`a quick rejoin (tile reuse) must drop the old session's camera cap: ${drop}`);
+    }
+  }
+  const leftStart = appSource.indexOf('if (message.type === "participant_left" && message.participant?.id) {');
+  // The handler runs to the end of its socket message listener.
+  const leftEnd = leftStart < 0 ? -1 : appSource.indexOf("\n  });\n", leftStart);
+  const leftBody = leftStart >= 0 && leftEnd > leftStart ? appSource.slice(leftStart, leftEnd) : "";
+  for (const drop of ["delete cameraSenderLayers[leftParticipant.id];", "delete cameraSenderLayerState[leftParticipant.id];"]) {
+    if (!leftBody.includes(drop)) {
+      throw new Error(`participant_left must drop the left session's camera cap: ${drop}`);
+    }
+  }
+  const uplinkBody = functionBody(appSource, "async function sampleCameraUplinkLoss() {");
+  const guard = uplinkBody.indexOf("if (sender !== cameraSender) return null;");
+  if (guard < 0 || guard > uplinkBody.indexOf("cameraUplinkSamples.set(")) {
+    throw new Error("sampleCameraUplinkLoss must drop a result whose sender was replaced while getStats was pending");
+  }
+  const layerBody = functionBody(appSource, "function setCameraLayer(layer) {");
+  if (!layerBody.includes("Date.now() - quality.receivedAt <= remoteSourceQualityMaxAgeMs")) {
+    throw new Error("setCameraLayer must treat a stale source_quality report as unknown");
+  }
+  if (!appSource.includes("receivedAt: Date.now()")) {
+    throw new Error("source_quality reports must record when they arrived");
+  }
+}
+
+// Wiring: the quick-rejoin path must go through the quality setter and the
+// stall setter, and the leave path must remember the dropped pin.
+{
+  const reuseStart = appSource.indexOf("const reset = tileReuseResetPlan({");
+  const reuseBody = appSource.slice(reuseStart, appSource.indexOf("updateParticipantCount();", reuseStart));
+  if (reuseStart < 0 || !reuseBody.includes("setParticipantQuality(existing, reset.quality);") ||
+      !reuseBody.includes("setVideoStalled(existing, reset.videoStalled);") ||
+      !reuseBody.includes("cameraDecodeProgress.delete(participant.id)") ||
+      !reuseBody.includes("participantQualitySamples.delete(participant.id)")) {
+    throw new Error("the reused tile must reset quality, stall chip, decode progress and quality samples");
+  }
+  if (!appSource.includes("pinnedBeforeLeave.add(leftParticipant.id);") ||
+      !appSource.includes("remoteSourceQuality.delete(leftParticipant.id);")) {
+    throw new Error("participant_left must remember a dropped pin and forget the old session's source quality");
+  }
+  const diagnosticsStart = appSource.indexOf("async function runDiagnosticsUpdate() {");
+  const uplinkAwait = appSource.indexOf("await sampleCameraUplinkLoss();", diagnosticsStart);
+  const peerGuard = appSource.indexOf("if (peer !== currentPeer) return;", uplinkAwait);
+  const nextWrite = appSource.indexOf("audioUplinkJitterMs = audioUplinkJitterFromReport(report);", uplinkAwait);
+  if (diagnosticsStart < 0 || uplinkAwait < 0 || peerGuard < 0 || peerGuard > nextWrite) {
+    throw new Error("runDiagnosticsUpdate must re-check the peer after awaiting the uplink sample");
   }
 }
 

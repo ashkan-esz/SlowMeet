@@ -363,6 +363,10 @@ const participantPageSize = 9;
 let participantPage = 0;
 let focusedParticipantID;
 let pinnedParticipantIDs = [];
+// Participants whose pin was dropped by participant_left while their tile still
+// waits out the removal timer. A rejoin inside that window restores the pin;
+// any user pin or unpin meanwhile clears the entry (see setPinnedParticipant).
+const pinnedBeforeLeave = new Set();
 let automaticPinnedParticipantID = null;
 let automaticPinDismissedPairKey = null;
 let mediaStateRetryTimer;
@@ -1087,6 +1091,8 @@ function setPinnedParticipant(participantID, { userInitiated = false } = {}) {
   if (userInitiated) {
     automaticPinDismissedPairKey = participantPairKey([...participantElements.keys()], localParticipantID);
     automaticPinnedParticipantID = null;
+    // The user chose the pin state now; a pending rejoin must not override it.
+    pinnedBeforeLeave.clear();
   } else if (automaticPinnedParticipantID === participantID) {
     automaticPinnedParticipantID = null;
   }
@@ -1118,6 +1124,8 @@ function setParticipantTileHidden(participantID, hidden) {
 
   if (shouldHide) {
     hiddenParticipantIDs.add(participantID);
+    // Hiding is a user choice about the pin as well; drop any pending rejoin restore.
+    pinnedBeforeLeave.delete(participantID);
     if (pinnedParticipantIDs.includes(participantID)) {
       if (automaticPinnedParticipantID === participantID) {
         automaticPinDismissedPairKey = participantPairKey([...participantElements.keys()], localParticipantID);
@@ -2187,6 +2195,11 @@ let cameraLayer = "medium";
 let flowingRemoteVideoTrackIDs = new Set();
 let cameraLayerPoorSamples = 0;
 let cameraLayerGoodSamples = 0;
+// Per-sender camera caps (chooseSenderCameraLayers, simulcast only): the layer
+// asked of each remote camera whose cap is below cameraLayer, and the state
+// behind the caps (cap and raise streak per sender).
+let cameraSenderLayers = {};
+let cameraSenderLayerState = {};
 let criticalSamples = 0;
 // The connection's own RTT floor; RTT health is judged relative to it so a
 // relayed path with a naturally higher RTT is not read as congested.
@@ -2837,6 +2850,8 @@ const remoteReceiverOwners = new Map();
 // server relayed them (source_quality). The own-link estimate discounts them,
 // so a sender's bad uplink is not charged to this participant's link (B1).
 const remoteSourceQuality = new Map();
+// How long a sender's source_quality report still speaks for its uplink.
+const remoteSourceQualityMaxAgeMs = 5000;
 // This participant's own download as the SFU measures it from this browser's
 // transport-cc feedback (downlink_quality): { lossPct, jitterMs, at }, or
 // null before the first one.
@@ -3546,7 +3561,7 @@ function showSelectedRemoteCamera(element) {
   const participantID = element.item.dataset.participantId;
   const tracks = remoteCameraLayerTracks.get(participantID);
   if (!tracks) return false;
-  const track = bindRemoteCameraTrack.selectLayer(tracks, cameraLayer,
+  const track = bindRemoteCameraTrack.selectLayer(tracks, cameraLayerForParticipant(participantID),
     (candidate) => flowingRemoteVideoTrackIDs.has(candidate.id));
   if (track) {
     // Rebinding the track already shown would restart its playback.
@@ -3579,15 +3594,53 @@ function cameraLayerFlowChanged(tracks, previous, flowing) {
   return false;
 }
 
+// visibleRemoteCameraIDs lists the remote tiles on the page, the cameras the
+// viewer subscribes to.
+function visibleRemoteCameraIDs() {
+  return [...participantElements.entries()]
+    .filter(([id, element]) => id !== localParticipantID && !element.item.hidden)
+    .map(([id]) => id);
+}
+
+// cameraLayerForParticipant is the layer the viewer asks one remote camera for.
+function cameraLayerForParticipant(participantID) {
+  return cameraSenderLayers[participantID] ?? cameraLayer;
+}
+
+function sameCameraLayers(a, b) {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((id) => a[id] === b[id]);
+}
+
+// setCameraLayer applies one sample's layer decision. The per-sender caps are
+// judged on the same sample against that layer, so a change of either one
+// goes out in a single subscription message.
 function setCameraLayer(layer) {
-  if (!simulcastEnabled || !["low", "medium", "high"].includes(layer) || cameraLayer === layer) return;
+  if (!simulcastEnabled || !["low", "medium", "high"].includes(layer)) return;
+  const previousSenderLayers = cameraSenderLayers;
+  const senderDecision = chooseSenderCameraLayers({
+    globalLayer: layer,
+    senders: visibleRemoteCameraIDs().map((id) => {
+      // A report older than remoteSourceQualityMaxAgeMs is unknown, not the
+      // last loss the sender ever reported.
+      const quality = remoteSourceQuality.get(id);
+      const fresh = Boolean(quality) && Date.now() - quality.receivedAt <= remoteSourceQualityMaxAgeMs;
+      return {
+        id,
+        videoLossPct: fresh ? quality.videoLossPct : undefined,
+        paused: participantElements.get(id)?.item.dataset.camera === "paused"
+      };
+    }),
+    previous: cameraSenderLayerState
+  });
+  cameraSenderLayerState = senderDecision.state;
+  cameraSenderLayers = senderDecision.layers;
+  if (cameraLayer === layer && sameCameraLayers(previousSenderLayers, cameraSenderLayers)) return;
   cameraLayer = layer;
   participantElements.forEach((element, id) => {
     if (id !== localParticipantID) showSelectedRemoteCamera(element);
   });
-  const visibleCameraIDs = [...participantElements.entries()]
-    .filter(([id, element]) => id !== localParticipantID && !element.item.hidden)
-    .map(([id]) => id);
+  const visibleCameraIDs = visibleRemoteCameraIDs();
   sendVideoSubscriptions(receiveVideoEnabled ? visibleCameraIDs : []);
 }
 
@@ -3633,6 +3686,9 @@ function bindRemoteTrack({ streams, track, receiver }) {
   if (!element) return;
   rememberRemoteTrack(participantID, track, receiver);
   remoteTrackMemory?.remember(participantID, { streams, track, receiver });
+  // A reused receiver keeps the jitter target of its previous owner until the
+  // next stats sample sets a new one (e).
+  if (track.kind === "video") clearVideoJitterBufferTarget(receiver);
   const stream = remoteMediaStream(streams, track);
   if (track.kind === "video") {
     const layer = role === "camera" ? remoteCameraLayer(identity) : "";
@@ -4572,7 +4628,10 @@ function connectSocket(name, password) {
         videoLossPct: percent(message.uplink_loss10),
         audioLossPct: percent(message.audio_loss10),
         jitterMs: milliseconds(message.uplink_jitter_ms),
-        audioJitterMs: milliseconds(message.audio_uplink_jitter_ms)
+        audioJitterMs: milliseconds(message.audio_uplink_jitter_ms),
+        // When this report arrived: a sender that stops reporting (its camera
+        // is off) must not keep its last loss pinning the camera cap.
+        receivedAt: Date.now()
       });
     }
     if (message.type === "downlink_quality") {
@@ -4593,6 +4652,8 @@ function connectSocket(name, password) {
         const removalTimer = setTimeout(() => {
           participantRemovalTimers.delete(leftParticipant.id);
           if (participantElements.get(leftParticipant.id)?.item === element.item) {
+            // The window closed without a rejoin: the dropped pin is not restored later.
+            pinnedBeforeLeave.delete(leftParticipant.id);
             element.item.remove();
             participantElements.delete(leftParticipant.id);
             // remoteTrackMemory keeps this participant's tracks: a resume
@@ -4610,8 +4671,20 @@ function connectSocket(name, password) {
         if (previousRemovalTimer) clearTimeout(previousRemovalTimer);
         participantRemovalTimers.set(leftParticipant.id, removalTimer);
         if (participantMenuOwner?.participantID === leftParticipant.id) closeParticipantMenu(false);
-        if (pinnedParticipantIDs.includes(leftParticipant.id)) setPinnedParticipant(leftParticipant.id);
+        // Remember a pin the leave drops so a quick rejoin can restore it (a)
+        // unless the user changes the pin first (setPinnedParticipant clears it).
+        if (pinnedParticipantIDs.includes(leftParticipant.id)) {
+          pinnedBeforeLeave.add(leftParticipant.id);
+          setPinnedParticipant(leftParticipant.id);
+        }
         participantQualitySamples.delete(leftParticipant.id);
+        // The uplink loss the SFU reported for the old session must not discount
+        // a peer that rejoins under the same ID (c).
+        remoteSourceQuality.delete(leftParticipant.id);
+        // The per-sender camera cap of the old session must not carry over to
+        // a quick rejoin under the same ID.
+        delete cameraSenderLayers[leftParticipant.id];
+        delete cameraSenderLayerState[leftParticipant.id];
         remoteAudioElements.delete(element.audio);
         removeSpeakerAnalyzer(leftParticipant.id);
         forgetRemoteTracks(element, leftParticipant.id);
@@ -4674,6 +4747,7 @@ function resetMediaConnection() {
   resetSpeakerDetection();
   closeParticipantMenu(false);
   pinnedParticipantIDs = [];
+  pinnedBeforeLeave.clear();
   meetingViewState.pinnedParticipantIds = [];
   participants.classList.remove("has-pinned");
   participants.dataset.pinned = "false";
@@ -4764,8 +4838,17 @@ function resetMediaConnection() {
   iceRestartAttempts = 0;
   directDisconnectCounted = false;
   previousStats = undefined;
+  // The camera layer is re-sent from this state on the new connection, so it
+  // is reset by assignment here: setCameraLayer would send subscriptions over
+  // the socket that is being replaced (d).
+  cameraLayer = "medium";
   cameraLayerPoorSamples = 0;
   cameraLayerGoodSamples = 0;
+  cameraSenderLayers = {};
+  cameraSenderLayerState = {};
+  // Flowing-track and uplink-loss state belong to the old peer connection.
+  flowingRemoteVideoTrackIDs = new Set();
+  cameraUplinkSamples.clear();
   criticalSamples = 0;
   recoverySamples = 0;
   // The server measured the old peer connection's download.
@@ -5978,12 +6061,17 @@ async function sampleCameraUplinkLoss() {
     cameraUplinkJitterMs = null;
     return null;
   }
+  // The sender can be replaced while getStats is pending (a camera restart,
+  // a new peer generation): its result then belongs to the old sender and must
+  // not seed the new one's baseline.
+  const sender = cameraSender;
   let report;
   try {
-    report = await cameraSender.getStats();
+    report = await sender.getStats();
   } catch (_) {
     return null;
   }
+  if (sender !== cameraSender) return null;
   let outbound;
   report.forEach((stat) => {
     if (stat.type === "outbound-rtp" && (stat.kind === "video" || stat.mediaType === "video") &&
@@ -6038,6 +6126,9 @@ const diagnosticsTrackStatsOwners = new Map();
 const diagnosticsParticipantStats = new Map();
 const diagnosticsCameraFramesDecodedByParticipant = new Map();
 const diagnosticsStreamLossSamples = [];
+// Inbound video stat ids seen in this tick's report; videoPlayoutSamples keeps
+// only these so a receiver that left the report drops its jitter baseline (e).
+const diagnosticsVideoPlayoutIDs = new Set();
 const diagnosticsFlowingTrackBuffers = [new Set(), new Set()];
 const diagnosticsPacketCounterBuffers = [new Map(), new Map()];
 
@@ -6054,6 +6145,8 @@ async function runDiagnosticsUpdate() {
   if (!report || peer !== currentPeer) return;
   lastDiagnosticsStats = { report, peer: currentPeer, atMs: Date.now() };
   const uplinkLossPct = await sampleCameraUplinkLoss();
+  // The uplink sample awaits getStats; a reconnect may have replaced the peer
+  // meanwhile, and this tick must not write the old connection's numbers (b).
   if (peer !== currentPeer) return;
   audioUplinkJitterMs = audioUplinkJitterFromReport(report);
   const values = {
@@ -6095,9 +6188,10 @@ async function runDiagnosticsUpdate() {
   let totalReceived = 0;
   let cameraLostSincePreviousSample = 0;
   let cameraReceivedSincePreviousSample = 0;
-  let cameraFramesDropped = 0;
-  let cameraFramesDecoded = 0;
-  let hasCameraFrameStats = false;
+  // Cumulative camera framesDropped / framesDecoded per remote sender, so the
+  // layer's drop rate can leave out senders on a bad uplink
+  // (cameraDropPctForLayer). A fresh map each sample: it is kept in previousStats.
+  const cameraFrameCountsByParticipant = new Map();
   let timestamp = 0;
   let hasInboundVideo = false;
   const flowingVideoTrackIDs = pickScratchBuffer(diagnosticsFlowingTrackBuffers, flowingRemoteVideoTrackIDs);
@@ -6126,7 +6220,8 @@ async function runDiagnosticsUpdate() {
   // Reuses the previous tick's Map in place: nothing reads the old entries
   // after this tick writes to it, and previousStats is replaced at the end.
   const videoPlayoutSamples = previousStats?.videoPlayoutSamples ?? new Map();
-  const seenVideoPlayoutIDs = new Set();
+  const liveVideoPlayoutIDs = diagnosticsVideoPlayoutIDs;
+  liveVideoPlayoutIDs.clear();
   let lostPacketsSincePreviousSample = 0;
   let receivedPacketsSincePreviousSample = 0;
   // Per-stream window measurements for the own-link loss estimate; the
@@ -6206,7 +6301,7 @@ async function runDiagnosticsUpdate() {
       const jitterBufferSample = sampleMinimumJitterBufferTarget(videoPlayoutSamples.get(stat.id), stat);
       if (stat.id) {
         videoPlayoutSamples.set(stat.id, jitterBufferSample.state);
-        seenVideoPlayoutIDs.add(stat.id);
+        liveVideoPlayoutIDs.add(stat.id);
       }
       const receiver = videoReceiversByTrackID.get(stat.trackIdentifier);
       if (receiver && jitterBufferSample.targetMs != null) {
@@ -6241,17 +6336,18 @@ async function runDiagnosticsUpdate() {
           cameraLostSincePreviousSample += packetDeltas.lost;
           cameraReceivedSincePreviousSample += packetDeltas.received;
         }
-        if (Number.isFinite(stat.framesDropped) && Number.isFinite(stat.framesDecoded)) {
-          cameraFramesDropped += Math.max(0, stat.framesDropped);
-          cameraFramesDecoded += Math.max(0, stat.framesDecoded);
-          hasCameraFrameStats = true;
-        }
       }
       const participantID = participantForInboundStat(stat, trackStatsOwners);
       recordParticipantPacketDeltas(participantID, packetDeltas);
       if (role === "camera" && participantID && Number.isFinite(stat.framesDecoded)) {
         cameraFramesDecodedByParticipant.set(participantID,
           (cameraFramesDecodedByParticipant.get(participantID) || 0) + stat.framesDecoded);
+      }
+      if (role === "camera" && participantID && Number.isFinite(stat.framesDropped) && Number.isFinite(stat.framesDecoded)) {
+        const counts = cameraFrameCountsByParticipant.get(participantID) || { dropped: 0, decoded: 0 };
+        counts.dropped += Math.max(0, stat.framesDropped);
+        counts.decoded += Math.max(0, stat.framesDecoded);
+        cameraFrameCountsByParticipant.set(participantID, counts);
       }
     }
     if (stat.type === "inbound-rtp" && stat.kind === "audio") {
@@ -6264,11 +6360,8 @@ async function runDiagnosticsUpdate() {
       recordParticipantPacketDeltas(participantID, packetDeltas);
     }
   }
-  // Drop playout state for inbound streams that vanished this tick, so the
-  // reused Map does not grow with every stream the call has ever had.
-  for (const id of videoPlayoutSamples.keys()) {
-    if (!seenVideoPlayoutIDs.has(id)) videoPlayoutSamples.delete(id);
-  }
+  // Receivers absent from this report no longer carry a jitter baseline.
+  pruneStaleSamples(videoPlayoutSamples, liveVideoPlayoutIDs);
   updateCameraStallState(cameraFramesDecodedByParticipant, Date.now());
   if (previousStats) updateFlowingCameraLayers(flowingVideoTrackIDs);
   if (selectedPair) {
@@ -6325,6 +6418,8 @@ async function runDiagnosticsUpdate() {
       lostPacketsSincePreviousSample,
       receivedPacketsSincePreviousSample
     ),
+    // The pool's packet count: a pool of a few packets is noise (pooledPackets).
+    pooledPackets: lostPacketsSincePreviousSample + receivedPacketsSincePreviousSample,
     fallbackJitterMs: values.jitterMs,
     senderUplink
   });
@@ -6352,13 +6447,24 @@ async function runDiagnosticsUpdate() {
   values.cameraPacketLossPct = packetLossPercentFromDeltas(
     cameraLostSincePreviousSample, cameraReceivedSincePreviousSample
   );
-  if (previousStats && timestamp > previousStats.timestamp && hasCameraFrameStats && previousStats.hasCameraFrameStats) {
-    const droppedDelta = Math.max(0, cameraFramesDropped - previousStats.cameraFramesDropped);
-    const decodedDelta = Math.max(0, cameraFramesDecoded - previousStats.cameraFramesDecoded);
-    if (droppedDelta + decodedDelta > 0) {
-      values.cameraDroppedFramesPct = Number((droppedDelta / (droppedDelta + decodedDelta) * 100).toFixed(1));
+  // Per-sender camera drop deltas since the previous sample. A sender new to
+  // the window has no baseline yet and is left out; a counter that went
+  // backwards (a replaced stream) reads as no drops (Math.max in the helper).
+  const cameraDropDeltas = [];
+  if (previousStats && timestamp > previousStats.timestamp && previousStats.cameraFrameCountsByParticipant) {
+    for (const [participantID, counts] of cameraFrameCountsByParticipant) {
+      const previousCounts = previousStats.cameraFrameCountsByParticipant.get(participantID);
+      if (!previousCounts) continue;
+      cameraDropDeltas.push({
+        participantID,
+        droppedDelta: counts.dropped - previousCounts.dropped,
+        decodedDelta: counts.decoded - previousCounts.decoded
+      });
     }
   }
+  // Senders whose reported video uplink loses 2 % or more are left out: their
+  // drops are their own upload, not this download (cameraDropPctForLayer).
+  values.cameraDroppedFramesPct = cameraDropPctForLayer(cameraDropDeltas, senderUplink);
   values.framesDropped = hasFrameDropStats ? framesDropped : null;
   // Frames encoded since the previous sample; null when either count is
   // missing. A replaced sender starts its count over (a negative number).
@@ -6367,7 +6473,7 @@ async function runDiagnosticsUpdate() {
     : null;
   previousStats = {
     timestamp, sentBytes, encodedVideoFrames, receivedBytes, sentAudioBytes, receivedAudioBytes,
-    cameraFramesDropped, cameraFramesDecoded, hasCameraFrameStats,
+    cameraFrameCountsByParticipant,
     packetCounters, videoPlayoutSamples
   };
   const lossKnown = values.packetLoss != null;
@@ -6516,7 +6622,13 @@ async function runDiagnosticsUpdate() {
     // packet loss is zero, drop the drop count from the layer decision so a
     // slow decoder on a perfect link does not downgrade (and never recover)
     // the SFU layer.
-    const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0;
+    // A server-measured download under 1 % loss counts too: the estimate's
+    // exact zero rarely holds after the sender-loss discount. The streams'
+    // own estimate of 1 % or more still charges the drops to the network: a
+    // clean server figure (measured before NACK repair) does not excuse them.
+    const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0 ||
+      (ownLink.source === "server" && Number.isFinite(ownLink.lossPct) && ownLink.lossPct < 1 &&
+        !(ownLinkEstimate.lossPct >= 1));
     // The SFU's measurement of this download counts as well as the camera's
     // own stats (cameraLayerLossPct). The camera's own stats are discounted
     // by each sender's reported uplink first (cameraStreamsLossPct): a bad
@@ -6807,11 +6919,30 @@ function addParticipant(participant) {
       existing.video.hidden = true;
       existing.avatar.hidden = false;
       existing.pausedChip.hidden = true;
-      existing.quality.hidden = true;
+      // The tile keeps the badge, stall chip and sample streaks of the session
+      // that left. Reset them through the normal setters: setParticipantQuality
+      // returns early when dataset.quality already matches, so it must be the
+      // one that writes "unknown" (dataset, classes and aria), not a bare hidden.
+      const reset = tileReuseResetPlan({
+        pinnedBeforeLeave: pinnedBeforeLeave.has(participant.id),
+        pinnedNow: pinnedParticipantIDs.includes(participant.id)
+      });
+      pinnedBeforeLeave.delete(participant.id);
+      // The per-sender camera cap of the session that left must not carry over
+      // either: the rejoined sender starts from the global layer.
+      delete cameraSenderLayers[participant.id];
+      delete cameraSenderLayerState[participant.id];
+      setParticipantQuality(existing, reset.quality);
+      setVideoStalled(existing, reset.videoStalled);
+      if (reset.clearDecodeProgress) cameraDecodeProgress.delete(participant.id);
+      if (reset.clearQualitySamples) participantQualitySamples.delete(participant.id);
       existing.menuTrigger.setAttribute("aria-expanded", "false");
       updateParticipantTileState(existing);
       updateParticipantAriaLabel(existing);
       updateParticipantCount();
+      // A quick rejoin keeps the pin the leave dropped, as long as the user has
+      // not changed the pins meanwhile (the plan above checked that).
+      if (reset.restorePin) setPinnedParticipant(participant.id);
     }
     if (localParticipantID) updateParticipantPagination();
     return;
@@ -6983,6 +7114,27 @@ function sendMediaState() {
   }
 }
 
+// The server accepts at most this many camera_layers entries (protocol.go
+// MaxCameraLayerOverrides), each for a camera it is subscribed to. A sender
+// past the cap follows the global layer.
+const maxCameraLayerOverrides = 16;
+
+// cameraLayerOverridesFor returns the per-sender layers for the subscribed
+// cameras in participantIDs (sorted, so the payload is stable), or null when
+// none differ from the global layer.
+function cameraLayerOverridesFor(participantIDs) {
+  const layers = {};
+  let count = 0;
+  for (const id of participantIDs) {
+    if (count >= maxCameraLayerOverrides) break;
+    const layer = cameraSenderLayers[id];
+    if (typeof layer !== "string") continue;
+    layers[id] = layer;
+    count += 1;
+  }
+  return count > 0 ? layers : null;
+}
+
 let lastVideoSubscriptionSocket;
 let lastVideoSubscriptionPayload;
 let lastVideoSubscriptionSentAt = 0;
@@ -6995,6 +7147,8 @@ function sendVideoSubscriptions(cameraParticipantIDs) {
     camera_participant_ids: participantIDs
   };
   if (simulcastEnabled) message.camera_layer = cameraLayer;
+  const cameraLayers = cameraLayerOverridesFor(participantIDs);
+  if (cameraLayers) message.camera_layers = cameraLayers;
   const payload = JSON.stringify(message);
   // The server silently drops subscription updates over its rate limit, so an
   // identical payload is only skipped when it was sent recently.
@@ -7655,6 +7809,8 @@ leave.addEventListener("click", () => {
   cameraLayer = "medium";
   cameraLayerPoorSamples = 0;
   cameraLayerGoodSamples = 0;
+  cameraSenderLayers = {};
+  cameraSenderLayerState = {};
   participantPage = 0;
   focusedParticipantID = undefined;
   profile.value = "auto";

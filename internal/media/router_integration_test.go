@@ -270,7 +270,10 @@ func TestRouterForwardsRTPBetweenRealPeerConnections(t *testing.T) {
 		}
 	}
 
-	router.RequestVideoKeyFrame("target", nil)
+	// The target's sender was asked for once already, so this renegotiation
+	// (an ICE restart, which asks every selected publisher) is what reaches the
+	// screen publisher.
+	router.RequestVideoKeyFrameAfterRestart("target", nil)
 	select {
 	case <-screenFeedback:
 	case <-time.After(routerIntegrationTimeout):

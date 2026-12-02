@@ -224,7 +224,7 @@ const pageSource = fs.readFileSync(path.join(__dirname, "..", "web/index.html"),
 assert.match(appSource, /bindRemoteCameraTrack\(video, track, \(\) => updateParticipantVideoVisibility\(element\)\)/);
 assert.match(appSource, /bindRemoteCameraTrack\(element\.cameraVideo, track, \(\) => updateParticipantVideoVisibility\(element\)\)/);
 assert.match(appSource, /remoteCameraLayerTracks\.get\(participantID\) !== tracks \|\| tracks\.get\(layer\) !== track/);
-assert.match(appSource, /bindRemoteCameraTrack\.selectLayer\(tracks, cameraLayer,\n\s+\(candidate\) => flowingRemoteVideoTrackIDs\.has\(candidate\.id\)\)/);
+assert.match(appSource, /bindRemoteCameraTrack\.selectLayer\(tracks, cameraLayerForParticipant\(participantID\),\n\s+\(candidate\) => flowingRemoteVideoTrackIDs\.has\(candidate\.id\)\)/);
 assert.match(appSource, /if \(previousStats\) updateFlowingCameraLayers\(flowingVideoTrackIDs\);/);
 // Helper modules only need to load in this relative order before app.js.
 const scriptOrder = ["remote-camera-video.js", "screen-share-adaptation.js", "connection-methods.js", "app.js"]

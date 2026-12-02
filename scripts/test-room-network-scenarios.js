@@ -20,6 +20,7 @@ const {
   chooseCameraLayer,
   cameraLayerLossPct,
   cameraStreamsLossPct,
+  cameraDropPctForLayer,
   classifyRemoteParticipantQuality,
   classifyNetworkSample,
   createRTTBaseline,
@@ -77,8 +78,13 @@ const localBadge = "local";
     "const suspendedHealthy = videoSuspended && pauseCondition.transportHealthy && !critical;",
     "const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy;",
     "recoverySamples = recoverable ? recoverySamples + 1 : 0;",
-    "const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0;",
+    "const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0 ||",
+    '(ownLink.source === "server" && Number.isFinite(ownLink.lossPct) && ownLink.lossPct < 1 &&',
+    "!(ownLinkEstimate.lossPct >= 1));",
     "decodeDropsNotNetwork ? 0 : values.cameraDroppedFramesPct",
+    "const cameraDropDeltas = [];",
+    "cameraDropPctForLayer(cameraDropDeltas, senderUplink);",
+    "pooledPackets: lostPacketsSincePreviousSample + receivedPacketsSincePreviousSample,",
     'if (shouldPauseVideo(profile.value === "auto", adaptationLevel, criticalSamples)) {',
     "} else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable)) {",
     "hasData: values.rttMs != null,",
@@ -199,6 +205,7 @@ function runLadder(ticks, sampleAt, {
         lostPacketsSincePreviousSample,
         receivedPacketsSincePreviousSample
       ),
+      pooledPackets: lostPacketsSincePreviousSample + receivedPacketsSincePreviousSample,
       fallbackJitterMs: values.jitterMs,
       // What the server's source_quality relay delivers: each remote
       // sender's own reported uplink (absent for an older server), picked
@@ -215,7 +222,12 @@ function runLadder(ticks, sampleAt, {
     values.cameraPacketLossPct = sample.cameraPacketLossPct !== undefined
       ? sample.cameraPacketLossPct
       : packetLossPercentFromDeltas(cameraLostSincePreviousSample, cameraReceivedSincePreviousSample);
-    values.cameraDroppedFramesPct = sample.cameraDroppedFramesPct ?? null;
+    // As app.js: when the sample lists each sender's camera drop deltas, the
+    // layer's drop rate leaves out the senders on a bad uplink
+    // (cameraDropPctForLayer); otherwise the single figure stands for it.
+    values.cameraDroppedFramesPct = sample.cameraDropsBySender !== undefined
+      ? cameraDropPctForLayer(sample.cameraDropsBySender, senderUplink)
+      : (sample.cameraDroppedFramesPct ?? null);
     const lossKnown = values.packetLoss != null;
 
     // Tile badges: the local tile is judged on RTT alone, each remote tile on
@@ -280,7 +292,9 @@ function runLadder(ticks, sampleAt, {
     const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy;
     recoverySamples = recoverable ? recoverySamples + 1 : 0;
     if (simulcastEnabled) {
-      const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0;
+      const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0 ||
+        (ownLink.source === "server" && Number.isFinite(ownLink.lossPct) && ownLink.lossPct < 1 &&
+          !(ownLinkEstimate.lossPct >= 1));
       // As app.js: the camera streams discounted by their senders' reports,
       // then the server's measurement (cameraLayerLossPct).
       const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);
@@ -842,6 +856,24 @@ for (const [name, uplinkLossPcts] of [
     "2 good / 2 bad senders with a clean local download: the camera layer must stay high");
   assert.ok(twoOfThreeBad.samples.every((sample) => sample.packetLoss === 0),
     "the own-link verdict behind the layer must read the clean download");
+
+  // The same room's camera frames: the two bad senders (8 % and 12 % uplink)
+  // lose 20 % of their camera frames (late frames dropped at decode), the good
+  // sender none. Pooled over every sender the drops read 13.3 % and stepped the
+  // one shared camera layer down; the layer decision takes only the senders
+  // whose uplink is under 2 %, which here is the good sender alone (0 %).
+  const dropsFromBadUplinks = [
+    { participantID: "remote-1", droppedDelta: 0, decodedDelta: 100 },
+    { participantID: "remote-2", droppedDelta: 20, decodedDelta: 80 },
+    { participantID: "remote-3", droppedDelta: 20, decodedDelta: 80 }
+  ];
+  const droppingRoom = runLadder(120, () => ({
+    ...goodParticipantSample([0, 8, 12]), cameraDropsBySender: dropsFromBadUplinks
+  }), { startLevel: topLevel, uplinkLossPct: 0, simulcastEnabled: true, startLayer: "high" });
+  assert.ok(droppingRoom.layers.every((layer) => layer === "high"),
+    "frame drops from the bad senders' uplinks must not move the shared camera layer");
+  assert.ok(droppingRoom.samples.every((sample) => sample.packetLoss === 0),
+    "the drops scenario keeps the clean own-link verdict");
 }
 
 // 1 good / 3 bad after the bad senders pause their cameras (seen in
