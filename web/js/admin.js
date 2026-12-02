@@ -221,9 +221,9 @@ function collectSettings() {
     default_video_codec: fields.default_video_codec.value,
     video_codecs: Object.entries(videoCodecFields)
       .filter(([, field]) => field.checked).map(([codec]) => codec),
-    max_video_bitrate: bitrateFromKbps(fields.max_video_bitrate.value),
+    max_video_bitrate: bitrateFromField(fields.max_video_bitrate.value, settingsValues.max_video_bitrate),
     max_video_fps: Number(fields.max_video_fps.value),
-    max_audio_bitrate: bitrateFromKbps(fields.max_audio_bitrate.value),
+    max_audio_bitrate: bitrateFromField(fields.max_audio_bitrate.value, settingsValues.max_audio_bitrate),
     screen_share_enabled: fields.screen_share_enabled.checked,
     retain_chat_history: fields.retain_chat_history.checked,
     enabled_connection_methods: Object.entries(connectionMethodFields)

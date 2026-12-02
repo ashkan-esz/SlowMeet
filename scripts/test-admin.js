@@ -9,6 +9,7 @@ const {
   classifyNetworkHealth,
   displayKbps,
   bitrateFromKbps,
+  bitrateFromField,
   validateSettings,
   buildDiagnostics
 } = require('../web/js/admin-utils.js');
@@ -31,6 +32,10 @@ assert.equal(classifyNetworkHealth({network_samples_total: 1, average_rtt_ms: 60
 assert.equal(classifyNetworkHealth({network_samples_total: 1, last_video_kbps: 500}).label, 'No sample');
 assert.equal(displayKbps(64000), '64');
 assert.equal(bitrateFromKbps('64'), 64000);
+// An untouched field must save the stored bitrate, even when kbps text cannot show it exactly.
+assert.equal(bitrateFromField(displayKbps(96450), 96450), 96450, "an untouched non-kbps bitrate is not rounded on save");
+assert.equal(bitrateFromField(displayKbps(64000), 64000), 64000);
+assert.equal(bitrateFromField('97', 96450), 97000, "an edited field uses the typed kbps value");
 assert.equal(Object.keys(validateSettings({
   max_participants: 5,
   default_video_quality: 'ultra',
