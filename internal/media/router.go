@@ -1572,7 +1572,7 @@ const keyFrameRequestInterval = 200 * time.Millisecond
 // keyframes on one encoder (B2 in docs/network-testing.md).
 func (pub *publication) allowKeyFrameRequest(now time.Time) bool {
 	last := pub.lastKeyFrameRequest.Load()
-	if last != 0 && now.UnixNano()-last < int64(keyFrameRequestInterval) {
+	if last != 0 && clockDistance(now, last) < int64(keyFrameRequestInterval) {
 		return false
 	}
 	return pub.lastKeyFrameRequest.CompareAndSwap(last, now.UnixNano())
@@ -1594,14 +1594,27 @@ const receiverKeyFrameRequestInterval = time.Second
 // not record anything; the slot is taken by takeRelayedKeyFrameRequest.
 func (t *publicationTarget) receiverKeyFrameRequestClear(now time.Time) bool {
 	last := t.lastRelayedKeyFrameRequest.Load()
-	return last == 0 || now.UnixNano()-last >= int64(receiverKeyFrameRequestInterval)
+	return last == 0 || clockDistance(now, last) >= int64(receiverKeyFrameRequestInterval)
+}
+
+// clockDistance is how far apart the wall-clock stamp last (Unix nanoseconds)
+// and now are, in either direction. A stamp in the future means the wall clock
+// stepped back after the stamp was taken. A signed difference would read such a
+// stamp as recent and hold every request budget and stall check shut for the
+// length of the step, so the distance is used instead.
+func clockDistance(now time.Time, last int64) int64 {
+	d := now.UnixNano() - last
+	if d < 0 {
+		return -d
+	}
+	return d
 }
 
 // takeRelayedKeyFrameRequest records a relayed keyframe request for this
 // receiver at now, unless another request took the slot first.
 func (t *publicationTarget) takeRelayedKeyFrameRequest(now time.Time) bool {
 	last := t.lastRelayedKeyFrameRequest.Load()
-	if last != 0 && now.UnixNano()-last < int64(receiverKeyFrameRequestInterval) {
+	if last != 0 && clockDistance(now, last) < int64(receiverKeyFrameRequestInterval) {
 		return false
 	}
 	return t.lastRelayedKeyFrameRequest.CompareAndSwap(last, now.UnixNano())
@@ -2428,7 +2441,7 @@ func (pub *publication) noteVideoPacket(packet *rtp.Packet, now time.Time) {
 	if last == 0 {
 		// The publication's first frame starts its first run.
 		pub.frameRunStart.Store(now.UnixNano())
-	} else if now.UnixNano()-last > int64(cameraLayerStallWindow) {
+	} else if clockDistance(now, last) > int64(cameraLayerStallWindow) {
 		// The layer had stopped: this frame starts a new run of frames. The
 		// run that ended sets the window this one must last first.
 		pub.settleRecoverWindow(last)

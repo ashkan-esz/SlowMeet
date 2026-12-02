@@ -93,3 +93,44 @@ func TestAudioRebaseChainContinuesPastSilentPredecessor(t *testing.T) {
 		t.Fatalf("timestamp = %d, want 5960 (one frame after the last packet)", out.Timestamp)
 	}
 }
+
+// After the wall clock steps back, stamps taken before the step lie in the
+// future. They must not hold the keyframe request budgets shut for the length
+// of the step (item 27).
+func TestWallClockStepDoesNotHoldKeyFrameBudgetShut(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	stepped := now.Add(5 * time.Minute).UnixNano()
+
+	pub := &publication{}
+	pub.lastKeyFrameRequest.Store(stepped)
+	if !pub.allowKeyFrameRequest(now) {
+		t.Fatal("publication keyframe budget refused every request after a backward clock step")
+	}
+
+	target := &publicationTarget{}
+	target.lastRelayedKeyFrameRequest.Store(stepped)
+	if !target.receiverKeyFrameRequestClear(now) {
+		t.Fatal("receiver keyframe request gate refused after a backward clock step")
+	}
+	if !target.takeRelayedKeyFrameRequest(now) {
+		t.Fatal("receiver could not relay a keyframe request after a backward clock step")
+	}
+}
+
+// A simulcast layer whose packets stop across a backward wall-clock step must
+// still be seen as stalled when its next frame arrives (item 28).
+func TestWallClockStepDoesNotHideLayerStall(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	pub := &publication{layer: "medium"}
+	pub.lastPacketAt.Store(now.Add(5 * time.Second).UnixNano())
+
+	pub.noteVideoPacket(&rtp.Packet{Header: rtp.Header{Timestamp: 1000}}, now)
+	if !pub.recovering.Load() {
+		t.Fatal("a frame after a backward clock step did not start a recovering run")
+	}
+	if got := pub.frameRunStart.Load(); got != now.UnixNano() {
+		t.Fatalf("frameRunStart = %d, want the frame's own time %d", got, now.UnixNano())
+	}
+}
