@@ -3151,7 +3151,16 @@ async function runDeviceTest() {
   }
 
   try {
-    const videoStream = await navigator.mediaDevices.getUserMedia({ video: cameraConstraints });
+    // Test the camera the user selected in Settings, not the system default.
+    const videoStream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        ...cameraConstraints,
+        ...(selectedDeviceIDs.video ? { deviceId: { exact: selectedDeviceIDs.video } } : {})
+      }
+    }).catch((error) => {
+      if (!selectedDeviceIDs.video || !isUnavailableDeviceError(error)) throw error;
+      return navigator.mediaDevices.getUserMedia({ video: { ...cameraConstraints } });
+    });
     if (mediaTestStream !== testStream) {
       videoStream.getTracks().forEach((track) => track.stop());
       return;
@@ -3166,7 +3175,11 @@ async function runDeviceTest() {
   }
 
   try {
-    const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const audioStream = await navigator.mediaDevices.getUserMedia(audioCaptureConstraints(selectedDeviceIDs.audio))
+      .catch((error) => {
+        if (!selectedDeviceIDs.audio || !isUnavailableDeviceError(error)) throw error;
+        return navigator.mediaDevices.getUserMedia({ audio: true });
+      });
     if (mediaTestStream !== testStream) {
       audioStream.getTracks().forEach((track) => track.stop());
       return;
@@ -3296,6 +3309,7 @@ async function enableCameraOnce({ negotiate = true, markRequested = true } = {})
       // The parked capture died (device unplugged or permission revoked).
       // Discard it so the fresh-capture path below acquires a live one and
       // the usual NotFoundError retry logic applies.
+      if (localCameraTrack) localStream?.removeTrack(localCameraTrack);
       localCameraTrack = undefined;
       localCameraStream = undefined;
     }
@@ -5278,7 +5292,7 @@ function setConnection(level, label) {
   updateConnectionSummary(normalizedLevel, normalizedLabel);
   lastConnectionLevel = normalizedLevel;
   connectionMetrics.status = normalizedLabel;
-  updateConnectionMetrics({ ice: peer?.iceConnectionState, timestamp: Date.now() });
+  updateConnectionMetrics({ ice: peer?.iceConnectionState });
   pendingConnectionLevel = "";
   pendingConnectionSamples = 0;
 }
@@ -5984,7 +5998,9 @@ function updateConnectionMetrics(values) {
   // full copy of connectionMetrics with these fields overwritten.
   const next = {
     iceState: values.ice || connectionMetrics.iceState,
-    lastSampleAt: values.timestamp || Date.now(),
+    // Only a stats sample (which carries its own timestamp) marks the
+    // connection as sampled; status-only updates keep the previous value.
+    lastSampleAt: values.timestamp || connectionMetrics.lastSampleAt,
     rttMs: values.rttMs === undefined ? connectionMetrics.rttMs : values.rttMs,
     jitterMs: values.jitterMs === undefined ? connectionMetrics.jitterMs : values.jitterMs,
     packetLossPct: values.packetLoss === undefined ? connectionMetrics.packetLossPct : values.packetLoss,
@@ -6448,15 +6464,15 @@ async function runDiagnosticsUpdate() {
   }
   if (previousStats && timestamp > previousStats.timestamp && hasInboundVideo) {
     const seconds = (timestamp - previousStats.timestamp) / 1000;
-    values.outboundKbps = Math.round((sentBytes - previousStats.sentBytes) * 8 / seconds / 1000);
-    values.inboundKbps = Math.round((receivedBytes - previousStats.receivedBytes) * 8 / seconds / 1000);
-    values.outboundAudioKbps = Math.round((sentAudioBytes - previousStats.sentAudioBytes) * 8 / seconds / 1000);
-    values.inboundAudioKbps = Math.round((receivedAudioBytes - previousStats.receivedAudioBytes) * 8 / seconds / 1000);
+    values.outboundKbps = Math.max(0, Math.round((sentBytes - previousStats.sentBytes) * 8 / seconds / 1000));
+    values.inboundKbps = Math.max(0, Math.round((receivedBytes - previousStats.receivedBytes) * 8 / seconds / 1000));
+    values.outboundAudioKbps = Math.max(0, Math.round((sentAudioBytes - previousStats.sentAudioBytes) * 8 / seconds / 1000));
+    values.inboundAudioKbps = Math.max(0, Math.round((receivedAudioBytes - previousStats.receivedAudioBytes) * 8 / seconds / 1000));
   } else if (previousStats && timestamp > previousStats.timestamp) {
     const seconds = (timestamp - previousStats.timestamp) / 1000;
-    values.outboundKbps = Math.round((sentBytes - previousStats.sentBytes) * 8 / seconds / 1000);
-    values.outboundAudioKbps = Math.round((sentAudioBytes - previousStats.sentAudioBytes) * 8 / seconds / 1000);
-    values.inboundAudioKbps = Math.round((receivedAudioBytes - previousStats.receivedAudioBytes) * 8 / seconds / 1000);
+    values.outboundKbps = Math.max(0, Math.round((sentBytes - previousStats.sentBytes) * 8 / seconds / 1000));
+    values.outboundAudioKbps = Math.max(0, Math.round((sentAudioBytes - previousStats.sentAudioBytes) * 8 / seconds / 1000));
+    values.inboundAudioKbps = Math.max(0, Math.round((receivedAudioBytes - previousStats.receivedAudioBytes) * 8 / seconds / 1000));
   }
   // The SFU's measurement of this download (downlink_quality) when it is
   // recent; the estimate from the inbound streams otherwise.
@@ -6657,7 +6673,7 @@ async function runDiagnosticsUpdate() {
     // straight back down.
     if (ladder.reset !== null) {
       adaptationLevel = ladder.level;
-      await applyProfile(profiles[adaptationLevel].name);
+      await applyProfile(profiles[adaptationLevel].name, peer, screenStream || localStream);
     }
   }
   // Video recovery must not be gated on the BWE threshold inside `good`:
@@ -6702,7 +6718,9 @@ async function runDiagnosticsUpdate() {
     lastPauseCriticalSamples = criticalSamples;
     criticalSamples = 0;
     recoverySamples = 0;
-    if (!videoSuspended) {
+    // With the camera off and no screen share there is no video to pause, so
+    // do not report a pause (toast, chat line, remote "Low bandwidth" chip).
+    if (!videoSuspended && (cameraRequested || screenStream)) {
       await setVideoSending(false, true);
       addChatSystem("Auto quality dropped to audio only");
       showToast("Your video paused to protect audio");
@@ -6865,7 +6883,8 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
       `${Math.round(width)}x${Math.round(height)} / ` +
       `${fps} FPS / ${Math.round(bitrate / 1000)} kbps video / ${Math.round(audioBitrate / 1000)} kbps audio`;
   }
-  const videoTrack = targetStream?.getVideoTracks()[0];
+  const videoTrack = targetStream?.getVideoTracks().find((track) => track.readyState === "live")
+    || targetStream?.getVideoTracks()[0];
   if (!options.captureConstraintsApplied && !isCaptureDownStep(videoTrack, height)) {
     await applyVideoCaptureConstraints(videoTrack, resolvedProfile);
   }
@@ -7459,9 +7478,14 @@ async function toggleScreenShare() {
     return stopScreenShare();
   }
   if (screen.disabled || audioOnly?.checked || !peer || (screenShareOwner && screenShareOwner !== localParticipantID)) return;
-  screenShareStartPromise = startScreenShare().finally(() => {
+  screenShareStartPromise = startScreenShare().then(async (restoreCamera) => {
     screenShareStartPromise = undefined;
     setLocalMediaControls();
+    if (restoreCamera) await requestCameraState(true).catch(() => {});
+  }, (error) => {
+    screenShareStartPromise = undefined;
+    setLocalMediaControls();
+    throw error;
   });
   setLocalMediaControls();
   return screenShareStartPromise;
@@ -7556,13 +7580,13 @@ async function startScreenShare() {
     if (local) local.screenVideo.srcObject = null;
     setLocalVideoMirror(true);
     updateScreenShareUI();
-    // The camera was disabled to make room for the share; a failed start must
-    // not leave it off when the user had it on.
-    if (cameraWasRequested && cameraCaptureWasLive && !cameraRequested &&
-        !screenStream && error.name !== "NotAllowedError") {
-      await requestCameraState(true).catch(() => {});
-    }
     if (error.name !== "NotAllowedError") showStatus(`Screen share unavailable: ${error.message}`);
+    // The camera was disabled to make room for the share; a failed start must
+    // not leave it off when the user had it on. The caller restores it once
+    // the start promise has cleared, because requestCameraState refuses to
+    // run while a share is starting.
+    return cameraWasRequested && cameraCaptureWasLive && !cameraRequested &&
+      !screenStream && error.name !== "NotAllowedError";
   }
 }
 

@@ -165,6 +165,13 @@ const replaceLocalDeviceSource = appSource.slice(
 assert.match(replaceLocalDeviceSource,
   /!sender && audioTransceiver && peer\?\.getTransceivers\(\)\.includes\(audioTransceiver\)[\s\S]*?audioTransceiver\.direction = "sendrecv";[\s\S]*?await audioTransceiver\.sender\.replaceTrack\(nextTrack\);[\s\S]*?await renegotiateLocalMedia\(\);/,
   "a late microphone must be adopted onto the reserved m-line and renegotiated");
+// The device test must check the camera and microphone selected in Settings.
+const runDeviceTestSource = slice(appSource, "async function runDeviceTest()",
+  "\nfunction setLocalMediaControls()");
+assert.match(runDeviceTestSource, /deviceId: \{ exact: selectedDeviceIDs\.video \}/,
+  "the device test must request the selected camera");
+assert.match(runDeviceTestSource, /navigator\.mediaDevices\.getUserMedia\(audioCaptureConstraints\(selectedDeviceIDs\.audio\)\)/,
+  "the device test must request the selected microphone");
 for (const resetSite of appSource.matchAll(/videoTransceiver = undefined;/g)) {
   // both reset sites (reconnect teardown and leave) must clear the audio
   // transceiver alongside the video one
@@ -193,11 +200,50 @@ assert.match(enableCameraOnceSource,
 assert.match(enableCameraOnceSource,
   /localCameraTrack = undefined;\n\s*localCameraStream = undefined;/,
   "a dead parked capture must be discarded");
+assert.match(enableCameraOnceSource,
+  /if \(localCameraTrack\) localStream\?\.removeTrack\(localCameraTrack\);\n\s*localCameraTrack = undefined;/,
+  "a dead parked capture must also leave the local stream");
+assert.match(appSource,
+  /targetStream\?\.getVideoTracks\(\)\.find\(\(track\) => track\.readyState === "live"\)/,
+  "profile constraints must target a live video track, not an ended one");
 
 // Profile refreshes while a screen share is active must resolve against the
 // screen stream so the camera-quality preset cannot cap the share's fps.
 assert.ok((appSource.match(/applyProfile\(profile\.value, peer, screenStream \|\| localStream\)/g) || []).length >= 5,
   "profile change, config_update, adaptation, and the pre-existing sites must resolve against the active stream");
+assert.match(appSource,
+  /await applyProfile\(profiles\[adaptationLevel\]\.name, peer, screenStream \|\| localStream\);/,
+  "the auto-ladder step must resolve against the active screen stream, not the camera preset");
+
+// A failed screen-share start must restore the camera only after the start
+// promise has cleared; requestCameraState refuses to run while it is pending.
+const toggleScreenShareSource = slice(appSource, "async function toggleScreenShare(",
+  "\nasync function stopScreenShare()");
+assert.match(toggleScreenShareSource,
+  /startScreenShare\(\)\.then\(async \(restoreCamera\) => \{[\s\S]*?screenShareStartPromise = undefined;[\s\S]*?if \(restoreCamera\) await requestCameraState\(true\)/,
+  "the camera restore must run after the share start promise is cleared");
+const startScreenShareSource = slice(appSource, "async function startScreenShare(",
+  "\nasync function toggleScreenShare()");
+assert.doesNotMatch(startScreenShareSource, /await requestCameraState\(true\)/,
+  "startScreenShare must not restore the camera while its own start promise is pending");
+
+// An automatic video pause with the camera off and no share reports nothing.
+assert.match(appSource,
+  /if \(!videoSuspended && \(cameraRequested \|\| screenStream\)\) \{\s*\n\s*await setVideoSending\(false, true\);/,
+  "the automatic video pause must only engage while video is actually being sent");
+
+// Status-only connection updates must not mark metrics as sampled ("Live").
+assert.match(appSource, /lastSampleAt: values\.timestamp \|\| connectionMetrics\.lastSampleAt,/,
+  "a status-only metrics update must keep the previous sample time");
+assert.doesNotMatch(appSource, /updateConnectionMetrics\(\{ ice: peer\?\.iceConnectionState, timestamp: Date\.now\(\) \}\)/,
+  "setConnection must not stamp a sample time");
+
+// A stat stream that disappears between ticks shrinks the byte sums; the
+// bitrate deltas must not go negative.
+for (const field of ["outboundKbps", "inboundKbps", "outboundAudioKbps", "inboundAudioKbps"]) {
+  assert.match(appSource, new RegExp(`values\\.${field} = Math\\.max\\(0, Math\\.round\\(`),
+    `${field} must be clamped at zero when a stats stream disappears`);
+}
 
 // Successful reconnects must increment the visible reconnects metric.
 assert.match(appSource, /wasReconnectResume = Boolean\(reconnectToken\);/,
