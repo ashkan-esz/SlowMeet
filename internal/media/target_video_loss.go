@@ -9,10 +9,18 @@ import (
 
 const targetVideoLossSlots = 1024
 
+// lossClockEpoch anchors the monotonic offsets loss slots store; a slot then
+// holds no pointer and the slot table is never scanned by the GC.
+var lossClockEpoch = time.Now()
+
+// lossClock is t as nanoseconds since lossClockEpoch, on the monotonic clock
+// whenever t has a monotonic reading (as time.Time comparisons do).
+func lossClock(t time.Time) int64 { return int64(t.Sub(lossClockEpoch)) }
+
 type targetVideoLoss struct {
 	timestamp uint32
 	sequence  uint16
-	expires   time.Time
+	expires   int64 // lossClock of the repair deadline; 0 = empty slot
 }
 
 // targetVideoLosses stores only packets dropped by this target's mailbox.
@@ -41,7 +49,7 @@ func (t *publicationTarget) enqueueVideo(packet *rtp.Packet) bool {
 				*slot = targetVideoLoss{}
 			}
 		} else {
-			*slot = targetVideoLoss{timestamp: packet.Timestamp, sequence: packet.SequenceNumber, expires: time.Now().Add(videoRepairWindow)}
+			*slot = targetVideoLoss{timestamp: packet.Timestamp, sequence: packet.SequenceNumber, expires: lossClock(time.Now()) + int64(videoRepairWindow)}
 		}
 		losses.mu.Unlock()
 	}
@@ -55,7 +63,7 @@ func (t *publicationTarget) hasVideoLoss(packet *rtp.Packet, now time.Time) bool
 	}
 	losses.mu.Lock()
 	slot := &losses.slots[int(packet.SequenceNumber)%len(losses.slots)]
-	match := slot.sequence == packet.SequenceNumber && slot.timestamp == packet.Timestamp && now.Before(slot.expires)
+	match := slot.sequence == packet.SequenceNumber && slot.timestamp == packet.Timestamp && slot.expires != 0 && lossClock(now) < slot.expires
 	losses.mu.Unlock()
 	return match
 }
@@ -70,7 +78,7 @@ func (t *publicationTarget) hasVideoLossSequence(sequence uint16, now time.Time)
 	}
 	losses.mu.Lock()
 	slot := &losses.slots[int(sequence)%len(losses.slots)]
-	match := slot.sequence == sequence && now.Before(slot.expires)
+	match := slot.sequence == sequence && slot.expires != 0 && lossClock(now) < slot.expires
 	losses.mu.Unlock()
 	return match
 }

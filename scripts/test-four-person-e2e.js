@@ -3777,15 +3777,20 @@ async function scenarioResendsUnderUploadLoss() {
         if (reading) for (const role of ["P2", "P3"]) if (reading[role]) audioSamples[role].push({ t: sampler.elapsed(), ...reading[role] });
         // The picture P1 gets of the three cameras, summed: what the limit
         // on asking again must not cost.
+        // bufferSeconds over bufferFrames is how long a frame waited in
+        // P1's buffer before it was shown: a repair must not buy its
+        // picture with delay.
         const video = await pages.get("P1").evaluate(async () => {
           const peer = [...(window.__slowMeetTest?.peerConnections || [])].at(-1);
-          const totals = { frames: 0, freezes: 0, freezeSeconds: 0, plis: 0 };
+          const totals = { frames: 0, freezes: 0, freezeSeconds: 0, plis: 0, bufferSeconds: 0, bufferFrames: 0 };
           (await peer.getStats()).forEach((stat) => {
             if (stat.type !== "inbound-rtp" || stat.kind !== "video") return;
             totals.frames += stat.framesDecoded || 0;
             totals.freezes += stat.freezeCount || 0;
             totals.freezeSeconds += stat.totalFreezesDuration || 0;
             totals.plis += stat.pliCount || 0;
+            totals.bufferSeconds += stat.jitterBufferDelay || 0;
+            totals.bufferFrames += stat.jitterBufferEmittedCount || 0;
           });
           return totals;
         }).catch(() => null);
@@ -3928,7 +3933,10 @@ async function scenarioResendsUnderUploadLoss() {
       console.log(`[resend] P1 receives ${JSON.stringify({
         phase: name, framesPerSecond: Math.round((last.frames - first.frames) / Math.max(1, last.t - first.t) * 10) / 10,
         freezes: last.freezes - first.freezes, freezeSeconds: Math.round((last.freezeSeconds - first.freezeSeconds) * 10) / 10,
-        plis: last.plis - first.plis
+        plis: last.plis - first.plis,
+        // How long a frame waited in P1's buffer before it was shown.
+        bufferMs: last.bufferFrames > first.bufferFrames
+          ? Math.round((last.bufferSeconds - first.bufferSeconds) / (last.bufferFrames - first.bufferFrames) * 1000) : null
       })}`);
     }
     for (const { name, moved } of serverMoves) console.log(`[resend] server, ${name}: ${moved.join("; ") || "nothing moved"}`);

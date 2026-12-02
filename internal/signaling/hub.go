@@ -1062,7 +1062,12 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 	}
 	state.sentLoss10, state.sentAudioLoss10, state.sentJitterMs, state.sentAudioJitterMs, state.sentAt =
 		videoLoss10, audioLoss10, videoJitterMs, audioJitterMs, now
-	h.broadcastExceptLocked(state.client, sourceQualityMessage(participantID, state))
+	raw := appendSourceQuality(make([]byte, 0, 160), participantID, state.sentLoss10, state.sentJitterMs, state.sentAudioJitterMs, state.sentAudioLoss10)
+	for member := range h.roomMembers {
+		if member != state.client {
+			_ = member.writeRaw(raw)
+		}
+	}
 }
 
 // armSourceQualityRefreshLocked schedules the next refreshSourceQuality. The
@@ -1171,7 +1176,7 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 	if h.closed {
 		return
 	}
-	buf := make([]byte, 0, 128*len(readings))
+	var buf []byte
 	for _, read := range readings {
 		c := read.c
 		if _, admitted := h.roomMembers[c]; !admitted {
@@ -1185,6 +1190,9 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 		c.downlinkSentAt, c.downlinkSentLoss10, c.downlinkSentJitterMs = now, read.loss10, read.jitterMs
 		// Encoded directly, byte-for-byte as json.Marshal would encode the
 		// Message (see appendDownlinkQuality); no Message is built or escapes.
+		if buf == nil {
+			buf = make([]byte, 0, 128*len(readings))
+		}
 		start := len(buf)
 		buf = appendDownlinkQuality(buf, c.participant.ID, read.loss10, read.jitterMs)
 		frame := buf[start:len(buf):len(buf)]
@@ -1755,14 +1763,19 @@ func (h *Hub) flushMediaState(c *client) {
 // c.deferMu. It reads only msg, never c.participant, because the retry timer
 // runs on its own goroutine.
 func (h *Hub) applyMediaState(c *client, msg Message) {
+	participantID := msg.ParticipantID
 	h.mu.Lock()
-	previousState, hadPreviousState := h.mediaStates[msg.ParticipantID]
-	h.mediaStates[msg.ParticipantID] = msg
+	previousState, hadPreviousState := h.mediaStates[participantID]
+	h.mediaStates[participantID] = msg
 	h.mu.Unlock()
-	h.broadcastExcept(c, msg)
+	if msg.raw != nil {
+		h.broadcastRawExcept(c, msg.raw)
+	} else {
+		h.broadcastExcept(c, msg)
+	}
 	if hadPreviousState && videoMediaStateBecameActive(previousState, msg) {
-		h.router.RequestVideoKeyFrameForPublisher(msg.ParticipantID, func(err error) {
-			h.Logger.Error("video_keyframe_request_failed", "participant_id", msg.ParticipantID,
+		h.router.RequestVideoKeyFrameForPublisher(participantID, func(err error) {
+			h.Logger.Error("video_keyframe_request_failed", "participant_id", participantID,
 				"direction", "publisher", "trigger", "media_state_resume", "error", err)
 		})
 	}
@@ -2367,6 +2380,17 @@ func (h *Hub) broadcastExcept(excluded *client, msg Message) {
 	for c := range h.roomMembers {
 		if c != excluded {
 			_ = c.writePrepared(&msg)
+		}
+	}
+	h.mu.RUnlock()
+}
+
+// broadcastRawExcept fans out an already-encoded message to every room member except excluded.
+func (h *Hub) broadcastRawExcept(excluded *client, raw []byte) {
+	h.mu.RLock()
+	for c := range h.roomMembers {
+		if c != excluded {
+			_ = c.writeRaw(raw)
 		}
 	}
 	h.mu.RUnlock()
