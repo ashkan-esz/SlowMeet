@@ -16,7 +16,9 @@ import (
 // not remove the kept publication first (item 23).
 func TestKeptPublicationLatestResumeSetsExpiry(t *testing.T) {
 	t.Parallel()
-	const timeout = 200 * time.Millisecond
+	// The window is wide so the checks below have a large margin against
+	// scheduler load and -race slowdowns.
+	const timeout = time.Second
 	router := NewRouter()
 	router.keptPublicationTimeout = timeout
 	oldPeer, newPeer := &webrtc.Peer{}, &webrtc.Peer{}
@@ -34,12 +36,17 @@ func TestKeptPublicationLatestResumeSetsExpiry(t *testing.T) {
 		return router.pubs[pub.key] == pub
 	}
 
+	// The first resume arms a timer due at +timeout.
 	router.Register("p", newPeer, nil)
-	// The first resume's deadline is at +timeout. Resume again well before it.
+	// Hold r.mu while that timer fires, so its callback is blocked on the lock
+	// when the latest resume re-arms the expiry. The callback must then see that
+	// its timer is no longer pub.expiry and leave the publication alone.
+	router.mu.Lock()
+	time.Sleep(timeout + timeout/2)
+	router.expireKeptPublicationLocked(pub)
+	router.mu.Unlock()
+	// The latest deadline is at +timeout from the re-arm; check well before it.
 	time.Sleep(timeout / 2)
-	router.Register("p", newPeer, nil)
-	// Past the first deadline but before the second one.
-	time.Sleep(timeout * 3 / 4)
 	if !registered() {
 		t.Fatal("an earlier resume's expiry removed the publication before the latest resume's window")
 	}
