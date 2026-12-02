@@ -8,7 +8,10 @@ import (
 
 const (
 	videoRepairHistorySize = 64
-	videoRepairWindow      = 2 * time.Second
+	// videoRepairFrames holds the frames forwarded within videoRepairWindow:
+	// two seconds at the 60 frames a second the FPS limit allows.
+	videoRepairFrames = 128
+	videoRepairWindow = 2 * time.Second
 )
 
 type videoRepairFrame struct {
@@ -21,7 +24,7 @@ type videoRepairFrame struct {
 // videoFrameHistory is owned by the publication's ingress goroutine. It is
 // bounded independently of the number of receivers and retains no RTP payloads.
 type videoFrameHistory struct {
-	frames [videoRepairHistorySize]videoRepairFrame
+	frames [videoRepairFrames]videoRepairFrame
 	next   int
 	// thrownAway holds the timestamps of the frames the server dropped
 	// itself (frame-rate limit, full queue, too large, incomplete when the

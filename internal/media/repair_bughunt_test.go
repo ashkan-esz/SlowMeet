@@ -73,3 +73,22 @@ func TestResendOfMarkerOfFramePushedOutByNextFrameIsPassedOn(t *testing.T) {
 		t.Fatalf("the resent marker of the pushed-out frame was forwarded %d times; want once", forwarded[15])
 	}
 }
+
+// A publication at 60 frames a second forwards about 120 frames in the
+// two-second repair window. The history must still hold the first of them
+// when the window's last frame goes out, or a resend of its hole is dropped.
+func TestRepairHistoryHoldsTheRepairWindowAtSixtyFrames(t *testing.T) {
+	t.Parallel()
+	var history videoFrameHistory
+	start := time.Unix(1_800_000_000, 0)
+	const frames = 120
+	for i := 0; i < frames; i++ {
+		history.store(videoRepairFrame{timestamp: uint32(i+1) * 1500, marker: uint16(i)},
+			start.Add(time.Duration(i)*time.Second/60))
+	}
+	last := start.Add(time.Duration(frames-1) * time.Second / 60)
+	first := &rtp.Packet{Header: rtp.Header{Timestamp: 1500, SequenceNumber: 0}}
+	if history.find(first, last) == nil {
+		t.Fatal("the first frame of the repair window was forgotten at 60 frames a second")
+	}
+}
