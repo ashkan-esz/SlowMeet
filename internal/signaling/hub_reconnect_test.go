@@ -223,13 +223,12 @@ func pendingCount(hub *Hub) int {
 var fourNames = []string{"Avery", "Blake", "Casey", "Drew"}
 
 // waitForRoster waits until every participant has seen each later joiner
-// announced exactly once.
+// announced once. It is a presence wait only: it returns on the first poll that
+// sees a count of one, so a duplicate announcement arriving later is not caught
+// here. Tests that need exactly-once must check the count again afterwards.
 func waitForRoster(t *testing.T, room []*testParticipant) {
 	t.Helper()
 	for i, p := range room {
-		if p.mark() < 0 {
-			continue
-		}
 		for _, later := range room[i+1:] {
 			waitWithin(t, 3*time.Second, fmt.Sprintf("%s sees %s join", p.name, later.name), func() bool {
 				return countOf(p.participantEvents(TypeJoined, 0), later.id) == 1
