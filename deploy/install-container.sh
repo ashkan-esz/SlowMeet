@@ -232,7 +232,8 @@ create_env_file() {
 
     IFS= read -r -s -p 'Admin password: ' admin_password <&3
     printf '\n' >&2
-    [[ -n "$admin_password" ]] || fail 'Admin password cannot be empty.'
+    [[ ${#admin_password} -ge 12 && ${#admin_password} -le 128 ]] \
+        || fail 'Admin password must contain 12 to 128 characters.'
     IFS= read -r -s -p 'Confirm admin password: ' confirm_admin_password <&3
     printf '\n' >&2
     [[ "$admin_password" == "$confirm_admin_password" ]] || fail 'Admin password confirmation did not match.'
@@ -320,6 +321,18 @@ start_container() {
     [[ -n "$image_value" && -n "$address" && -n "$port" ]] || fail 'Saved image or app settings are incomplete.'
     restart_policy=unless-stopped
     [[ "$engine" != podman ]] || restart_policy=always
+    # Format checks of the TURN ports, before the old container is removed, so
+    # that a bad value stops the run while the site is still up. The port-in-use
+    # checks stay in turn_run_arguments, which must run after the removal.
+    if [[ "$(read_env_value TURN_SERVER_ENABLED)" == true ]]; then
+        local turn_port_check tls_port_check
+        turn_port_check=$(read_env_value TURN_SERVER_PORT)
+        [[ "${turn_port_check:-3478}" =~ ^[0-9]{1,5}$ ]] || fail 'TURN_SERVER_PORT in the environment file must be a port number.'
+        if [[ -n "$(read_env_value TURN_CERT_DIR)" ]]; then
+            tls_port_check=$(read_env_value TURN_SERVER_TLS_PORT)
+            [[ "${tls_port_check:-5349}" =~ ^[0-9]{1,5}$ ]] || fail 'TURN_SERVER_TLS_PORT in the environment file must be a port number.'
+        fi
+    fi
 
     "$engine" pull "$image_value"
     "$engine" rm --force "$CONTAINER_NAME" >/dev/null 2>&1 || true

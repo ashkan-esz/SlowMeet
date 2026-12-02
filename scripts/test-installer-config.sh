@@ -579,3 +579,18 @@ grep -qx 'set_env SIMULCAST_ENABLED false' "$INSTALLER" \
     || fail 'a fresh install must write SIMULCAST_ENABLED=false'
 
 printf 'Installer configuration checks passed.\n'
+
+# An Xray-mode managed block has two site headers: the HTTP redirect on the
+# domain and the backend on its own port. Both name the SlowMeet host, so an
+# update or uninstall must still find exactly one domain in that block.
+caddy_tls_mode=xray
+xray_legacy_caddyfile="$TEMP_DIR/caddy/xray-legacy-Caddyfile"
+write_caddy_site final "$xray_legacy_caddyfile"
+ENV_FILE="$TEMP_DIR/absent.env"
+INSTALL_DIR="$TEMP_DIR/absent-install"
+NGINX_SITE="$TEMP_DIR/nginx/absent.conf"
+domain=''
+app_port=''
+load_legacy_install_settings "$xray_legacy_caddyfile"
+[[ "$domain" == meet.example.com && "$app_port" == 8080 ]] \
+    || fail "an Xray-mode managed block was not read as one SlowMeet site: domain=$domain port=$app_port"

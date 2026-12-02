@@ -1148,7 +1148,7 @@ load_legacy_install_settings() {
             caddy_source=$managed
         fi
         mapfile -t proxy_domains < <(
-            sed -nE 's/^[[:space:]]*https?:\/\/([^[:space:]{]+)[[:space:]]*\{.*/\1/p' "$caddy_source" \
+            sed -nE 's/^[[:space:]]*https?:\/\/([^[:space:]{:]+)[[:space:]]*\{.*/\1/p' "$caddy_source" \
                 | tr '[:upper:]' '[:lower:]' | sort -u
         )
         env_port=$(read_env_value HTTP_PUBLISH_PORT)
@@ -1973,12 +1973,15 @@ prompt_admin_password() {
         else
             IFS= read -r -s -p 'Confirm admin password: ' second <&3
             printf '\n' >&3
-            if [[ "$first" == "$second" && ${#first} -ge 12 && ${#first} -le 128 && "$first" != *$'\n'* && "$first" != *$'\r'* ]]; then
+            # A backslash is refused: Compose reads a single-quoted .env value
+            # with backslashes kept, so one at the end or before an apostrophe
+            # leaves the value unterminated and breaks every later compose run.
+            if [[ "$first" == "$second" && ${#first} -ge 12 && ${#first} -le 128 && "$first" != *$'\n'* && "$first" != *$'\r'* && "$first" != *\\* ]]; then
                 admin_password=$first
                 return
             fi
         fi
-        log 'Passwords must match and contain 12 to 128 characters; try again.'
+        log 'Passwords must match, contain 12 to 128 characters, and contain no backslash; try again.'
     done
 }
 
@@ -2188,6 +2191,14 @@ apply_xray_fallback_to_config() {
     trap - RETURN
 }
 
+# Exits like fail, after removing the temporary Xray files the caller holds. A
+# RETURN trap does not run when the shell exits, so the explicit exits below
+# must clean up themselves; the caller's locals are visible here.
+xray_fallback_abort() {
+    rm -f -- "${temp:-}" "${backup:-}"
+    fail "$1"
+}
+
 remove_xray_fallback_from_config() {
     local config=$1 domain=$2 backend_port=$3 remove_route=$4 remove_alpn=$5 temp backup
     [[ "$remove_route" == yes || "$remove_alpn" == yes ]] || return 0
@@ -2215,20 +2226,24 @@ remove_xray_fallback_from_config() {
                   else . end
             else . end
         )
-    ' "$config" > "$temp" || fail 'Could not prepare the Xray fallback removal.'
-    chmod --reference="$config" "$temp"
-    chown --reference="$config" "$temp"
+    ' "$config" > "$temp" || xray_fallback_abort 'Could not prepare the Xray fallback removal.'
+    chmod --reference="$config" "$temp" \
+        || xray_fallback_abort 'Could not copy the Xray config permissions to the fallback removal file.'
+    chown --reference="$config" "$temp" \
+        || xray_fallback_abort 'Could not copy the Xray config owner to the fallback removal file.'
     if cmp -s "$config" "$temp"; then
         rm -f -- "$temp"
         temp=
         trap - RETURN
         return 0
     fi
-    command -v xray >/dev/null || fail 'The xray executable is required to validate fallback removal.'
+    command -v xray >/dev/null || xray_fallback_abort 'The xray executable is required to validate fallback removal.'
     xray run -test -config "$temp" >/dev/null \
-        || fail 'Xray rejected the proposed fallback removal; its active config was left unchanged.'
-    backup=$(mktemp "$(dirname "$config")/.xray-slowmeet.backup.XXXXXX")
-    cp -p -- "$config" "$backup"
+        || xray_fallback_abort 'Xray rejected the proposed fallback removal; its active config was left unchanged.'
+    backup=$(mktemp "$(dirname "$config")/.xray-slowmeet.backup.XXXXXX") \
+        || xray_fallback_abort 'Could not create a backup for the Xray fallback removal.'
+    cp -p -- "$config" "$backup" \
+        || xray_fallback_abort 'Could not back up the Xray config before removing the fallback.'
     mv -f -- "$temp" "$config"
     temp=
     if ! systemctl restart xray.service; then
@@ -2542,10 +2557,16 @@ assert_nginx_domain_available() {
 }
 
 write_nginx_acme_site() {
-    local config_dump ipv6_http
+    local config_dump ipv6_http previous_site=''
     assert_nginx_domain_available
     install -d -o root -g root -m 0755 /var/www/letsencrypt
     ipv6_http=$(nginx_ipv6_listener_lines 80)
+    # Keep the previous file, so a site that nginx -t rejects can be put back
+    # instead of staying in conf.d for every later nginx run to trip over.
+    if [[ -e "$NGINX_SITE" ]]; then
+        previous_site=$(mktemp)
+        cp -p -- "$NGINX_SITE" "$previous_site"
+    fi
     cat > "$NGINX_SITE" <<EOF
 # Managed by SlowMeet installer
 server {
@@ -2560,8 +2581,11 @@ $ipv6_http
     }
 }
 EOF
-    chmod 0644 "$NGINX_SITE"
-    nginx -t
+    if ! { chmod 0644 "$NGINX_SITE" && nginx -t; }; then
+        if [[ -n "$previous_site" ]]; then mv -f -- "$previous_site" "$NGINX_SITE"; else rm -f -- "$NGINX_SITE"; fi
+        fail 'Nginx rejected the updated configuration; the previous site file was restored.'
+    fi
+    [[ -z "$previous_site" ]] || rm -f -- "$previous_site"
     config_dump=$(nginx -T 2>&1) || fail 'Could not inspect the updated Nginx configuration.'
     [[ "$config_dump" == *"$NGINX_SITE"* ]] \
         || fail "Nginx does not include $NGINX_SITE; refusing to continue with an inactive proxy config."
@@ -2570,7 +2594,12 @@ EOF
 }
 
 write_nginx_site() {
-    local ipv6_http ipv6_https
+    local ipv6_http ipv6_https previous_site=''
+    # Keep the previous file so a rejected site can be put back (see above).
+    if [[ -e "$NGINX_SITE" ]]; then
+        previous_site=$(mktemp)
+        cp -p -- "$NGINX_SITE" "$previous_site"
+    fi
     ipv6_http=$(nginx_ipv6_listener_lines 80)
     if [[ "${caddy_tls_mode:-direct}" == http-only ]]; then
         cat > "$NGINX_SITE" <<EOF
@@ -2600,8 +2629,11 @@ $ipv6_http
     }
 }
 EOF
-        chmod 0644 "$NGINX_SITE" || return 1
-        nginx -t || return 1
+        if ! { chmod 0644 "$NGINX_SITE" && nginx -t; }; then
+            if [[ -n "$previous_site" ]]; then mv -f -- "$previous_site" "$NGINX_SITE"; else rm -f -- "$NGINX_SITE"; fi
+            return 1
+        fi
+        [[ -z "$previous_site" ]] || rm -f -- "$previous_site"
         systemctl reload nginx
         return
     fi
@@ -2645,8 +2677,11 @@ $ipv6_https
     }
 }
 EOF
-    chmod 0644 "$NGINX_SITE" || return 1
-    nginx -t || return 1
+    if ! { chmod 0644 "$NGINX_SITE" && nginx -t; }; then
+        if [[ -n "$previous_site" ]]; then mv -f -- "$previous_site" "$NGINX_SITE"; else rm -f -- "$NGINX_SITE"; fi
+        return 1
+    fi
+    [[ -z "$previous_site" ]] || rm -f -- "$previous_site"
     systemctl reload nginx
 }
 
