@@ -4493,6 +4493,13 @@ async function scenarioTwoFastTwoBad() {
     const frames = await tileVideoFrames(observers[observer], peerIDOn[observer][sender]);
     return [`${observer}<-${sender}`, frames < 0 ? null : frames];
   })));
+  // The bad cameras must reach the good pair too (or be marked as paused or
+  // degraded on the observer's tile), so they are read in the impaired window.
+  const badCameraPairs = [["P1", "P2"], ["P1", "P3"], ["P4", "P2"], ["P4", "P3"]];
+  const badFramesOn = async () => Object.fromEntries(await Promise.all(badCameraPairs.map(async ([observer, sender]) => {
+    const frames = await tileVideoFrames(observers[observer], peerIDOn[observer][sender]);
+    return [`${observer}<-${sender}`, frames < 0 ? null : frames];
+  })));
   let armer;
   let badArmer;
   let sampler;
@@ -4527,6 +4534,7 @@ async function scenarioTwoFastTwoBad() {
     badArmer = armParticipantTiers({ P2: "moderate", P3: "severe" }, undefined, { override: true });
     const windowStart = Date.now();
     const impairedA = await framesDecodedOn();
+    const badA = await badFramesOn();
     sampler = startAdaptationSampler(fastRoles);
 
     // Audio is sampled through the whole impaired window, one slice per second,
@@ -4557,6 +4565,7 @@ async function scenarioTwoFastTwoBad() {
       }
     }
     const impairedB = await framesDecodedOn();
+    const badB = await badFramesOn();
     const windowSeconds = (Date.now() - windowStart) / 1000;
     const sampled = await sampler.stop();
     sampler = null;
@@ -4567,6 +4576,19 @@ async function scenarioTwoFastTwoBad() {
       console.log(`[${tag}] ${key} camera frames per second with P2 and P3 impaired: ${impairedFps.toFixed(1)} (baseline ${baselineFps[key].toFixed(1)})`);
       assert.ok(impairedFps >= 0.8 * baselineFps[key],
         `${key} decoded ${impairedFps.toFixed(1)} fps with P2 and P3 impaired, under 0.8x the ${baselineFps[key].toFixed(1)} fps baseline`);
+    }
+    // The bad cameras reach the good pair: each P2/P3 camera either advanced
+    // in the window or is marked paused or degraded on the observer's tile
+    // (a severe sender may be auto-paused by protect-audio).
+    for (const [observer, sender] of badCameraPairs) {
+      const key = `${observer}<-${sender}`;
+      assert.ok(badA[key] !== null && badB[key] !== null, `${key} has no camera tile in the impaired window`);
+      const advanced = badB[key] - badA[key];
+      const fps = advanced / windowSeconds;
+      const marked = (await degradedTileIDs(observers[observer])).includes(peerIDOn[observer][sender]);
+      console.log(`[${tag}] ${key} bad camera frames per second with P2 and P3 impaired: ${fps.toFixed(1)} (marked paused or degraded at window end: ${marked})`);
+      assert.ok(advanced >= 1 || marked,
+        `${key} decoded no camera frames with P2 and P3 impaired and its tile was not marked paused or degraded`);
     }
 
     for (const pair of audioPairs) {
