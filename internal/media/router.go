@@ -782,7 +782,6 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 		trackID += "|" + layer
 	}
 	streamID := "slowmeet-" + sourceID + "-" + string(role)
-	limits := r.currentLimits()
 	pub := &publication{
 		key:          key,
 		sourceID:     sourceID,
@@ -799,12 +798,10 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 		senders:      make(map[string]*pion.RTPSender),
 		readBuf:      make([]byte, receiveMTU),
 		framePackets: make(framePacketPool, framePacketPoolSize),
-		limiter:      newPublicationBitrateLimiter(remote.Kind(), rateForKind(remote.Kind(), limits)),
 		videoDrops:   &r.videoDrops,
 		stopped:      make(chan struct{}),
 		forwardDone:  make(chan struct{}),
 	}
-	pub.limiter.setFPS(limits.MaxVideoFPS)
 	if role == SourceRoleCamera {
 		for rank, layer := range cameraLayersByQuality {
 			pub.layerKeys[rank] = publicationKey(sourceID, SourceRoleCamera, layer)
@@ -817,6 +814,11 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 	// ReplaceTrack; it needs a keyframe without any negotiation.
 	var migrated *publication
 	r.mu.Lock()
+	// The limiter is built from the limits under r.mu, as codec republishing
+	// does, so a concurrent SetLimits either lands before this read or updates
+	// the publication once it is in r.pubs.
+	pub.limiter = newPublicationBitrateLimiter(remote.Kind(), rateForKind(remote.Kind(), r.limits))
+	pub.limiter.setFPS(r.limits.MaxVideoFPS)
 	if existing, exists := r.pubs[key]; exists && existing != pub {
 		if existing.remote == remote {
 			// The identical track re-fired; there is nothing to replace.
