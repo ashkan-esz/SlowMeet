@@ -583,10 +583,15 @@ func (r *Router) expireKeptPublicationLocked(pub *publication) {
 	if pub.expiry != nil {
 		pub.expiry.Stop()
 	}
-	pub.expiry = time.AfterFunc(r.keptPublicationTimeout, func() {
+	// Stop does nothing once the timer has fired, so a callback that already
+	// fired can still be waiting on r.mu here. It must not act for a deadline
+	// that a later arming has replaced.
+	var timer *time.Timer
+	timer = time.AfterFunc(r.keptPublicationTimeout, func() {
 		r.mu.RLock()
 		_, held := r.heldSources[pub.sourceID]
-		current := r.pubs[pub.key] == pub && !held && r.peers[pub.sourceID] != pub.source
+		current := pub.expiry == timer && r.pubs[pub.key] == pub && !held &&
+			r.peers[pub.sourceID] != pub.source
 		r.mu.RUnlock()
 		if !current {
 			return
@@ -595,6 +600,7 @@ func (r *Router) expireKeptPublicationLocked(pub *publication) {
 			"source_id", pub.sourceID, "role", pub.role, "layer", pub.layer)
 		r.removePublication(pub)
 	})
+	pub.expiry = timer
 }
 
 // HoldPublications keeps sourceID's publications registered when their media
