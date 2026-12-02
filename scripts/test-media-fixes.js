@@ -405,4 +405,31 @@ vm.runInNewContext(`${setSpeakerOutputSource}\nthis.setSpeakerOutput = setSpeake
     "a speaker change must still set each remote element's sink");
 })();
 
+// Hiding self-view while another participant is pinned must drop only the
+// local pin; the invalid-id branch used to clear the whole pin list.
+const setPinnedSource = slice(appSource, "function setPinnedParticipant(",
+  "\nfunction setParticipantTileHidden(");
+const pinSandbox = {
+  localParticipantID: "me",
+  selfViewVisible: false,
+  pinnedParticipantIDs: ["alice", "me"],
+  automaticPinnedParticipantID: null,
+  automaticPinDismissedPairKey: null,
+  pinnedBeforeLeave: new Map(),
+  participantPairKey: () => null,
+  participantElements: new Map([["alice", { item: { classList: { toggle() {} } } }],
+    ["me", { item: { classList: { toggle() {} } } }]]),
+  meetingViewState: {},
+  participants: { classList: { toggle() {} }, dataset: {} },
+  updateParticipantAriaLabel: () => {},
+  updateParticipantPagination: () => {},
+  renderMeetingLayout: () => {},
+  pinParticipant: (ids, id) => [...ids, id].slice(-2),
+  unpinParticipant: (ids, id) => ids.filter((item) => item !== id),
+};
+vm.runInNewContext(`${setPinnedSource}\nthis.setPinnedParticipant = setPinnedParticipant;`, pinSandbox);
+pinSandbox.setPinnedParticipant("me");
+assert.deepEqual(pinSandbox.pinnedParticipantIDs, ["alice"],
+  "hiding self-view must unpin only the local participant");
+
 console.log("Media fix checks passed (pass 4)");

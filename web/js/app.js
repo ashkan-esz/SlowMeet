@@ -1099,7 +1099,10 @@ function setPinnedParticipant(participantID, { userInitiated = false } = {}) {
   const validID = participantID && participantElements.has(participantID) &&
     (participantID !== localParticipantID || selfViewVisible) ? participantID : undefined;
   if (!validID) {
-    pinnedParticipantIDs = [];
+    // A hidden self-view only gives up its own pin; other pins stay.
+    pinnedParticipantIDs = participantID === localParticipantID
+      ? unpinParticipant(pinnedParticipantIDs, localParticipantID)
+      : [];
   } else if (pinnedParticipantIDs.includes(validID)) {
     pinnedParticipantIDs = unpinParticipant(pinnedParticipantIDs, validID);
   } else {
