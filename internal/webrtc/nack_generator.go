@@ -1,0 +1,331 @@
+package webrtc
+
+// The generator and its receive log follow those of
+// github.com/pion/interceptor/pkg/nack (v0.1.49), which are
+// Copyright (c) The Pion community <https://pion.ly> and under the MIT
+// licence. They are taken over because that generator cannot be told that a
+// packet has arrived by another way than its own stream.
+
+import (
+	"math/rand"
+	"sync"
+	"time"
+
+	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
+)
+
+const (
+	// nackLogSize is how many of the latest sequence numbers a stream's log
+	// covers, as in the library. A power of two.
+	nackLogSize = 512
+	// nackInterval is how often the generator looks for missing packets, as
+	// in the library. Looking every 50 ms was inside the spread of the runs
+	// and every 20 ms clearly worse (docs/network-testing.md).
+	nackInterval = 100 * time.Millisecond
+)
+
+// nackGenerator asks a publisher again for the packets of a stream that did
+// not arrive, at most maxRequests times each, and stops asking for one once
+// it has come: on the stream itself, or as a resend, which comes on the
+// retransmission stream and which the caller reports with markArrived.
+//
+// The library's generator never saw resends, so every packet it had asked
+// for stayed missing for it and was asked for until the limit. With three
+// requests a publisher on 10 % upload loss resent each lost packet up to
+// three times (B30).
+//
+// One generator serves one peer connection; it is its own factory.
+type nackGenerator struct {
+	interceptor.NoOp
+
+	maxRequests uint16
+	interval    time.Duration
+
+	mu      sync.Mutex
+	streams map[uint32]*nackStream
+	started bool
+	closed  bool
+	done    chan struct{}
+	wg      sync.WaitGroup
+}
+
+// nackStream is what the generator knows of one incoming stream.
+type nackStream struct {
+	mu  sync.Mutex
+	log nackReceiveLog
+	// asked counts the requests made for each packet still missing.
+	asked map[uint16]uint16
+}
+
+func newNackGenerator(maxRequests uint16) *nackGenerator {
+	return &nackGenerator{
+		maxRequests: maxRequests,
+		interval:    nackInterval,
+		streams:     map[uint32]*nackStream{},
+		done:        make(chan struct{}),
+	}
+}
+
+func (g *nackGenerator) NewInterceptor(string) (interceptor.Interceptor, error) {
+	return g, nil
+}
+
+// streamTakesNacks reports whether the publisher of a stream agreed to
+// resend on request. The retransmission stream itself does not: requests
+// name the original stream only (RFC 4588, section 6.3).
+func streamTakesNacks(info *interceptor.StreamInfo) bool {
+	for _, feedback := range info.RTCPFeedback {
+		if feedback.Type == "nack" && feedback.Parameter == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *nackGenerator) BindRemoteStream(info *interceptor.StreamInfo, reader interceptor.RTPReader) interceptor.RTPReader {
+	if !streamTakesNacks(info) {
+		return reader
+	}
+	stream := &nackStream{asked: map[uint16]uint16{}}
+	g.mu.Lock()
+	g.streams[info.SSRC] = stream
+	g.mu.Unlock()
+
+	return interceptor.RTPReaderFunc(func(buffer []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
+		n, attributes, err := reader.Read(buffer, attributes)
+		if err != nil {
+			return 0, nil, err
+		}
+		if attributes == nil {
+			attributes = make(interceptor.Attributes)
+		}
+		header, err := attributes.GetRTPHeader(buffer[:n])
+		if err != nil {
+			return 0, nil, err
+		}
+		stream.mu.Lock()
+		stream.log.add(header.SequenceNumber)
+		stream.mu.Unlock()
+		return n, attributes, nil
+	})
+}
+
+func (g *nackGenerator) UnbindRemoteStream(info *interceptor.StreamInfo) {
+	g.mu.Lock()
+	delete(g.streams, info.SSRC)
+	g.mu.Unlock()
+}
+
+// markArrived enters a packet of a stream as arrived although it did not
+// come on the stream: its resend did. Only a packet the log already expects
+// is entered; anything else is left to the stream's own reader.
+func (g *nackGenerator) markArrived(ssrc uint32, sequence uint16) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	stream := g.streams[ssrc]
+	g.mu.Unlock()
+	if stream == nil {
+		return
+	}
+	stream.mu.Lock()
+	stream.log.addLate(sequence)
+	stream.mu.Unlock()
+}
+
+func (g *nackGenerator) BindRTCPWriter(writer interceptor.RTCPWriter) interceptor.RTCPWriter {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed || g.started {
+		return writer
+	}
+	g.started = true
+	g.wg.Add(1)
+	go g.loop(writer)
+	return writer
+}
+
+func (g *nackGenerator) Close() error {
+	g.mu.Lock()
+	if !g.closed {
+		g.closed = true
+		close(g.done)
+	}
+	g.mu.Unlock()
+	g.wg.Wait()
+	return nil
+}
+
+func (g *nackGenerator) loop(writer interceptor.RTCPWriter) {
+	defer g.wg.Done()
+	senderSSRC := rand.Uint32() // #nosec G404 -- an identifier, not a secret
+	missing := make([]uint16, nackLogSize)
+	ticker := time.NewTicker(g.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-g.done:
+			return
+		case <-ticker.C:
+			for _, request := range g.requests(senderSSRC, missing) {
+				// A failed write is a request not made; the next look asks
+				// again if the limit allows.
+				_, _ = writer.Write([]rtcp.Packet{request}, interceptor.Attributes{})
+			}
+		}
+	}
+}
+
+// requests returns one NACK for every stream with packets still missing
+// that have not been asked for maxRequests times, and counts the requests.
+// scratch must hold nackLogSize sequence numbers.
+func (g *nackGenerator) requests(senderSSRC uint32, scratch []uint16) []*rtcp.TransportLayerNack {
+	var requests []*rtcp.TransportLayerNack
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for ssrc, stream := range g.streams {
+		if request := stream.request(senderSSRC, ssrc, g.maxRequests, scratch); request != nil {
+			requests = append(requests, request)
+		}
+	}
+	return requests
+}
+
+func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratch []uint16) *rtcp.TransportLayerNack {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	missing := s.log.missing(scratch)
+	// A packet that is no longer missing (it came, or the log moved past
+	// it) is forgotten, so the count cannot grow without end.
+	for sequence := range s.asked {
+		if !containsSequence(missing, sequence) {
+			delete(s.asked, sequence)
+		}
+	}
+	count := 0
+	for _, sequence := range missing {
+		if maxRequests > 0 && s.asked[sequence] >= maxRequests {
+			continue
+		}
+		s.asked[sequence]++
+		// Reuse the front of the scratch for what will be asked: count
+		// never runs ahead of the position being read.
+		missing[count] = sequence
+		count++
+	}
+	if count == 0 {
+		return nil
+	}
+	return &rtcp.TransportLayerNack{
+		SenderSSRC: senderSSRC,
+		MediaSSRC:  ssrc,
+		Nacks:      rtcp.NackPairsFromSequenceNumbers(missing[:count]),
+	}
+}
+
+func containsSequence(sequences []uint16, sequence uint16) bool {
+	for _, candidate := range sequences {
+		if candidate == sequence {
+			return true
+		}
+	}
+	return false
+}
+
+// nackReceiveLog remembers which of the latest nackLogSize sequence numbers
+// of a stream arrived. lastConsecutive is the last number before the first
+// gap; everything missing lies between it and end, the newest number seen.
+type nackReceiveLog struct {
+	packets         [nackLogSize / 64]uint64
+	end             uint16
+	lastConsecutive uint16
+	started         bool
+}
+
+const sequenceHalf = 1 << 15
+
+func (l *nackReceiveLog) add(sequence uint16) {
+	if !l.started {
+		l.set(sequence)
+		l.end = sequence
+		l.lastConsecutive = sequence
+		l.started = true
+		return
+	}
+	ahead := sequence - l.end
+	switch {
+	case ahead == 0:
+		return
+	case ahead < sequenceHalf:
+		// Newer than anything seen. The slots between are those of numbers
+		// one log size back and must not count as arrived.
+		for between := l.end + 1; between != sequence; between++ {
+			l.clear(between)
+		}
+		l.end = sequence
+		if l.lastConsecutive+1 == sequence {
+			l.lastConsecutive = sequence
+		} else if sequence-l.lastConsecutive > nackLogSize {
+			l.lastConsecutive = sequence - nackLogSize
+			l.advanceLastConsecutive()
+		}
+	case l.lastConsecutive+1 == sequence:
+		// The first gap closes.
+		l.lastConsecutive = sequence
+		l.advanceLastConsecutive()
+	}
+	l.set(sequence)
+}
+
+// addLate enters a number that lies behind the newest one seen and inside
+// the log; any other is ignored.
+func (l *nackReceiveLog) addLate(sequence uint16) {
+	if !l.started {
+		return
+	}
+	if behind := l.end - sequence; behind == 0 || behind >= nackLogSize {
+		return
+	}
+	l.add(sequence)
+}
+
+// missing writes the numbers between the first gap and the newest number
+// seen that did not arrive into out, which must hold nackLogSize of them.
+func (l *nackReceiveLog) missing(out []uint16) []uint16 {
+	if !l.started || l.end-l.lastConsecutive >= sequenceHalf {
+		return out[:0]
+	}
+	count := 0
+	for sequence := l.lastConsecutive + 1; sequence != l.end+1 && count < len(out); sequence++ {
+		if !l.has(sequence) {
+			out[count] = sequence
+			count++
+		}
+	}
+	return out[:count]
+}
+
+func (l *nackReceiveLog) advanceLastConsecutive() {
+	next := l.lastConsecutive + 1
+	for next != l.end+1 && l.has(next) {
+		next++
+	}
+	l.lastConsecutive = next - 1
+}
+
+func (l *nackReceiveLog) set(sequence uint16) {
+	position := sequence % nackLogSize
+	l.packets[position/64] |= 1 << (position % 64)
+}
+
+func (l *nackReceiveLog) clear(sequence uint16) {
+	position := sequence % nackLogSize
+	l.packets[position/64] &^= 1 << (position % 64)
+}
+
+func (l *nackReceiveLog) has(sequence uint16) bool {
+	position := sequence % nackLogSize
+	return l.packets[position/64]&(1<<(position%64)) != 0
+}

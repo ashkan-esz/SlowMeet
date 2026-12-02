@@ -426,10 +426,11 @@ func TestRouterForwardsTheResendOfAFrameLostWhole(t *testing.T) {
 // arrived. The library's generator logs what comes on the media stream; a
 // resend comes on the retransmission stream and never reached that log, so
 // the packet stayed missing for it and was asked for until the limit. Every
-// such request costs the publisher a resend of a packet the server has.
+// such request cost the publisher a resend of a packet the server had (3
+// requests here, 2 of them after the resend had arrived). The server's own
+// generator is told of a late packet and stops asking for it.
 func TestIngressStopsAskingOnceTheResendArrived(t *testing.T) {
 	parallelPeerTest(t)
-	knownFailing(t, "B30: the generator does not learn that a resend arrived")
 	probe, targetTrack := publishWithOneFrameLostAndResent(t)
 	awaitTheLostFrameAtTheReceiver(t, targetTrack)
 	// The resend has passed through the server. Four more looks of the

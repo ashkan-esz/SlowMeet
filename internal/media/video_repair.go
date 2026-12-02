@@ -186,6 +186,10 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	// Do not wait for missing packets before forwarding a frame: retransmissions
 	// and reordered packets can follow it through the same bounded pacer queue.
 	if frame.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, frame.lastTimestamp) {
+		// A late packet is nearly always a resend the server asked for. The
+		// generator that asks does not read the retransmission stream, so
+		// it is told here, and stops asking for this one (B30).
+		pub.resendArrived(packet.SequenceNumber)
 		now := time.Now()
 		prior := history.find(packet, now)
 		if prior == nil {
@@ -249,6 +253,16 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		}
 	}
 	return false
+}
+
+// resendArrived tells the publisher's peer that a packet of this publication
+// came late, so that it is not asked for again. A publication built by hand
+// in a test has no peer.
+func (p *publication) resendArrived(sequence uint16) {
+	if p.source == nil || p.remote == nil {
+		return
+	}
+	p.source.ResendArrived(uint32(p.remote.SSRC()), sequence)
 }
 
 // forwardFrameWithoutEnd sends on a frame whose marker had not arrived when
