@@ -313,9 +313,19 @@ async function joinAll() {
 
 async function enableCameras() {
   for (const page of pages.values()) {
-    if (await page.locator("#camera").getAttribute("aria-pressed") !== "true") {
-      await page.locator("#camera").click();
-    }
+    // Read and click in one step in the page. A camera the page has paused
+    // by itself reads as not pressed; read here and clicked a moment later,
+    // the click landed after the camera had come back and turned it off
+    // (seen once, in fluctuating-link's setup after a scenario that left P3
+    // on the severe tier: the page sent camera on, then camera off).
+    const settled = await page.evaluate(() => {
+      const camera = document.querySelector("#camera");
+      if (!camera || camera.getAttribute("aria-pressed") === "true") return true;
+      if (camera.disabled) return false;
+      camera.click();
+      return true;
+    });
+    if (!settled) await page.locator("#camera").click();
   }
   for (const page of pages.values()) {
     await page.waitForFunction(() => document.querySelector("#camera")?.getAttribute("aria-pressed") === "true", null, { timeout: 15000 });

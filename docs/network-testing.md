@@ -348,6 +348,16 @@ what should change. Fixing an issue means flipping that assertion.
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
+- **Closed, a fault of the test: `fluctuating-link` timed out in its room
+  setup once** ("page.waitForFunction: Timeout 15000ms exceeded" in
+  `enableCameras`, 1 of 7 strict runs of that scenario after its two
+  predecessors). P3 came out of the scenario before it on the severe tier
+  with its camera paused by the page; a paused camera reads as not pressed
+  (`setLocalMediaControls`). The harness read the button, then clicked it;
+  the camera had come back by itself in between, so the click turned it
+  off (P3 sent `media_state` with video on, then off). The harness now
+  reads and clicks in one step in the page.
+
 - **Open, measured: at 20 % random upload loss the ladder still costs
   frames.** B27 keeps a sender's level on upload loss only while its send
   estimate is at least twice what it sends. At 20 % and 30 % the browser
@@ -361,13 +371,23 @@ what should change. Fixing an issue means flipping that assertion.
   full (the round trip is flat at 20 ms in both, but it is also under its
   bar on the thin link below), so the rule was left there.
 
-- **Open: a frame that lost only its last packet** is thrown away when the
-  next frame starts, with the packets of it that did arrive, and its resend
-  completes nothing (10 to 20 frames in 30 s in the runs of B26, and 12
-  to 20 keyframes). Keeping such a frame until the resend comes
-  means holding frames back.
+- **Open, measured: with a camera that sends 650 kbps the rule of B27 does
+  not hold the level.** Three such senders on 10 % random upload loss read
+  an estimate of 1250 to 1550 kbps against 590 to 900 sent, under twice,
+  so the loss counts as a full link and they step to levels 2, 1 and 2.
+  The viewer got the same either way in the runs of B28 (33.7 frames a
+  second of 45 on Automatic, 33.8 and 36.9 held at "high"), so nothing was
+  changed. The test pattern of B27's own runs sends 110 kbps and leaves
+  the estimate four times over it.
 
-- **Fixed: B1–B9 and B11–B27.** Their tests now enforce the fix without a gate.
+- **Open, from the code: a resend that comes while the next frame but one
+  is arriving is dropped.** A late packet is passed on when its timestamp
+  is not after the last frame that went out; one whose frame lies between
+  that and the frame being put together is ignored by the frame buffer
+  (`videoFrameBuffer.add`). The server asks twice, 100 ms apart, so the
+  second resend usually gets through. Not measured.
+
+- **Fixed: B1–B9 and B11–B28.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -906,7 +926,43 @@ what should change. Fixing an issue means flipping that assertion.
     estimate near the send rate walks to the floor; no estimate, the old
     rule). Random loss on an emulated link and a test camera of about
     110 kbps at "high": real loss comes in bursts, and a real camera sends
-    more, so its estimate has less room over it.
+    more, so its estimate has less room over it (measured in B28: it has
+    not, see the open note above).
+  - B28, a frame that lost its last packet thrown away at the SFU: the
+    runs of B26 and B27 used Chromium's test pattern, a packet a frame.
+    `MEDIA_E2E_FAKE_VIDEO_FILE` plays a file as the camera instead; a noisy
+    640x480 picture (`ffmpeg -f lavfi -i testsrc2=size=640x480:rate=15 -vf
+    noise=alls=25:allf=t,format=yuv420p -t 4 busy.y4m`) gives 648 kbps at
+    "high", about five packets a frame. With it the gains of B26 mostly
+    went: a frame whose last packet is lost has no marker when the next
+    frame begins, and the server threw away the packets of it that did
+    arrive, counted it as incomplete and asked for a keyframe; the resend
+    of the last packet completed nothing. One frame in ten at 10 % loss,
+    and a keyframe of thirty packets rarely arrives whole. A frame with a
+    hole in the middle never had the problem: it goes out when its marker
+    comes and the resend follows.
+    The frame without its end now goes out when the next frame begins, and
+    its record in the frame history reaches to the packet before the one
+    that began the next frame, so the resend of the end is passed on once
+    like any other late packet (`forwardFrameWithoutEnd`). A frame the
+    frame-rate limit or a full queue refuses is still dropped and answered
+    with a keyframe. Three cameras on random upload loss for 30 s, a
+    fourth participant watching, 45 frames a second sent
+    (`resends-under-upload-loss`):
+
+    | senders | the viewer got, before | after | frozen, summed, before | after | frames thrown away as incomplete, before | keyframes, before | after |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | 10 %, fixed "high" | 25.9, 27.9 fps | 33.8, 36.9 fps | 39.2, 35.7 s | 27.3, 20.4 s | 103, 100 | 67, 71 | 7, 5 |
+    | 10 %, Automatic | 25.6 fps | 33.7 fps | 39.0 s | 24.2 s | 108 | 66 | 7 |
+    | 5 %, fixed "high" | 34.3 fps | 40.4 fps | 23.1 s | 8.0 s | 70 | 57 | 3 |
+
+    What is left at 10 % is the wait for the resend, about a tenth of a
+    second for four frames in ten. One run each where one number stands.
+    `TestFrameThatLostItsLastPacketReachesTheViewers`,
+    `TestFrameThatLostItsEndAndTheNextItsStartReachesTheViewers`,
+    `TestFrameWithoutItsMarkerIsForwardedWhenTheNextBegins`.
+    Random loss on an emulated link, and a noisy picture that always fills
+    the profile's bitrate, which a real camera's picture does not.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
@@ -1060,10 +1116,11 @@ server side is in `internal/media/router.go`, the client side in
   renegotiation, `requestVideoKeyFrame` asks only the simulcast layer selected
   for that receiver, not every layer.
   `TestRenegotiationKeyFrameRequestOnlyReachesTheReceiversLayer`.
-- **Late marker frames are counted.** A frame discarded because a newer frame
-  started before its marker arrived increments
-  `slowmeet_video_frames_dropped_total{reason="incomplete"}` and triggers the
-  drop keyframe repair. `TestLateMarkerFrameIsCountedAndAsksForAKeyFrame`.
+- **A frame without its marker is forwarded when the next frame begins**
+  (B28), and its end is passed on when the publisher resends it. It is no
+  longer discarded, so `slowmeet_video_frames_dropped_total{reason="incomplete"}`
+  stays at zero and no keyframe is asked for.
+  `TestFrameWithoutItsMarkerIsForwardedWhenTheNextBegins`.
 - **Receiver REMB is not relayed.** `routeRTCPFeedback` drops it like the other
   subscriber-side feedback, and it is counted in metrics only.
   `TestReceiverREMBIsNotRelayedToPublisher`.
