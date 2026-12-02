@@ -423,6 +423,14 @@ function updateStageFocusState() {
   return active;
 }
 
+// Focus is only moved back when the user is still in the meeting, or when it was
+// lost with a removed or hidden tile. Focus elsewhere (such as the chat rail) stays put.
+function stageFocusMayMoveFocus(previousElement) {
+  const active = document.activeElement;
+  if (!active || active === document.body) return true;
+  return Boolean(meetingLayoutHost?.contains(active) || previousElement?.item?.contains(active));
+}
+
 function clearStageFocus(restoreFocus = true) {
   if (!stageFocusParticipantID) return;
   const previousParticipantID = stageFocusParticipantID;
@@ -433,7 +441,7 @@ function clearStageFocus(restoreFocus = true) {
   requestParticipantLayout();
   if (participantFocusStatus) participantFocusStatus.textContent = "Expanded tile closed.";
   const previousElement = participantElements.get(previousParticipantID);
-  if (!restoreFocus) return;
+  if (!restoreFocus || !stageFocusMayMoveFocus(previousElement)) return;
   if (returnTrigger?.isConnected && previousElement && !previousElement.item.hidden &&
       !hiddenParticipantIDs.has(previousParticipantID) &&
       (previousParticipantID !== localParticipantID || meetingViewState.showSelfView)) {

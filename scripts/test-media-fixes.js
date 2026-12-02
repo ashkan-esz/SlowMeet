@@ -492,4 +492,22 @@ paginationSandbox.setParticipantPage(-1);
 assert.equal(paginationSandbox.participantPage, 0,
   "Previous must move off the sharer's page while the share continues");
 
+// Leaving an expanded tile must not pull focus out of the chat rail; focus only
+// moves back while it is still in the meeting or was lost with the tile.
+const stageFocusSource = slice(appSource, "function stageFocusMayMoveFocus(", "\nfunction clearStageFocus(");
+const stageFocusSandbox = {
+  document: { activeElement: "chat-input", body: "body-node" },
+  // The body check is what detects focus lost with a removed tile.
+  meetingLayoutHost: { contains: (node) => node === "tile-in-host" },
+};
+vm.runInNewContext(`${stageFocusSource}\nthis.stageFocusMayMoveFocus = stageFocusMayMoveFocus;`, stageFocusSandbox);
+assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), false,
+  "focus in the chat rail must not be moved by a stage-focus cleanup");
+stageFocusSandbox.document.activeElement = "body-node";
+assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), true,
+  "focus lost to the body (for example after a tile was removed) may be restored");
+stageFocusSandbox.document.activeElement = "tile-in-host";
+assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), true,
+  "focus still inside the meeting layout may be restored");
+
 console.log("Media fix checks passed (pass 4)");
