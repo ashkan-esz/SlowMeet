@@ -442,6 +442,58 @@ function ladderFor(climbBackoff) {
   }
 }
 
+// Upload loss steps the ladder down only on a link that is full: the send
+// estimate close to what is being sent. On a link that loses packets at
+// random with room to spare sending less cures nothing, and the resends
+// repair it. The numbers are the ones measured with three cameras.
+{
+  const { uploadLossShowsAFullLink } = require("../web/js/adaptation-policy.js");
+  const cases = [
+    ["10 % at random, room to spare", { uplinkLossPct: 10, estimateKbps: 919, sentKbps: 223 }, false],
+    ["8 % on a 300 kbit link", { uplinkLossPct: 16, estimateKbps: 145, sentKbps: 149 }, true],
+    ["20 % at random, the estimate cut to what is sent", { uplinkLossPct: 20, estimateKbps: 200, sentKbps: 200 }, true],
+    ["under the 5 % bar", { uplinkLossPct: 4.8, estimateKbps: 145, sentKbps: 149 }, false],
+    ["no loss measured", { uplinkLossPct: null, estimateKbps: 145, sentKbps: 149 }, false],
+    ["no sample at all", undefined, false],
+    ["loss with no estimate counts, as before", { uplinkLossPct: 10 }, true],
+    ["loss with nothing sent counts, as before", { uplinkLossPct: 10, estimateKbps: 919, sentKbps: 0 }, true]
+  ];
+  for (const [name, sample, want] of cases) {
+    if (uploadLossShowsAFullLink(sample) !== want) {
+      throw new Error(`upload loss, ${name}: must ${want ? "" : "not "}count as a full link`);
+    }
+  }
+  const healthy = { poor: false, transportHealthy: true, sendPathPoor: false };
+  const random = { ...healthy, uplinkLossPct: 10, estimateKbps: 919, sentKbps: 223 };
+  const full = { ...healthy, uplinkLossPct: 16, estimateKbps: 145, sentKbps: 149 };
+
+  let step = ladderFor(createClimbBackoff());
+  let state = { level: 3, poorSamples: 0, goodSamples: 0 };
+  for (let second = 0; second < 30; second += 1) state = step(state, random);
+  if (state.level !== 3) throw new Error(`random upload loss with room to spare stepped the ladder to ${state.level}`);
+
+  // The same loss does not hold back a climb either.
+  step = ladderFor(createClimbBackoff());
+  state = { level: 1, poorSamples: 0, goodSamples: 0 };
+  for (let second = 0; second < 5; second += 1) state = step(state, random);
+  if (state.level !== 2) throw new Error(`random upload loss with room to spare held the climb at ${state.level}`);
+
+  step = ladderFor(createClimbBackoff());
+  state = { level: 3, poorSamples: 0, goodSamples: 0 };
+  for (let second = 0; second < 2; second += 1) state = step(state, full);
+  if (state.level !== 2 || state.reset !== "poor") {
+    throw new Error(`upload loss on a full link must step down after two samples, got level ${state.level}`);
+  }
+  for (let second = 0; second < 30; second += 1) state = step(state, full);
+  if (state.level !== 0) throw new Error(`upload loss on a full link must walk to the floor, got level ${state.level}`);
+
+  // Without the estimate the loss alone decides, as before.
+  step = ladderFor(createClimbBackoff());
+  state = { level: 3, poorSamples: 0, goodSamples: 0 };
+  for (let second = 0; second < 2; second += 1) state = step(state, { ...healthy, uplinkLossPct: 10 });
+  if (state.level !== 2) throw new Error(`upload loss with no estimate must step down, got level ${state.level}`);
+}
+
 // A fluctuating link: two poor samples step the ladder down one level, a
 // short clean blip must not recover it (five good samples required), the
 // recovery is one level, and the next impaired window steps down again

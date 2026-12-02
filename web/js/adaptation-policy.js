@@ -191,8 +191,28 @@ function countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor 
 // (stepped down), "good" (climbed) or null (no change). A caller that sees a
 // non-null reset applies the profile for `level`; the streaks are already
 // cleared on a change.
+// uploadLossShowsAFullLink says whether upload loss over 5 % is the loss of a
+// link that is full, which sending less cures, and not loss at random on a
+// link with room to spare, which sending less does not cure and resends
+// repair (B25, B26). The sign is the browser's send estimate against what is
+// being sent. Measured with three cameras, the viewer's frames a second with
+// the senders held at "high" against the ladder stepping down: 5 % random
+// loss 43.7 against 36.5; 10 % 40-43 against 20; and there the estimate was
+// 4 times what was sent or more. On a 300 kbit link with 8 % loss the same
+// hold gave 6 to 9 against 13 to 15, with 27 to 61 % of the audio lost
+// against 8 to 10 %; and there, as at 20 and 30 % random loss (34 against
+// 16 and 23 against 14 frames, but 27 against 18 and 48 against 24 s of
+// frozen picture), the estimate was about what was sent. Twice lies between.
+// Without an estimate or a send rate the loss counts, as it always did.
+const uploadLossEstimateRatio = 2;
+function uploadLossShowsAFullLink({ uplinkLossPct, estimateKbps, sentKbps } = {}) {
+  if (uplinkLossPct == null || !(uplinkLossPct > 5)) return false;
+  if (!(estimateKbps > 0) || !(sentKbps > 0)) return true;
+  return estimateKbps < sentKbps * uploadLossEstimateRatio;
+}
+
 function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
-  const uplinkPoor = sample.uplinkLossPct != null && sample.uplinkLossPct > 5;
+  const uplinkPoor = uploadLossShowsAFullLink(sample);
   const poorSamples = sample.poor || uplinkPoor ? state.poorSamples + 1 : 0;
   const goodSamples = countLadderRecoverySamples(state.goodSamples, {
     transportHealthy: sample.transportHealthy,
@@ -915,6 +935,7 @@ if (typeof module !== "undefined") {
     createRTTBaseline,
     countLadderRecoverySamples,
     stepAdaptationLadder,
+    uploadLossShowsAFullLink,
     shouldPauseVideo,
     chooseParticipantLayout
   };

@@ -6474,7 +6474,13 @@ async function runDiagnosticsUpdate() {
     // hysteresis. The decision lives in stepAdaptationLadder (adaptation-policy.js).
     const ladder = stepAdaptationLadder(
       { level: adaptationLevel, poorSamples, goodSamples },
-      { poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct },
+      {
+        poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
+        // Upload loss steps the ladder down only on a link that is full
+        // (uploadLossShowsAFullLink): the estimate against what is sent.
+        estimateKbps: values.availableOutgoingKbps,
+        sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)
+      },
       { profileCount: automaticProfileCount, climbBackoff }
     );
     poorSamples = ladder.poorSamples;

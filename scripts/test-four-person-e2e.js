@@ -3369,6 +3369,7 @@ function startSendEstimateSampler(roleList, intervalMs = 1000) {
             poor: quality.poor === true, critical: quality.critical === true, good: quality.good === true,
             estimateKbps: quality.estimatedOutgoingKbps ?? null, videoKbps: quality.outgoingVideoKbps ?? null,
             rttMs: quality.rttMs ?? null, lossPct: quality.packetLossPct ?? null, jitterMs: quality.jitterMs ?? null,
+            uplinkLossPct: quality.uplinkLossPct ?? null,
             chip: document.querySelector("#connection")?.getAttribute("aria-label") || null,
             degradedTiles: [...document.querySelectorAll("li[data-participant-id]")].filter((tile) =>
               tile.classList.contains("is-poor-connection") || ["degraded", "poor"].includes(tile.dataset.quality || "")).length
@@ -3680,7 +3681,7 @@ async function scenarioResendsUnderUploadLoss() {
   let audioStop = false;
   try {
     clearRoomProfiles();
-    installRoomQdisc({ include: ["fast-2", "fast-3", "fast-4", "lossy-uplink"] });
+    installRoomQdisc({ include: ["fast-2", "fast-3", "fast-4", "lossy-uplink", "thin-uplink"] });
     armer = armParticipantTiers(fastTierByRole);
     for (const role of roles) await waitForShapedLink(role, 15);
     await restartAutomaticLadders();
@@ -3778,6 +3779,8 @@ async function scenarioResendsUnderUploadLoss() {
       // MEDIA_E2E_RESEND_TIER: the bad link the cameras are on for 30 s
       // (default lossy-uplink: 10 % upload loss and nothing else).
       const badTier = process.env.MEDIA_E2E_RESEND_TIER || "lossy-uplink";
+      // MEDIA_E2E_RESEND_LOSS (for example "20%") replaces that tier's loss.
+      if (process.env.MEDIA_E2E_RESEND_LOSS) netemTiers.setTierLink(badTier, { loss: process.env.MEDIA_E2E_RESEND_LOSS });
       await phase("30 s on a lossy upload, cameras on", async () => {
         for (const role of idle) {
           for (const port of await pageLocalIcePorts(pages.get(role))) netemTiers.applyParticipantTierOverride(port, badTier);
@@ -3828,6 +3831,9 @@ async function scenarioResendsUnderUploadLoss() {
           nacks: samples.reduce((sum, sample) => sum + (sample.nacksPerSample || 0), 0),
           sentKbps: median(samples.map((sample) => sample.sentKbps)),
           estimateKbps: median(samples.map((sample) => sample.estimateKbps)), estimateMinKbps: samples.length ? Math.min(...samples.map((sample) => sample.estimateKbps).filter((value) => Number.isFinite(value) && value > 0), Infinity) : null,
+          // What the ladder's upload-loss rule would read.
+          uplinkLossPct: median(samples.map((sample) => sample.uplinkLossPct)),
+          rttMs: median(samples.map((sample) => sample.rttMs)),
           minLevel: samples.length ? Math.min(...samples.map((sample) => sample.level)) : null,
           poorSeconds: samples.filter((sample) => sample.poor).length,
           audioLossPctAtP1: audio.length ? median(audio.map((sample) => sample.lossPct)) : undefined,

@@ -68,7 +68,9 @@ const localBadge = "local";
     "packetLoss: lossKnown ? packetLoss : undefined,",
     "criticalSamples = critical ? criticalSamples + 1 : 0;",
     "const ladder = stepAdaptationLadder(",
-    "{ poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct },",
+    "poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,",
+    "estimateKbps: values.availableOutgoingKbps,",
+    "sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)",
     "{ profileCount: automaticProfileCount, climbBackoff }",
     "const senderUplink = (participantID, stream) => senderUplinkForStream(remoteSourceQuality.get(participantID), stream);",
     "const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);",
@@ -143,7 +145,9 @@ function runLadder(ticks, sampleAt, {
     const values = {
       rttMs: sample.rttMs ?? null,
       jitterMs: null,
-      availableOutgoingKbps: sample.availableOutgoingKbps ?? null
+      availableOutgoingKbps: sample.availableOutgoingKbps ?? null,
+      outboundKbps: sample.outboundKbps,
+      outboundAudioKbps: sample.outboundAudioKbps
     };
 
     // Per-stream windows, pooled totals, and per-participant totals, as the
@@ -262,7 +266,11 @@ function runLadder(ticks, sampleAt, {
 
     const ladder = stepAdaptationLadder(
       { level: adaptationLevel, poorSamples, goodSamples },
-      { poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct },
+      {
+        poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
+        estimateKbps: values.availableOutgoingKbps,
+        sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)
+      },
       { profileCount: automaticProfileCount, climbBackoff }
     );
     poorSamples = ladder.poorSamples;
@@ -470,6 +478,31 @@ const poorLink = { rttMs: 400, packetLoss: 8, jitterMs: 20, availableOutgoingKbp
   assert.deepEqual(lossyUplink.climbs, [], "a sustained lossy uplink must not climb");
   assert.equal(lossyUplink.level, 0, "a sustained lossy uplink must rest at the floor");
   assert.deepEqual(lossyUplink.pauses, [], "a lossy uplink alone must not pause video");
+
+  // That holds while nothing says the link has room. Once the page knows
+  // what it sends and the estimate is several times that, the loss is not
+  // the link being full: sending less cures nothing and the resends repair
+  // it, so the sender keeps its level (measured: a viewer of three such
+  // cameras at 10 % got 40 to 43 of 45 frames a second held at the top
+  // level, 20 with the senders walked to the floor).
+  const sending = { outboundKbps: 190, outboundAudioKbps: 33 };
+  const randomLoss = runLadder(120, () => ({ ...fastLink, ...sending, availableOutgoingKbps: 919 }),
+    { startLevel: topLevel, uplinkLossPct: 10 });
+  assert.deepEqual(randomLoss.stepDowns, [], "upload loss with room to spare must not step the sender down");
+  assert.equal(randomLoss.level, topLevel, "upload loss with room to spare must leave the top level");
+  const climbsThroughLoss = runLadder(60, () => ({ ...fastLink, ...sending, availableOutgoingKbps: 919 }),
+    { startLevel: 0, uplinkLossPct: 10 });
+  assert.equal(climbsThroughLoss.level, topLevel, "upload loss with room to spare must not hold back the climb");
+  // The same loss with the estimate at what is sent is a full link: the
+  // ladder is the cure there (measured on 300 kbit and 8 %: 6 to 9 frames a
+  // second and 27 to 61 % audio loss held at the top, 13 to 15 and 8 to
+  // 10 % on the ladder).
+  // An estimate of 345 is over the classifier's own bar, so only this rule
+  // can step these samples down.
+  const fullLink = runLadder(120, () => ({ ...fastLink, ...sending, availableOutgoingKbps: 345 }),
+    { startLevel: topLevel, uplinkLossPct: 16 });
+  assert.deepEqual(ticksOf(fullLink.stepDowns), [2, 4, 6], "upload loss on a full link must walk the sender to the floor");
+  assert.deepEqual(fullLink.climbs, [], "upload loss on a full link must not climb");
 
   // Two poor samples in a row are what a step down takes: exactly one level,
   // regained after five clean samples, and (not following a climb) without
