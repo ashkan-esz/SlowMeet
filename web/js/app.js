@@ -3108,7 +3108,18 @@ async function runDeviceTest() {
   }
 
   try {
-    const videoStream = await navigator.mediaDevices.getUserMedia({ video: cameraConstraints });
+    // Test the camera the user selected in Settings, not the system default.
+    const videoStream = await getUserMediaWithDeviceFallback(
+      "video",
+      selectedDeviceIDs.video,
+      {
+        video: {
+          ...cameraConstraints,
+          ...(selectedDeviceIDs.video ? { deviceId: { exact: selectedDeviceIDs.video } } : {})
+        }
+      },
+      { video: { ...cameraConstraints } }
+    );
     if (mediaTestStream !== testStream) {
       videoStream.getTracks().forEach((track) => track.stop());
       return;
@@ -3123,7 +3134,12 @@ async function runDeviceTest() {
   }
 
   try {
-    const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const audioStream = await getUserMediaWithDeviceFallback(
+      "audio",
+      selectedDeviceIDs.audio,
+      audioCaptureConstraints(selectedDeviceIDs.audio),
+      { audio: true }
+    );
     if (mediaTestStream !== testStream) {
       audioStream.getTracks().forEach((track) => track.stop());
       return;

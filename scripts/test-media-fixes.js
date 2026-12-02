@@ -165,6 +165,13 @@ const replaceLocalDeviceSource = appSource.slice(
 assert.match(replaceLocalDeviceSource,
   /!sender && audioTransceiver && peer\?\.getTransceivers\(\)\.includes\(audioTransceiver\)[\s\S]*?audioTransceiver\.direction = "sendrecv";[\s\S]*?await audioTransceiver\.sender\.replaceTrack\(nextTrack\);[\s\S]*?await renegotiateLocalMedia\(\);/,
   "a late microphone must be adopted onto the reserved m-line and renegotiated");
+// The device test must check the camera and microphone selected in Settings.
+const runDeviceTestSource = slice(appSource, "async function runDeviceTest()",
+  "\nfunction setLocalMediaControls()");
+assert.match(runDeviceTestSource, /getUserMediaWithDeviceFallback\(\s*"video",\s*selectedDeviceIDs\.video,/,
+  "the device test must request the selected camera");
+assert.match(runDeviceTestSource, /getUserMediaWithDeviceFallback\(\s*"audio",\s*selectedDeviceIDs\.audio,/,
+  "the device test must request the selected microphone");
 for (const resetSite of appSource.matchAll(/videoTransceiver = undefined;/g)) {
   // both reset sites (reconnect teardown and leave) must clear the audio
   // transceiver alongside the video one
