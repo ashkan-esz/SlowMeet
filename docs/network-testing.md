@@ -1180,11 +1180,83 @@ server side is in `internal/media/router.go`, the client side in
   3 s gets `data-video-stalled` and a "Video stalled" chip. The avatar shows,
   and the hidden video keeps playing. `web/js/app.js`.
 
-Still deferred: a per-sender camera layer (the receiver picks one layer per
-camera, not per sender), partial-frame forwarding (an incomplete frame is
-dropped whole), switching layers at a keyframe (a layer change does not wait
-for a keyframe on the new layer), a "reconnecting" state during the grace
-window, and Opus RED.
+#### Round 2: per-sender layers, signaling and keyframes
+
+Commits `30aa0d5` (server) and `411e37b` (client).
+
+- **Per-sender camera layers.** `set_video_subscriptions` accepts an optional
+  `camera_layers` map. It is capped at `MaxCameraLayerOverrides` (16) and
+  never longer than `camera_participant_ids`; `camera_layer` stays the default.
+  The router keeps the overrides in `cameraLayerOverrides`, and
+  `selectedCameraLayerLocked` uses them before the receiver default.
+  `TestVideoSubscriptionsCameraLayerOverrides`,
+  `TestCameraLayerOverrideAppliesOnlyToItsSource`,
+  `TestCameraLayerOverridesReplacedByEachMessage`,
+  `TestCameraLayerOverridesClearedOnUnregister`.
+- **Sender cap on the client.** `chooseSenderCameraLayers`
+  (`web/js/adaptation-policy.js`) caps a sender's layer from its own reported
+  uplink: `low` at 5 % video loss or when paused, `medium` at 2 %. It is never
+  above the global layer. A cap tightens at once and loosens only after 3
+  supporting reports (`senderCameraCapThresholds`). Reports older than
+  `remoteSourceQualityMaxAgeMs` (5 s) are dropped. `scripts/test-adaptation.js`.
+- **Per-sender drop judgement.** `cameraDropPctForLayer` ignores a sender with
+  2 % or more reported uplink loss, so that sender's own upload does not read
+  as this viewer's dropped frames. `scripts/test-room-network-scenarios.js`.
+- **Own-link pool size.** `selectOwnLinkMeasurements` reports a pool under
+  `minimumPooledPackets` (20) as `poolTooSmall`, separately from
+  `unmeasurable`. Loss is withheld and jitter is kept.
+  `scripts/test-adaptation.js`.
+- **Signaling rate limits.** A rate-limited `set_video_subscriptions` or
+  `media_state` keeps the latest update and applies it when the window reopens.
+  `network_state` has its own budget. A resumed participant's source-quality
+  client is rebound, so the SFU's measured loss for it is relayed again.
+  `TestVideoSubscriptionsRateLimitAppliesLatestDeferredUpdate`,
+  `TestMediaStateRateLimitAppliesLatestDeferredState`,
+  `TestNetworkStateHasOwnRateBudget`,
+  `TestHubRelaysSourceQualityAfterResumeWithoutNetworkState`.
+- **Keyframes.** After a negotiation, only senders that negotiation added are
+  asked (`needsNegotiationKeyFrame`, checked with `senderNegotiated`). A
+  non-rotation ICE restart asks every selected publisher
+  (`RequestVideoKeyFrameAfterRestart`). A resume track swap asks the
+  replacement publication (`requestReplacementKeyFrame`). Publisher-side and
+  recovery keyframes go only to layers a receiver selects.
+  `TestAddedTrackRequestsKeyFrameFromItsPublisherOnly`,
+  `TestNewSenderKeyFrameWaitsForNegotiatedSender`,
+  `TestReplacementSwapRequestsKeyFrameWithoutNegotiation`,
+  `TestReplacementSwapSkipsUnselectedLayer`,
+  `TestRecoveredLayerNoOneSelectsIsNotAskedForKeyFrame`;
+  `internal/media/router_integration_test.go` covers the restart request.
+- **Recover-window backoff.** A flapping simulcast layer doubles its recover
+  window from `cameraLayerRecoverWindow` (2 s) up to `cameraLayerRecoverMax`
+  (30 s), and the window resets after 30 s live.
+  `TestFlappingCameraLayerBacksOffRecoverWindow`,
+  `TestStableCameraLayerResetsRecoverWindow`.
+- **Audio rebase after resume.** The rebased RTP timestamp advances by the
+  wall-clock gap since the predecessor's last packet (`audioRebase.gapTicks`),
+  so the receiver's jitter buffer does not see seconds of audio.
+  `gapTicks` has no direct test; `TestAudioRebaseContinuesSwappedStream` covers
+  the rebase.
+- **Client quick rejoin and stale peers.** A reused tile resets its quality
+  badge, stalled flag and per-sender state (`tileReuseResetPlan`) and restores
+  a pin the leave dropped. A diagnostics tick is skipped when its peer or camera
+  sender changed during an await. Video playout samples are pruned
+  (`pruneStaleSamples`), and a reused receiver's jitter-buffer target is reset
+  (`sampleMinimumJitterBufferTarget`). `scripts/test-adaptation.js`,
+  `scripts/test-media-fixes.js`.
+- **Tried and removed.**
+  - Keeping a reconnecting peer's camera targets during grace. Every viewer then
+    went through the track-swap path on resume, and some got no video from that
+    peer in reconnect-under-impairment runs.
+  - Draining receiver RTCP so publishers get RTT. Publishers behaved differently
+    under impairment, and reconnect scenarios failed more often.
+
+Still deferred: a per-source keyframe interval, a "reconnecting" signal during
+the grace window, switching layers at a keyframe (a layer change does not wait
+for a keyframe on the new layer), a separate repair queue, dormant-layer
+retention, Opus RED, keeping a reconnecting peer's camera targets during grace,
+and draining receiver RTCP so publishers get RTT. Forwarding a frame that lost
+its last packet landed separately (`9beeaf2`) and replaces the old
+partial-frame forwarding item; the per-sender camera layer is done (round 2).
 
 ### Opt-in resilience tests
 
