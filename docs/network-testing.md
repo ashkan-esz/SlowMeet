@@ -391,7 +391,7 @@ what should change. Fixing an issue means flipping that assertion.
   the estimate four times over it.
 
 - **Measured: how soon the server asks for a lost packet stays, how often
-  went from twice to three times** (every 100 ms; B25 and B29). The table
+  went from twice to three and then five times** (every 100 ms; B25, B29, B30). The table
   is from before B29, with two requests as the setting. With the busy camera of B28,
   three senders on 10 % upload loss held at "high", two runs each, what the
   viewer got of 45 frames a second:
@@ -430,7 +430,7 @@ what should change. Fixing an issue means flipping that assertion.
   (`videoFrameBuffer.add`). The server asks twice, 100 ms apart, so the
   second resend usually gets through. Not measured.
 
-- **Fixed: B1–B9 and B11–B29.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B30.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -877,7 +877,7 @@ what should change. Fixing an issue means flipping that assertion.
     one and 18.9 and 23.5 with 2 and 4, and without one the senders went on
     resending 848 to 1332 kbps.
     The limit was 2 (`MaxNacksPerLostPacket` in `internal/webrtc/peer.go`)
-    and is 3 since B29. Runs with 2, 3 and 4 could not be told apart by
+    and is 3 since B29 and 5 since B30. Runs with 2, 3 and 4 could not be told apart by
     picture here (two runs of one limit differ as much as two limits do;
     when each sender's ladder steps down decides more), so it was the
     smallest: two requests repair 99 % of what a random 10 % loss takes,
@@ -1032,11 +1032,58 @@ what should change. Fixing an issue means flipping that assertion.
     the limits could not be told apart: 8.2 and 9.4 fps with 2, 7.1 with 3,
     5.3 and 11.6 with 4; 22 to 38 s frozen and 8 to 15 % audio loss in
     every setting. The viewer's buffer held a frame 70 to 72 ms in every
-    run. The limit is 3: most of the gain for a third more resends. 4
-    measured better at 10 %; the server still asks for packets whose
-    resend has arrived, so with four requests three resends in four bring
-    a packet it already has, and it is left until that is mended.
+    run. The limit became 3: most of the gain for a third more resends. 4
+    measured better at 10 %; the server still asked for packets whose
+    resend had arrived, so with four requests three resends in four
+    brought a packet it already had. B30 mended that.
     `TestIngressAsksForALostVideoPacketAFewTimesOnly` follows the constant.
+  - B30, the server asking again for a packet whose resend had arrived:
+    the library's NACK generator (`pion/interceptor`, `pkg/nack`) logs what
+    arrives on the media stream and asks for the gaps every 100 ms. A
+    resend comes on the retransmission stream and never reached that log,
+    so a packet stayed missing for it and was asked for until the limit,
+    and the publisher resent it each time. The log is private to the
+    library. The server now has its own generator
+    (`internal/webrtc/nack_generator.go`, after the library's, the same in
+    when and how often it asks) that can be told a packet arrived; the
+    late branch of `queueVideoPacket` tells it through the publisher's
+    peer (`Peer.ResendArrived`). The responder, which answers the
+    receivers' requests, stays the library's. In the integration test the
+    publisher was asked 3 times for one lost packet, 2 of them after its
+    resend had arrived; now once.
+    Busy camera of B28, three senders held at "high" on random upload loss
+    for 30 s, what the viewer got of 45 frames a second:
+
+    | upload loss, round trip | generator, requests | the viewer got | frozen, summed | keyframes | resent per sender |
+    | --- | --- | --- | --- | --- | --- |
+    | 5 %, 20 ms | library's, 3 | 44.9 fps | 2.1 s | 0 | 86–105 kbps |
+    | 5 %, 20 ms | own, 5 | 44.9 fps | 2.0 s | 0 | 26–40 kbps |
+    | 10 %, 20 ms | library's, 3 | 41.7, 43.4 fps | 14.0, 9.7 s | 2, 1 | 155–208 kbps |
+    | 10 %, 20 ms | own, 3 | 43.4, 41.7 fps | 8.1, 14.0 s | 1, 2 | 74–92 kbps |
+    | 10 %, 20 ms | own, 4 | 43.3, 44.7 fps | 9.6, 10.6 s | 1, 0 | 65–78 kbps |
+    | 10 %, 20 ms | own, 5 | 44.9, 45.1 fps | 8.8, 10.3 s | 0, 0 | 66–81 kbps |
+    | 10 %, 160 ms | library's, 4 | 43.2, 44.6 fps | 37.0, 35.6 s | 1, 0 | 120–166 kbps |
+    | 10 %, 160 ms | own, 3 | 39.9 fps | 40.1 s | 3 | 94–99 kbps |
+    | 10 %, 160 ms | own, 5 | 44.9 fps | 39.6 s | 0 | 87–100 kbps |
+    | 20 %, 20 ms | own, 3 | 33.0 fps | 25.1 s | 5 | 13–55 kbps |
+    | 20 %, 20 ms | own, 5 | 40.1 fps | 15.7 s | 2 | 26–43 kbps |
+
+    A further request now costs a resend only when one is needed, so the
+    resends are the same at 3, 4 and 5, and less than half of what the
+    library's generator drew. The limit is 5
+    (`MaxNacksPerLostPacket`); it stays for the packets that never come,
+    the last ones of a camera that was turned off. On the slow round trip
+    the second request leaves before the first resend can be back, so
+    less is saved there. On `thin-uplink` (300 kbit and 8 %, Automatic)
+    the viewer got 9.6 fps with 3 and 6.8 with 5, 31 and 33 s frozen, 10
+    to 12 % audio loss, inside the spread of that link's runs (5 to 12
+    fps). One run each where one number stands; another session ran Go
+    tests on the machine during the runs with 5 requests at 5, 10 and 20 %
+    (load 14 to 24).
+    `TestIngressStopsAskingOnceTheResendArrived`, `TestNackGenerator*` in
+    `internal/webrtc/nack_generator_test.go`.
+    The generator is the library's code taken over: when the library is
+    brought up to date it has to be compared by hand.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
