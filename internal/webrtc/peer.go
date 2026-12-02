@@ -30,9 +30,19 @@ import (
 // 25 kbps at 2, 24 to 53 at 4, 60 to 108 at 8, and the viewer's picture was
 // not worse than without a limit in any run (15.5 fps and 29 s frozen at 2;
 // 10 fps and 51 s at 8). Runs of 2, 3 and 4 could not be told apart by
-// picture, so it is the smallest: two requests repair 99 % of what a 10 %
-// loss takes, and on a slow link every further one is a duplicate resend.
-const MaxNacksPerLostPacket = 2
+// picture then, and it was 2. That was a camera of a packet a frame, before
+// the server passed resends on (B26, B28). With a camera of 650 kbps, five
+// packets a frame, the packets that two requests leave unrepaired (one lost
+// packet in a hundred at 10 % loss) each freeze a viewer for about three
+// seconds, until its browser asks for a keyframe. Three cameras, what the
+// viewer got of 45 frames a second: at 10 % loss 34 to 37 with 2, 42 to 43
+// with 3, 45 with 4 (20 to 27 s, 10 to 14 s, 7 to 10 s frozen); at 20 %
+// loss 22 with 2 and 42 with 3. A sender resent 119 to 142 kbps at 2, 155
+// to 208 at 3, 217 to 256 at 4 of a stream of about 1000. On a link that
+// is full (300 kbit and 8 %) the three could not be told apart. It is 3:
+// most of the gain for a third more resends. Until the generator learns
+// that a resend arrived, every further request is mostly duplicates.
+const MaxNacksPerLostPacket = 3
 
 type Peer struct {
 	connection *pion.PeerConnection
