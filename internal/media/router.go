@@ -134,6 +134,9 @@ type publication struct {
 	// forwarding goroutine reported the stop), so a kept publication can be
 	// told apart from a live one when its publisher resumes.
 	readStopped atomic.Bool
+	// expiry is the pending timer that removes a kept publication unless its
+	// publisher re-publishes; guarded by r.mu. Re-arming stops the previous one.
+	expiry *time.Timer
 }
 
 // keptPublicationResumeTimeout bounds how long a publication kept for a
@@ -555,7 +558,12 @@ func NewRouter(config ...Limits) *Router {
 // or went back into a grace window (the next Register re-arms the expiry).
 // The caller must hold r.mu.
 func (r *Router) expireKeptPublicationLocked(pub *publication) {
-	time.AfterFunc(r.keptPublicationTimeout, func() {
+	// Only the latest deadline counts: an earlier timer left running would
+	// remove the publication before the resumed publisher had its full window.
+	if pub.expiry != nil {
+		pub.expiry.Stop()
+	}
+	pub.expiry = time.AfterFunc(r.keptPublicationTimeout, func() {
 		r.mu.RLock()
 		_, held := r.heldSources[pub.sourceID]
 		current := r.pubs[pub.key] == pub && !held && r.peers[pub.sourceID] != pub.source
@@ -2036,7 +2044,8 @@ func (r *Router) reportPublicationReadStop(pub *publication, err error) {
 	// Set before the check below so that either this report or a concurrent
 	// Register of the resumed peer arms the kept publication's expiry.
 	pub.readStopped.Store(true)
-	r.mu.RLock()
+	// Write lock: expireKeptPublicationLocked re-arms pub.expiry under r.mu.
+	r.mu.Lock()
 	stillRegistered := r.pubs[pub.key] == pub
 	keep := stillRegistered && r.keepStoppedPublicationLocked(pub)
 	if keep {
@@ -2046,7 +2055,7 @@ func (r *Router) reportPublicationReadStop(pub *publication, err error) {
 			r.expireKeptPublicationLocked(pub)
 		}
 	}
-	r.mu.RUnlock()
+	r.mu.Unlock()
 	if keep {
 		slog.Default().Info("media_publication_kept_for_resume",
 			"source_id", pub.sourceID, "role", pub.role, "layer", pub.layer, "error", err)
