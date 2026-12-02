@@ -1960,15 +1960,35 @@ async function sampleCleanViewerSteadyState(viewer, remoteName, { durationMs = 1
   const samples = [];
   const started = Date.now();
   while (Date.now() - started < durationMs) {
-    const sample = await viewer.evaluate(({ id, selfID }) => {
+    const sample = await viewer.evaluate(async ({ id, selfID }) => {
       const tile = document.querySelector(`li[data-participant-id='${id}']`);
       const self = document.querySelector(`li[data-participant-id='${selfID}']`);
+      // Cumulative encoded video frames of the viewer's own camera sender;
+      // null when it has no sender (camera off or not yet negotiated).
+      let encoded = null;
+      try {
+        const stats = await cameraSender?.getStats?.();
+        if (stats) {
+          encoded = 0;
+          stats.forEach((report) => {
+            if (report.type === "outbound-rtp" && report.kind === "video") encoded += report.framesEncoded || 0;
+          });
+        }
+      } catch {
+        encoded = null;
+      }
       return {
         quality: tile?.dataset.quality || "missing",
         stalled: tile?.getAttribute("data-video-stalled") === "true",
         status: document.querySelector("#status")?.textContent || "",
         selfConnection: self?.dataset.connection || "missing",
-        layer: cameraLayer
+        selfCamera: self?.dataset.camera || "missing",
+        layer: cameraLayer,
+        // Per-sender camera caps (participant ID -> layer, only senders capped
+        // below the global layer) and the last subscription payload sent.
+        senderLayers: { ...cameraSenderLayers },
+        subscription: lastVideoSubscriptionPayload || "",
+        encoded
       };
     }, { id: remoteID, selfID });
     samples.push({ ...sample, atMs: Date.now() - started });
@@ -2023,12 +2043,42 @@ async function scenarioMixedQualityRoom() {
       `P1's own status line showed a connection problem during steady state: ${[...new Set(warm.map((s) => s.status))].join(" | ")}`);
     expectStrict(!steady.some((sample) => sample.selfConnection === "disconnected"),
       `P1's own tile reached dataset.connection="disconnected" during steady state: ${[...new Set(steady.map((s) => s.selfConnection))].join(",")}`);
+    // The clean viewer's own camera is never the one the room pauses.
+    expectStrict(!warm.some((sample) => sample.selfCamera === "paused"),
+      `P1's own tile reached dataset.camera="paused" during steady state: ${[...new Set(warm.map((s) => s.selfCamera))].join(",")}`);
+    // Outbound video on P1 keeps encoding across the window (skipped when the
+    // page exposes no camera sender stats).
+    const encodedSamples = warm.map((sample) => sample.encoded).filter((value) => value !== null);
+    if (encodedSamples.length >= 2) {
+      expectStrict(encodedSamples.at(-1) > encodedSamples[0],
+        `P1's outbound video framesEncoded did not increase across steady state: ${encodedSamples.join(",")}`);
+    } else {
+      console.log("[mixed] no outbound camera stats on P1; skipped the framesEncoded check");
+    }
     // The requested camera layer is only sent when the server runs simulcast;
     // judge it only then, so a simulcast-off run does not fake the check.
     if (await pages.get("P1").evaluate(() => simulcastEnabled)) {
       const notLow = warm.filter((sample) => sample.layer !== "low").length / warm.length;
       expectStrict(notLow >= 0.8,
         `P1 requested the low camera layer in ${Math.round((1 - notLow) * 100)}% of steady samples while P2/P3 were bad: ${warm.map((s) => s.layer).join(",")}`);
+      // Per-sender caps: a bad sender is capped below the global layer in most
+      // steady samples, and the clean P4 is never capped.
+      const p2ID = await participantIDFor(pages.get("P1"), names[1]);
+      const p3ID = await participantIDFor(pages.get("P1"), names[2]);
+      const p4ID = await participantIDFor(pages.get("P1"), names[3]);
+      const cappedShare = warm.filter((sample) => p2ID in sample.senderLayers || p3ID in sample.senderLayers).length / warm.length;
+      expectStrict(cappedShare >= 0.6,
+        `P2 or P3 was capped below the global camera layer in only ${Math.round(cappedShare * 100)}% of steady samples: ${warm.map((s) => JSON.stringify(s.senderLayers)).join(" ")}`);
+      expectStrict(!warm.some((sample) => p4ID in sample.senderLayers),
+        `clean P4 was capped below the global camera layer on P1's page: ${warm.map((s) => JSON.stringify(s.senderLayers)).join(" ")}`);
+      // The last subscription payload P1 sent: when it carries camera_layers,
+      // the clean P4 must not be among them.
+      const lastSubscription = steady.at(-1)?.subscription || "";
+      if (lastSubscription.includes("camera_layers")) {
+        const { camera_layers: cameraLayers = {} } = JSON.parse(lastSubscription);
+        expectStrict(!(p4ID in cameraLayers),
+          `P1's last video subscription listed the clean P4 in camera_layers: ${lastSubscription}`);
+      }
     } else {
       console.log("[mixed] simulcast is off; skipped the clean viewer's requested camera layer check");
     }
