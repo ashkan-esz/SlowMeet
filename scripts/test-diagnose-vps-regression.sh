@@ -119,12 +119,15 @@ test_profile_failure_not_reported() {
 }
 
 # 50: the UDP socket count must not depend on gawk. Debian and Ubuntu ship mawk
-# as awk, which rejects strtonum(), so the check runs with mawk when present.
+# as awk, which rejects strtonum(). Without mawk this check cannot guard that
+# regression (gawk would mask it), so a missing mawk is a failure, not a pass.
 test_udp_socket_count_portable_awk() {
-  mkdir -p "$tmp/awkbin"
-  if command -v mawk >/dev/null 2>&1; then
-    ln -sf "$(command -v mawk)" "$tmp/awkbin/awk"
+  if ! command -v mawk >/dev/null 2>&1; then
+    fail "UDP socket count is computed with mawk (mawk not installed; install it to run this check)"
+    return
   fi
+  mkdir -p "$tmp/awkbin"
+  ln -sf "$(command -v mawk)" "$tmp/awkbin/awk"
   # Ports 0xC350 (50000) and 0xC364 (50020) are in range; 0x1F90 (8080) is not.
   cat >"$tmp/udp" <<'EOF'
   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
@@ -180,8 +183,11 @@ test_baseline_pointer_in_user_state() {
 
 # 58: an interrupted profile must not leave the admin password on disk. The
 # script is stopped with SIGTERM while the (slow) profile request is running.
+# The fake curl logs the profile URL and the -H input it received, so the TERM
+# is sent only after the request is in flight with the password header attached.
 test_no_password_file_after_interrupt() {
   rm -f "$tmp/tmpdir"/* 2>/dev/null
+  : >"$tmp/curl.log"
   (
     export FAKE_CURL_PORT=8080 FAKE_CURL_HANG=1 SLOWMEET_ENV_FILE="$tmp/none.env"
     exec env -u HTTP_PUBLISH_PORT PATH="$bin:$PATH" HOME="$tmp/home" TMPDIR="$tmp/tmpdir" \
@@ -190,7 +196,23 @@ test_no_password_file_after_interrupt() {
       bash "$script" profile
   ) >"$tmp/int.out" 2>&1 &
   pid=$!
-  sleep 1
+  # Bounded poll until the fake curl has logged the profile URL and the header
+  # it was handed (a bare sleep could send TERM before the request starts).
+  in_flight=0
+  for _ in $(seq 1 100); do
+    if grep -q 'debug/pprof/profile' "$tmp/curl.log" 2>/dev/null \
+      && grep -q 'X-Admin-Password: sekret' "$tmp/curl.log" 2>/dev/null; then
+      in_flight=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [ "$in_flight" -ne 1 ]; then
+    kill -TERM "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    fail "interrupted profile leaves no password header file (request never reached curl)"
+    return
+  fi
   kill -TERM "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
   sleep 3
