@@ -294,8 +294,9 @@
           // A budget cut: seed the frame rate in proportion to how far the
           // measured share overshoots the new cap, so the sender starts near
           // the link. A share already under the new cap keeps its frame rate.
-          frameRate = Math.max(minimumFrameRate, Math.min(frameRate,
-            Math.ceil(maxFrameRate * Math.min(1, nextBitrate / lastMeasuredBitrate))));
+          // The configured cap wins over the 5 fps floor, so a cap below 5 is not exceeded.
+          frameRate = Math.min(maxFrameRate, Math.max(minimumFrameRate, Math.min(frameRate,
+            Math.ceil(maxFrameRate * Math.min(1, nextBitrate / lastMeasuredBitrate)))));
         }
         resolutionScale = Math.min(maximumResolutionScale, Math.max(1, resolutionScale));
         previousBytes = undefined;
