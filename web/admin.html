@@ -4,7 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="application-name" content="{{APP_NAME}}">
-  <title>{{APP_NAME}} admin</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0d131b">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="/icon.png" type="image/png">
+  <title>Admin · {{APP_NAME}}</title>
   <link rel="stylesheet" href="/css/style.css">
 </head>
 <body class="admin-page">
@@ -52,7 +56,7 @@
       <section id="overview" class="admin-section" aria-labelledby="overview-title">
         <div class="section-heading section-heading--admin">
           <div>
-            <h2 id="overview-title">Current meeting health</h2>
+            <h2 id="overview-title">Meeting health</h2>
           </div>
         </div>
       <section class="admin-summary" aria-label="Service summary">
@@ -86,16 +90,16 @@
             <div>
               <h2 id="settings-title">Meeting settings</h2>
             </div>
-            <span id="save-state" class="status-chip">Protected</span>
+            <span id="save-state" class="status-chip">Locked</span>
           </div>
-          <p class="card-copy">Changes apply to the active meeting and media policy is broadcast to connected clients.</p>
+          <p class="card-copy">Changes apply to the live meeting right away.</p>
           <form id="admin-form" class="admin-form">
             <fieldset class="access-policy">
               <legend>Access</legend>
               <div class="form-field">
                 <label for="password">Admin password</label>
                 <input id="password" type="password" autocomplete="current-password" aria-describedby="password-help">
-                <span id="password-help" class="field-help">Required when the service is protected; never stored or logged.</span>
+                <span id="password-help" class="field-help">Needed to view and change settings. It is never stored or logged.</span>
               </div>
             </fieldset>
             <p id="validation-summary" class="validation-summary" role="alert" hidden></p>
@@ -131,12 +135,12 @@
                     <option value="very-good">Very good</option>
                     <option value="ultra">Ultra</option>
                   </select>
-                  <span class="field-help">Hard ceiling for participant profiles.</span>
+                  <span class="field-help">Participants cannot choose a profile above this.</span>
                 </div>
                 <div class="form-field">
                   <label for="video-bitrate">Maximum video bitrate</label>
                   <div class="input-with-unit"><input id="video-bitrate" type="number" min="1" step="0.1" value="500"><span aria-hidden="true">kbps</span></div>
-                  <span class="field-help">The server receives this as bits per second.</span>
+                  <span class="field-help">Upper limit for each participant's video.</span>
                 </div>
                 <div class="form-field">
                   <label for="video-fps">Maximum video FPS</label>
@@ -195,7 +199,7 @@
         <section id="network" class="admin-card" aria-labelledby="network-title">
           <div class="card-heading">
             <div>
-              <h2 id="network-title">Latest signal</h2>
+              <h2 id="network-title">Network health</h2>
             </div>
             <span id="network-health-status" class="status-chip" data-level="unknown">No sample</span>
           </div>
@@ -218,13 +222,13 @@
         <section class="admin-card policy-card" aria-labelledby="policy-title">
           <div class="card-heading">
             <div>
-              <h2 id="policy-title">What the room allows</h2>
+              <h2 id="policy-title">Room policy</h2>
             </div>
           </div>
           <dl id="policy-summary" class="policy-summary">
-            <div><dt>Video</dt><dd>Enter admin password below</dd></div>
-            <div><dt>Audio</dt><dd>Enter admin password below</dd></div>
-            <div><dt>Features</dt><dd>Enter admin password below</dd></div>
+            <div><dt>Video</dt><dd>Enter the admin password to view</dd></div>
+            <div><dt>Audio</dt><dd>Enter the admin password to view</dd></div>
+            <div><dt>Features</dt><dd>Enter the admin password to view</dd></div>
           </dl>
         </section>
         </div>

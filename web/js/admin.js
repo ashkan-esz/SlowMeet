@@ -123,7 +123,7 @@ function renderPolicySummary(values) {
   const summaryValues = policySummary.querySelectorAll("dd");
   if (summaryValues.length < 3) return;
   if (!values.default_video_quality && !values.max_video_quality) {
-    summaryValues.forEach((value) => { value.textContent = "Enter admin password below"; });
+    summaryValues.forEach((value) => { value.textContent = "Enter the admin password to view"; });
     return;
   }
   const videoQuality = values.default_video_quality || "Unknown";
@@ -397,7 +397,7 @@ function loadSettings({silent = false} = {}) {
       });
       if (response.status === 401) {
         renderPolicySummary(settingsValues);
-        document.querySelector("#save-state").textContent = "Protected";
+        document.querySelector("#save-state").textContent = "Locked";
         password.value = "";
         if (!silent) status.textContent = "Admin password rejected.";
         return false;
@@ -446,7 +446,7 @@ form.addEventListener("submit", async (event) => {
     if (response.status === 401) {
       status.textContent = "Admin password rejected.";
       password.value = "";
-      document.querySelector("#save-state").textContent = "Protected";
+      document.querySelector("#save-state").textContent = "Locked";
     } else if (response.status === 400) {
       status.textContent = `Settings rejected: ${await response.text()}`;
       recordEvent("Settings rejected", "danger");

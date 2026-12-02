@@ -119,7 +119,7 @@ assert.deepEqual(servers[1].urls.length, 4, "filtering should not mutate the ser
 const appSource = fs.readFileSync(path.join(__dirname, "..", "web/js/app.js"), "utf8");
 assert.match(appSource, /const connectionActivePath = document\.querySelector\("#connection-active-path"\);/,
   "the Live status card must have an active-path line");
-assert.match(appSource, /function describeActivePath\(icePath\) \{[\s\S]*?if \(!icePath\) return "measuring…";[\s\S]*?relay — TURN over \$\{protocol\}/,
+assert.match(appSource, /function describeActivePath\(icePath\) \{[\s\S]*?if \(!icePath\) return "measuring…";[\s\S]*?relay \(\$\{protocol\}\)/,
   "the active path should describe relay usage from the selected candidate pair");
 assert.match(appSource, /Object\.assign\(connectionMetrics, next\);\s*updateConnectionActivePath\(\);/,
   "the active path line must refresh with every diagnostics sample");
@@ -208,14 +208,14 @@ assert.match(appSource, /peerFirstConnectedAtMs !== null && Date\.now\(\) - peer
   "a direct path that dies right after first connecting fills the failover latch at once");
 assert.match(appSource, /appliedConnectionMethod = effectiveMethod;\s*peerFirstConnectedAtMs = null;/,
   "a rebuilt peer records the method it was built for and restarts the early-death window");
-assert.match(indexSource, /<option value="turn-tcp-rotate">TURN over TCP \(rotating\)<\/option>\s*<option value="turn-tls-rotate">TURN over TLS \(rotating\)<\/option>/);
+assert.match(indexSource, /<option value="turn-tcp-rotate">Relay \(TCP, rotating\)<\/option>\s*<option value="turn-tls-rotate">Relay \(secure, rotating\)<\/option>/);
 
 // The join page offers the same connection types as in-meeting Settings, as a
 // visible field between the password and the device check.
 const joinField = indexSource.match(/<div class="form-field" id="join-connection-method-field"([^>]*)>([\s\S]*?)<\/div>/);
 assert.ok(joinField, "the join form must contain the connection-type field");
 assert.doesNotMatch(joinField[1], /hidden/, "the join connection-type field must be visible");
-assert.match(joinField[2], /<label for="join-connection-method">Connection type<\/label>/);
+assert.match(joinField[2], /<label for="join-connection-method">Connection method<\/label>/);
 const optionValues = (markup) => [...markup.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
 const settingsSelect = indexSource.match(/<select id="settings-connection-method"[\s\S]*?<\/select>/);
 assert.ok(settingsSelect, "the in-meeting settings selector must exist");

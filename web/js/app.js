@@ -98,6 +98,29 @@ const stopMediaTest = document.querySelector("#stop-media-test");
 const deviceTestStatus = document.querySelector("#device-test-status");
 const secureOriginWarning = document.querySelector("#secure-origin-warning");
 const applicationName = document.querySelector("meta[name=application-name]")?.content || document.title;
+const baseDocumentTitle = document.title;
+const roomMark = document.querySelector(".room-mark");
+// The mark beside the meeting title is the application's initial, whatever
+// APP_NAME the server was started with.
+if (roomMark) roomMark.textContent = (Array.from(applicationName.trim())[0] || "").toUpperCase();
+
+// The tab title follows the meeting so a participant working in another tab
+// can tell what changed: unread chat first, then a lost connection, then the
+// size of the room. Outside a meeting it is the page's own title.
+function updateDocumentTitle() {
+  let title = baseDocumentTitle;
+  if (!meeting.hidden) {
+    const count = participantElements.size;
+    const connectionStatus = connectionMetrics.status;
+    if (unreadMessages > 0) title = `(${unreadMessages}) ${applicationName}`;
+    else if (connectionStatus === "Reconnecting") title = `Reconnecting… · ${applicationName}`;
+    else if (connectionStatus === "Offline") title = `Offline · ${applicationName}`;
+    else title = `${applicationName} · ${count} ${count === 1 ? "person" : "people"}`;
+  } else if (meetingEnded && !meetingEnded.hidden) {
+    title = `You left · ${applicationName}`;
+  }
+  if (document.title !== title) document.title = title;
+}
 const chatToggle = document.querySelector("#chat");
 const participantsButton = document.querySelector("#participants-button");
 const mobilePeople = document.querySelector("#mobile-people");
@@ -188,7 +211,7 @@ function renderConnectionHistory() {
   if (eventList) {
     eventList.replaceChildren(...snapshot.stateTransitions.map((event) => {
       const item = document.createElement("li");
-      item.textContent = `${formatHistoryTime(event.at)} — ${event.state === "ice" ? "ICE" : "Connection"} state: ${event.value}${event.initial ? " (initial)" : ""}`;
+      item.textContent = `${formatHistoryTime(event.at)} — ${event.state === "ice" ? "Network" : "Connection"} state: ${event.value}${event.initial ? " (initial)" : ""}`;
       return item;
     }));
   }
@@ -818,9 +841,10 @@ function updateParticipantCount() {
   if (participantCountBadge) {
     participantCountBadge.textContent = String(count);
     updateControlLabel(participantsButton, meetingSidebar.getAttribute("aria-hidden") === "false"
-      ? "Close meeting controls" : "Open participants");
+      ? "Close meeting controls" : "Open people list");
   }
   renderPeopleList();
+  updateDocumentTitle();
 }
 
 function syncAutomaticParticipantPin() {
@@ -1339,6 +1363,15 @@ if (supportsMeetingFullscreen) {
 let unreadMessages = 0;
 let chatPinnedToBottom = true;
 const chatHistoryTracker = window.SlowMeetChatHistory ? window.SlowMeetChatHistory.newChatHistoryTracker() : null;
+// The join form's status line is styled as an error by default. Progress
+// messages all end with an ellipsis ("Joining meeting…"), which marks them as
+// neutral wherever in this file they are written.
+if (status && typeof MutationObserver === "function") {
+  new MutationObserver(() => {
+    const level = status.textContent.trim().endsWith("…") ? "info" : "";
+    if ((status.dataset.level || "") !== level) status.dataset.level = level;
+  }).observe(status, { childList: true, characterData: true, subtree: true });
+}
 const statusRouter = window.SlowMeetMeetingStatus
   ? window.SlowMeetMeetingStatus.createMeetingStatusRouter({
     joinStatus: status,
@@ -1608,6 +1641,7 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
     // Replayed history is not new traffic: no unread bump and no toast.
     if (!replayed) {
       unreadMessages += 1;
+      updateDocumentTitle();
       if (chatBadge) {
         chatBadge.hidden = false;
         chatBadge.textContent = String(unreadMessages);
@@ -1682,6 +1716,7 @@ function setChatOpen(open, trigger = null, restoreFocus = true) {
   }
   if (open) {
     unreadMessages = 0;
+    updateDocumentTitle();
     if (chatBadge) chatBadge.hidden = true;
     chatToggle?.classList.remove("has-unread");
     setTimeout(() => chatInput?.focus(), 0);
@@ -1760,7 +1795,7 @@ connectionPopoverRetry?.addEventListener("click", () => {
     directDisconnectCounted = false;
     // A restart on a peer that never leaves "connected" fires no state
     // change to clear this, so it also times out on its own.
-    showStatus("Restarting media...", { kind: "recovery", duration: 8000 });
+    showStatus("Restarting media…", { kind: "recovery", duration: 8000 });
     requestIceRestart(peer, socket, socketGeneration);
     return;
   }
@@ -1820,7 +1855,7 @@ audioOnly?.addEventListener("change", () => {
     cameraRequested = false;
     const videoStop = screenStream ? stopScreenShare() : setVideoSending(false);
     videoStop.catch(() => {});
-    showToast("Video paused to protect audio");
+    showToast("Video paused to protect audio.");
   } else {
     cameraRequested = cameraBeforeAudioOnly && selectedCameraQuality !== "off";
     setVideoSending(cameraRequested).catch(() => {});
@@ -1850,7 +1885,7 @@ function setSelfViewVisibility(visible, notify = true) {
   if (!selfViewVisible && pinnedParticipantIDs.includes(localParticipantID)) setPinnedParticipant(localParticipantID);
   updateParticipantPagination();
   renderMeetingLayout();
-  if (notify) showToast(selfViewVisible ? "Self-view shown" : "Self-view hidden; your camera is still on");
+  if (notify) showToast(selfViewVisible ? "Self-view shown" : "Self-view hidden. Your camera is still on.");
 }
 selfView?.addEventListener("change", () => setSelfViewVisibility(selfView.checked));
 more?.addEventListener("click", () => setOpenPanel("settings", more));
@@ -2661,7 +2696,12 @@ async function refreshICEConfig(sessionToken) {
       if (Array.isArray(config.connection_methods)) {
         config.connection_methods.forEach((method) => {
           if (!method || typeof method.id !== "string") return;
-          connectionMethodOptions.set(method.id, method);
+          // The server names methods in protocol terms ("TURN over TCP");
+          // participants see the plain-language name everywhere a label shows.
+          connectionMethodOptions.set(method.id, {
+            ...method,
+            label: window.SlowMeetCopy.connectionMethodLabel(method.id, method.label)
+          });
         });
       }
       connectionMethodOptions.set("auto", connectionMethodOptions.get("auto") || {
@@ -2722,8 +2762,13 @@ function refreshConnectionMethodSelectors({ authoritative = true } = {}) {
     [...select.options].forEach((option) => {
       const method = connectionMethodOptions.get(option.value);
       option.disabled = !method?.enabled;
-      option.textContent = method?.label || option.textContent.replace(/ \(.*\)$/, "");
-      if (!method?.enabled) option.textContent += ` (${method?.reason || "unavailable"})`;
+      option.textContent = method?.label || window.SlowMeetCopy.connectionMethodLabel(option.value, option.textContent);
+      // Relay names already carry a parenthesis ("Relay (UDP)"), so the
+      // reason follows a dash rather than a second pair of brackets.
+      if (!method?.enabled) {
+        const reason = method?.reason || "unavailable";
+        option.textContent += ` — ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`;
+      }
       option.title = method?.reason || "";
     });
     select.value = connectionMethodOptions.get(connectionMethod)?.enabled ? connectionMethod : "auto";
@@ -2738,7 +2783,7 @@ function refreshConnectionMethodSelectors({ authoritative = true } = {}) {
   const help = reason || "Choose a network path for this meeting.";
   if (joinConnectionMethodHelp) {
     joinConnectionMethodHelp.textContent = reason ||
-      "Automatic suits most networks. Choose a relay type if calls keep reconnecting.";
+      "Automatic suits most networks. Choose a relay if calls keep reconnecting.";
   }
   if (settingsConnectionMethodHelp) settingsConnectionMethodHelp.textContent = help;
   updateConnectionMethodSummary();
@@ -2766,10 +2811,10 @@ function describeActivePath(icePath) {
   if (!icePath) return "measuring…";
   if (icePath.startsWith("TURN")) {
     const protocol = icePath.split("/")[1];
-    return protocol ? `relay — TURN over ${protocol}` : "relay — TURN";
+    return protocol ? `relay (${protocol})` : "relay";
   }
   const protocol = icePath.split("/")[1];
-  return protocol ? `direct — ${protocol}` : "direct";
+  return protocol ? `direct (${protocol})` : "direct";
 }
 
 function updateConnectionActivePath() {
@@ -3468,7 +3513,7 @@ function setSidebarOpen(open, trigger = null, restoreFocus = true) {
   meeting.classList.toggle("sidebar-open", open);
   connection.setAttribute("aria-expanded", String(open));
   participantsButton?.setAttribute("aria-expanded", String(open));
-  if (participantsButton) updateControlLabel(participantsButton, open ? "Close meeting controls" : "Open participants");
+  if (participantsButton) updateControlLabel(participantsButton, open ? "Close meeting controls" : "Open people list");
   more?.setAttribute("aria-expanded", String(open));
   if (more) {
     const moreLabel = open
@@ -3740,7 +3785,7 @@ function bindRemoteTrack({ streams, track, receiver }) {
       if (remoteAudioElements.size > 0) enableAudio.hidden = true;
     }).catch(() => {
       enableAudio.hidden = false;
-      showStatus("Click “Enable remote audio” to hear participants.");
+      showStatus("Select “Turn on sound” to hear the room.");
     });
   }
 }
@@ -4143,7 +4188,7 @@ enableAudio.addEventListener("click", async () => {
     }
   }
   enableAudio.hidden = blocked || remoteAudioElements.size === 0;
-  if (!blocked) showStatus("Remote audio enabled.", statusConfirmationOptions);
+  if (!blocked) showStatus("Sound is on.", statusConfirmationOptions);
 });
 fetch("/config").then((response) => response.json()).then((config) => {
   noteServerVideoCodecs(config.video_codecs, config.default_video_codec);
@@ -4257,7 +4302,7 @@ async function refreshRoomRoster() {
   const controller = new AbortController();
   roomRosterController = controller;
   const requestVersion = ++roomRosterRequestVersion;
-  if (!roomRosterHasLoaded) setRoomRosterStatus("Loading participants...");
+  if (!roomRosterHasLoaded) setRoomRosterStatus("Loading participants…");
 
   try {
     const response = await fetch("/room/participants", {
@@ -4401,7 +4446,7 @@ function connectSocket(name, password) {
     if (generation !== socketGeneration) return;
     const message = parseSignalingMessage(data);
     if (!message) {
-      showStatus("Received an invalid server message.");
+      showStatus("The server sent an unexpected message. Rejoin if the meeting stops responding.");
       return;
     }
     handleWebRTCMessage(message, generation);
@@ -4556,9 +4601,10 @@ function connectSocket(name, password) {
       if (!routing.statusText) {
         console.warn("Server rate-limited background update", message.request_type, message.error);
       } else {
-        status.textContent = message.error === "meeting is full"
-          ? "This room is full. Try again after someone leaves."
-          : message.error;
+        // The server's wording is terse protocol text; show the sentence
+        // written for participants and keep the original for debugging.
+        console.warn("Server error", message.request_type, message.code, message.error);
+        status.textContent = window.SlowMeetCopy.friendlyServerError(message);
       }
       if (meeting.hidden && routing.joinReset) joinButton.disabled = false;
       return;
@@ -4596,6 +4642,7 @@ function connectSocket(name, password) {
         form.hidden = true;
         meeting.hidden = false;
         if (meetingEnded) meetingEnded.hidden = true;
+        updateDocumentTitle();
         status.textContent = "";
         statusRouter?.clear();
         if (Array.isArray(message.chat_history)) {
@@ -4730,14 +4777,16 @@ function connectSocket(name, password) {
       return;
     }
     const delay = reconnectStep.delayMs;
-    showStatus(`Reconnecting in ${Math.ceil(delay / 1000)}s...`);
+    showStatus(`Reconnecting in ${Math.ceil(delay / 1000)}s…`);
     reconnectTimer = setTimeout(() => {
       resetMediaConnection();
       connectSocket(nameInput.value.trim(), passwordInput.value);
     }, delay);
   });
   currentSocket.addEventListener("error", () => {
-    if (generation === socketGeneration) status.textContent = "Unable to connect.";
+    if (generation === socketGeneration) {
+      status.textContent = "Could not reach the server. Check your connection and try again.";
+    }
   });
 }
 
@@ -4866,7 +4915,7 @@ async function startWebRTC() {
     cameraRequested = true;
   }
   if (!currentReconnectToken) {
-    showStatus("The meeting session could not be authenticated. Reconnecting...");
+    showStatus("The meeting session could not be authenticated. Reconnecting…");
     currentSocket?.close();
     return;
   }
@@ -4874,7 +4923,7 @@ async function startWebRTC() {
   if (generation !== socketGeneration || socket !== currentSocket ||
       currentSocket?.readyState !== WebSocket.OPEN) return;
   if (!credentialsReady) {
-    showStatus("Connection settings could not be refreshed. Reconnecting...");
+    showStatus("Connection settings could not be refreshed. Reconnecting…");
     currentSocket?.close();
     return;
   }
@@ -4888,7 +4937,7 @@ async function startWebRTC() {
       autoTurnFailoverStrikes < autoTurnFailoverStrikesLimit) {
     // The memory shortcut (not the strike-based failover) picked the relay.
     const relayLabel = connectionMethodOptions.get(effectiveMethod)?.label || "a relay";
-    showToast(`Connecting via ${relayLabel} — direct UDP failed recently.`, "warning");
+    showToast(`Direct connection failed recently. Connecting through ${relayLabel}.`, "warning");
   }
   if (window.SlowMeetConnectionMethods.requiresConfiguredICEServers(effectiveMethod) &&
       selectedICEServers.length === 0) {
@@ -4920,7 +4969,7 @@ async function startWebRTC() {
     offerTimeoutMs: 15000,
     onTimeout: () => {
       if (!isCurrentWebRTC(generation, currentPeer, currentSocket)) return;
-      showStatus("Media negotiation timed out. Reconnecting...");
+      showStatus("Media negotiation timed out. Reconnecting…");
       currentSocket.close();
     },
     sendOffer: () => enqueuePeerNegotiation(async () => {
@@ -5230,6 +5279,7 @@ function setConnection(level, label) {
   updateConnectionSummary(normalizedLevel, normalizedLabel);
   lastConnectionLevel = normalizedLevel;
   connectionMetrics.status = normalizedLabel;
+  updateDocumentTitle();
   updateConnectionMetrics({ ice: peer?.iceConnectionState, timestamp: Date.now() });
   pendingConnectionLevel = "";
   pendingConnectionSamples = 0;
@@ -5280,7 +5330,7 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
     setParticipantConnectionState("disconnected");
     status.textContent = iceRestartAttempts >= maxIceRestartAttempts
       ? connectionMethodFailureMessage()
-      : "Restarting media...";
+      : "Restarting media…";
     if (iceRestartAttempts >= maxIceRestartAttempts) {
       showStatus(connectionMethodFailureMessage(), { kind: "recovery" });
       scheduleExhaustedMediaReconnect(targetPeer, targetSocket, generation);
@@ -5292,7 +5342,7 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
   if (targetPeer.connectionState === "disconnected" || targetPeer.iceConnectionState === "disconnected") {
     setConnection("fair", "Reconnecting");
     setParticipantConnectionState("disconnected");
-    status.textContent = restartRequested ? "Restarting media..." : "Reconnecting media...";
+    status.textContent = restartRequested ? "Restarting media…" : "Reconnecting media…";
     if (!restartRequested && iceRestartAttempts >= maxIceRestartAttempts) {
       setConnection("poor", "Offline");
       showStatus(connectionMethodFailureMessage(), { kind: "recovery" });
@@ -5305,7 +5355,7 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
   }
 
   setConnection("", "Connecting");
-  status.textContent = restartRequested ? "Restarting media..." : "Connecting media...";
+  status.textContent = restartRequested ? "Restarting media…" : "Connecting media…";
 }
 
 // Counts one direct-led disconnect episode toward the TURN/TCP handoff.
@@ -5348,11 +5398,11 @@ function handOffAutomaticToRelay(targetPeer, targetSocket, generation) {
   recordDirectUdpFailure();
   if (effectiveConnectionMethod() === appliedConnectionMethod) return false;
   if (isCurrentWebRTC(generation, targetPeer, targetSocket) && switchConnectionMethodInPlace()) {
-    status.textContent = "Switching to relay...";
+    status.textContent = "Switching to relay…";
     return true;
   }
   restartRequested = true;
-  status.textContent = "Reconnecting media...";
+  status.textContent = "Reconnecting media…";
   scheduleExhaustedMediaReconnect(targetPeer, targetSocket, generation);
   return true;
 }
@@ -5717,7 +5767,7 @@ function requestIceRestart(targetPeer, targetSocket, generation) {
     targetSocket.send(JSON.stringify({ version: 1, type: "ice_restart" }));
     restartRequested = true;
     iceRestartAttempts += 1;
-    status.textContent = "Restarting media...";
+    status.textContent = "Restarting media…";
     return true;
   } catch (_) {
     return false;
@@ -6657,7 +6707,7 @@ async function runDiagnosticsUpdate() {
     if (!videoSuspended) {
       await setVideoSending(false, true);
       addChatSystem("Auto quality dropped to audio only");
-      showToast("Your video paused to protect audio");
+      showToast("Your video was paused to protect audio.");
     }
   } else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable)) {
     recoverySamples = 0;
@@ -6807,15 +6857,22 @@ function applyProfile(name, targetPeer = peer, targetStream = localStream, optio
   return senderParameterChain;
 }
 
+// The name a participant sees for a video profile: the text of its entry in
+// the Video profile menu ("Very slow"), not the id the code uses ("very-slow").
+function profileLabel(name) {
+  const option = [...(profile?.options || [])].find((item) => item.value === name);
+  return option?.textContent || name;
+}
+
 async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
   const resolvedProfile = options.resolvedProfile || resolveVideoProfile(name, targetStream);
   if (!resolvedProfile) return;
   const { selected, requested, bitrate, fps, width, height, audioBitrate } = resolvedProfile;
   if (effectiveProfile) {
     effectiveProfile.textContent =
-      `Requested: ${selected?.name || "unknown"}; effective: ${requested.name} ` +
-      `${Math.round(width)}x${Math.round(height)} / ` +
-      `${fps} FPS / ${Math.round(bitrate / 1000)} kbps video / ${Math.round(audioBitrate / 1000)} kbps audio`;
+      `Current quality: ${profileLabel(requested.name)} · ${Math.round(width)}×${Math.round(height)} · ${fps} fps · ` +
+      `${Math.round(bitrate / 1000)} kbps video · ${Math.round(audioBitrate / 1000)} kbps audio` +
+      (selected?.name && selected.name !== requested.name ? ` (requested ${profileLabel(selected.name)})` : "");
   }
   const videoTrack = targetStream?.getVideoTracks()[0];
   if (!options.captureConstraintsApplied && !isCaptureDownStep(videoTrack, height)) {
@@ -7703,12 +7760,12 @@ camera.addEventListener("click", async () => {
   const cameraOn = camera.getAttribute("aria-pressed") === "true";
   const requestedTarget = !(cameraRequestedTarget ?? cameraOn);
   if (requestedTarget && audioOnly?.checked) {
-    showToast("Turn off Protect audio before enabling the camera");
+    showToast("Turn off Protect audio before turning the camera on.");
     return;
   }
   if (requestedTarget && selectedCameraQuality === "off") {
     cameraQuality?.focus();
-    showToast("Choose a camera quality before turning the camera on");
+    showToast("Choose a camera quality before turning the camera on.");
     return;
   }
   await requestCameraState(requestedTarget, {
@@ -7880,16 +7937,18 @@ leave.addEventListener("click", () => {
   form.hidden = true;
   hiddenParticipantIDs.clear();
   if (meetingEnded) meetingEnded.hidden = false;
+  updateDocumentTitle();
   joinButton.disabled = false;
 });
 
 rejoin?.addEventListener("click", () => {
   hiddenParticipantIDs.clear();
   meetingEnded.hidden = true;
+  updateDocumentTitle();
   welcomeGrid.hidden = false;
   form.hidden = false;
   joinButton.disabled = false;
-  // Leftover in-meeting statuses (e.g. "Restarting media...") must not
+  // Leftover in-meeting statuses (e.g. "Restarting media…") must not
   // poison the join form.
   status.textContent = "";
   statusRouter?.clear();

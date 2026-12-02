@@ -363,7 +363,7 @@ async function run() {
   assert.match(appSource, /renegotiationQueue\?\.resume\(\)/);
   assert.match(appSource, /return renegotiationQueue\.request\(\)/);
   assert.match(appSource, /offerTimeoutMs: 15000/);
-  assert.match(appSource, /showStatus\("Media negotiation timed out\. Reconnecting\.\.\."\);\s*currentSocket\.close\(\);/);
+  assert.match(appSource, /showStatus\("Media negotiation timed out\. Reconnecting…"\);\s*currentSocket\.close\(\);/);
   assert.match(appSource, /statsTimer = setInterval\(updateDiagnostics, 1000\);\s*await renegotiateLocalMedia\(\);/);
   assert.equal([...appSource.matchAll(/currentPeer\.createOffer\(\)/g)].length, 1,
     "startup and media renegotiation should share the queued offer path");

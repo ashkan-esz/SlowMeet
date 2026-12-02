@@ -1057,9 +1057,9 @@ func TestFrontendUsesConfiguredAppNameAndEscapesHTML(t *testing.T) {
 	handler := New(cfg, NewLogger("error"))
 
 	for path, want := range map[string]string{
-		"/":           `<title>Example &#34;Meet&#34; &amp; &lt;Meet&gt;</title>`,
-		"/index.html": `<title>Example &#34;Meet&#34; &amp; &lt;Meet&gt;</title>`,
-		"/admin.html": `<title>Example &#34;Meet&#34; &amp; &lt;Meet&gt; admin</title>`,
+		"/":           `<title>Example &#34;Meet&#34; &amp; &lt;Meet&gt; — Private, resilient meetings</title>`,
+		"/index.html": `<title>Example &#34;Meet&#34; &amp; &lt;Meet&gt; — Private, resilient meetings</title>`,
+		"/admin.html": `<title>Admin · Example &#34;Meet&#34; &amp; &lt;Meet&gt;</title>`,
 	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

@@ -42,7 +42,7 @@ function createClient(timers, maxAttempts = 5) {
       client.statuses.push("Offline. Select Leave to try again.");
       return;
     }
-    client.statuses.push(`Reconnecting in ${Math.ceil(step.delayMs / 1000)}s...`);
+    client.statuses.push(`Reconnecting in ${Math.ceil(step.delayMs / 1000)}s…`);
     timers.setTimer(() => {
       client.redials++;
     }, step.delayMs);
@@ -85,8 +85,8 @@ assert.deepEqual(reconnectSchedule(0), []);
   assert.equal(client.offline, true);
   assert.equal(timers.count(), 0, "no seventh timer may be scheduled once Offline");
   assert.equal(client.statuses.at(-1), "Offline. Select Leave to try again.");
-  assert.equal(client.statuses[0], "Reconnecting in 2s...");
-  assert.equal(client.statuses[4], "Reconnecting in 30s...");
+  assert.equal(client.statuses[0], "Reconnecting in 2s…");
+  assert.equal(client.statuses[4], "Reconnecting in 30s…");
 }
 
 // Connected media between closes resets the budget back to a 2 s retry.
@@ -109,7 +109,7 @@ assert.match(appSource, /const maxReconnectAttempts = 5;/);
 assert.match(appSource,
   /reconnectAttempts\+\+;\s*setConnection\("fair", "Reconnecting"\);\s*const reconnectStep = nextReconnectStep\(reconnectAttempts, maxReconnectAttempts\);\s*if \(reconnectStep\.offline\) \{/,
   "the socket close handler must take its decision from nextReconnectStep");
-assert.match(appSource, /const delay = reconnectStep\.delayMs;\s*showStatus\(`Reconnecting in \$\{Math\.ceil\(delay \/ 1000\)\}s\.\.\.`\);/);
+assert.match(appSource, /const delay = reconnectStep\.delayMs;\s*showStatus\(`Reconnecting in \$\{Math\.ceil\(delay \/ 1000\)\}s…`\);/);
 assert.doesNotMatch(appSource, /2000 \* 2 \*\* Math\.min\(reconnectAttempts/,
   "the backoff formula must live only in reconnect-policy.js");
 const policyAt = indexSource.indexOf('<script defer src="/js/reconnect-policy.js"></script>');
