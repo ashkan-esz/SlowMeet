@@ -611,12 +611,6 @@ func (h *Hub) disconnect(c *client) {
 	if c.reconnectToken != "" && !superseded && !graceEligible {
 		delete(h.activeTokens, c.reconnectToken)
 	}
-	clients := make([]*client, 0, len(h.roomMembers))
-	for client := range h.roomMembers {
-		if client.participant.ID != "" && client.participant.ID != c.participant.ID {
-			clients = append(clients, client)
-		}
-	}
 	h.mu.Unlock()
 
 	// A superseded client's media belongs to the takeover now: reclaim already
@@ -670,6 +664,15 @@ func (h *Hub) disconnect(c *client) {
 	}
 	h.pending[c.reconnectToken] = pending
 	delete(h.announced, c.participant.ID)
+	// The left event goes to the room as it stands under this same hold. A
+	// member admitted during teardown was replayed this participant (still
+	// announced then), so it must hear the departure too.
+	clients := make([]*client, 0, len(h.roomMembers))
+	for client := range h.roomMembers {
+		if client.participant.ID != "" && client.participant.ID != c.participant.ID {
+			clients = append(clients, client)
+		}
+	}
 	h.mu.Unlock()
 
 	left := Message{Version: ProtocolVersion, Type: TypeLeft, Participant: &c.participant}
