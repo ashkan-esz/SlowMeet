@@ -1,10 +1,93 @@
 package signaling
 
 import (
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
+
+	"SlowMeet/internal/config"
+	"SlowMeet/internal/meeting"
 )
+
+// newKeepaliveHub is a hub with a sender and a receiver in the room and a
+// source-quality state for the sender bound to its admitted client. The test
+// drives relaySourceQuality with explicit times (a fake clock) and the
+// measurements through forwardQualityForTest; no refresh timer runs. Frames
+// the receiver is sent are read from its outbound queue.
+func newKeepaliveHub(t *testing.T, measure *[4]int) (*Hub, *client, *client) {
+	t.Helper()
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	t.Cleanup(h.Close)
+	h.forwardQualityForTest = func(string) (int, int, int, int) {
+		return measure[0], measure[1], measure[2], measure[3]
+	}
+	sender := &client{conn: &websocket.Conn{}, outbound: make(chan outFrame, 8), participant: meeting.Participant{ID: "p0"}}
+	receiver := &client{conn: &websocket.Conn{}, outbound: make(chan outFrame, 8), participant: meeting.Participant{ID: "p1"}}
+	h.mu.Lock()
+	h.roomMembers[sender] = struct{}{}
+	h.roomMembers[receiver] = struct{}{}
+	h.sourceQuality["p0"] = &sourceQualityState{client: sender, reportedLoss10: -1, reportedJitterMs: -1, reportedAudioJitterMs: -1}
+	h.mu.Unlock()
+	return h, sender, receiver
+}
+
+// A steady, measured uplink is re-sent once sourceQualityKeepaliveInterval has
+// passed since its last send, and not before: the browser ages a sender's
+// report out after 5 s, so a steady bad uplink must keep arriving.
+func TestSourceQualityKeepaliveReSendsSteadyValueAfterInterval(t *testing.T) {
+	t.Parallel()
+	measure := [4]int{0, 80, 2, 2} // audio loss, video loss, audio jitter, video jitter
+	h, _, receiver := newKeepaliveHub(t, &measure)
+	start := time.Now()
+
+	h.relaySourceQuality("p0", start)
+	if got := len(receiver.outbound); got != 1 {
+		t.Fatalf("first measurement: receiver got %d frames, want 1", got)
+	}
+	<-receiver.outbound
+	h.relaySourceQuality("p0", start.Add(sourceQualityKeepaliveInterval-100*time.Millisecond))
+	if got := len(receiver.outbound); got != 0 {
+		t.Fatalf("unchanged value before the keepalive interval: receiver got %d frames, want 0", got)
+	}
+	h.relaySourceQuality("p0", start.Add(sourceQualityKeepaliveInterval))
+	if got := len(receiver.outbound); got != 1 {
+		t.Fatalf("unchanged value after the keepalive interval: receiver got %d frames, want 1", got)
+	}
+	if frame := <-receiver.outbound; frame.msg == nil || frame.msg.UplinkLoss10 != 80 {
+		t.Fatalf("keepalive frame = %+v, want the steady loss 80", frame.msg)
+	}
+}
+
+// An unmeasured sender (every value -1) is never re-sent on the keepalive, and
+// the keepalive does not turn -1 into a value: a measurement that disappears is
+// relayed as -1 and then left alone.
+func TestSourceQualityKeepaliveSkipsUnmeasuredSender(t *testing.T) {
+	t.Parallel()
+	measure := [4]int{0, 80, 2, 2}
+	h, _, receiver := newKeepaliveHub(t, &measure)
+	start := time.Now()
+
+	h.relaySourceQuality("p0", start)
+	if got := len(receiver.outbound); got != 1 {
+		t.Fatalf("first measurement: receiver got %d frames, want 1", got)
+	}
+	measure = [4]int{-1, -1, -1, -1}
+	h.relaySourceQuality("p0", start.Add(1500*time.Millisecond))
+	if got := len(receiver.outbound); got != 2 {
+		t.Fatalf("a measurement that went away: receiver got %d frames, want 2", got)
+	}
+	<-receiver.outbound
+	if frame := <-receiver.outbound; frame.msg == nil || frame.msg.UplinkLoss10 != -1 {
+		t.Fatalf("unmeasured loss relayed as %+v, want -1", frame.msg)
+	}
+	h.relaySourceQuality("p0", start.Add(10*time.Second))
+	if got := len(receiver.outbound); got != 0 {
+		t.Fatalf("an unmeasured sender was re-sent %d times, want 0", got)
+	}
+}
 
 func (p *testParticipant) sourceQualityFor(participantID string) []Message {
 	p.mu.Lock()

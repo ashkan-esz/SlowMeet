@@ -1179,6 +1179,12 @@ server side is in `internal/media/router.go`, the client side in
 - **Video stalled.** A remote camera that is on but has decoded no frame for
   3 s gets `data-video-stalled` and a "Video stalled" chip. The avatar shows,
   and the hidden video keeps playing. `web/js/app.js`.
+- **Steady uplink keeps its freshness.** `relaySourceQuality` re-sends an
+  unchanged measured value every `sourceQualityKeepaliveInterval` (2 s), so a
+  steady bad sender is not aged out after the browser's 5 s
+  `remoteSourceQualityMaxAgeMs`, which would lift its camera cap. An unmeasured
+  sender is not re-sent. `TestSourceQualityKeepaliveReSendsSteadyValueAfterInterval`
+  and `TestSourceQualityKeepaliveSkipsUnmeasuredSender`.
 
 #### Round 2: per-sender layers, signaling and keyframes
 

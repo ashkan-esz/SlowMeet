@@ -953,6 +953,13 @@ const (
 	// sourceQualityRefreshInterval is how often the hub re-reads the SFU's
 	// own measurements between the senders' reports.
 	sourceQualityRefreshInterval = 250 * time.Millisecond
+	// sourceQualityKeepaliveInterval is how long an unchanged measured value
+	// goes without being re-sent. The browser treats a sender's report older
+	// than 5 s (remoteSourceQualityMaxAgeMs) as unknown, which lifts that
+	// sender's camera cap, so a steady bad uplink must be re-sent well inside
+	// that window. It is above sourceQualityMinInterval so a steady value does
+	// not crowd out a real change.
+	sourceQualityKeepaliveInterval = 2 * time.Second
 )
 
 func absInt(value int) int {
@@ -1022,6 +1029,13 @@ func (h *Hub) measuredSourceQuality(participantID string) (audioLoss10, videoLos
 // uplink queueing (B13); the report is the fallback for a value the SFU has
 // not measured. A worsening is relayed at once: until it arrives a receiver
 // charges it to its own link. Other changes wait sourceQualityMinInterval.
+// An unchanged value is re-sent once sourceQualityKeepaliveInterval has
+// passed since the last send, as a freshness keepalive: the browser ages out
+// a sender's report after 5 s and then lifts that sender's camera cap, which
+// is the wrong way round for a steady bad uplink. Nothing is re-sent while
+// every value is unmeasured (-1), so no value is invented. Called on every
+// refresh tick (refreshSourceQuality), so the keepalive needs no sender
+// report.
 func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 	audioLoss10, videoLoss10, audioJitterMs, videoJitterMs := h.measuredSourceQuality(participantID)
 	h.mu.Lock()
@@ -1049,7 +1063,12 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 		absInt(videoJitterMs-state.sentJitterMs) >= sourceQualityJitterStepMs ||
 		absInt(audioJitterMs-state.sentAudioJitterMs) >= sourceQualityJitterStepMs ||
 		(videoLoss10 < 0) != (state.sentLoss10 < 0) || (audioLoss10 < 0) != (state.sentAudioLoss10 < 0)
-	if !changed || (!first && !worse && now.Sub(state.sentAt) < sourceQualityMinInterval) {
+	if !changed {
+		measured := videoLoss10 >= 0 || audioLoss10 >= 0 || videoJitterMs >= 0 || audioJitterMs >= 0
+		if !measured || now.Sub(state.sentAt) < sourceQualityKeepaliveInterval {
+			return
+		}
+	} else if !first && !worse && now.Sub(state.sentAt) < sourceQualityMinInterval {
 		return
 	}
 	// Only what the room was actually told counts as sent. Between a resume
