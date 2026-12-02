@@ -2188,6 +2188,14 @@ apply_xray_fallback_to_config() {
     trap - RETURN
 }
 
+# Exits like fail, after removing the temporary Xray files the caller holds. A
+# RETURN trap does not run when the shell exits, so the explicit exits below
+# must clean up themselves; the caller's locals are visible here.
+xray_fallback_abort() {
+    rm -f -- "${temp:-}" "${backup:-}"
+    fail "$1"
+}
+
 remove_xray_fallback_from_config() {
     local config=$1 domain=$2 backend_port=$3 remove_route=$4 remove_alpn=$5 temp backup
     [[ "$remove_route" == yes || "$remove_alpn" == yes ]] || return 0
@@ -2215,7 +2223,7 @@ remove_xray_fallback_from_config() {
                   else . end
             else . end
         )
-    ' "$config" > "$temp" || fail 'Could not prepare the Xray fallback removal.'
+    ' "$config" > "$temp" || xray_fallback_abort 'Could not prepare the Xray fallback removal.'
     chmod --reference="$config" "$temp"
     chown --reference="$config" "$temp"
     if cmp -s "$config" "$temp"; then
@@ -2224,9 +2232,9 @@ remove_xray_fallback_from_config() {
         trap - RETURN
         return 0
     fi
-    command -v xray >/dev/null || fail 'The xray executable is required to validate fallback removal.'
+    command -v xray >/dev/null || xray_fallback_abort 'The xray executable is required to validate fallback removal.'
     xray run -test -config "$temp" >/dev/null \
-        || fail 'Xray rejected the proposed fallback removal; its active config was left unchanged.'
+        || xray_fallback_abort 'Xray rejected the proposed fallback removal; its active config was left unchanged.'
     backup=$(mktemp "$(dirname "$config")/.xray-slowmeet.backup.XXXXXX")
     cp -p -- "$config" "$backup"
     mv -f -- "$temp" "$config"
@@ -2541,36 +2549,17 @@ assert_nginx_domain_available() {
     fi
 }
 
-# A managed site is checked as a whole with nginx -t once it is written. Keep
-# the previous file so a rejected site can be put back; otherwise the invalid
-# file stays in conf.d and every later nginx -t, reload or restart fails on it.
-NGINX_SITE_BACKUP=''
-nginx_site_backup() {
-    NGINX_SITE_BACKUP=''
-    if [[ -e "$NGINX_SITE" ]]; then
-        NGINX_SITE_BACKUP=$(mktemp)
-        cp -p -- "$NGINX_SITE" "$NGINX_SITE_BACKUP"
-    fi
-}
-nginx_site_rollback() {
-    if [[ -n "$NGINX_SITE_BACKUP" ]]; then
-        mv -f -- "$NGINX_SITE_BACKUP" "$NGINX_SITE"
-    else
-        rm -f -- "$NGINX_SITE"
-    fi
-    NGINX_SITE_BACKUP=''
-}
-nginx_site_commit() {
-    [[ -z "$NGINX_SITE_BACKUP" ]] || rm -f -- "$NGINX_SITE_BACKUP"
-    NGINX_SITE_BACKUP=''
-}
-
 write_nginx_acme_site() {
-    local config_dump ipv6_http
+    local config_dump ipv6_http previous_site=''
     assert_nginx_domain_available
     install -d -o root -g root -m 0755 /var/www/letsencrypt
     ipv6_http=$(nginx_ipv6_listener_lines 80)
-    nginx_site_backup
+    # Keep the previous file, so a site that nginx -t rejects can be put back
+    # instead of staying in conf.d for every later nginx run to trip over.
+    if [[ -e "$NGINX_SITE" ]]; then
+        previous_site=$(mktemp)
+        cp -p -- "$NGINX_SITE" "$previous_site"
+    fi
     cat > "$NGINX_SITE" <<EOF
 # Managed by SlowMeet installer
 server {
@@ -2585,12 +2574,11 @@ $ipv6_http
     }
 }
 EOF
-    chmod 0644 "$NGINX_SITE" || { nginx_site_rollback; fail 'Could not set the Nginx site file mode.'; }
-    if ! nginx -t; then
-        nginx_site_rollback
+    if ! { chmod 0644 "$NGINX_SITE" && nginx -t; }; then
+        if [[ -n "$previous_site" ]]; then mv -f -- "$previous_site" "$NGINX_SITE"; else rm -f -- "$NGINX_SITE"; fi
         fail 'Nginx rejected the updated configuration; the previous site file was restored.'
     fi
-    nginx_site_commit
+    [[ -z "$previous_site" ]] || rm -f -- "$previous_site"
     config_dump=$(nginx -T 2>&1) || fail 'Could not inspect the updated Nginx configuration.'
     [[ "$config_dump" == *"$NGINX_SITE"* ]] \
         || fail "Nginx does not include $NGINX_SITE; refusing to continue with an inactive proxy config."
@@ -2599,10 +2587,14 @@ EOF
 }
 
 write_nginx_site() {
-    local ipv6_http ipv6_https
+    local ipv6_http ipv6_https previous_site=''
+    # Keep the previous file so a rejected site can be put back (see above).
+    if [[ -e "$NGINX_SITE" ]]; then
+        previous_site=$(mktemp)
+        cp -p -- "$NGINX_SITE" "$previous_site"
+    fi
     ipv6_http=$(nginx_ipv6_listener_lines 80)
     if [[ "${caddy_tls_mode:-direct}" == http-only ]]; then
-        nginx_site_backup
         cat > "$NGINX_SITE" <<EOF
 # Managed by SlowMeet installer
 map \$http_upgrade \$slowmeet_connection_upgrade {
@@ -2630,17 +2622,15 @@ $ipv6_http
     }
 }
 EOF
-        chmod 0644 "$NGINX_SITE" || { nginx_site_rollback; return 1; }
-        if ! nginx -t; then
-            nginx_site_rollback
+        if ! { chmod 0644 "$NGINX_SITE" && nginx -t; }; then
+            if [[ -n "$previous_site" ]]; then mv -f -- "$previous_site" "$NGINX_SITE"; else rm -f -- "$NGINX_SITE"; fi
             return 1
         fi
-        nginx_site_commit
+        [[ -z "$previous_site" ]] || rm -f -- "$previous_site"
         systemctl reload nginx
         return
     fi
     ipv6_https=$(nginx_ipv6_listener_lines 443 ' ssl')
-    nginx_site_backup
     cat > "$NGINX_SITE" <<EOF
 # Managed by SlowMeet installer
 map \$http_upgrade \$slowmeet_connection_upgrade {
@@ -2680,12 +2670,11 @@ $ipv6_https
     }
 }
 EOF
-    chmod 0644 "$NGINX_SITE" || { nginx_site_rollback; return 1; }
-    if ! nginx -t; then
-        nginx_site_rollback
+    if ! { chmod 0644 "$NGINX_SITE" && nginx -t; }; then
+        if [[ -n "$previous_site" ]]; then mv -f -- "$previous_site" "$NGINX_SITE"; else rm -f -- "$NGINX_SITE"; fi
         return 1
     fi
-    nginx_site_commit
+    [[ -z "$previous_site" ]] || rm -f -- "$previous_site"
     systemctl reload nginx
 }
 
