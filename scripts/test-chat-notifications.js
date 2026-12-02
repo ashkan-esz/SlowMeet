@@ -10,7 +10,10 @@ const addChatMessageSource = appSource.slice(addChatMessageStart, addChatMessage
 
 assert.ok(addChatMessageStart >= 0 && addChatMessageEnd > addChatMessageStart,
   "chat message handler should be present");
-assert.match(addChatMessageSource, /if \(!system && chatClosed\) \{[\s\S]*?if \(!own\) \{[\s\S]*?showToast\(/,
+// The toast sits inside the closed-chat, not-replayed block and is guarded by
+// its own !own check; the spans stay inside that block, not across the function.
+assert.match(addChatMessageSource,
+  /if \(!system && chatClosed\) \{\n(?:\s*\/\/[^\n]*\n)+\s*if \(!replayed\) \{\n\s*unreadMessages \+= 1;[\s\S]*?\n\s*if \(!own\) \{\n\s*const preview = [^\n]*\n\s*showToast\(/,
   "only incoming chat messages should show a toast while chat is closed");
 assert.match(addChatMessageSource, /const preview = body\.length > 120 \? `\$\{body\.slice\(0, 120\)\}…` : body;/,
   "long message previews should be truncated");
