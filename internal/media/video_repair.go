@@ -8,7 +8,10 @@ import (
 
 const (
 	videoRepairHistorySize = 64
-	videoRepairWindow      = 2 * time.Second
+	// videoRepairFrames holds the frames forwarded within videoRepairWindow:
+	// two seconds at the 60 frames a second the FPS limit allows.
+	videoRepairFrames = 128
+	videoRepairWindow = 2 * time.Second
 )
 
 type videoRepairFrame struct {
@@ -21,7 +24,7 @@ type videoRepairFrame struct {
 // videoFrameHistory is owned by the publication's ingress goroutine. It is
 // bounded independently of the number of receivers and retains no RTP payloads.
 type videoFrameHistory struct {
-	frames [videoRepairHistorySize]videoRepairFrame
+	frames [videoRepairFrames]videoRepairFrame
 	next   int
 	// thrownAway holds the timestamps of the frames the server dropped
 	// itself (frame-rate limit, full queue, too large, incomplete when the
@@ -185,7 +188,14 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	}
 	// Do not wait for missing packets before forwarding a frame: retransmissions
 	// and reordered packets can follow it through the same bounded pacer queue.
-	if frame.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, frame.lastTimestamp) {
+	late := frame.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, frame.lastTimestamp)
+	// lastTimestamp is the last complete frame's, so a resend of a frame that
+	// the frame in assembly pushed out is not late by it. Such a packet is
+	// looked up in the history here as well, not dropped by add.
+	if !late && frame.active && rtpTimestampAfter(frame.timestamp, packet.Timestamp) {
+		late = history.find(packet, time.Now()) != nil
+	}
+	if late {
 		now := time.Now()
 		prior := history.find(packet, now)
 		if prior == nil {
