@@ -1034,9 +1034,9 @@ func (h *Hub) measuredSourceQuality(participantID string) (audioLoss10, videoLos
 // a sender's report after 5 s and then lifts that sender's camera cap, which
 // is the wrong way round for a steady bad uplink. Only the SFU's measurements
 // are kept fresh: nothing is re-sent while every SFU value is unmeasured (-1),
-// so a sender's own report is never re-sent and ages out in the browser. Called on every
-// refresh tick (refreshSourceQuality), so the keepalive needs no sender
-// report.
+// so a sender's own report is never re-sent and ages out in the browser.
+// Called on every refresh tick (refreshSourceQuality), so the keepalive
+// needs no sender report.
 func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 	audioLoss10, videoLoss10, audioJitterMs, videoJitterMs := h.measuredSourceQuality(participantID)
 	h.mu.Lock()
