@@ -2541,11 +2541,36 @@ assert_nginx_domain_available() {
     fi
 }
 
+# A managed site is checked as a whole with nginx -t once it is written. Keep
+# the previous file so a rejected site can be put back; otherwise the invalid
+# file stays in conf.d and every later nginx -t, reload or restart fails on it.
+NGINX_SITE_BACKUP=''
+nginx_site_backup() {
+    NGINX_SITE_BACKUP=''
+    if [[ -e "$NGINX_SITE" ]]; then
+        NGINX_SITE_BACKUP=$(mktemp)
+        cp -p -- "$NGINX_SITE" "$NGINX_SITE_BACKUP"
+    fi
+}
+nginx_site_rollback() {
+    if [[ -n "$NGINX_SITE_BACKUP" ]]; then
+        mv -f -- "$NGINX_SITE_BACKUP" "$NGINX_SITE"
+    else
+        rm -f -- "$NGINX_SITE"
+    fi
+    NGINX_SITE_BACKUP=''
+}
+nginx_site_commit() {
+    [[ -z "$NGINX_SITE_BACKUP" ]] || rm -f -- "$NGINX_SITE_BACKUP"
+    NGINX_SITE_BACKUP=''
+}
+
 write_nginx_acme_site() {
     local config_dump ipv6_http
     assert_nginx_domain_available
     install -d -o root -g root -m 0755 /var/www/letsencrypt
     ipv6_http=$(nginx_ipv6_listener_lines 80)
+    nginx_site_backup
     cat > "$NGINX_SITE" <<EOF
 # Managed by SlowMeet installer
 server {
@@ -2560,8 +2585,12 @@ $ipv6_http
     }
 }
 EOF
-    chmod 0644 "$NGINX_SITE"
-    nginx -t
+    chmod 0644 "$NGINX_SITE" || { nginx_site_rollback; fail 'Could not set the Nginx site file mode.'; }
+    if ! nginx -t; then
+        nginx_site_rollback
+        fail 'Nginx rejected the updated configuration; the previous site file was restored.'
+    fi
+    nginx_site_commit
     config_dump=$(nginx -T 2>&1) || fail 'Could not inspect the updated Nginx configuration.'
     [[ "$config_dump" == *"$NGINX_SITE"* ]] \
         || fail "Nginx does not include $NGINX_SITE; refusing to continue with an inactive proxy config."
@@ -2573,6 +2602,7 @@ write_nginx_site() {
     local ipv6_http ipv6_https
     ipv6_http=$(nginx_ipv6_listener_lines 80)
     if [[ "${caddy_tls_mode:-direct}" == http-only ]]; then
+        nginx_site_backup
         cat > "$NGINX_SITE" <<EOF
 # Managed by SlowMeet installer
 map \$http_upgrade \$slowmeet_connection_upgrade {
@@ -2600,12 +2630,17 @@ $ipv6_http
     }
 }
 EOF
-        chmod 0644 "$NGINX_SITE" || return 1
-        nginx -t || return 1
+        chmod 0644 "$NGINX_SITE" || { nginx_site_rollback; return 1; }
+        if ! nginx -t; then
+            nginx_site_rollback
+            return 1
+        fi
+        nginx_site_commit
         systemctl reload nginx
         return
     fi
     ipv6_https=$(nginx_ipv6_listener_lines 443 ' ssl')
+    nginx_site_backup
     cat > "$NGINX_SITE" <<EOF
 # Managed by SlowMeet installer
 map \$http_upgrade \$slowmeet_connection_upgrade {
@@ -2645,8 +2680,12 @@ $ipv6_https
     }
 }
 EOF
-    chmod 0644 "$NGINX_SITE" || return 1
-    nginx -t || return 1
+    chmod 0644 "$NGINX_SITE" || { nginx_site_rollback; return 1; }
+    if ! nginx -t; then
+        nginx_site_rollback
+        return 1
+    fi
+    nginx_site_commit
     systemctl reload nginx
 }
 
