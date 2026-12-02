@@ -1288,6 +1288,11 @@ TURN/TCP fallback. None of them runs in CI. They also cover:
   peer connections, and decode each other's cameras at 0.8x their own
   baseline frame rate; P1 and P4 must hear each other and both bad
   participants. After the lift both bad cameras and both ladders recover.
+- `two-fast-two-bad-uplinks` (netns): the same room with P2 on `lossy-uplink`
+  (10 % loss, 10 ms) and P3 on `thin-uplink` (300 kbit, 8 % loss, 50 ms),
+  both shaping only what those participants send. The same good-pair checks
+  apply, and each P2/P3 camera must either advance on P1 and P4 or be marked
+  paused or degraded on their tile.
 - `simulcast-mixed-room`: every 360p camera sends a 180 px and a 360 px
   layer (B12); a receiver on the `narrow-downlink` tier (450 kbit, fits
   only the low layers) steps down and decodes every camera at 180 px while

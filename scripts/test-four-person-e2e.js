@@ -4473,12 +4473,18 @@ async function scenarioOneFastThreeBadUplinks() {
 // participants, and keep their peer connections. The bad cameras recover on
 // lift.
 async function scenarioTwoFastTwoBad() {
-  const tag = "two-fast-two-bad";
+  return runTwoFastTwoBad({ tag: "two-fast-two-bad", badTiers: { P2: "moderate", P3: "severe" }, include: ["fast-4"] });
+}
+
+// The shared body of the two-good/two-bad scenarios. badTiers maps the two
+// bad roles to their tiers; include names the opt-in tiers that must be
+// installed (fast-4, plus any opt-in bad tier).
+async function runTwoFastTwoBad({ tag, badTiers, include }) {
   await setupRoom();
   await unmuteAllForAudioGuarantee();
   await clearStaleVideoSuspensions();
   const fastRoles = ["P1", "P4"];
-  const badRoles = ["P2", "P3"];
+  const badRoles = Object.keys(badTiers);
   const fastTierByRole = { P1: "fast", P4: "fast-4" };
   const observers = { P1: pages.get("P1"), P4: pages.get("P4") };
   const peerIDOn = {
@@ -4503,7 +4509,7 @@ async function scenarioTwoFastTwoBad() {
   let armer;
   let badArmer;
   let sampler;
-  installRoomQdisc({ include: ["fast-4"] });
+  installRoomQdisc({ include });
   try {
     armer = armParticipantTiers(fastTierByRole);
     for (const role of fastRoles) await waitForShapedLink(role, 15);
@@ -4531,7 +4537,7 @@ async function scenarioTwoFastTwoBad() {
 
     // P2 turns moderate and P3 severe. Only their traffic is moved (override
     // filters): rebuilding the qdisc would step the fast participants' delay.
-    badArmer = armParticipantTiers({ P2: "moderate", P3: "severe" }, undefined, { override: true });
+    badArmer = armParticipantTiers(badTiers, undefined, { override: true });
     const windowStart = Date.now();
     const impairedA = await framesDecodedOn();
     const badA = await badFramesOn();
@@ -6081,6 +6087,7 @@ const scenarios = [
   { name: "delay-and-jitter-links", description: "A pure-latency link (RTT ~350 ms, poor-not-critical) degrades interactivity while throughput survives, and a jitter-only link steps the ladder down without suspending video; the clean pair stays unaffected and everything recovers.", run: scenarioDelayAndJitterLinks, netns: true },
   { name: "all-fast-link-top-quality", description: "All four participants on a shaped-but-fast link (20 mbit, RTT ~20 ms, no loss): every Automatic ladder reaches the top level and holds it with the top profile's sender bitrate, no pause, and no degraded tile; while one link turns moderate the other three hold the top level, and after it lifts the whole room returns to the top level.", run: scenarioAllFastLinkTopQuality, netns: true },
   { name: "one-fast-three-bad-uplinks", description: "One fast link and three participants impaired in both directions (moderate/severe/moderate): audio flows for everyone and from every bad publisher, the good camera reaches each bad participant as a trickle or a degradation reaction, the bad cameras degrade on the good participant, the severe participant leaving does not disturb the good participant's connection, and the room recovers on lift.", run: scenarioOneFastThreeBadUplinks, netns: true },
+  { name: "two-fast-two-bad-uplinks", group: "resilience", description: "Two fast links and two bad uploads (P2 lossy-uplink: 10 % loss on a 10 gbit link, P3 thin-uplink: 300 kbit with 8 % loss, both upload-only): P1 and P4 keep the top Automatic level, never pause their cameras, keep decoding each other's cameras at 0.8x their baseline rate and keep their peer connections, P1 and P4 hear each other and both bad participants, and the bad cameras and ladders recover on lift.", run: () => runTwoFastTwoBad({ tag: "two-fast-two-bad-uplinks", badTiers: { P2: "lossy-uplink", P3: "thin-uplink" }, include: ["fast-4", "lossy-uplink", "thin-uplink"] }), netns: true },
   { name: "two-fast-two-bad", group: "resilience", description: "Two fast links and two bad uplinks (P2 moderate, P3 severe, both directions): P1 and P4 keep the top Automatic level, never pause their cameras, keep decoding each other's cameras at 0.8x their baseline rate and keep their peer connections, P1 and P4 hear each other and both bad participants, and the bad cameras and ladders recover on lift.", run: scenarioTwoFastTwoBad, netns: true },
   { name: "bad-downlink-among-bad-senders", description: "One participant's own download loses 12 % (no rate cap, clean uplink) while the other three send over uploads losing 10 %: the discount for the senders' own loss must not hide the receiver's, so its link still reads poor and its ladder steps down, and the room recovers.", run: scenarioBadDownlinkAmongBadSenders, netns: true },
   { name: "lossy-downlink-clean-senders", description: "One participant's download loses 12 % and carries only video, from three senders on clean links: the SFU measures the loss although every lost packet is resent, and the room recovers.", run: scenarioLossyDownlinkCleanSenders, netns: true },
