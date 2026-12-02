@@ -1180,14 +1180,20 @@ server side is in `internal/media/router.go`, the client side in
   3 s gets `data-video-stalled` and a "Video stalled" chip. The avatar shows,
   and the hidden video keeps playing. `web/js/app.js`.
 - **Steady uplink keeps its freshness.** `relaySourceQuality` re-sends an
-  unchanged SFU-measured value every `sourceQualityKeepaliveInterval` (2 s), so
-  a steady bad sender is not aged out after the browser's 5 s
-  `remoteSourceQualityMaxAgeMs`, which would lift its camera cap. Only SFU-measured
-  values are kept fresh: a sender whose SFU measurements are all unmeasured is
-  not re-sent, so its own report ages out in the browser as before.
+  unchanged value every `sourceQualityKeepaliveInterval` (2 s), so a steady bad
+  sender is not aged out after the browser's 5 s `remoteSourceQualityMaxAgeMs`,
+  which would lift its camera cap. The keepalive runs only when the SFU measured
+  at least one value. A value the SFU did not measure is filled from the
+  sender's own last report, and that value is re-sent only while the report is
+  under 5 s old (`sourceQualityReportMaxAge`). So a mixed uplink stays fresh
+  while the sender reports, and a sender that stops reporting ages out even
+  when its audio is measured. A sender whose SFU measurements are all
+  unmeasured is not re-sent at all, so its own report ages out as before.
   `TestSourceQualityKeepaliveReSendsSteadyValueAfterInterval`,
-  `TestSourceQualityKeepaliveSkipsUnmeasuredSender` and
-  `TestSourceQualityKeepaliveDoesNotResendStaleSelfReport`.
+  `TestSourceQualityKeepaliveSkipsUnmeasuredSender`,
+  `TestSourceQualityKeepaliveDoesNotResendStaleSelfReport`,
+  `TestSourceQualityKeepaliveMixedCaseAgesOutStaleSelfReport` and
+  `TestSourceQualityKeepaliveMixedCaseKeepsFreshSelfReport`.
 
 #### Round 2: per-sender layers, signaling and keyframes
 
