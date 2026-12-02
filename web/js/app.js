@@ -361,6 +361,10 @@ const { hashName, initialsFor } = window.SlowMeetParticipantIdentity;
 const pipPositions = ["top-left", "top-right", "bottom-left", "bottom-right"];
 const participantPageSize = 9;
 let participantPage = 0;
+// The page is revealed to the sharer or pinned remotes only when those change,
+// so Previous and Next still work while a share or pin sits on another page.
+let revealedScreenShareOwner;
+let revealedPinnedKey = "";
 let focusedParticipantID;
 let pinnedParticipantIDs = [];
 // Participants whose pin was dropped by participant_left while their tile still
@@ -419,6 +423,14 @@ function updateStageFocusState() {
   return active;
 }
 
+// Focus is only moved back when the user is still in the meeting, or when it was
+// lost with a removed or hidden tile. Focus elsewhere (such as the chat rail) stays put.
+function stageFocusMayMoveFocus(previousElement) {
+  const active = document.activeElement;
+  if (!active || active === document.body) return true;
+  return Boolean(meetingLayoutHost?.contains(active) || previousElement?.item?.contains(active));
+}
+
 function clearStageFocus(restoreFocus = true) {
   if (!stageFocusParticipantID) return;
   const previousParticipantID = stageFocusParticipantID;
@@ -429,7 +441,7 @@ function clearStageFocus(restoreFocus = true) {
   requestParticipantLayout();
   if (participantFocusStatus) participantFocusStatus.textContent = "Expanded tile closed.";
   const previousElement = participantElements.get(previousParticipantID);
-  if (!restoreFocus) return;
+  if (!restoreFocus || !stageFocusMayMoveFocus(previousElement)) return;
   if (returnTrigger?.isConnected && previousElement && !previousElement.item.hidden &&
       !hiddenParticipantIDs.has(previousParticipantID) &&
       (previousParticipantID !== localParticipantID || meetingViewState.showSelfView)) {
@@ -957,9 +969,11 @@ function updateParticipantPagination() {
   const remoteEntries = [...participantElements.entries()]
     .filter(([participantID]) => participantID !== localParticipantID && !hiddenParticipantIDs.has(participantID));
   const pageCount = Math.max(1, Math.ceil(remoteEntries.length / participantPageSize));
-  if (screenShareOwner && remoteEntries.length > participantPageSize) {
+  if (!screenShareOwner) revealedScreenShareOwner = undefined;
+  if (screenShareOwner && screenShareOwner !== revealedScreenShareOwner && remoteEntries.length > participantPageSize) {
     const ownerIndex = remoteEntries.findIndex(([participantID]) => participantID === screenShareOwner);
-    if (ownerIndex >= 0 && Math.floor(ownerIndex / participantPageSize) !== participantPage) {
+    if (ownerIndex >= 0) {
+      revealedScreenShareOwner = screenShareOwner;
       participantPage = Math.floor(ownerIndex / participantPageSize);
     }
   }
@@ -967,7 +981,10 @@ function updateParticipantPagination() {
     .filter((participantID) => participantID !== localParticipantID)
     .map((participantID) => remoteEntries.findIndex(([id]) => id === participantID))
     .filter((index) => index >= 0);
-  if (pinnedRemoteIndexes.length > 0 && remoteEntries.length > participantPageSize) {
+  const pinnedKey = pinnedParticipantIDs.join("\n");
+  const pinnedChanged = pinnedKey !== revealedPinnedKey;
+  revealedPinnedKey = pinnedKey;
+  if (pinnedChanged && pinnedRemoteIndexes.length > 0 && remoteEntries.length > participantPageSize) {
     const firstPinnedPage = Math.floor(pinnedRemoteIndexes[0] / participantPageSize);
     if (pinnedRemoteIndexes.some((index) => Math.floor(index / participantPageSize) !== participantPage)) {
       participantPage = firstPinnedPage;
@@ -1099,7 +1116,10 @@ function setPinnedParticipant(participantID, { userInitiated = false } = {}) {
   const validID = participantID && participantElements.has(participantID) &&
     (participantID !== localParticipantID || selfViewVisible) ? participantID : undefined;
   if (!validID) {
-    pinnedParticipantIDs = [];
+    // A hidden self-view only gives up its own pin; other pins stay.
+    pinnedParticipantIDs = participantID === localParticipantID
+      ? unpinParticipant(pinnedParticipantIDs, localParticipantID)
+      : [];
   } else if (pinnedParticipantIDs.includes(validID)) {
     pinnedParticipantIDs = unpinParticipant(pinnedParticipantIDs, validID);
   } else {
@@ -1189,6 +1209,10 @@ function openParticipantMenu(participantID, trigger) {
 meetingLayoutHost.addEventListener("keydown", (event) => {
   const item = event.target.closest?.(".participant-tile");
   if (!item) return;
+  // Enter on a control inside the tile (such as the participant menu button)
+  // must keep its own activation; only Enter on the tile itself focuses it.
+  const innerControl = event.target !== item && event.target.closest?.("button, a, input, select, textarea");
+  if (event.key === "Enter" && innerControl) return;
   if (event.key === "Enter") {
     event.preventDefault();
     focusedParticipantID = item.dataset.participantId;
@@ -1495,8 +1519,9 @@ function renderReaction(message) {
     bubble.textContent = message.emoji;
     if (!tileVisible) {
       bubble.classList.add("participant-reaction-bubble--stage");
-      bubble.style.setProperty("--reaction-stage-offset-x", `${fallbackIndex * 44}px`);
-      bubble.style.setProperty("--reaction-stage-offset-y", `${fallbackIndex * 44}px`);
+      // Same grid as the badge above, so the bubble rises from the cell its badge occupies.
+      bubble.style.setProperty("--reaction-stage-offset-x", `${(fallbackIndex % 4) * 44}px`);
+      bubble.style.setProperty("--reaction-stage-offset-y", `${Math.floor(fallbackIndex / 4) * 44}px`);
     }
     const bubbleTarget = tileVisible ? senderTile : reactionOverlay;
     const bubbleLanes = [0, -28, 28, -48, 48];
@@ -1617,7 +1642,9 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
       // follow or axe's label-content-name-mismatch fires.
       if (chatToggle) updateControlLabel(chatToggle, "Open chat");
       if (!own) {
-        const preview = body.length > 120 ? `${body.slice(0, 120)}…` : body;
+        // Count code points so an emoji at the cut is kept whole, not split into a lone surrogate.
+        const characters = Array.from(body);
+        const preview = characters.length > 120 ? `${characters.slice(0, 120).join("")}…` : body;
         showToast(`${author}: ${preview}`);
       }
     }
@@ -1946,6 +1973,13 @@ document.addEventListener("keyup", (event) => {
     mic.click();
     pushToTalkActive = false;
   }
+});
+// When focus leaves the window mid-hold the Space keyup never arrives, so end
+// push-to-talk here rather than leaving the microphone open.
+window.addEventListener("blur", () => {
+  if (!pushToTalkActive) return;
+  pushToTalkActive = false;
+  mic.click();
 });
 
 function mountDebugParticipants() {
@@ -2992,6 +3026,15 @@ async function setSpeakerOutput(deviceID) {
     }
     await audio.setSinkId(deviceID || "").catch(() => { unsupported = true; });
   }
+  // Remote voices are routed through the AudioContext for level detection, so the
+  // element's sink no longer decides where they play; the context's sink must follow.
+  if (audioContext) {
+    if (typeof audioContext.setSinkId !== "function") {
+      unsupported = true;
+    } else {
+      await audioContext.setSinkId(deviceID || "").catch(() => { unsupported = true; });
+    }
+  }
   if (unsupported && deviceID) showToast("This browser cannot change the speaker output.");
 }
 
@@ -3523,7 +3566,12 @@ function ensureAudioContext() {
   if (!audioContext) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return undefined;
-    audioContext = new AudioContextClass();
+    const speakerID = selectedDeviceIDs.speaker;
+    try {
+      audioContext = speakerID ? new AudioContextClass({ sinkId: speakerID }) : new AudioContextClass();
+    } catch (_) {
+      audioContext = new AudioContextClass();
+    }
   }
   audioContext.resume().catch(() => {});
   return audioContext;

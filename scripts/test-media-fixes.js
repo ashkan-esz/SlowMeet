@@ -380,4 +380,146 @@ const removeSpeakerSource = slice(appSource, "function removeSpeakerAnalyzer(",
 assert.match(removeSpeakerSource, /speakerLevels\.delete\(participantID\)/,
   "removing a speaker analyzer must drop its stored level");
 
-console.log("Media fix checks passed (pass 4)");
+// Remote voices run through the AudioContext once it wraps their element, so a
+// speaker change must move the context's sink as well as the element's.
+const setSpeakerOutputSource = slice(appSource, "async function setSpeakerOutput(",
+  "\nasync function replaceLocalDevice(");
+const speakerSinkCalls = { element: [], context: [] };
+const speakerContext = {
+  setSinkId: (id) => { speakerSinkCalls.context.push(id); return Promise.resolve(); },
+};
+const speakerSandbox = {
+  audioContext: speakerContext,
+  remoteAudioElements: new Set([{
+    setSinkId: (id) => { speakerSinkCalls.element.push(id); return Promise.resolve(); },
+  }]),
+  setSelectedDevice: () => {},
+  showToast: () => assert.fail("a supported speaker change must not show the unsupported toast"),
+};
+vm.runInNewContext(`${setSpeakerOutputSource}\nthis.setSpeakerOutput = setSpeakerOutput;`, speakerSandbox);
+async function checkSpeakerOutputSinks() {
+  await speakerSandbox.setSpeakerOutput("headset-1");
+  assert.deepEqual(speakerSinkCalls.context, ["headset-1"],
+    "a speaker change must set the AudioContext sink so analyzed remote audio follows it");
+  assert.deepEqual(speakerSinkCalls.element, ["headset-1"],
+    "a speaker change must still set each remote element's sink");
+}
+
+// Hiding self-view while another participant is pinned must drop only the
+// local pin; the invalid-id branch used to clear the whole pin list.
+const setPinnedSource = slice(appSource, "function setPinnedParticipant(",
+  "\nfunction setParticipantTileHidden(");
+const pinSandbox = {
+  localParticipantID: "me",
+  selfViewVisible: false,
+  pinnedParticipantIDs: ["alice", "me"],
+  automaticPinnedParticipantID: null,
+  automaticPinDismissedPairKey: null,
+  pinnedBeforeLeave: new Map(),
+  participantPairKey: () => null,
+  participantElements: new Map([["alice", { item: { classList: { toggle() {} } } }],
+    ["me", { item: { classList: { toggle() {} } } }]]),
+  meetingViewState: {},
+  participants: { classList: { toggle() {} }, dataset: {} },
+  updateParticipantAriaLabel: () => {},
+  updateParticipantPagination: () => {},
+  renderMeetingLayout: () => {},
+  pinParticipant: (ids, id) => [...ids, id].slice(-2),
+  unpinParticipant: (ids, id) => ids.filter((item) => item !== id),
+};
+vm.runInNewContext(`${setPinnedSource}\nthis.setPinnedParticipant = setPinnedParticipant;`, pinSandbox);
+pinSandbox.setPinnedParticipant("me");
+assert.deepEqual(pinSandbox.pinnedParticipantIDs, ["alice"],
+  "hiding self-view must unpin only the local participant");
+
+// Enter on the tile's participant menu button must reach the button's own
+// activation instead of being swallowed as a tile focus gesture.
+const tileKeydownSource = slice(appSource, "meetingLayoutHost.addEventListener(\"keydown\"",
+  "meetingLayoutHost.addEventListener(\"click\"");
+assert.match(tileKeydownSource, /if \(event\.key === "Enter" && innerControl\) return;/,
+  "Enter on a control inside a tile must not be prevented by the tile handler");
+assert.ok(tileKeydownSource.indexOf("innerControl) return;") < tileKeydownSource.indexOf("event.preventDefault();"),
+  "the inner-control guard must run before the Enter preventDefault");
+
+// A lost Space keyup (focus left the window mid-hold) must end push-to-talk,
+// otherwise the microphone stays open and the next tap toggles the wrong way.
+const pushToTalkBlurSource = slice(appSource, "window.addEventListener(\"blur\", () => {\n  if (!pushToTalkActive)",
+  "\nfunction mountDebugParticipants(");
+assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTalkActive = false;\s*mic\.click\(\);/,
+  "losing window focus must end an active push-to-talk and mute the microphone");
+
+// A screen share on another page reveals that page once; Previous and Next must
+// still move the user afterwards instead of snapping back on every pass.
+const paginationSource = [
+  slice(appSource, "function updateParticipantPagination(", "\nfunction setParticipantPage("),
+  slice(appSource, "function setParticipantPage(", "\nfunction setPipPosition("),
+].join("\n");
+const paginationElements = new Map();
+for (let index = 0; index < 12; index += 1) {
+  paginationElements.set(`remote-${index}`, { item: { hidden: false, classList: { toggle() {}, remove() {} } } });
+}
+paginationElements.set("me", { item: { hidden: false, classList: { toggle() {}, remove() {} } } });
+const paginationSandbox = {
+  participants: { classList: { toggle() {} }, dataset: {} },
+  participantElements: paginationElements,
+  hiddenParticipantIDs: new Set(),
+  localParticipantID: "me",
+  selfViewVisible: false,
+  screenShareOwner: "remote-10",
+  revealedScreenShareOwner: undefined,
+  pinnedParticipantIDs: [],
+  revealedPinnedKey: "",
+  participantPage: 0,
+  participantPageSize: 9,
+  focusedParticipantID: undefined,
+  participantMenuOwner: undefined,
+  participantPagination: null,
+  participantPageStatus: null,
+  participantPagePrevious: null,
+  participantPageNext: null,
+  receiveVideoEnabled: true,
+  requestParticipantLayout: () => {},
+  closeParticipantMenu: () => {},
+  updateParticipantAriaLabel: () => {},
+  sendVideoSubscriptions: () => {},
+};
+vm.runInNewContext(`${paginationSource}\nthis.updateParticipantPagination = updateParticipantPagination;` +
+  "\nthis.setParticipantPage = setParticipantPage;", paginationSandbox);
+paginationSandbox.updateParticipantPagination();
+assert.equal(paginationSandbox.participantPage, 1,
+  "a screen share on another page must reveal that page once");
+paginationSandbox.setParticipantPage(-1);
+assert.equal(paginationSandbox.participantPage, 0,
+  "Previous must move off the sharer's page while the share continues");
+
+// Leaving an expanded tile must not pull focus out of the chat rail; focus only
+// moves back while it is still in the meeting or was lost with the tile.
+const stageFocusSource = slice(appSource, "function stageFocusMayMoveFocus(", "\nfunction clearStageFocus(");
+const stageFocusSandbox = {
+  document: { activeElement: "chat-input", body: "body-node" },
+  // The body check is what detects focus lost with a removed tile.
+  meetingLayoutHost: { contains: (node) => node === "tile-in-host" },
+};
+vm.runInNewContext(`${stageFocusSource}\nthis.stageFocusMayMoveFocus = stageFocusMayMoveFocus;`, stageFocusSandbox);
+assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), false,
+  "focus in the chat rail must not be moved by a stage-focus cleanup");
+stageFocusSandbox.document.activeElement = "body-node";
+assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), true,
+  "focus lost to the body (for example after a tile was removed) may be restored");
+stageFocusSandbox.document.activeElement = "tile-in-host";
+assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), true,
+  "focus still inside the meeting layout may be restored");
+
+// Off-screen reaction bubbles must fan out on the same 4-column grid as their badge.
+const reactionOffsetSource = slice(appSource, "  let fallbackIndex = 0;", "\n    const bubbleTarget = tileVisible");
+assert.match(reactionOffsetSource, /reaction\.style\.setProperty\("--reaction-stage-offset-y", `\$\{Math\.floor\(fallbackIndex \/ 4\) \* 44\}px`\);/,
+  "the badge offset must use the 4-column grid");
+assert.match(reactionOffsetSource, /bubble\.style\.setProperty\("--reaction-stage-offset-y", `\$\{Math\.floor\(fallbackIndex \/ 4\) \* 44\}px`\);/,
+  "the bubble offset must use the same 4-column grid as the badge");
+
+checkSpeakerOutputSinks().then(() => {
+  console.log("Media fix checks passed (pass 4)");
+}, (error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
