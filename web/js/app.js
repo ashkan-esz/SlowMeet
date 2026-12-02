@@ -377,6 +377,7 @@ let stageFocusReturnTrigger;
 let layoutFrame;
 let preferredLayoutColumns = 0;
 let participantResizeObserver;
+let tileFitObserver;
 const meetingViewState = {
   openPanel: "none",
   pinnedParticipantIds: [],
@@ -636,6 +637,35 @@ function updateParticipantLayout() {
 if (typeof ResizeObserver !== "undefined" && stagePanel) {
   participantResizeObserver = new ResizeObserver(requestParticipantLayout);
   participantResizeObserver.observe(stagePanel);
+  // Tiles change shape with the grid; the camera's fit follows the tile.
+  tileFitObserver = new ResizeObserver((entries) => {
+    entries.forEach((entry) => {
+      const element = participantElements.get(entry.target.dataset.participantId);
+      if (element?.item !== entry.target) return;
+      element.fitBox = { width: entry.contentRect.width, height: entry.contentRect.height };
+      updateCameraVideoFit(element);
+    });
+  });
+}
+
+// Camera video fills its tile (object-fit: cover) while the camera and tile
+// shapes are close. When cover would hide a large part of the picture (a 4:3
+// webcam, an upright phone, a tile stretched by the grid) the tile shows the
+// whole picture instead (video-fit.js, data-video-fit in style.css).
+// The tile size comes from tileFitObserver, so the frequent visibility
+// updates never force a layout read.
+function updateCameraVideoFit(element) {
+  if (!element?.item || !element.cameraVideo || typeof chooseVideoFit !== "function") return;
+  const box = element.fitBox ?? { width: element.item.clientWidth, height: element.item.clientHeight };
+  const current = element.item.dataset.videoFit;
+  const fit = chooseVideoFit({
+    videoWidth: element.cameraVideo.videoWidth,
+    videoHeight: element.cameraVideo.videoHeight,
+    boxWidth: box.width,
+    boxHeight: box.height,
+    current
+  });
+  if (current !== fit) element.item.dataset.videoFit = fit;
 }
 
 function remoteParticipantCount() {
@@ -899,6 +929,7 @@ function updateParticipantVideoVisibility(element) {
   if (hasScreen) {
     if (element.screenVideo.paused) element.screenVideo.play().catch(() => {});
   } else if (!element.screenVideo.paused) element.screenVideo.pause();
+  if (visible && !screenMain) updateCameraVideoFit(element);
   updateParticipantTileState(element);
 }
 
@@ -4654,6 +4685,7 @@ function connectSocket(name, password) {
           if (participantElements.get(leftParticipant.id)?.item === element.item) {
             // The window closed without a rejoin: the dropped pin is not restored later.
             pinnedBeforeLeave.delete(leftParticipant.id);
+            tileFitObserver?.unobserve(element.item);
             element.item.remove();
             participantElements.delete(leftParticipant.id);
             // remoteTrackMemory keeps this participant's tracks: a resume
@@ -4757,6 +4789,7 @@ function resetMediaConnection() {
   for (const timer of participantRemovalTimers.values()) clearTimeout(timer);
   participantRemovalTimers.clear();
   participants.replaceChildren();
+  tileFitObserver?.disconnect();
   participantElements.clear();
   remoteTrackMemory?.clear();
   remoteSourceQuality.clear();
@@ -6922,6 +6955,7 @@ function addParticipant(participant) {
       existing.video.srcObject = null;
       existing.audio.srcObject = null;
       existing.item.dataset.receiveVideo = "false";
+      existing.item.dataset.videoFit = "cover";
       existing.video.hidden = true;
       existing.avatar.hidden = false;
       existing.pausedChip.hidden = true;
@@ -7037,6 +7071,13 @@ function addParticipant(participant) {
   video.playsInline = true;
   video.hidden = true;
   video.className = "camera-video";
+  item.dataset.videoFit = "cover";
+  // "resize" fires on the first frame and on every resolution or orientation
+  // change (a simulcast layer switch, a phone rotated); the element lives as
+  // long as the tile, across re-joins and track rebinds.
+  const refreshVideoFit = () => updateCameraVideoFit(participantElements.get(participant.id));
+  video.addEventListener("loadedmetadata", refreshVideoFit);
+  video.addEventListener("resize", refreshVideoFit);
   screenVideo.playsInline = true;
   screenVideo.hidden = true;
   screenVideo.className = "screen-video";
@@ -7054,6 +7095,7 @@ function addParticipant(participant) {
     trackIDs: new Set()
   });
   item.dataset.mic = "unknown";
+  tileFitObserver?.observe(item);
   setParticipantQuality(participantElements.get(participant.id), participant.debugPoorConnection ? "poor" : "unknown");
   updateParticipantTileState(participantElements.get(participant.id));
   updateParticipantAriaLabel(participantElements.get(participant.id));
@@ -7863,6 +7905,7 @@ leave.addEventListener("click", () => {
   }
   if (meetingAlert) meetingAlert.hidden = true;
   if (selfView) selfView.checked = selfViewVisible;
+  tileFitObserver?.disconnect();
   participantElements.clear();
   participantOrder.splice(0);
   participants.replaceChildren();
