@@ -418,6 +418,55 @@ func TestIngressAsksForALostVideoPacketAFewTimesOnly(t *testing.T) {
 // its frame was not one it had forwarded (B26, passOnMissingFrame).
 func TestRouterForwardsTheResendOfAFrameLostWhole(t *testing.T) {
 	parallelPeerTest(t)
+	_, targetTrack := publishWithOneFrameLostAndResent(t)
+	awaitTheLostFrameAtTheReceiver(t, targetTrack)
+}
+
+// B30: the server asked for a lost packet again although its resend had
+// arrived. The library's generator logs what comes on the media stream; a
+// resend comes on the retransmission stream and never reached that log, so
+// the packet stayed missing for it and was asked for until the limit. Every
+// such request costs the publisher a resend of a packet the server has.
+func TestIngressStopsAskingOnceTheResendArrived(t *testing.T) {
+	parallelPeerTest(t)
+	knownFailing(t, "B30: the generator does not learn that a resend arrived")
+	probe, targetTrack := publishWithOneFrameLostAndResent(t)
+	awaitTheLostFrameAtTheReceiver(t, targetTrack)
+	// The resend has passed through the server. Four more looks of the
+	// generator (one every 100 ms) must not ask for it again.
+	atArrival := probe.nackCount.Load()
+	time.Sleep(450 * time.Millisecond)
+	if got := probe.nackCount.Load(); got != atArrival {
+		t.Fatalf("the publisher was asked for the lost packet %d times, %d of them after its resend had arrived", got, got-atArrival)
+	}
+}
+
+// awaitTheLostFrameAtTheReceiver reads the receiver's track until the frame
+// lost on the way up arrives. Two seconds is the server's own window for
+// passing a late packet on.
+func awaitTheLostFrameAtTheReceiver(t *testing.T, targetTrack *pion.TrackRemote) {
+	t.Helper()
+	if err := targetTrack.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		packet, _, err := targetTrack.ReadRTP()
+		if err != nil {
+			t.Fatalf("the resend of the frame lost whole (sequence %d) did not reach the receiver within 2 s: %v",
+				nackIntegrationLostSequence, err)
+		}
+		if packet.SequenceNumber == nackIntegrationLostSequence {
+			return
+		}
+	}
+}
+
+// publishWithOneFrameLostAndResent sets up a publisher of one-packet frames
+// and a receiver through the router, loses frame nackIntegrationLostSequence
+// on the way up, and returns once the server has asked for it and the
+// publisher has resent it. The camera goes on until the test ends.
+func publishWithOneFrameLostAndResent(t *testing.T) (*nackIntegrationProbe, *pion.TrackRemote) {
+	t.Helper()
 	probe := &nackIntegrationProbe{
 		dropped: make(chan uint16, 1),
 		nacked:  make(chan uint16, 1),
@@ -527,7 +576,8 @@ func TestRouterForwardsTheResendOfAFrameLostWhole(t *testing.T) {
 			}
 		}
 	}()
-	defer func() { close(stopSource); <-sourceStopped }()
+	// Registered after the peers' cleanup, so it runs before they close.
+	t.Cleanup(func() { close(stopSource); <-sourceStopped })
 
 	ctx, cancel := context.WithTimeout(context.Background(), routerIntegrationTimeout)
 	defer cancel()
@@ -539,21 +589,8 @@ func TestRouterForwardsTheResendOfAFrameLostWhole(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the publisher did not resend the lost frame")
 	}
-	// The resend is on its way to the server now. Two seconds is the
-	// server's own window for passing a late packet on.
-	if err := targetTrack.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	for {
-		packet, _, err := targetTrack.ReadRTP()
-		if err != nil {
-			t.Fatalf("the resend of the frame lost whole (sequence %d) did not reach the receiver within 2 s: %v",
-				nackIntegrationLostSequence, err)
-		}
-		if packet.SequenceNumber == nackIntegrationLostSequence {
-			return
-		}
-	}
+	// The resend is on its way to the server now.
+	return probe, targetTrack
 }
 
 func awaitNackProbeSequence(t *testing.T, ctx context.Context, sequences <-chan uint16, want uint16, what string) {
