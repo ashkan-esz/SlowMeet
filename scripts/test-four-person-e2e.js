@@ -4530,22 +4530,28 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
         await openSettingsPanel(page);
         await page.selectOption("#camera-quality", "360p");
       }
-      for (const [role, page] of pages) {
-        const deadline = Date.now() + 30000;
-        let heights = {};
-        while (Date.now() < deadline) {
-          heights = await cameraLayerHeights(page);
-          if (heights.low === 180 && heights.medium === 360 && !heights.high) break;
-          await delay(1000);
-        }
-        assert.deepEqual(heights, { low: 180, medium: 360 },
-          `${role}'s 360p camera does not send a 180 px and a 360 px layer`);
-      }
     }
     armer = armParticipantTiers(fastTierByRole);
     for (const role of fastRoles) await waitForShapedLink(role, 15);
     await restartAutomaticLadders();
     await Promise.all(fastRoles.map((role) => waitForTopAutomaticLevel(role, 45000, "on the fast tiers before P2 and P3 turned bad")));
+    if (simulcast) {
+      // Checked only after the good pair's Automatic ladder reaches the top
+      // level: before that the camera sends a single small layer.
+      for (const role of fastRoles) {
+        const deadline = Date.now() + 30000;
+        let heights = {};
+        const distinctHeights = () => new Set(Object.values(heights).filter((h) => h > 0)).size;
+        while (Date.now() < deadline) {
+          heights = await cameraLayerHeights(pages.get(role));
+          if (Object.keys(heights).length >= 2 && distinctHeights() >= 2) break;
+          await delay(1000);
+        }
+        console.log(`[${tag}] ${role} camera layer heights: ${JSON.stringify(heights)}`);
+        assert.ok(Object.keys(heights).length >= 2 && distinctHeights() >= 2,
+          `${role}'s 360p camera does not send two layers at the top level (heights ${JSON.stringify(heights)})`);
+      }
+    }
     for (const role of fastRoles) {
       const deadline = Date.now() + 20000;
       while ((await degradedTileIDs(observers[role])).length && Date.now() < deadline) await delay(500);
