@@ -461,6 +461,32 @@ function applyServerDefaults(profile, defaults, enabled) {
   };
 }
 
+// Fixed outgoing audio bitrates a participant can pick, independent of the
+// video upload quality. "auto" is not listed: it keeps the audio bitrate the
+// video profile (or the host default) carries.
+const audioUploadQualityBitrates = Object.freeze({
+  low: 24000,
+  standard: 32000,
+  good: 48000,
+  high: 64000,
+  best: 96000
+});
+
+function isAudioUploadQuality(choice) {
+  return choice === "auto" || Object.prototype.hasOwnProperty.call(audioUploadQualityBitrates, choice);
+}
+
+// resolveAudioUploadBitrate picks the outgoing audio cap: a fixed choice
+// overrides the video profile's audio bitrate; "auto" (or anything unknown)
+// keeps it. The host maximum caps both.
+function resolveAudioUploadBitrate(choice, profileAudioBitrate, maxAudioBitrate) {
+  const fixed = choice !== "auto" && Object.prototype.hasOwnProperty.call(audioUploadQualityBitrates, choice)
+    ? audioUploadQualityBitrates[choice]
+    : null;
+  const wanted = fixed ?? profileAudioBitrate;
+  return Number.isFinite(maxAudioBitrate) && maxAudioBitrate > 0 ? Math.min(wanted, maxAudioBitrate) : wanted;
+}
+
 function resolveCodecName(codecById, codecId) {
   if (!codecId) return null;
   return codecById.get(codecId) || codecId;
@@ -1113,6 +1139,9 @@ if (typeof module !== "undefined") {
     planCameraSimulcast,
     fitCameraSimulcastEncodings,
     applyServerDefaults,
+    audioUploadQualityBitrates,
+    isAudioUploadQuality,
+    resolveAudioUploadBitrate,
     resolveCodecName,
     profileNameForQuality,
     initialProfileSelection,

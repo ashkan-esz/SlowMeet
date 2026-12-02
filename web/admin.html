@@ -9,6 +9,10 @@
 </head>
 <body class="admin-page">
   <main class="admin-shell">
+    <a class="brand-mark" href="/" aria-label="{{APP_NAME}} home">
+      <span class="brand-mark__dot" aria-hidden="true"></span>
+      <span>{{APP_NAME}}</span>
+    </a>
     <aside class="signal-rail" aria-label="Service status">
       <p class="eyebrow">Service status</p>
       <div class="signal-state"><span class="signal-dot" aria-hidden="true"></span><strong id="service-label" aria-live="polite">Checking service</strong></div>
@@ -25,14 +29,11 @@
       </div>
     </aside>
     <nav class="admin-nav" aria-label="Admin navigation">
-      <a class="brand-mark" href="/" aria-label="{{APP_NAME}} home">
-        <span class="brand-mark__dot" aria-hidden="true"></span>
-        <span>{{APP_NAME}}</span>
-      </a>
       <p class="nav-caption">Operations</p>
-      <a class="nav-link nav-link--active" href="#overview" aria-current="page">Overview</a>
-      <a class="nav-link" href="#settings">Meeting settings</a>
-      <a class="nav-link" href="#network">Network health</a>
+      <a class="nav-link nav-link--active" href="#overview" aria-current="location">Overview</a>
+      <a class="nav-link" href="#settings">Settings</a>
+      <a class="nav-link" href="#network">Latest signal</a>
+      <a class="nav-link" href="#activity">Activity</a>
       <a class="nav-link" href="#diagnostics">Diagnostics</a>
       <p class="nav-footer">Single meeting<br>Self-hosted control room</p>
     </nav>
@@ -43,215 +44,222 @@
           <p class="admin-intro">Service health, meeting capacity, and active media policy.</p>
         </div>
         <div class="header-actions">
-          <span id="updated-at" class="updated-at" aria-live="polite">Not refreshed</span>
           <button id="refresh" class="button-primary" type="button">Refresh status</button>
           <a class="button-secondary header-action-link" href="/">Open meeting</a>
+          <span id="updated-at" class="updated-at" aria-live="polite">Not refreshed</span>
         </div>
       </header>
 
       <section id="overview" class="admin-section" aria-labelledby="overview-title">
-        <div class="section-heading section-heading--admin">
-          <div>
-            <h2 id="overview-title">Current meeting health</h2>
-          </div>
+        <h2 id="overview-title" class="section-caption">Current meeting health</h2>
+        <div class="admin-summary">
+          <article class="summary-card summary-card--primary">
+            <span class="summary-label">Active participants</span>
+            <strong id="active-participants" class="summary-value" data-empty="true">No data</strong>
+            <span id="capacity-detail" class="summary-detail">Waiting for metrics</span>
+            <progress id="capacity-meter" class="capacity-meter" max="1" value="0" aria-label="Meeting capacity utilization"></progress>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label">Peer connections</span>
+            <strong id="peer-connections" class="summary-value" data-empty="true">No data</strong>
+            <span id="reconnect-count" class="summary-detail">No data</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label">Average RTT</span>
+            <strong id="average-rtt" class="summary-value" data-empty="true">No sample</strong>
+            <span class="summary-detail">Average of available samples</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label">Packet loss</span>
+            <strong id="packet-loss" class="summary-value" data-empty="true">No sample</strong>
+            <span id="network-detail" class="summary-detail">Awaiting network sample</span>
+          </article>
         </div>
-      <section class="admin-summary" aria-label="Service summary">
-        <article class="summary-card summary-card--primary">
-          <span class="summary-label">Active participants</span>
-          <strong id="active-participants" class="summary-value">No data</strong>
-          <span id="capacity-detail" class="summary-detail">Waiting for metrics</span>
-          <progress id="capacity-meter" class="capacity-meter" max="1" value="0" aria-label="Meeting capacity utilization"></progress>
-        </article>
-        <article class="summary-card">
-          <span class="summary-label">Peer connections</span>
-          <strong id="peer-connections" class="summary-value">No data</strong>
-          <span id="reconnect-count" class="summary-detail">No data</span>
-        </article>
-        <article class="summary-card">
-          <span class="summary-label">Average RTT</span>
-          <strong id="average-rtt" class="summary-value">No sample</strong>
-          <span class="summary-detail">Average of available samples</span>
-        </article>
-        <article class="summary-card">
-          <span class="summary-label">Packet loss</span>
-          <strong id="packet-loss" class="summary-value">No sample</strong>
-          <span id="network-detail" class="summary-detail">Awaiting network sample</span>
-        </article>
-      </section>
       </section>
 
       <div class="admin-columns">
         <section id="settings" class="admin-card settings-card" aria-labelledby="settings-title">
           <div class="card-heading">
-            <div>
-              <h2 id="settings-title">Meeting settings</h2>
-            </div>
+            <h2 id="settings-title">Meeting settings</h2>
             <span id="save-state" class="status-chip">Protected</span>
           </div>
           <p class="card-copy">Changes apply to the active meeting and media policy is broadcast to connected clients.</p>
           <form id="admin-form" class="admin-form">
+            <p id="validation-summary" class="validation-summary" role="alert" hidden></p>
             <fieldset class="access-policy">
               <legend>Access</legend>
-              <div class="form-field">
-                <label for="password">Admin password</label>
-                <input id="password" type="password" autocomplete="current-password" aria-describedby="password-help">
-                <span id="password-help" class="field-help">Required when the service is protected; never stored or logged.</span>
+              <div class="fieldset-body">
+                <div class="form-field">
+                  <label for="password">Admin password</label>
+                  <input id="password" type="password" autocomplete="current-password" aria-describedby="password-help">
+                  <span id="password-help" class="field-help">Required when the service is protected; never stored or logged.</span>
+                </div>
               </div>
             </fieldset>
-            <p id="validation-summary" class="validation-summary" role="alert" hidden></p>
             <fieldset>
-              <legend>Capacity</legend>
-              <div class="field-grid">
-                <div class="form-field">
-                  <label for="participants">Maximum participants</label>
-                  <input id="participants" type="number" min="1" max="100" value="5">
-                  <span class="field-help">1–100 people.</span>
+              <legend>Limits</legend>
+              <div class="fieldset-body">
+                <div class="field-grid">
+                  <div class="form-field">
+                    <label for="participants">Maximum participants</label>
+                    <input id="participants" type="number" min="1" max="100" value="5">
+                    <span class="field-help">1–100 people.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="audio-bitrate">Maximum audio bitrate</label>
+                    <div class="input-with-unit"><input id="audio-bitrate" type="number" min="1" step="1" inputmode="numeric" value="96"><span aria-hidden="true">kbps</span></div>
+                    <span class="field-help">Audio is preserved first; at least the default audio bitrate.</span>
+                  </div>
                 </div>
               </div>
             </fieldset>
             <fieldset>
               <legend>Video policy</legend>
-              <div class="field-grid">
-                <div class="form-field">
-                  <label for="video-quality">Default video quality</label>
-                  <select id="video-quality">
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="very-good">Very good</option>
-                    <option value="ultra">Ultra</option>
-                  </select>
-                  <span class="field-help">Where Automatic starts for new browsers (never below Medium). Very good and Ultra set a fixed profile.</span>
-                </div>
-                <div class="form-field">
-                  <label for="max-video-quality">Maximum video quality</label>
-                  <select id="max-video-quality">
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="very-good">Very good</option>
-                    <option value="ultra">Ultra</option>
-                  </select>
-                  <span class="field-help">Hard ceiling for participant profiles.</span>
-                </div>
-                <div class="form-field">
-                  <label for="video-bitrate">Maximum video bitrate</label>
-                  <div class="input-with-unit"><input id="video-bitrate" type="number" min="1" step="0.1" value="500"><span aria-hidden="true">kbps</span></div>
-                  <span class="field-help">The server receives this as bits per second.</span>
-                </div>
-                <div class="form-field">
-                  <label for="video-fps">Maximum video FPS</label>
-                  <div class="input-with-unit"><input id="video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30"><span aria-hidden="true">fps</span></div>
-                  <span class="field-help">1 to 60 frames per second; cannot be below the default profile.</span>
+              <div class="fieldset-body">
+                <div class="field-grid">
+                  <div class="form-field">
+                    <label for="video-quality">Default video quality</label>
+                    <select id="video-quality">
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                      <option value="very-good">Very good</option>
+                      <option value="ultra">Ultra</option>
+                    </select>
+                    <span class="field-help">Where Automatic starts for new browsers (at least Medium). Very good and Ultra are fixed.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="max-video-quality">Maximum video quality</label>
+                    <select id="max-video-quality">
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                      <option value="very-good">Very good</option>
+                      <option value="ultra">Ultra</option>
+                    </select>
+                    <span class="field-help">Hard ceiling for participant profiles.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="video-bitrate">Maximum video bitrate</label>
+                    <div class="input-with-unit"><input id="video-bitrate" type="number" min="1" step="0.1" value="500"><span aria-hidden="true">kbps</span></div>
+                    <span class="field-help">Sent to the server in bits per second.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="video-fps">Maximum video FPS</label>
+                    <div class="input-with-unit"><input id="video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30"><span aria-hidden="true">fps</span></div>
+                    <span class="field-help">1–60; at least the default profile.</span>
+                  </div>
                 </div>
               </div>
             </fieldset>
             <fieldset>
-              <legend>Audio policy</legend>
-              <div class="field-grid">
-                <div class="form-field">
-                  <label for="audio-bitrate">Maximum audio bitrate</label>
-                  <div class="input-with-unit"><input id="audio-bitrate" type="number" min="1" step="1" inputmode="numeric" value="96"><span aria-hidden="true">kbps</span></div>
-                  <span class="field-help">Audio is preserved first; cannot be below the default audio bitrate.</span>
+              <legend>Video codecs</legend>
+              <div class="fieldset-body">
+                <p class="field-help">Codecs participants may send. A room only uses a codec every participant's device can play, so VP8 always stays on as the common fallback.</p>
+                <div class="option-grid">
+                  <label class="checkbox-row" for="codec-av1"><input id="codec-av1" type="checkbox" checked> <span><strong>AV1</strong><small>Best quality on slow links. Heaviest on phone CPUs and missing on many phones.</small></span></label>
+                  <label class="checkbox-row" for="codec-vp9"><input id="codec-vp9" type="checkbox" checked> <span><strong>VP9</strong><small>Better quality than VP8 at the same bitrate, supported by current browsers.</small></span></label>
+                  <label class="checkbox-row" for="codec-vp8"><input id="codec-vp8" type="checkbox" checked disabled> <span><strong>VP8</strong><small>Works in every browser. Always enabled.</small></span></label>
+                  <label class="checkbox-row" for="codec-h264"><input id="codec-h264" type="checkbox" checked> <span><strong>H.264</strong><small>Hardware-encoded on most phones.</small></span></label>
+                </div>
+                <div class="field-grid field-grid--after-options">
+                  <div class="form-field">
+                    <label for="default-video-codec">Default codec</label>
+                    <select id="default-video-codec">
+                      <option value="av1">AV1</option>
+                      <option value="vp9">VP9</option>
+                      <option value="vp8">VP8</option>
+                      <option value="h264">H.264</option>
+                    </select>
+                    <span class="field-help">Used unless a participant picks another codec or a device in the room cannot play it.</span>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Connection methods</legend>
+              <div class="fieldset-body">
+                <p class="field-help">Choose which configured network paths participants may select. Automatic always remains available.</p>
+                <div class="option-grid">
+                  <label class="checkbox-row" for="connection-direct"><input id="connection-direct" type="checkbox" checked> <span><strong>Direct</strong><small>Allow direct ICE connections.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-udp"><input id="connection-turn-udp" type="checkbox" checked> <span><strong>TURN over UDP</strong><small>Allow configured TURN URLs using UDP.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-tcp"><input id="connection-turn-tcp" type="checkbox" checked> <span><strong>TURN over TCP</strong><small>Allow configured TURN URLs using TCP.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-tls"><input id="connection-turn-tls" type="checkbox" checked> <span><strong>TURN over TLS</strong><small>Allow configured secure TURN URLs.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-tcp-rotate"><input id="connection-turn-tcp-rotate" type="checkbox" checked> <span><strong>TURN over TCP (rotating)</strong><small>TURN over TCP that moves media to fresh connections every few seconds, for networks that degrade long-lived connections. Automatic prefers this when direct connections fail.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-tls-rotate"><input id="connection-turn-tls-rotate" type="checkbox" checked> <span><strong>TURN over TLS (rotating)</strong><small>Secure TURN that moves media to fresh connections every few seconds.</small></span></label>
                 </div>
               </div>
             </fieldset>
             <fieldset class="room-policy">
               <legend>Room behavior</legend>
-              <label class="checkbox-row" for="screen-share"><input id="screen-share" type="checkbox" checked> <span><strong>Allow screen sharing</strong><small>Participants can share their screen during meetings.</small></span></label>
-              <label class="checkbox-row" for="retain-chat-history"><input id="retain-chat-history" type="checkbox"> <span><strong>Retain chat history</strong><small>Keep the last 100 messages in server memory. History is removed 30 minutes after the room becomes empty.</small></span></label>
+              <div class="fieldset-body">
+                <div class="option-grid">
+                  <label class="checkbox-row" for="screen-share"><input id="screen-share" type="checkbox" checked> <span><strong>Allow screen sharing</strong><small>Participants can share their screen during meetings.</small></span></label>
+                  <label class="checkbox-row" for="retain-chat-history"><input id="retain-chat-history" type="checkbox"> <span><strong>Retain chat history</strong><small>Keep the last 100 messages in server memory. History is removed 30 minutes after the room becomes empty.</small></span></label>
+                </div>
+              </div>
             </fieldset>
-            <fieldset>
-              <legend>Connection methods</legend>
-              <p class="field-help">Choose which configured network paths participants may select. Automatic always remains available.</p>
-              <label class="checkbox-row" for="connection-direct"><input id="connection-direct" type="checkbox" checked> <span><strong>Direct</strong><small>Allow direct ICE connections.</small></span></label>
-              <label class="checkbox-row" for="connection-turn-udp"><input id="connection-turn-udp" type="checkbox" checked> <span><strong>TURN over UDP</strong><small>Allow configured TURN URLs using UDP.</small></span></label>
-              <label class="checkbox-row" for="connection-turn-tcp"><input id="connection-turn-tcp" type="checkbox" checked> <span><strong>TURN over TCP</strong><small>Allow configured TURN URLs using TCP.</small></span></label>
-              <label class="checkbox-row" for="connection-turn-tls"><input id="connection-turn-tls" type="checkbox" checked> <span><strong>TURN over TLS</strong><small>Allow configured secure TURN URLs.</small></span></label>
-              <label class="checkbox-row" for="connection-turn-tcp-rotate"><input id="connection-turn-tcp-rotate" type="checkbox" checked> <span><strong>TURN over TCP (rotating)</strong><small>TURN over TCP that moves media to fresh connections every few seconds, for networks that degrade long-lived connections. Automatic prefers this when direct connections fail.</small></span></label>
-              <label class="checkbox-row" for="connection-turn-tls-rotate"><input id="connection-turn-tls-rotate" type="checkbox" checked> <span><strong>TURN over TLS (rotating)</strong><small>Secure TURN that moves media to fresh connections every few seconds.</small></span></label>
-            </fieldset>
-            <fieldset>
-              <legend>Video codecs</legend>
-              <p class="field-help">Codecs participants may send. A room only uses a codec every participant's device can play, so VP8 always stays on as the common fallback.</p>
-              <label class="checkbox-row" for="codec-av1"><input id="codec-av1" type="checkbox" checked> <span><strong>AV1</strong><small>Best quality on slow links. Heaviest on phone CPUs and missing on many phones.</small></span></label>
-              <label class="checkbox-row" for="codec-vp9"><input id="codec-vp9" type="checkbox" checked> <span><strong>VP9</strong><small>Better quality than VP8 at the same bitrate, supported by current browsers.</small></span></label>
-              <label class="checkbox-row" for="codec-vp8"><input id="codec-vp8" type="checkbox" checked disabled> <span><strong>VP8</strong><small>Works in every browser. Always enabled.</small></span></label>
-              <label class="checkbox-row" for="codec-h264"><input id="codec-h264" type="checkbox" checked> <span><strong>H.264</strong><small>Hardware-encoded on most phones.</small></span></label>
-              <label for="default-video-codec">Default codec</label>
-              <select id="default-video-codec">
-                <option value="av1">AV1</option>
-                <option value="vp9">VP9</option>
-                <option value="vp8">VP8</option>
-                <option value="h264">H.264</option>
-              </select>
-              <span class="field-help">Used unless a participant picks another codec or a device in the room cannot play it.</span>
-            </fieldset>
-            <button id="save" class="button-primary" type="submit">Save settings</button>
-            <p id="status" role="status" class="form-status"></p>
+            <div class="form-actions">
+              <p id="status" role="status" class="form-status"></p>
+              <button id="save" class="button-primary" type="submit">Save settings</button>
+            </div>
           </form>
         </section>
 
         <div class="admin-side-stack">
-        <section id="network" class="admin-card" aria-labelledby="network-title">
-          <div class="card-heading">
-            <div>
+          <section id="network" class="admin-card network-card" aria-labelledby="network-title" data-empty="true">
+            <div class="card-heading">
               <h2 id="network-title">Latest signal</h2>
+              <span id="network-health-status" class="status-chip" data-level="unknown">No sample</span>
             </div>
-            <span id="network-health-status" class="status-chip" data-level="unknown">No sample</span>
-          </div>
-          <p class="card-copy">These are the latest reported values, not historical trends.</p>
-          <p id="network-sample-age" class="metric-note">No network sample collected.</p>
+            <p class="card-copy">Latest reported values, not historical trends.</p>
+            <p id="network-sample-age" class="metric-note">No network sample collected.</p>
             <dl class="metric-list">
-            <div><dt>Latest RTT</dt><dd id="latest-rtt">No sample</dd></div>
-            <div><dt>Packet loss</dt><dd id="latest-packet-loss">No sample</dd></div>
-            <div><dt>Jitter</dt><dd id="jitter">No sample</dd></div>
-            <div><dt>Video bitrate</dt><dd id="video-kbps">No sample</dd></div>
-            <div><dt>Audio bitrate</dt><dd id="audio-kbps">No sample</dd></div>
-            <div><dt>Network samples</dt><dd id="network-samples">No data</dd></div>
-            <div><dt>Connection failures</dt><dd id="connection-failures">No data</dd></div>
-          </dl>
-          <div class="policy-note">
-            <strong id="network-detail-title">Reliability first</strong>
-            <span>When conditions worsen, video may reduce quality while audio remains available.</span>
-          </div>
-        </section>
-        <section class="admin-card policy-card" aria-labelledby="policy-title">
-          <div class="card-heading">
-            <div>
+              <div><dt>Latest RTT</dt><dd id="latest-rtt" data-empty="true">No sample</dd></div>
+              <div><dt>Packet loss</dt><dd id="latest-packet-loss" data-empty="true">No sample</dd></div>
+              <div><dt>Jitter</dt><dd id="jitter" data-empty="true">No sample</dd></div>
+              <div><dt>Video bitrate</dt><dd id="video-kbps" data-empty="true">No sample</dd></div>
+              <div><dt>Audio bitrate</dt><dd id="audio-kbps" data-empty="true">No sample</dd></div>
+            </dl>
+            <dl class="metric-counters">
+              <div><dt>Network samples</dt><dd id="network-samples" data-empty="true">No data</dd></div>
+              <div><dt>Connection failures</dt><dd id="connection-failures" data-empty="true">No data</dd></div>
+            </dl>
+            <div class="policy-note">
+              <strong id="network-detail-title">Reliability first</strong>
+              <span>When conditions worsen, video may reduce quality while audio remains available.</span>
+            </div>
+          </section>
+          <section class="admin-card policy-card" aria-labelledby="policy-title">
+            <div class="card-heading">
               <h2 id="policy-title">What the room allows</h2>
             </div>
-          </div>
-          <dl id="policy-summary" class="policy-summary">
-            <div><dt>Video</dt><dd>Enter admin password below</dd></div>
-            <div><dt>Audio</dt><dd>Enter admin password below</dd></div>
-            <div><dt>Features</dt><dd>Enter admin password below</dd></div>
-          </dl>
-        </section>
+            <dl id="policy-summary" class="policy-summary">
+              <div><dt>Video</dt><dd>Unlock with the admin password</dd></div>
+              <div><dt>Audio</dt><dd>Locked</dd></div>
+              <div><dt>Features</dt><dd>Locked</dd></div>
+            </dl>
+          </section>
+          <section id="activity" class="admin-card events-card" aria-labelledby="events-title">
+            <div class="card-heading">
+              <h2 id="events-title">Recent activity</h2>
+            </div>
+            <p class="card-copy activity-note">In-memory events from this session, not a durable audit log.</p>
+            <ol id="recent-events" class="recent-events">
+              <li class="empty-event">No recent events.</li>
+            </ol>
+          </section>
         </div>
       </div>
 
       <section id="diagnostics" class="admin-card diagnostics-card" aria-labelledby="diagnostics-title">
-        <div class="card-heading">
-          <div>
-            <h2 id="diagnostics-title">Diagnostics</h2>
-          </div>
-          <button id="copy-diagnostics" class="button-secondary" type="button">Copy diagnostics</button>
+        <div class="diagnostics-text">
+          <h2 id="diagnostics-title">Diagnostics</h2>
+          <p class="card-copy">A redacted snapshot of current service, network, and non-secret policy values.</p>
         </div>
-        <p class="card-copy">A redacted snapshot of current service, network, and non-secret policy values.</p>
+        <button id="copy-diagnostics" class="button-secondary" type="button">Copy diagnostics</button>
         <p id="diagnostics-status" class="form-status" role="status"></p>
         <pre id="diagnostics-preview" class="diagnostics-preview" hidden></pre>
-      </section>
-      <section class="admin-card events-card" aria-labelledby="events-title">
-        <div class="card-heading">
-          <div>
-            <h2 id="events-title">Recent activity</h2>
-          </div>
-        </div>
-        <p class="card-copy activity-note">In-memory operational events from this session. This is not a durable audit log.</p>
-        <ol id="recent-events" class="recent-events">
-          <li class="empty-event">No recent events.</li>
-        </ol>
       </section>
 
       <footer class="admin-footer">

@@ -16,6 +16,9 @@ const {
   planCameraSimulcast,
   fitCameraSimulcastEncodings,
   applyServerDefaults,
+  audioUploadQualityBitrates,
+  isAudioUploadQuality,
+  resolveAudioUploadBitrate,
   resolveCodecName,
   profileNameForQuality,
   isBelowBitrate,
@@ -613,6 +616,31 @@ if (configured.fps !== 15 || configured.audioBitrate !== 48000 || profile.fps !=
 }
 if (applyServerDefaults(profile, { videoFPS: 5, audioBitrate: 24000 }, false) !== profile) {
   throw new Error("disabled server defaults should preserve the selected profile");
+}
+// The audio upload quality is independent of the video profile: a fixed
+// choice overrides the profile's audio bitrate, "auto" keeps it, and the host
+// maximum caps both.
+for (const [choice, profileAudio, hostMax, want] of [
+  ["auto", 24000, 96000, 24000],
+  ["auto", 96000, 64000, 64000],
+  ["low", 96000, 96000, 24000],
+  ["standard", 24000, 96000, 32000],
+  ["good", 24000, 96000, 48000],
+  ["high", 24000, 96000, 64000],
+  ["best", 24000, 96000, 96000],
+  ["best", 24000, 48000, 48000],
+  ["bogus", 32000, 96000, 32000],
+  [null, 48000, 96000, 48000],
+  ["best", 24000, undefined, 96000]
+]) {
+  const got = resolveAudioUploadBitrate(choice, profileAudio, hostMax);
+  if (got !== want) {
+    throw new Error(`audio upload ${choice} over ${profileAudio} capped at ${hostMax}: got ${got}, want ${want}`);
+  }
+}
+if (!isAudioUploadQuality("auto") || !Object.keys(audioUploadQualityBitrates).every(isAudioUploadQuality) ||
+    isAudioUploadQuality("toString") || isAudioUploadQuality("") || isAudioUploadQuality(null)) {
+  throw new Error("audio upload quality choices should be exactly auto plus the fixed levels");
 }
 const codecById = new Map([["C1", "video/VP8"], ["C2", "audio/opus"]]);
 if (resolveCodecName(codecById, "C1") !== "video/VP8" ||
@@ -1307,6 +1335,20 @@ const indexSource = fs.readFileSync(path.join(__dirname, "..", "web/index.html")
 if (!indexSource.includes('id="audio-only" type="checkbox" autocomplete="off"') ||
     indexSource.includes('id="audio-only" type="checkbox" checked')) {
   throw new Error("protect-audio toggle must default to off");
+}
+// The audio upload quality picker offers exactly the choices the policy knows,
+// Automatic first, and app.js applies it to the audio senders alone.
+const audioUploadSelect = indexSource.match(/<select id="audio-upload-quality"[^>]*>(.*?)<\/select>/);
+const audioUploadValues = audioUploadSelect
+  ? [...audioUploadSelect[1].matchAll(/<option value="([^"]+)"/g)].map((match) => match[1])
+  : [];
+if (JSON.stringify(audioUploadValues) !== JSON.stringify(["auto", ...Object.keys(audioUploadQualityBitrates)])) {
+  throw new Error(`audio upload quality options must be auto plus the policy levels, got ${audioUploadValues}`);
+}
+if (!appSource.includes("resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate)") ||
+    !appSource.includes('writeStoredValue("meeting.audioUploadQuality", value);') ||
+    !appSource.includes("{ audioOnly: true }")) {
+  throw new Error("audio upload quality must resolve the audio cap, persist, and apply to audio senders only");
 }
 const sidebarPosition = indexSource.indexOf('id="meeting-sidebar"');
 const stagePosition = indexSource.indexOf('<section class="stage-panel"');
