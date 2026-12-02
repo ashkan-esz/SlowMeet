@@ -1266,6 +1266,9 @@ retention, Opus RED, keeping a reconnecting peer's camera targets during grace,
 and draining receiver RTCP so publishers get RTT. Forwarding a frame that lost
 its last packet landed separately (`9beeaf2`) and replaces the old
 partial-frame forwarding item; the per-sender camera layer is done (round 2).
+The options found for two good and two bad links, ranked, with what the
+`two-fast-two-bad` scenario measured, are in
+[two-good-two-bad-options.md](two-good-two-bad-options.md).
 
 ### Opt-in resilience tests
 
