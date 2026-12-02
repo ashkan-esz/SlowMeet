@@ -127,6 +127,10 @@ async function startServer({ profile = "default", port } = {}) {
       if (child.exitCode !== null) break;
       await delay(250);
     }
+    if (!ready) {
+      // The detached server would outlive a failed readiness check.
+      try { process.kill(-child.pid, "SIGKILL"); } catch (_) { child.kill("SIGKILL"); }
+    }
     assert.ok(ready, `local server did not become ready\n${handle.output.join("").slice(-8000)}`);
     handle.child = child;
   };
