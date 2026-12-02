@@ -178,6 +178,12 @@ async function createParticipant(role, name, expectRejected = false, skipJoin = 
             "media.peerconnection.ice.obfuscate_host_addresses": false } : {}) } }
       : { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required",
           "--no-proxy-server",
+          // MEDIA_E2E_FAKE_VIDEO_FILE: a .y4m or .mjpeg file played in a
+          // loop as the camera, in place of Chromium's test pattern. The
+          // pattern costs about 110 kbps at the "high" profile, a packet a
+          // frame; a busier picture gives frames of several packets.
+          ...(process.env.MEDIA_E2E_FAKE_VIDEO_FILE
+            ? [`--use-file-for-fake-video-capture=${process.env.MEDIA_E2E_FAKE_VIDEO_FILE}`] : []),
           // Inside the netns the only route is loopback. Mirror the
           // two-person runner's netns flags: sandbox/shm relief for four
           // headless browsers, plain host ICE candidates (mDNS names cannot
