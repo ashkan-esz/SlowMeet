@@ -1739,8 +1739,11 @@ func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], rel
 			// encrypt-and-send entirely.
 			continue
 		}
-		relayed.ForwardedBatches.Add(1)
-		_ = current.source.WriteRTCP(routed)
+		// Counted only once the batch is sent: a failed write (the superseded
+		// peer closing) is not a forwarded batch.
+		if err := current.source.WriteRTCP(routed); err == nil {
+			relayed.ForwardedBatches.Add(1)
+		}
 	}
 }
 
