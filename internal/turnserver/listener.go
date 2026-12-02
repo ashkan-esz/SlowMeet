@@ -461,8 +461,10 @@ func (l *tlsListener) handshake(conn net.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), l.timeout)
 	defer cancel()
 	if err := secured.HandshakeContext(ctx); err != nil {
-		l.logger.Debug("turn_server_tls_handshake_failed",
-			"remote", conn.RemoteAddr().String(), "error", err.Error())
+		if l.logger.Enabled(context.Background(), slog.LevelDebug) {
+			l.logger.Debug("turn_server_tls_handshake_failed",
+				"remote", conn.RemoteAddr().String(), "error", err.Error())
+		}
 		_ = secured.Close()
 		return
 	}

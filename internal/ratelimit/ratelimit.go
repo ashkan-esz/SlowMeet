@@ -248,6 +248,9 @@ var trustedProxyCache = struct {
 // parseTrustedProxyCIDRs converts the configured CIDR strings to networks.
 // The returned slice is shared between callers and must only be read.
 func parseTrustedProxyCIDRs(cidrs []string) []*net.IPNet {
+	if len(cidrs) == 0 {
+		return []*net.IPNet{}
+	}
 	trustedProxyCache.mu.Lock()
 	defer trustedProxyCache.mu.Unlock()
 	if slices.Equal(trustedProxyCache.raw, cidrs) {

@@ -100,27 +100,37 @@ func (m *Metrics) ObserveNetwork(rttMs, packetLoss10, jitterMs, videoKbps, audio
 		m.recordRTT(float64(rttMs))
 		m.lastRTTMs.Store(int64(rttMs))
 		m.rttSamples.Add(1)
-		m.hasRTT.Store(true)
+		if !m.hasRTT.Load() {
+			m.hasRTT.Store(true)
+		}
 		observed = true
 	}
 	if packetLoss10 >= 0 {
 		m.lastPacketLoss10.Store(int64(packetLoss10))
-		m.hasPacketLoss.Store(true)
+		if !m.hasPacketLoss.Load() {
+			m.hasPacketLoss.Store(true)
+		}
 		observed = true
 	}
 	if jitterMs >= 0 {
 		m.lastJitterMs.Store(int64(jitterMs))
-		m.hasJitter.Store(true)
+		if !m.hasJitter.Load() {
+			m.hasJitter.Store(true)
+		}
 		observed = true
 	}
 	if videoKbps >= 0 {
 		m.lastVideoKbps.Store(int64(videoKbps))
-		m.hasVideo.Store(true)
+		if !m.hasVideo.Load() {
+			m.hasVideo.Store(true)
+		}
 		observed = true
 	}
 	if audioKbps >= 0 {
 		m.lastAudioKbps.Store(int64(audioKbps))
-		m.hasAudio.Store(true)
+		if !m.hasAudio.Load() {
+			m.hasAudio.Store(true)
+		}
 		observed = true
 	}
 	if observed {

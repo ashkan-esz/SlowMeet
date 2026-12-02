@@ -399,8 +399,36 @@ func (c *relayPacketConn) permitsPort(port int) bool {
 	return c.relayToRelay && c.isRelayPort(port)
 }
 
+// relayUDPAddr is a read's source address together with its IPv4 bytes, so
+// that one allocation covers both.
+type relayUDPAddr struct {
+	addr net.UDPAddr
+	ip   [net.IPv4len]byte
+}
+
 func (c *relayPacketConn) ReadFrom(buffer []byte) (int, net.Addr, error) {
-	n, source, err := c.PacketConn.ReadFrom(buffer)
+	var n int
+	var source net.Addr
+	var err error
+	if udp, ok := c.PacketConn.(*net.UDPConn); ok {
+		// Same result as UDPConn.ReadFrom without its two allocations for an
+		// IPv4 source: the error and its nil address are what ReadFrom returns.
+		var ap netip.AddrPort
+		n, ap, err = udp.ReadFromUDPAddrPort(buffer)
+		if err != nil {
+			return n, nil, err
+		}
+		if ap.Addr().Is4() {
+			s := &relayUDPAddr{ip: ap.Addr().As4()}
+			s.addr.IP = s.ip[:]
+			s.addr.Port = int(ap.Port())
+			source = &s.addr
+		} else {
+			source = &net.UDPAddr{IP: ap.Addr().AsSlice(), Port: int(ap.Port()), Zone: ap.Addr().Zone()}
+		}
+	} else {
+		n, source, err = c.PacketConn.ReadFrom(buffer)
+	}
 	if err != nil || !c.addresses.translate {
 		return n, source, err
 	}
