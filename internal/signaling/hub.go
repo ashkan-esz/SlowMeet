@@ -1755,14 +1755,19 @@ func (h *Hub) flushMediaState(c *client) {
 // c.deferMu. It reads only msg, never c.participant, because the retry timer
 // runs on its own goroutine.
 func (h *Hub) applyMediaState(c *client, msg Message) {
+	participantID := msg.ParticipantID
 	h.mu.Lock()
-	previousState, hadPreviousState := h.mediaStates[msg.ParticipantID]
-	h.mediaStates[msg.ParticipantID] = msg
+	previousState, hadPreviousState := h.mediaStates[participantID]
+	h.mediaStates[participantID] = msg
 	h.mu.Unlock()
-	h.broadcastExcept(c, msg)
+	if msg.raw != nil {
+		h.broadcastRawExcept(c, msg.raw)
+	} else {
+		h.broadcastExcept(c, msg)
+	}
 	if hadPreviousState && videoMediaStateBecameActive(previousState, msg) {
-		h.router.RequestVideoKeyFrameForPublisher(msg.ParticipantID, func(err error) {
-			h.Logger.Error("video_keyframe_request_failed", "participant_id", msg.ParticipantID,
+		h.router.RequestVideoKeyFrameForPublisher(participantID, func(err error) {
+			h.Logger.Error("video_keyframe_request_failed", "participant_id", participantID,
 				"direction", "publisher", "trigger", "media_state_resume", "error", err)
 		})
 	}
@@ -2367,6 +2372,17 @@ func (h *Hub) broadcastExcept(excluded *client, msg Message) {
 	for c := range h.roomMembers {
 		if c != excluded {
 			_ = c.writePrepared(&msg)
+		}
+	}
+	h.mu.RUnlock()
+}
+
+// broadcastRawExcept fans out an already-encoded message to every room member except excluded.
+func (h *Hub) broadcastRawExcept(excluded *client, raw []byte) {
+	h.mu.RLock()
+	for c := range h.roomMembers {
+		if c != excluded {
+			_ = c.writeRaw(raw)
 		}
 	}
 	h.mu.RUnlock()

@@ -64,6 +64,44 @@ func TestRelayDownlinkQualityMeasuredAllocs(t *testing.T) {
 	}
 }
 
+// A media_state that does not resume video is fanned out from its prepared
+// bytes: applying it must not allocate once the room's queues are drained.
+func TestApplyMediaStateFanOutAllocatesNothing(t *testing.T) {
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	defer h.Close()
+	video := true
+	msg := Message{Type: TypeMediaState, ParticipantID: "p0", VideoEnabled: &video}
+	msg.prepare()
+	sender := &client{conn: &websocket.Conn{}, outbound: make(chan outFrame, 4), participant: meeting.Participant{ID: "p0"}}
+	members := []*client{sender}
+	for i := 1; i < 3; i++ {
+		members = append(members, &client{
+			conn:        &websocket.Conn{},
+			outbound:    make(chan outFrame, 4),
+			participant: meeting.Participant{ID: fmt.Sprintf("p%d", i)},
+		})
+	}
+	h.mu.Lock()
+	for _, c := range members {
+		h.roomMembers[c] = struct{}{}
+	}
+	h.mediaStates["p0"] = msg
+	h.mu.Unlock()
+	allocs := testing.AllocsPerRun(100, func() {
+		h.applyMediaState(sender, msg)
+		for _, c := range members[1:] {
+			select {
+			case <-c.outbound:
+			default:
+				t.Fatal("no media_state frame queued for a recipient")
+			}
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("applyMediaState allocated %v times per media_state, want 0", allocs)
+	}
+}
+
 // Each 250 ms tick re-arms the refresh timer; it must reuse one timer rather
 // than allocating a new AfterFunc per tick.
 func TestRefreshSourceQualityTickAllocatesNothing(t *testing.T) {
