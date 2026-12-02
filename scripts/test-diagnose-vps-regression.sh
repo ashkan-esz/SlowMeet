@@ -159,10 +159,29 @@ test_watch_stops_log_stream() {
   fi
 }
 
+# 53: the baseline pointer lives in the user's state directory, not at a fixed
+# name in world-writable /tmp where another local user could plant a path.
+test_baseline_pointer_in_user_state() {
+  rm -rf "$tmp/home/.local"
+  out="$(export FAKE_UDP="$tmp/udp"; run_script baseline 2>&1)"
+  rc=$?
+  ptr="$tmp/home/.local/state/slowmeet-diag/baseline-dir"
+  dir="$(cat "$ptr" 2>/dev/null)"
+  if [ "$rc" -eq 0 ] && [ -n "$dir" ] && [ -d "$dir" ]; then
+    pass "baseline pointer is recorded in the user state directory"
+  else
+    fail "baseline pointer is recorded in the user state directory (rc=$rc)"
+    echo "$out" | sed 's/^/  /'
+  fi
+  # Remove the directory this run made (the path is under /tmp by design).
+  [ -n "$dir" ] && rm -rf "$dir"
+}
+
 test_profile_port_from_env
 test_profile_failure_not_reported
 test_udp_socket_count_portable_awk
 test_watch_stops_log_stream
+test_baseline_pointer_in_user_state
 
 echo
 if [ "$failures" -eq 0 ]; then

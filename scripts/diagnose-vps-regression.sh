@@ -67,6 +67,12 @@ outdir() {
   chmod 700 "$OUT"
 }
 
+# Per-user directory holding the baseline pointer. It is not a fixed name in
+# /tmp, where another local user could pre-create the file.
+state_dir() {
+  printf '%s\n' "${HOME:-/root}/.local/state/slowmeet-diag"
+}
+
 # Prints `docker inspect` JSON without the container environment, which holds
 # ADMIN_PASSWORD, TURN_SHARED_SECRET and MEETING_PASSWORD. Falls back to
 # blanking secret-looking variables when jq is not installed.
@@ -158,8 +164,12 @@ case "${1:-}" in
     capture_limits
     capture_cpu "$OUT"
     capture_logs_recent
-    echo "$OUT" > /tmp/slowmeet-diag-baseline-dir
-    echo "baseline saved in $OUT (snapshot reference for 'summary')"
+    if mkdir -p -m 700 "$(state_dir)" && printf '%s\n' "$OUT" >"$(state_dir)/baseline-dir"; then
+      echo "baseline saved in $OUT (snapshot reference for 'summary')"
+    else
+      echo "error: could not record the baseline in $(state_dir); summary needs SLOWMEET_DIAG_BASELINE_DIR=$OUT" >&2
+      exit 1
+    fi
     ;;
   watch)
     find_container; outdir
@@ -290,8 +300,8 @@ case "${1:-}" in
     ;;
   summary)
     find_container; outdir
-    if [ -z "$BASELINE_DIR" ] && [ -r /tmp/slowmeet-diag-baseline-dir ]; then
-      BASELINE_DIR="$(cat /tmp/slowmeet-diag-baseline-dir)"
+    if [ -z "$BASELINE_DIR" ] && [ -r "$(state_dir)/baseline-dir" ]; then
+      BASELINE_DIR="$(cat "$(state_dir)/baseline-dir")"
     fi
     if [ -z "$BASELINE_DIR" ] || [ ! -r "$BASELINE_DIR/cpu.stat" ]; then
       echo "error: no baseline found (run 'baseline' first, or set SLOWMEET_DIAG_BASELINE_DIR)" >&2; exit 1
