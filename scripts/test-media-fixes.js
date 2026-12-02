@@ -441,4 +441,11 @@ assert.match(tileKeydownSource, /if \(event\.key === "Enter" && innerControl\) r
 assert.ok(tileKeydownSource.indexOf("innerControl) return;") < tileKeydownSource.indexOf("event.preventDefault();"),
   "the inner-control guard must run before the Enter preventDefault");
 
+// A lost Space keyup (focus left the window mid-hold) must end push-to-talk,
+// otherwise the microphone stays open and the next tap toggles the wrong way.
+const pushToTalkBlurSource = slice(appSource, "window.addEventListener(\"blur\", () => {\n  if (!pushToTalkActive)",
+  "\nfunction mountDebugParticipants(");
+assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTalkActive = false;\s*mic\.click\(\);/,
+  "losing window focus must end an active push-to-talk and mute the microphone");
+
 console.log("Media fix checks passed (pass 4)");

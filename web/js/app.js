@@ -1954,6 +1954,13 @@ document.addEventListener("keyup", (event) => {
     pushToTalkActive = false;
   }
 });
+// When focus leaves the window mid-hold the Space keyup never arrives, so end
+// push-to-talk here rather than leaving the microphone open.
+window.addEventListener("blur", () => {
+  if (!pushToTalkActive) return;
+  pushToTalkActive = false;
+  mic.click();
+});
 
 function mountDebugParticipants() {
   const mode = typeof parseDebugMode === "function"
