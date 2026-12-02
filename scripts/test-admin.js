@@ -98,6 +98,10 @@ assert.match(adminSource, /function applyLoadedSettings\(values\) \{\n  if \(has
 assert.match(adminSource, /const applied = applyLoadedSettings\(values\);/);
 assert.match(adminSource, /if \(generation !== settingsGeneration\) return false;/);
 assert.doesNotMatch(adminSource, /applySettingsToForm\(values\);\n      renderValidation/);
+// The service rail must show network degradation whichever of /metrics or
+// /health+/ready settles first in a refresh.
+assert.match(adminSource, /const \[healthResult, metricsResult\] = await Promise\.allSettled\(\[refreshHealth\(\), refreshMetrics\(\)\]\);\n    if \(metricsResult\.status === "fulfilled"\) renderNetworkRail\(latestMetrics\);/);
+assert.match(adminSource, /function renderNetworkRail\(values\) \{\n  if \(serviceAvailability !== "available"\) return;/);
 assert.match(adminMarkup, /id="health-check"/);
 assert.match(adminMarkup, /id="ready-check"/);
 assert.match(adminMarkup, /id="network-health-status"/);

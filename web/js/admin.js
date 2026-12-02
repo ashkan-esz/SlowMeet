@@ -326,14 +326,20 @@ function renderMetrics(values) {
     networkHealthStatus.textContent = networkHealth.label;
     networkHealthStatus.dataset.level = networkHealth.level;
   }
-  const degraded = networkHealth.level === "warning" || networkHealth.level === "danger";
   metricFields.network.textContent = !hasSamples
     ? "Awaiting network sample"
     : networkHealth.detail;
-  if (serviceAvailability === "available") {
-    setServiceState(degraded ? "warning" : "success", degraded ? "Network watch" : "Service ready",
-      degraded ? networkHealth.detail : "Meeting path is available");
-  }
+  renderNetworkRail(values);
+}
+
+// The service rail reports network quality once health checks have settled.
+// /health and /ready and /metrics run concurrently, so either side may arrive first.
+function renderNetworkRail(values) {
+  if (serviceAvailability !== "available") return;
+  const networkHealth = classifyNetworkHealth(values);
+  const degraded = networkHealth.level === "warning" || networkHealth.level === "danger";
+  setServiceState(degraded ? "warning" : "success", degraded ? "Network watch" : "Service ready",
+    degraded ? networkHealth.detail : "Meeting path is available");
 }
 
 async function refreshHealth() {
@@ -369,6 +375,7 @@ async function refreshStatus() {
   setServiceState("checking", "Checking service", "Refreshing health and readiness", false);
   refreshInFlight = (async () => {
     const [healthResult, metricsResult] = await Promise.allSettled([refreshHealth(), refreshMetrics()]);
+    if (metricsResult.status === "fulfilled") renderNetworkRail(latestMetrics);
     if (healthResult.status === "rejected") {
       if (serviceLabel.textContent === "Checking service") {
         serviceAvailability = "unavailable";
