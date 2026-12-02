@@ -1062,7 +1062,12 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 	}
 	state.sentLoss10, state.sentAudioLoss10, state.sentJitterMs, state.sentAudioJitterMs, state.sentAt =
 		videoLoss10, audioLoss10, videoJitterMs, audioJitterMs, now
-	h.broadcastExceptLocked(state.client, sourceQualityMessage(participantID, state))
+	raw := appendSourceQuality(make([]byte, 0, 160), participantID, state.sentLoss10, state.sentJitterMs, state.sentAudioJitterMs, state.sentAudioLoss10)
+	for member := range h.roomMembers {
+		if member != state.client {
+			_ = member.writeRaw(raw)
+		}
+	}
 }
 
 // armSourceQualityRefreshLocked schedules the next refreshSourceQuality. The

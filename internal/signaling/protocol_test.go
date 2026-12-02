@@ -452,6 +452,35 @@ func TestAppendDownlinkQualityMatchesJSONMarshal(t *testing.T) {
 	}
 }
 
+func TestAppendSourceQualityMatchesJSONMarshal(t *testing.T) {
+	t.Parallel()
+	ids := []string{"", "abc", "quote\"and\\slash <>& naïve \x01"}
+	values := []int{0, -1, 7, 1000, 120000}
+	for _, id := range ids {
+		for _, loss := range values {
+			for _, jitter := range values {
+				for _, audioJitter := range values {
+					for _, audioLoss := range values {
+						state := &sourceQualityState{
+							sentLoss10: loss, sentJitterMs: jitter,
+							sentAudioJitterMs: audioJitter, sentAudioLoss10: audioLoss,
+						}
+						want, err := json.Marshal(sourceQualityMessage(id, state))
+						if err != nil {
+							t.Fatalf("marshal: %v", err)
+						}
+						got := appendSourceQuality(nil, id, loss, jitter, audioJitter, audioLoss)
+						if string(got) != string(want) {
+							t.Errorf("appendSourceQuality(%q, %d, %d, %d, %d) = %s, json.Marshal = %s",
+								id, loss, jitter, audioJitter, audioLoss, got, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestValidateICERestartReason(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{"", ICERestartReasonRotate, ICERestartReasonSwitch} {
