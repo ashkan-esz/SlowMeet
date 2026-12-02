@@ -38,13 +38,17 @@ const (
 	// outboundQueueSize must hold the worst-case join replay (at the 100
 	// participant cap: ack + chat history + roster + media states + screen
 	// state ≈ 202 messages) with headroom for concurrent room chatter.
-	outboundQueueSize   = 512
-	maxJoinAttempts     = 5
-	chatRoomID          = "default"
-	chatHistoryLimit    = 100
-	chatHistoryTTL      = 30 * time.Minute
-	reactionBurstLimit  = 6
-	reactionBurstWindow = 3 * time.Second
+	outboundQueueSize = 512
+	maxJoinAttempts   = 5
+	// roomFullNoticeInterval bounds how often the room hears about refused
+	// joins. A full room refuses every join, and each refusal from a fresh
+	// socket costs an attacker nothing, so the notice is not repeated faster.
+	roomFullNoticeInterval = 5 * time.Second
+	chatRoomID             = "default"
+	chatHistoryLimit       = 100
+	chatHistoryTTL         = 30 * time.Minute
+	reactionBurstLimit     = 6
+	reactionBurstWindow    = 3 * time.Second
 
 	// Chat fan-out is the most expensive room event (history entry, N-member
 	// queue writes), so it is burst-limited per connection far above normal
@@ -242,6 +246,9 @@ type Hub struct {
 	roomMembers map[*client]struct{}
 	router      *media.Router
 	pending     map[string]*pendingReconnect
+	// lastRoomFullNotice is when the room last heard that a join was refused
+	// for capacity; see broadcastRoomFull.
+	lastRoomFullNotice time.Time
 	// announced holds the participant IDs the room currently knows as
 	// present: added when admit broadcasts participant_joined, removed just
 	// before participant_left goes out. The roster replay lists exactly these,
@@ -563,21 +570,22 @@ func (h *Hub) expireChatHistory(roomID string, history *roomChatHistory, depth i
 		// schedule/close event rather than looping indefinitely.
 		return
 	}
-	if h.Meeting.Count() != 0 {
-		h.mu.Lock()
-		if current := h.chatHistory[roomID]; current == history {
-			current.expiry = time.AfterFunc(chatHistoryExpiry, func() {
-				h.expireChatHistory(roomID, history, depth+1)
-			})
-		}
-		h.mu.Unlock()
+	// The occupancy check and the delete share one hold of h.mu. A join can
+	// land only before or after that hold, so it cannot slip between the check
+	// and the delete and find its history gone.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	current := h.chatHistory[roomID]
+	if current != history {
 		return
 	}
-	h.mu.Lock()
-	if current := h.chatHistory[roomID]; current == history {
-		delete(h.chatHistory, roomID)
+	if h.Meeting.Count() != 0 {
+		current.expiry = time.AfterFunc(chatHistoryExpiry, func() {
+			h.expireChatHistory(roomID, history, depth+1)
+		})
+		return
 	}
-	h.mu.Unlock()
+	delete(h.chatHistory, roomID)
 }
 
 func (h *Hub) disconnect(c *client) {
@@ -603,12 +611,6 @@ func (h *Hub) disconnect(c *client) {
 	// it under the same lock, so a rejoin never finds the token in neither map.
 	if c.reconnectToken != "" && !superseded && !graceEligible {
 		delete(h.activeTokens, c.reconnectToken)
-	}
-	clients := make([]*client, 0, len(h.roomMembers))
-	for client := range h.roomMembers {
-		if client.participant.ID != "" && client.participant.ID != c.participant.ID {
-			clients = append(clients, client)
-		}
 	}
 	h.mu.Unlock()
 
@@ -663,6 +665,15 @@ func (h *Hub) disconnect(c *client) {
 	}
 	h.pending[c.reconnectToken] = pending
 	delete(h.announced, c.participant.ID)
+	// The left event goes to the room as it stands under this same hold. A
+	// member admitted during teardown was replayed this participant (still
+	// announced then), so it must hear the departure too.
+	clients := make([]*client, 0, len(h.roomMembers))
+	for client := range h.roomMembers {
+		if client.participant.ID != "" && client.participant.ID != c.participant.ID {
+			clients = append(clients, client)
+		}
+	}
 	h.mu.Unlock()
 
 	left := Message{Version: ProtocolVersion, Type: TypeLeft, Participant: &c.participant}
@@ -824,6 +835,13 @@ func (h *Hub) reclaim(c *client, token string) (meeting.Participant, bool, bool)
 	} else {
 		c.participantID = previous.participantID
 		c.participant = previous.participant
+	}
+	// The raised-hand queue moves while a participant is away (a departure
+	// renumbers the rest, and the client's own copy is not refreshed then), so
+	// the copy taken at disconnect can be stale. The meeting's record is
+	// canonical and is what the resume acknowledgement and participant_joined carry.
+	if current, ok := h.Meeting.Get(c.participant.ID); ok {
+		c.participant = current
 	}
 	c.reconnectToken = token
 	c.resumed = true
@@ -1492,20 +1510,24 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		participant, resumed, activeTakeover := h.reclaim(c, msg.ReconnectToken)
 		var err error
 		if !resumed {
+			// The join holds h.mu so that expireChatHistory's occupancy check
+			// cannot run between the join and the history it protects.
+			h.mu.Lock()
 			participant, err = h.Meeting.Join(msg.Name)
+			if err == nil {
+				c.participant = participant
+				c.participantID = participant.ID
+				c.reconnectToken = uuid.NewString()
+				h.activeTokens[c.reconnectToken] = c
+			}
+			h.mu.Unlock()
 			if err != nil {
 				if errors.Is(err, meeting.ErrMeetingFull) {
-					h.broadcastToRoom(Message{Version: ProtocolVersion, Type: TypeRoomFull})
+					h.broadcastRoomFull()
 				}
 				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 				continue
 			}
-			h.mu.Lock()
-			c.participant = participant
-			c.participantID = participant.ID
-			c.reconnectToken = uuid.NewString()
-			h.activeTokens[c.reconnectToken] = c
-			h.mu.Unlock()
 		}
 		h.cancelChatHistoryExpiry(chatRoomID)
 		c.opusDTX = cfg.OpusDTXEnabled
@@ -2390,4 +2412,18 @@ func (h *Hub) broadcastToRoom(msg Message) {
 		_ = c.writePrepared(&msg)
 	}
 	h.mu.RUnlock()
+}
+
+// broadcastRoomFull tells the room that a join was refused for capacity, at
+// most once per roomFullNoticeInterval.
+func (h *Hub) broadcastRoomFull() {
+	h.mu.Lock()
+	now := time.Now()
+	if !h.lastRoomFullNotice.IsZero() && now.Sub(h.lastRoomFullNotice) < roomFullNoticeInterval {
+		h.mu.Unlock()
+		return
+	}
+	h.lastRoomFullNotice = now
+	h.mu.Unlock()
+	h.broadcastToRoom(Message{Version: ProtocolVersion, Type: TypeRoomFull})
 }
