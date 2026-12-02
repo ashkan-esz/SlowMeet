@@ -17,6 +17,7 @@ const policySummary = document.querySelector("#policy-summary");
 const recentEvents = document.querySelector("#recent-events");
 const validationSummary = document.querySelector("#validation-summary");
 const networkSampleAge = document.querySelector("#network-sample-age");
+const networkCard = document.querySelector("#network");
 const networkHealthStatus = document.querySelector("#network-health-status");
 const diagnosticsPreview = document.querySelector("#diagnostics-preview");
 const adminNavLinks = [...document.querySelectorAll(".admin-nav .nav-link")];
@@ -76,13 +77,105 @@ let publicPolicyRequest;
 
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
-function updateActiveNav() {
-  const currentHash = location.hash || "#overview";
+const adminNav = document.querySelector(".admin-nav");
+const sideStack = document.querySelector(".admin-side-stack");
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+let activeNavHash = null;
+let navPinnedByUser = false;
+
+function setActiveNav(hash) {
   adminNavLinks.forEach((link) => {
-    const active = link.getAttribute("href") === currentHash;
+    const active = link.getAttribute("href") === hash;
     link.classList.toggle("nav-link--active", active);
-    if (active) link.setAttribute("aria-current", "page");
+    if (active) link.setAttribute("aria-current", "location");
     else link.removeAttribute("aria-current");
+    // In the horizontal tab strip, keep the active tab in view without
+    // scrolling the page itself.
+    if (active && hash !== activeNavHash && adminNav && adminNav.scrollWidth > adminNav.clientWidth) {
+      adminNav.scrollTo({left: Math.max(0, link.offsetLeft - 16), behavior: reducedMotion.matches ? "auto" : "smooth"});
+    }
+  });
+  activeNavHash = hash;
+}
+
+function updateActiveNav() {
+  // A section the user picked stays highlighted until they scroll themselves,
+  // even when a taller neighbour shares the same part of the screen.
+  navPinnedByUser = Boolean(location.hash);
+  setActiveNav(location.hash || "#overview");
+}
+
+// Follow the reader while they scroll: the highlighted section is the lowest
+// one whose top has passed the upper third of the viewport. Cards in the sticky
+// status column never scroll past that line, so they only highlight when picked.
+function observeSections() {
+  const sections = adminNavLinks
+    .map((link) => document.querySelector(link.getAttribute("href")))
+    .filter(Boolean);
+  let frame = 0;
+  const update = () => {
+    frame = 0;
+    if (navPinnedByUser) return;
+    const sideIsSticky = sideStack && getComputedStyle(sideStack).position === "sticky";
+    const candidates = sections.filter((section) => !(sideIsSticky && sideStack.contains(section)));
+    if (!candidates.length) return;
+    const atBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+    const line = window.innerHeight * 0.35;
+    let current = candidates[0];
+    let currentTop = -Infinity;
+    candidates.forEach((section) => {
+      const top = section.getBoundingClientRect().top;
+      if (atBottom ? top > currentTop : top <= line && top > currentTop) {
+        current = section;
+        currentTop = top;
+      }
+    });
+    setActiveNav(`#${current.id}`);
+  };
+  window.addEventListener("scroll", () => {
+    if (!frame) frame = requestAnimationFrame(update);
+  }, {passive: true});
+  const release = () => { navPinnedByUser = false; };
+  ["wheel", "touchstart"].forEach((type) => window.addEventListener(type, release, {passive: true}));
+  window.addEventListener("keydown", (event) => {
+    if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) release();
+  });
+}
+
+// The status column sticks beside the long settings card. When it is taller
+// than the viewport, stick it by its bottom edge instead so every card in it
+// can still be reached while scrolling.
+function fitStickySide() {
+  if (!sideStack) return;
+  const fit = () => {
+    const topOffset = adminNav && getComputedStyle(adminNav).flexDirection === "row"
+      ? adminNav.getBoundingClientRect().height + 16
+      : 16;
+    const top = Math.min(topOffset, window.innerHeight - sideStack.offsetHeight - 16);
+    sideStack.style.setProperty("--side-sticky-top", `${Math.round(top)}px`);
+  };
+  fit();
+  window.addEventListener("resize", fit);
+  if ("ResizeObserver" in window) new ResizeObserver(fit).observe(sideStack);
+}
+
+function setFormStatus(message, level) {
+  status.textContent = message;
+  if (level) status.dataset.level = level;
+  else delete status.dataset.level;
+}
+
+function setSaveState(label, level) {
+  const saveState = document.querySelector("#save-state");
+  saveState.textContent = label;
+  if (level) saveState.dataset.level = level;
+  else delete saveState.dataset.level;
+}
+
+// Placeholder values ("No sample", "No data") are styled quieter than real readings.
+function markEmptyValues(elements) {
+  elements.forEach((element) => {
+    element.dataset.empty = String(/^No (sample|data)$/.test(element.textContent));
   });
 }
 
@@ -123,7 +216,7 @@ function renderPolicySummary(values) {
   const summaryValues = policySummary.querySelectorAll("dd");
   if (summaryValues.length < 3) return;
   if (!values.default_video_quality && !values.max_video_quality) {
-    summaryValues.forEach((value) => { value.textContent = "Enter admin password below"; });
+    summaryValues.forEach((value, index) => { value.textContent = index === 0 ? "Unlock with the admin password" : "Locked"; });
     return;
   }
   const videoQuality = values.default_video_quality || "Unknown";
@@ -136,8 +229,9 @@ function renderPolicySummary(values) {
   const codecSummary = values.default_video_codec && Array.isArray(values.video_codecs)
     ? ` · ${codecLabel(values.default_video_codec)} default (${values.video_codecs.map(codecLabel).join(", ")})`
     : "";
-  summaryValues[0].textContent = `${qualityLabel(videoQuality)} default · ${qualityLabel(maxVideoQuality)} max · ${videoBitrate}${codecSummary}`;
-  summaryValues[1].textContent = `${audioBitrate} max${Number.isFinite(values.max_video_fps) ? ` · ${values.max_video_fps} fps video` : ""}`;
+  const fpsLabel = Number.isFinite(values.max_video_fps) ? `${values.max_video_fps} fps · ` : "";
+  summaryValues[0].textContent = `${qualityLabel(videoQuality)} default · ${qualityLabel(maxVideoQuality)} max · ${fpsLabel}${videoBitrate}${codecSummary}`;
+  summaryValues[1].textContent = `${audioBitrate} max`;
   const screenShareLabel = values.screen_share_enabled == null
     ? "Screen sharing unknown"
     : values.screen_share_enabled ? "Screen sharing allowed" : "Screen sharing disabled";
@@ -292,6 +386,10 @@ function renderMetrics(values) {
   metricFields.audio.textContent = hasSamples ? formatMetric(values.last_audio_kbps, " kbps") : "No sample";
   metricFields.samples.textContent = formatCount(values.network_samples_total);
   metricFields.failures.textContent = formatCount(values.connection_failures_total);
+  markEmptyValues([metricFields.active, metricFields.peers, metricFields.averageRtt, metricFields.latestRtt,
+    metricFields.latestPacketLoss, metricFields.packetLoss, metricFields.jitter, metricFields.video,
+    metricFields.audio, metricFields.samples, metricFields.failures]);
+  networkCard?.toggleAttribute("data-empty", !hasSamples);
   const networkHealth = classifyNetworkHealth(values);
   const sampleAgeSeconds = latestSampleAt
     ? Math.max(0, Math.floor((latestMetricsAt.getTime() - latestSampleAt.getTime()) / 1000))
@@ -397,13 +495,13 @@ function loadSettings({silent = false} = {}) {
       });
       if (response.status === 401) {
         renderPolicySummary(settingsValues);
-        document.querySelector("#save-state").textContent = "Protected";
+        setSaveState("Protected");
         password.value = "";
-        if (!silent) status.textContent = "Admin password rejected.";
+        if (!silent) setFormStatus("Admin password rejected.", "danger");
         return false;
       }
       if (!response.ok) {
-        if (!silent) status.textContent = `Could not load settings (${response.status}).`;
+        if (!silent) setFormStatus(`Could not load settings (${response.status}).`, "danger");
         return false;
       }
       const values = await response.json();
@@ -411,12 +509,12 @@ function loadSettings({silent = false} = {}) {
       applySettingsToForm(values);
       renderValidation({});
       renderPolicySummary(values);
-      if (!silent) status.textContent = "Loaded.";
-      document.querySelector("#save-state").textContent = "Authenticated";
+      if (!silent) setFormStatus("Loaded.");
+      setSaveState("Authenticated", "info");
       recordEvent("Settings loaded");
       return true;
     } catch (_) {
-      if (!silent) status.textContent = "Could not reach the service. Settings were not loaded.";
+      if (!silent) setFormStatus("Could not reach the service. Settings were not loaded.", "danger");
       return false;
     }
   })().finally(() => {
@@ -430,12 +528,11 @@ form.addEventListener("submit", async (event) => {
   const body = collectSettings();
   const errors = validateSettings(body, settingsValues);
   if (renderValidation(errors)) {
-    status.textContent = "Review the highlighted settings before saving.";
+    setFormStatus("Review the highlighted settings before saving.", "danger");
     return;
   }
   save.disabled = true;
-  delete status.dataset.level;
-  status.textContent = "Saving…";
+  setFormStatus("Saving…");
   save.textContent = "Saving settings…";
   try {
     const response = await fetch("/admin/config", {
@@ -444,14 +541,14 @@ form.addEventListener("submit", async (event) => {
       body: JSON.stringify(body)
     });
     if (response.status === 401) {
-      status.textContent = "Admin password rejected.";
+      setFormStatus("Admin password rejected.", "danger");
       password.value = "";
-      document.querySelector("#save-state").textContent = "Protected";
+      setSaveState("Protected");
     } else if (response.status === 400) {
-      status.textContent = `Settings rejected: ${await response.text()}`;
+      setFormStatus(`Settings rejected: ${await response.text()}`, "danger");
       recordEvent("Settings rejected", "danger");
     } else if (!response.ok) {
-      status.textContent = `Could not save settings (${response.status}).`;
+      setFormStatus(`Could not save settings (${response.status}).`, "danger");
     } else {
       const confirmed = await response.json();
       settingsValues = {...settingsValues, ...confirmed};
@@ -459,19 +556,18 @@ form.addEventListener("submit", async (event) => {
       renderValidation({});
       renderPolicySummary(settingsValues);
       if (confirmed.persisted === false) {
-        status.dataset.level = "warning";
-        status.textContent = "Saved for this run only: the server could not write its config file, so these changes are lost on restart.";
-        document.querySelector("#save-state").textContent = "Not persisted";
+        setFormStatus("Saved for this run only: the server could not write its config file, so these changes are lost on restart.", "warning");
+        setSaveState("Not persisted", "warning");
         recordEvent("Settings saved for this run only", "warning");
       } else {
-        status.textContent = "Settings saved. Changes are live.";
-        document.querySelector("#save-state").textContent = "Saved";
+        setFormStatus("Settings saved. Changes are live.", "success");
+        setSaveState("Saved", "success");
         recordEvent("Settings saved");
       }
       await refreshStatus();
     }
   } catch (_) {
-    status.textContent = "Could not reach the service. Settings were not changed.";
+    setFormStatus("Could not reach the service. Settings were not changed.", "danger");
   } finally {
     save.disabled = false;
     save.textContent = "Save settings";
@@ -510,7 +606,13 @@ document.addEventListener("visibilitychange", () => {
   refreshStatus();
 });
 window.addEventListener("hashchange", updateActiveNav);
+adminNavLinks.forEach((link) => link.addEventListener("click", () => {
+  navPinnedByUser = true;
+  setActiveNav(link.getAttribute("href"));
+}));
 updateActiveNav();
+observeSections();
+fitStickySide();
 if (!location.hash || location.hash === "#overview") {
   window.scrollTo(0, 0);
 }
