@@ -39,10 +39,19 @@ import (
 // with 3, 45 with 4 (20 to 27 s, 10 to 14 s, 7 to 10 s frozen); at 20 %
 // loss 22 with 2 and 42 with 3. A sender resent 119 to 142 kbps at 2, 155
 // to 208 at 3, 217 to 256 at 4 of a stream of about 1000. On a link that
-// is full (300 kbit and 8 %) the three could not be told apart. It is 3:
-// most of the gain for a third more resends. Until the generator learns
-// that a resend arrived, every further request is mostly duplicates.
-const MaxNacksPerLostPacket = 3
+// is full (300 kbit and 8 %) the three could not be told apart. It was 3
+// then: most of the gain for a third more resends, every further request
+// being mostly duplicates.
+//
+// The server's own generator (nack_generator.go) is told when a resend has
+// arrived and asks again only for what is still missing, so a further
+// request costs something only when it is needed (B30). With it a sender
+// on 10 % loss resent 65 to 92 kbps whether the limit was 3, 4 or 5, and
+// the viewer got 42 to 43 frames a second at 3, 43 to 45 at 4, 45 at 5 with
+// no keyframe asked for; on a round trip of 160 ms 40 at 3 and 45 at 5; at
+// 20 % loss 33 at 3 and 40 at 5. It is 5. The limit itself stays for the
+// packets that never come: the last ones of a camera that was turned off.
+const MaxNacksPerLostPacket = 5
 
 type Peer struct {
 	connection *pion.PeerConnection
