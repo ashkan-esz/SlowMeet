@@ -476,6 +476,33 @@ function profileNameForQuality(quality) {
   }[quality] || "high";
 }
 
+// initialProfileSelection picks the profile a browser joins with. A choice
+// the user saved in the picker wins. Otherwise the browser runs Automatic,
+// and the server's default video quality sets where the ladder starts: never
+// below "normal", so a server default of "low" no longer pins every fresh
+// browser to a fixed 360x240 "slow" profile that the ladder cannot climb
+// from. A server default above Automatic's ceiling ("very-good", "ultra") is
+// an explicit choice of more than Automatic gives and stays a fixed profile.
+function initialProfileSelection({ storedProfile, defaultVideoQuality, profileNames, automaticProfileCount } = {}) {
+  const names = Array.isArray(profileNames) ? profileNames : [];
+  const normalLevel = Math.max(0, names.indexOf("normal"));
+  if (storedProfile && (storedProfile === "auto" || names.includes(storedProfile))) {
+    const storedLevel = storedProfile === "auto" ? normalLevel : names.indexOf(storedProfile);
+    return { value: storedProfile, adaptationLevel: storedLevel, serverDefaultProfile: false, stored: true };
+  }
+  const known = ["low", "medium", "high", "very-good", "ultra"].includes(defaultVideoQuality);
+  const mappedLevel = known ? names.indexOf(profileNameForQuality(defaultVideoQuality)) : -1;
+  if (mappedLevel >= 0 && Number.isFinite(automaticProfileCount) && mappedLevel >= automaticProfileCount) {
+    return { value: names[mappedLevel], adaptationLevel: normalLevel, serverDefaultProfile: true, stored: false };
+  }
+  return {
+    value: "auto",
+    adaptationLevel: Math.max(normalLevel, mappedLevel),
+    serverDefaultProfile: false,
+    stored: false
+  };
+}
+
 function isBelowBitrate(value, threshold) {
   return Number.isFinite(value) && value >= 0 && value < threshold;
 }
@@ -1088,6 +1115,7 @@ if (typeof module !== "undefined") {
     applyServerDefaults,
     resolveCodecName,
     profileNameForQuality,
+    initialProfileSelection,
     isBelowBitrate,
     selectedCandidatePair,
     selectedCandidatePairRTT,

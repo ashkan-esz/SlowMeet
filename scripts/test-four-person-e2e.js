@@ -2850,9 +2850,10 @@ async function scenarioDelayAndJitterLinks() {
     }
   }
   // The adaptation ladder only runs on the "Automatic" profile selection
-  // (app.js gates chooseAdaptationLevel on profile.value === "auto"), and
-  // fresh browsers carry the server's fixed DEFAULT_VIDEO_QUALITY — so the
-  // impaired participants opt into auto the way a real user would.
+  // (app.js gates chooseAdaptationLevel on profile.value === "auto"). Fresh
+  // browsers now start on Automatic (initialProfileSelection), but earlier
+  // scenarios on these shared pages may have picked a fixed profile, so the
+  // impaired participants select auto explicitly.
   for (const role of ["P2", "P3"]) {
     await openSettingsPanel(pages.get(role));
     await pages.get(role).selectOption("#profile", "auto");
@@ -3173,8 +3174,9 @@ async function clearStaleVideoSuspensions() {
   }
 }
 
-// The ladder only runs on the "Automatic" selection, and fresh browsers carry
-// the server's fixed DEFAULT_VIDEO_QUALITY. Selecting a fixed profile and then
+// The ladder only runs on the "Automatic" selection, which fresh browsers now
+// start on, but at a level that depends on DEFAULT_VIDEO_QUALITY and on what
+// earlier scenarios left behind. Selecting a fixed profile and then
 // Automatic is the user path that also makes the start deterministic: the
 // profile change handler puts the ladder at level 2 ("normal") with both
 // streaks at zero and the climb backoff reset, whatever earlier scenarios

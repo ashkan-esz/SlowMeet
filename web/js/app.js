@@ -2049,6 +2049,9 @@ let screenShareStartPromise;
 let screenShareStopPromise;
 let screenShareEnabled = true;
 let serverDefaultProfile = false;
+// The server's default video quality from /config; it sets where Automatic
+// starts for a browser with no saved profile (initialProfileSelection).
+let serverDefaultVideoQuality;
 let remoteDescriptionSet = false;
 let reconnectTimer;
 let connectionMethodSwitchRequested = false;
@@ -2894,6 +2897,17 @@ const profiles = [
   { name: "ultra", width: 1920, height: 1080, fps: 30, bitrate: 3000000, audioBitrate: 96000 }
 ];
 const automaticProfileCount = profiles.findIndex((item) => item.name === "very-good");
+// The profile a meeting starts with: the saved picker choice, or Automatic
+// from the server's default quality. Read when /config arrives and again at
+// leave, so every meeting in a tab starts the same way.
+function joinProfileSelection() {
+  return initialProfileSelection({
+    storedProfile: readStoredValue("meeting.bandwidthProfile"),
+    defaultVideoQuality: serverDefaultVideoQuality,
+    profileNames: profiles.map((item) => item.name),
+    automaticProfileCount
+  });
+}
 function cameraConstraintsForQuality(quality) {
   const preset = cameraQualityPresets[quality] || cameraQualityPresets["360p"];
   return {
@@ -4160,13 +4174,16 @@ fetch("/config").then((response) => response.json()).then((config) => {
   screenShareEnabled = config.screen_share_enabled !== false;
   screen.disabled = !screenShareEnabled;
   if (config.meeting_password_required === false) passwordField.hidden = true;
-  if (!storedProfile && config.default_video_quality) {
-    profile.value = config.default_video_quality === "ultra" ? "ultra" :
-      config.default_video_quality === "very-good" ? "very-good" :
-      config.default_video_quality === "high" ? "high" :
-      config.default_video_quality === "medium" ? "normal" :
-      config.default_video_quality === "low" ? "slow" : "very-slow";
-    serverDefaultProfile = true;
+  if (config.default_video_quality) serverDefaultVideoQuality = config.default_video_quality;
+  // Without a saved choice the browser runs Automatic, starting from the
+  // server's default quality (initialProfileSelection). It used to take a
+  // fixed profile from it, which with the shipped "low" default pinned every
+  // fresh browser to 360x240 at 180 kbit/s with no way to climb.
+  const selection = joinProfileSelection();
+  if (!selection.stored) {
+    profile.value = selection.value;
+    serverDefaultProfile = selection.serverDefaultProfile;
+    if (!peer) adaptationLevel = selection.adaptationLevel;
   }
   if (peer) applyProfile(profile.value, peer, screenStream || localStream);
 }).catch(() => {});
@@ -7808,7 +7825,9 @@ leave.addEventListener("click", () => {
   criticalSamples = 0;
   lastPauseCriticalSamples = 0;
   recoverySamples = 0;
-  adaptationLevel = 2;
+  const nextSelection = joinProfileSelection();
+  adaptationLevel = nextSelection.adaptationLevel;
+  serverDefaultProfile = nextSelection.serverDefaultProfile;
   poorSamples = 0;
   goodSamples = 0;
   climbBackoff.reset();
@@ -7819,7 +7838,7 @@ leave.addEventListener("click", () => {
   cameraSenderLayerState = {};
   participantPage = 0;
   focusedParticipantID = undefined;
-  profile.value = "auto";
+  profile.value = nextSelection.value;
   cameraQuality.value = selectedCameraQuality;
   audioOnly.checked = audioOnlyPreference;
   cameraBeforeAudioOnly = false;

@@ -211,9 +211,8 @@ async function enableMedia(page) {
     document.querySelector("#mic")?.getAttribute("aria-pressed") === "true", null, { timeout: 15000 });
   // The weak-network soak measures the adaptation machinery under
   // impairment — the ladder and the uplink-loss signal only actuate on the
-  // "Automatic" profile selection, so every participant opts into auto the
-  // way a real user would (fresh browsers carry the server's fixed
-  // DEFAULT_VIDEO_QUALITY).
+  // "Automatic" profile selection. Fresh browsers start on it
+  // (initialProfileSelection); selecting it again keeps the soak explicit.
   if (!(await page.locator("#profile").isVisible().catch(() => false))) {
     await page.locator("#more").click();
   }

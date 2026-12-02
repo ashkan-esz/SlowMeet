@@ -627,6 +627,47 @@ if (profileNameForQuality("low") !== "slow" ||
     profileNameForQuality("ultra") !== "ultra") {
   throw new Error("host quality names should map to client profile names");
 }
+{
+  // A browser with no saved profile joins on Automatic. The server's default
+  // quality sets where the ladder starts, never below "normal"; only a default
+  // above Automatic's ceiling stays a fixed profile. The shipped "low" default
+  // used to pin every fresh browser to a fixed 360x240 "slow" profile.
+  const { deepStrictEqual } = require("node:assert");
+  const { initialProfileSelection } = require("../web/js/adaptation-policy.js");
+  const profileNames = ["very-slow", "slow", "normal", "high", "very-good", "ultra"];
+  const automaticProfileCount = profileNames.indexOf("very-good");
+  const select = (storedProfile, defaultVideoQuality) =>
+    initialProfileSelection({ storedProfile, defaultVideoQuality, profileNames, automaticProfileCount });
+  const auto = (adaptationLevel) => ({ value: "auto", adaptationLevel, serverDefaultProfile: false, stored: false });
+  deepStrictEqual(select(undefined, "low"), auto(2), "server low starts Automatic at normal");
+  deepStrictEqual(select(undefined, "medium"), auto(2), "server medium starts Automatic at normal");
+  deepStrictEqual(select(undefined, "high"), auto(3), "server high starts Automatic at high");
+  deepStrictEqual(select(undefined, undefined), auto(2), "no server default starts Automatic at normal");
+  deepStrictEqual(select(undefined, "bogus"), auto(2), "an unknown server default starts Automatic at normal");
+  deepStrictEqual(select(undefined, "very-good"),
+    { value: "very-good", adaptationLevel: 2, serverDefaultProfile: true, stored: false },
+    "server very-good stays a fixed profile above Automatic's ceiling");
+  deepStrictEqual(select(undefined, "ultra"),
+    { value: "ultra", adaptationLevel: 2, serverDefaultProfile: true, stored: false },
+    "server ultra stays a fixed profile above Automatic's ceiling");
+  deepStrictEqual(select("slow", "high"),
+    { value: "slow", adaptationLevel: 1, serverDefaultProfile: false, stored: true },
+    "a saved profile wins over the server default");
+  deepStrictEqual(select("auto", "ultra"),
+    { value: "auto", adaptationLevel: 2, serverDefaultProfile: false, stored: true },
+    "a saved Automatic wins over a fixed server default");
+  deepStrictEqual(select("removed-profile", "low"), auto(2), "an unknown saved profile falls back to the server default");
+
+  const appSource = require("node:fs").readFileSync(require("node:path").join(__dirname, "../web/js/app.js"), "utf8");
+  if (appSource.includes('config.default_video_quality === "low" ? "slow"')) {
+    throw new Error("/config must not map the server default to a fixed profile");
+  }
+  const leaveReset = appSource.indexOf("const nextSelection = joinProfileSelection();");
+  if (leaveReset < 0 || !appSource.includes("profile.value = nextSelection.value;", leaveReset) ||
+      appSource.includes('profile.value = "auto";')) {
+    throw new Error("leaving must restore the same starting profile as the first join");
+  }
+}
 if (isBelowBitrate(20, 40) !== true ||
     isBelowBitrate(40, 40) !== false ||
     isBelowBitrate(null, 40) !== false ||

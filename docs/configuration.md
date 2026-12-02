@@ -478,6 +478,13 @@ alone and paired with each other in both directions, for every codec, and
 with a full-size shared screen in AV1, VP9, and VP8.
 Safari and phone browsers have not been tested.
 
+`DEFAULT_VIDEO_QUALITY` sets where a browser with no saved profile starts.
+Such a browser joins on the Automatic profile. `low` and `medium` start the
+ladder at `normal` (640x360, 400 kbit/s), and `high` starts it at `high`. The
+ladder then moves with the link, up to `high`. `very-good` and `ultra` are above
+Automatic's ceiling, so they set that fixed profile instead. A profile the user
+picks in the browser is saved and wins over this default.
+
 `MAX_VIDEO_QUALITY`, `MAX_VIDEO_BITRATE`, and `MAX_VIDEO_FPS` set hard video
 ceilings. The quality limit caps browser profile resolution. The SFU paces
 video RTP to the bitrate ceiling and forwards complete frames only; it drops
