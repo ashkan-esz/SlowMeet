@@ -29,7 +29,9 @@ type VideoDropSnapshot struct {
 	// FramesTooLarge: the frame had more packets or bytes than the SFU buffers.
 	FramesTooLarge uint64
 	// FramesIncomplete: a newer frame arrived before this frame's marker, so
-	// the frame was discarded unforwarded.
+	// the frame was discarded unforwarded. Nothing counts it since such a
+	// frame is forwarded without its end (B28); the series stays for the
+	// dashboards that read it.
 	FramesIncomplete uint64
 	// MailboxPackets: packets a receiver's full mailbox refused.
 	MailboxPackets uint64

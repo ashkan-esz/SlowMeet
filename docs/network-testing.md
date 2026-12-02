@@ -348,7 +348,72 @@ what should change. Fixing an issue means flipping that assertion.
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
-- **Fixed: B1–B9 and B11–B25.** Their tests now enforce the fix without a gate.
+- **Closed, a fault of the test: `fluctuating-link` timed out in its room
+  setup once** ("page.waitForFunction: Timeout 15000ms exceeded" in
+  `enableCameras`, 1 of 7 strict runs of that scenario after its two
+  predecessors). P3 came out of the scenario before it on the severe tier
+  with its camera paused by the page; a paused camera reads as not pressed
+  (`setLocalMediaControls`). The harness read the button, then clicked it;
+  the camera had come back by itself in between, so the click turned it
+  off (P3 sent `media_state` with video on, then off). The harness now
+  reads and clicks in one step in the page.
+
+- **Open, measured: at 20 % random upload loss the ladder still costs
+  frames.** B27 keeps a sender's level on upload loss only while its send
+  estimate is at least twice what it sends. At 20 % and 30 % the browser
+  has cut the estimate to the send rate, the link reads as full and the
+  ladder walks to the floor as before. One run each, three cameras, held
+  at a fixed "high" profile against Automatic: 34.1 against 16.0 frames a
+  second of 45 at 20 %, with 26.9 against 17.9 s of frozen picture; 23.3
+  against 14.3 at 30 %, with 47.8 against 23.6 s frozen. Held, the viewer
+  gets more frames and more seconds of frozen picture; the listener loses
+  18 to 31 % of the audio either way. No sign the page has separates this from a link that is
+  full (the round trip is flat at 20 ms in both, but it is also under its
+  bar on the thin link below), so the rule was left there.
+
+- **Open, measured: with a camera that sends 650 kbps the rule of B27 does
+  not hold the level.** Three such senders on 10 % random upload loss read
+  an estimate of 1250 to 1550 kbps against 590 to 900 sent, under twice,
+  so the loss counts as a full link and they step to levels 2, 1 and 2.
+  The viewer got the same either way in the runs of B28 (33.7 frames a
+  second of 45 on Automatic, 33.8 and 36.9 held at "high"), so nothing was
+  changed. The test pattern of B27's own runs sends 110 kbps and leaves
+  the estimate four times over it.
+
+- **Measured and left as it is: how soon and how often the server asks for
+  a lost packet** (every 100 ms, twice, B25). With the busy camera of B28,
+  three senders on 10 % upload loss held at "high", two runs each, what the
+  viewer got of 45 frames a second:
+
+  | the server asks | round trip | the viewer got | frozen, summed | keyframes | resent per sender |
+  | --- | --- | --- | --- | --- | --- |
+  | every 100 ms, twice (as it is) | 20 ms | 33.8, 36.9 fps | 27.3, 20.4 s | 7, 5 | 119–142 kbps |
+  | every 50 ms, twice | 20 ms | 32.3, 38.6 fps | 26.2, 13.0 s | 8, 4 | 114–134 kbps |
+  | every 20 ms, twice | 20 ms | 15.7, 21.8 fps | 51.0, 47.6 s | 18, 15 | 109–137 kbps |
+  | every 100 ms, twice (as it is) | 160 ms | 36.3, 42.8 fps | 39.9, 35.8 s | 5, 1 | 75–91 kbps |
+  | every 100 ms, four times | 160 ms | 43.2, 44.6 fps | 37.0, 35.6 s | 1, 0 | 120–166 kbps |
+
+  Asking every 50 ms is inside the spread of two runs; every 20 ms is
+  clearly worse, and why is not known (the senders resent as much, so the
+  requests were answered). Four requests on the slow round trip gave 1 to
+  8 frames a second more in runs that differ by 6 among themselves, for
+  twice the resends; not enough to undo B25's limit. On the slow round
+  trip the picture stops 89 to 120 times in the 30 s whatever is asked:
+  every lost packet holds its frame for the request and the round trip,
+  and the viewer's browser does not wait for it, since its own round trip
+  to the server is short. Telling it to (a playout delay on what the
+  server forwards from a sender with a lossy upload) is not tried.
+  `MEDIA_E2E_RESEND_DELAY` sets the delay of the bad link in
+  `resends-under-upload-loss`.
+
+- **Open, from the code: a resend that comes while the next frame but one
+  is arriving is dropped.** A late packet is passed on when its timestamp
+  is not after the last frame that went out; one whose frame lies between
+  that and the frame being put together is ignored by the frame buffer
+  (`videoFrameBuffer.add`). The server asks twice, 100 ms apart, so the
+  second resend usually gets through. Not measured.
+
+- **Fixed: B1–B9 and B11–B28.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -813,6 +878,117 @@ what should change. Fixing an issue means flipping that assertion.
     cause, and not shown not to add to it.
     Not done: telling the generator that a resend arrived, so that it stops
     at once. One browser, a test camera, random loss on an emulated link.
+  - B26, the resend of a frame that never reached the SFU was dropped: a
+    frame lost whole on a publisher's upload (the test camera's frames are
+    about one packet each, so every lost packet is one) is noticed only
+    when the next frame arrives. The publisher resends it, and
+    `queueVideoPacket` (`internal/media/video_repair.go`) dropped the
+    resend, because it passed a late packet on only into a frame that had
+    gone out without it. The viewers waited for a keyframe, about one every
+    three seconds per sender. Asking sooner did not help (the generator
+    looking every 20 or 40 ms instead of 100: 9.7 to 14.5 fps against 12.6
+    and 14.4), since the hole is seen only when the next frame comes.
+    The frame history now knows which frames the server threw away itself
+    (frame-rate limit, full queue, too large, incomplete when the next
+    frame began: their packets stay dropped, as B8 wants) and passes a late
+    packet of any other missing frame on as a one-packet frame, once, when
+    an older frame went out within the repair window (`passOnMissingFrame`).
+    Three cameras on 10 % upload loss for 30 s, a fourth participant
+    watching (`resends-under-upload-loss`), two runs each:
+
+    | senders | the viewer got, before | after | frozen, summed, before | after | keyframes, before | after |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | fixed "high" (45 fps encoded) | 9.4, 10.9 fps | 40.2, 41.0 fps | 69, 60 s | 11.3, 7.3 s | 30, 28 | 20, 12 |
+    | Automatic (the ladder at level 0) | 12.6, 14.4 fps | 21.1, 19.5 fps | 25, 27 s | 12.5, 10.0 s | 15, 18 | 17, 15 |
+
+    The senders resent 13 to 25 kbps each in every run.
+    `TestRouterForwardsTheResendOfAFrameLostWhole` (the publisher resends,
+    the receiver gets the packet; it never did before),
+    `TestResendOfAFrameThatNeverArrivedIsPassedOnOnce`,
+    `TestResendOfAFrameThrownAwayOnPurposeIsNotReplayed`,
+    `TestResendFromOutsideTheForwardedFramesIsNotReplayed`.
+    Measured with one-packet frames, the best case for it: a real camera's
+    frames are several packets and it loses whole frames less often.
+  - B27, the ladder walking to the floor on upload loss that resends
+    repair: a sample with more than 5 % upload loss (the SFU's receiver
+    reports, counted before any resend) was a poor sample whatever else the
+    page knew, so two in a row stepped the sender down and no climb was
+    counted while it lasted. Right while a lost frame stayed lost, and
+    right on a link that loses packets because it is full. Since B26 a
+    link that loses them at random with room to spare is repaired without
+    sending less, and the floor only costs frames. What separates the two
+    on the sender's own page is the browser's send estimate against what
+    is being sent (video and audio), medians over the 30 s, per sender:
+
+    | the three senders' link | held at | sent | estimate | upload loss read | round trip |
+    | --- | --- | --- | --- | --- | --- |
+    | 5 % at random | "high" | 221–232 kbps | 919–962 | 4.2–5.0 % | 20 ms |
+    | 10 % at random | "high" | 219–263 kbps | 913–1810 | 5.0–7.7 % | 20 ms |
+    | 20 % at random | "high" | 200–235 kbps | 200–309 | 9.4–10.7 % | 20 ms |
+    | 30 % at random | "high" | 161–230 kbps | 159–228 | 14.3–14.8 % | 20 ms |
+    | 300 kbit and 8 % (`thin-uplink`) | "high" | 143–167 kbps | 145 | 14.3–20.5 % | 90–116 ms |
+    | 300 kbit and 8 % (`thin-uplink`) | Automatic, at the floor | 81–85 kbps | 77–87 | 0–11.1 % | 60–69 ms |
+
+    The round trip does not separate them (on the thin link it stays under
+    its poor bar). Upload loss over 5 % is now a poor sample, and holds
+    back a climb, only while the estimate is under twice what is sent
+    (`uploadLossShowsAFullLink`); with no estimate or nothing sent the loss
+    alone decides, as before. What the viewer of the three cameras got in
+    the 30 s, of 45 frames a second (`resends-under-upload-loss`):
+
+    | the three senders' link | held at "high" | Automatic, before | Automatic, after |
+    | --- | --- | --- | --- |
+    | 5 % at random | 43.7 fps, 2.8 s frozen | 36.5 fps, 4.5 s (levels 2, 0, 1) | 44.6 fps, 3.6 s (level 3) |
+    | 10 % at random | 40.2, 41.0, 43.5 fps; 11.3, 7.3, 12.2 s | 21.1, 19.5 fps; 12.5, 10.0 s (level 0) | 44.2, 41.9 fps; 6.6, 11.3 s (level 3) |
+    | 300 kbit and 8 % | 6.1, 9.0 fps; 67.5, 63.9 s; audio loss 27–61 % | 13.4, 14.9 fps; 13.2, 14.1 s; audio loss 8–10 % | 13.5, 12.4 fps; 15.8, 22.2 s; audio loss 10–12 % (level 0) |
+
+    On the thin link the ladder is the cure and still acts: those samples
+    are poor on the estimate itself (under 220 kbps) for 23 to 28 of the
+    30 s. The audio loss the listener hears from a sender on 10 % random
+    loss is 8 to 10 % held or not: audio is not resent.
+    Unit cases in `scripts/test-adaptation.js` and
+    `scripts/test-room-network-scenarios.js` (loss with room to spare
+    holds the level and does not hold back a climb; the same loss with the
+    estimate near the send rate walks to the floor; no estimate, the old
+    rule). Random loss on an emulated link and a test camera of about
+    110 kbps at "high": real loss comes in bursts, and a real camera sends
+    more, so its estimate has less room over it (measured in B28: it has
+    not, see the open note above).
+  - B28, a frame that lost its last packet thrown away at the SFU: the
+    runs of B26 and B27 used Chromium's test pattern, a packet a frame.
+    `MEDIA_E2E_FAKE_VIDEO_FILE` plays a file as the camera instead; a noisy
+    640x480 picture (`ffmpeg -f lavfi -i testsrc2=size=640x480:rate=15 -vf
+    noise=alls=25:allf=t,format=yuv420p -t 4 busy.y4m`) gives 648 kbps at
+    "high", about five packets a frame. With it the gains of B26 mostly
+    went: a frame whose last packet is lost has no marker when the next
+    frame begins, and the server threw away the packets of it that did
+    arrive, counted it as incomplete and asked for a keyframe; the resend
+    of the last packet completed nothing. One frame in ten at 10 % loss,
+    and a keyframe of thirty packets rarely arrives whole. A frame with a
+    hole in the middle never had the problem: it goes out when its marker
+    comes and the resend follows.
+    The frame without its end now goes out when the next frame begins, and
+    its record in the frame history reaches to the packet before the one
+    that began the next frame, so the resend of the end is passed on once
+    like any other late packet (`forwardFrameWithoutEnd`). A frame the
+    frame-rate limit or a full queue refuses is still dropped and answered
+    with a keyframe. Three cameras on random upload loss for 30 s, a
+    fourth participant watching, 45 frames a second sent
+    (`resends-under-upload-loss`):
+
+    | senders | the viewer got, before | after | frozen, summed, before | after | frames thrown away as incomplete, before | keyframes, before | after |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | 10 %, fixed "high" | 25.9, 27.9 fps | 33.8, 36.9 fps | 39.2, 35.7 s | 27.3, 20.4 s | 103, 100 | 67, 71 | 7, 5 |
+    | 10 %, Automatic | 25.6 fps | 33.7 fps | 39.0 s | 24.2 s | 108 | 66 | 7 |
+    | 5 %, fixed "high" | 34.3 fps | 40.4 fps | 23.1 s | 8.0 s | 70 | 57 | 3 |
+
+    What is left at 10 % is the wait for the resend, about a tenth of a
+    second for four frames in ten. One run each where one number stands.
+    `TestFrameThatLostItsLastPacketReachesTheViewers`,
+    `TestFrameThatLostItsEndAndTheNextItsStartReachesTheViewers`,
+    `TestFrameWithoutItsMarkerIsForwardedWhenTheNextBegins`.
+    Random loss on an emulated link, and a noisy picture that always fills
+    the profile's bitrate, which a real camera's picture does not.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
@@ -966,10 +1142,11 @@ server side is in `internal/media/router.go`, the client side in
   renegotiation, `requestVideoKeyFrame` asks only the simulcast layer selected
   for that receiver, not every layer.
   `TestRenegotiationKeyFrameRequestOnlyReachesTheReceiversLayer`.
-- **Late marker frames are counted.** A frame discarded because a newer frame
-  started before its marker arrived increments
-  `slowmeet_video_frames_dropped_total{reason="incomplete"}` and triggers the
-  drop keyframe repair. `TestLateMarkerFrameIsCountedAndAsksForAKeyFrame`.
+- **A frame without its marker is forwarded when the next frame begins**
+  (B28), and its end is passed on when the publisher resends it. It is no
+  longer discarded, so `slowmeet_video_frames_dropped_total{reason="incomplete"}`
+  stays at zero and no keyframe is asked for.
+  `TestFrameWithoutItsMarkerIsForwardedWhenTheNextBegins`.
 - **Receiver REMB is not relayed.** `routeRTCPFeedback` drops it like the other
   subscriber-side feedback, and it is counted in metrics only.
   `TestReceiverREMBIsNotRelayedToPublisher`.

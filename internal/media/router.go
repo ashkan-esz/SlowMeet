@@ -2484,12 +2484,16 @@ type videoFrameBuffer struct {
 	// oversized counts frames given up for exceeding the buffer limits; it
 	// survives the resets between frames.
 	oversized uint32
-	// discarded counts incomplete frames that a newer timestamp pushed out
-	// before their marker arrived (a lost marker or a whole lost frame). Their
-	// packets were never forwarded, so the receivers lost the frame; the
-	// publication answers it as a dropped frame (queueVideoPacket). It survives
-	// the resets between frames too.
+	// discarded counts frames that a newer timestamp pushed out before their
+	// marker arrived (their last packet lost on the way up, or late). It
+	// survives the resets between frames too.
 	discarded uint32
+	// pushedOut holds the packets of the latest such frame until
+	// queueVideoPacket takes them (takePushedOut) and forwards the frame
+	// without its end; pushedOutOrdered is whether they are in sequence
+	// order. Both survive the resets between frames.
+	pushedOut        []*rtp.Packet
+	pushedOutOrdered bool
 	// lastFramePackets is the packet count of the latest complete frame, used
 	// to size the next frame's packet slice. It survives the resets too.
 	lastFramePackets int
@@ -2560,9 +2564,9 @@ func (f videoFrame) packetList(one *[1]*rtp.Packet) []*rtp.Packet {
 }
 
 // add returns a complete video frame only after its marker packet arrives.
-// A timestamp change before the marker discards the previous incomplete frame
-// and counts it in discarded, so queueVideoPacket can treat it as a dropped
-// frame and ask the publisher for a keyframe.
+// A timestamp change before the marker pushes the previous frame out: it is
+// counted in discarded and its packets are kept in pushedOut, for
+// queueVideoPacket to forward without the end that did not come.
 func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 	if !f.active {
 		if f.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, f.lastTimestamp) {
@@ -2575,6 +2579,11 @@ func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 		}
 		if !f.dropping && len(f.packets) > 0 {
 			f.discarded++
+			// Only the latest is kept; queueVideoPacket takes it after
+			// every add, so an older one here was never wanted.
+			f.packetPool.put(f.pushedOut)
+			f.pushedOut, f.pushedOutOrdered = f.packets, f.consecutive
+			f.packets = nil
 		}
 		f.start(packet.Timestamp)
 	}
@@ -2622,7 +2631,11 @@ func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 		lastFramePackets = len(packets)
 	}
 	lastTimestamp, hasLastTimestamp := frameTimestamp, true
-	*f = videoFrameBuffer{lastTimestamp: lastTimestamp, hasLastTimestamp: hasLastTimestamp, oversized: f.oversized, discarded: f.discarded, lastFramePackets: lastFramePackets, packetPool: f.packetPool}
+	*f = videoFrameBuffer{
+		lastTimestamp: lastTimestamp, hasLastTimestamp: hasLastTimestamp, oversized: f.oversized, discarded: f.discarded,
+		pushedOut: f.pushedOut, pushedOutOrdered: f.pushedOutOrdered,
+		lastFramePackets: lastFramePackets, packetPool: f.packetPool,
+	}
 	if !complete {
 		return nil, 0, false
 	}
@@ -2630,6 +2643,18 @@ func (f *videoFrameBuffer) add(packet *rtp.Packet) ([]*rtp.Packet, int, bool) {
 		sortFramePackets(packets)
 	}
 	return packets, frameBytes, true
+}
+
+// takePushedOut hands over the packets of the frame a newer timestamp pushed
+// out before its marker arrived, in sequence order, or nil. The caller owns
+// the slice.
+func (f *videoFrameBuffer) takePushedOut() []*rtp.Packet {
+	packets := f.pushedOut
+	if len(packets) > 1 && !f.pushedOutOrdered {
+		sortFramePackets(packets)
+	}
+	f.pushedOut = nil
+	return packets
 }
 
 // framePacketDuplicate reports whether the sequence was already buffered for
@@ -2660,12 +2685,15 @@ func sortFramePackets(packets []*rtp.Packet) {
 
 func (f *videoFrameBuffer) start(timestamp uint32) {
 	lastTimestamp, hasLastTimestamp := f.lastTimestamp, f.hasLastTimestamp
-	// An incomplete frame that a newer timestamp pushes out was never handed
-	// to the pacer, so its slice goes back to the pool.
+	// A frame given up as too large was never handed to the pacer, so its
+	// slice goes back to the pool. (A frame pushed out without its marker
+	// has moved to pushedOut by now.)
 	f.packetPool.put(f.packets)
 	*f = videoFrameBuffer{
 		oversized:        f.oversized,
 		discarded:        f.discarded,
+		pushedOut:        f.pushedOut,
+		pushedOutOrdered: f.pushedOutOrdered,
 		lastFramePackets: f.lastFramePackets,
 		packetPool:       f.packetPool,
 		timestamp:        timestamp,

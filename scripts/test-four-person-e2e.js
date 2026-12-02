@@ -178,6 +178,12 @@ async function createParticipant(role, name, expectRejected = false, skipJoin = 
             "media.peerconnection.ice.obfuscate_host_addresses": false } : {}) } }
       : { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required",
           "--no-proxy-server",
+          // MEDIA_E2E_FAKE_VIDEO_FILE: a .y4m or .mjpeg file played in a
+          // loop as the camera, in place of Chromium's test pattern. The
+          // pattern costs about 110 kbps at the "high" profile, a packet a
+          // frame; a busier picture gives frames of several packets.
+          ...(process.env.MEDIA_E2E_FAKE_VIDEO_FILE
+            ? [`--use-file-for-fake-video-capture=${process.env.MEDIA_E2E_FAKE_VIDEO_FILE}`] : []),
           // Inside the netns the only route is loopback. Mirror the
           // two-person runner's netns flags: sandbox/shm relief for four
           // headless browsers, plain host ICE candidates (mDNS names cannot
@@ -307,9 +313,19 @@ async function joinAll() {
 
 async function enableCameras() {
   for (const page of pages.values()) {
-    if (await page.locator("#camera").getAttribute("aria-pressed") !== "true") {
-      await page.locator("#camera").click();
-    }
+    // Read and click in one step in the page. A camera the page has paused
+    // by itself reads as not pressed; read here and clicked a moment later,
+    // the click landed after the camera had come back and turned it off
+    // (seen once, in fluctuating-link's setup after a scenario that left P3
+    // on the severe tier: the page sent camera on, then camera off).
+    const settled = await page.evaluate(() => {
+      const camera = document.querySelector("#camera");
+      if (!camera || camera.getAttribute("aria-pressed") === "true") return true;
+      if (camera.disabled) return false;
+      camera.click();
+      return true;
+    });
+    if (!settled) await page.locator("#camera").click();
   }
   for (const page of pages.values()) {
     await page.waitForFunction(() => document.querySelector("#camera")?.getAttribute("aria-pressed") === "true", null, { timeout: 15000 });
@@ -3369,6 +3385,7 @@ function startSendEstimateSampler(roleList, intervalMs = 1000) {
             poor: quality.poor === true, critical: quality.critical === true, good: quality.good === true,
             estimateKbps: quality.estimatedOutgoingKbps ?? null, videoKbps: quality.outgoingVideoKbps ?? null,
             rttMs: quality.rttMs ?? null, lossPct: quality.packetLossPct ?? null, jitterMs: quality.jitterMs ?? null,
+            uplinkLossPct: quality.uplinkLossPct ?? null,
             chip: document.querySelector("#connection")?.getAttribute("aria-label") || null,
             degradedTiles: [...document.querySelectorAll("li[data-participant-id]")].filter((tile) =>
               tile.classList.contains("is-poor-connection") || ["degraded", "poor"].includes(tile.dataset.quality || "")).length
@@ -3550,11 +3567,16 @@ async function scenarioLightSendersAfterDisturbance() {
         secondsUnder220: under.length,
         lastUnder220At: under.length ? Math.round((under.at(-1).t - disturbedAt) * 10) / 10 : null,
         poorAfter: after.filter((sample) => sample.poor).length,
-        // From 3 s after the disturbance ended its round trip no longer
+        // From 5 s after the disturbance ended its round trip no longer
         // shows in the samples: seconds with the estimate under the bar,
-        // and seconds read as "poor".
-        starvedOnQuietLink: under.filter((sample) => sample.t > liftedAt + 3).length,
-        poorOnQuietLink: after.filter((sample) => sample.t > liftedAt + 3 && sample.poor).length,
+        // and seconds read as "poor". The last "poor" second came up to
+        // 2.4 s after the end in 16 runs on a developer machine and 3.4 s
+        // after it in one on CI (a muted participant with the camera off,
+        // which sends 8 kbps and measures its round trip late), where a
+        // bar of 3 s failed the check. The estimate stays starved for
+        // 30 s and more, so the rule is still checked for all but 5 s.
+        starvedOnQuietLink: under.filter((sample) => sample.t > liftedAt + 5).length,
+        poorOnQuietLink: after.filter((sample) => sample.t > liftedAt + 5 && sample.poor).length,
         minLevelAfter: after.length ? Math.min(...after.map((sample) => sample.level)) : null,
         levelAtEnd: after.at(-1)?.level ?? null,
         chips: [...new Set(samples.map((sample) => sample.chip))],
@@ -3674,12 +3696,13 @@ async function scenarioResendsUnderUploadLoss() {
   let sampler;
   const phases = [];
   const audioSamples = { P2: [], P3: [] };
+  const serverMoves = [];
   const p1Video = [];
   let audioLoop = Promise.resolve();
   let audioStop = false;
   try {
     clearRoomProfiles();
-    installRoomQdisc({ include: ["fast-2", "fast-3", "fast-4", "lossy-uplink"] });
+    installRoomQdisc({ include: ["fast-2", "fast-3", "fast-4", "lossy-uplink", "thin-uplink"] });
     armer = armParticipantTiers(fastTierByRole);
     for (const role of roles) await waitForShapedLink(role, 15);
     await restartAutomaticLadders();
@@ -3720,10 +3743,27 @@ async function scenarioResendsUnderUploadLoss() {
         await delay(1000);
       }
     })();
+    // The server's own counters for its video path and its RTCP, as far as
+    // they moved in a phase: where frames die (thrown away incomplete, a
+    // keyframe asked for) is the server's to say, not the browsers'.
+    const serverCounters = async () => {
+      const counters = new Map();
+      const text = await (await fetch(`${server.url}/metrics`)).text().catch(() => "");
+      for (const line of text.split("\n")) {
+        const match = /^(slowmeet_[a-z_]*(?:video|rtcp|nack|pli|keyframe)[a-z_]*(?:\{[^}]*\})?) ([0-9.eE+-]+)$/.exec(line);
+        if (match) counters.set(match[1], Number(match[2]));
+      }
+      return counters;
+    };
     const phase = async (name, action, watchMs) => {
       const from = sampler.elapsed();
+      const before = await serverCounters().catch(() => new Map());
       if (action) await action();
       await delay(watchMs);
+      const after = await serverCounters().catch(() => new Map());
+      const moved = [...after].filter(([key, value]) => !key.includes("peak") && !key.includes("max") && value !== (before.get(key) || 0))
+        .map(([key, value]) => `${key.replace(/^slowmeet_/, "")} +${Math.round((value - (before.get(key) || 0)) * 10) / 10}`);
+      serverMoves.push({ name, moved });
       phases.push({ name, from, to: sampler.elapsed() });
     };
     const moderateFor10s = async () => {
@@ -3733,6 +3773,17 @@ async function scenarioResendsUnderUploadLoss() {
       await delay(10000);
       netemTiers.liftTierOverrides();
     };
+    // MEDIA_E2E_RESEND_PROFILE holds the three senders at a fixed quality
+    // (for example "high") instead of Automatic: what the same loss costs
+    // when the ladder does not step down.
+    const fixedProfile = process.env.MEDIA_E2E_RESEND_PROFILE || "";
+    if (fixedProfile) {
+      for (const role of idle) {
+        await openSettingsPanel(pages.get(role));
+        await pages.get(role).selectOption("#profile", fixedProfile);
+      }
+      await delay(5000);
+    }
     await phase("fresh", null, 15000);
     if (offFirst) {
       await phase("after 10 s on a bad link", moderateFor10s, 25000);
@@ -3749,6 +3800,14 @@ async function scenarioResendsUnderUploadLoss() {
       // MEDIA_E2E_RESEND_TIER: the bad link the cameras are on for 30 s
       // (default lossy-uplink: 10 % upload loss and nothing else).
       const badTier = process.env.MEDIA_E2E_RESEND_TIER || "lossy-uplink";
+      // MEDIA_E2E_RESEND_LOSS (for example "20%") replaces that tier's loss.
+      // MEDIA_E2E_RESEND_DELAY (for example "150ms") replaces its delay.
+      if (process.env.MEDIA_E2E_RESEND_LOSS || process.env.MEDIA_E2E_RESEND_DELAY) {
+        netemTiers.setTierLink(badTier, {
+          ...(process.env.MEDIA_E2E_RESEND_LOSS ? { loss: process.env.MEDIA_E2E_RESEND_LOSS } : {}),
+          ...(process.env.MEDIA_E2E_RESEND_DELAY ? { delay: process.env.MEDIA_E2E_RESEND_DELAY } : {})
+        });
+      }
       await phase("30 s on a lossy upload, cameras on", async () => {
         for (const role of idle) {
           for (const port of await pageLocalIcePorts(pages.get(role))) netemTiers.applyParticipantTierOverride(port, badTier);
@@ -3799,6 +3858,9 @@ async function scenarioResendsUnderUploadLoss() {
           nacks: samples.reduce((sum, sample) => sum + (sample.nacksPerSample || 0), 0),
           sentKbps: median(samples.map((sample) => sample.sentKbps)),
           estimateKbps: median(samples.map((sample) => sample.estimateKbps)), estimateMinKbps: samples.length ? Math.min(...samples.map((sample) => sample.estimateKbps).filter((value) => Number.isFinite(value) && value > 0), Infinity) : null,
+          // What the ladder's upload-loss rule would read.
+          uplinkLossPct: median(samples.map((sample) => sample.uplinkLossPct)),
+          rttMs: median(samples.map((sample) => sample.rttMs)),
           minLevel: samples.length ? Math.min(...samples.map((sample) => sample.level)) : null,
           poorSeconds: samples.filter((sample) => sample.poor).length,
           audioLossPctAtP1: audio.length ? median(audio.map((sample) => sample.lossPct)) : undefined,
@@ -3819,6 +3881,7 @@ async function scenarioResendsUnderUploadLoss() {
         plis: last.plis - first.plis
       })}`);
     }
+    for (const { name, moved } of serverMoves) console.log(`[resend] server, ${name}: ${moved.join("; ") || "nothing moved"}`);
     console.log(`[resend] video back: ${JSON.stringify(back)}`);
     recordEvidence("resends-under-upload-loss", { phases, report, back });
   } finally {
