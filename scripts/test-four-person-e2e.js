@@ -4487,9 +4487,12 @@ async function scenarioTwoFastTwoBad() {
   };
   const fastPeer = { P1: "P4", P4: "P1" };
   const pairs = [["P1", "P4"], ["P4", "P1"]];
-  const framesDecodedOn = async () => Object.fromEntries(await Promise.all(pairs.map(async ([observer, sender]) => [
-    `${observer}<-${sender}`, (await tileInboundRtp(observers[observer], peerIDOn[observer][sender], "video"))?.framesDecoded ?? null
-  ])));
+  // Decoded frames come from the observer's camera tile, not inbound RTP stats:
+  // tileInboundRtp matches receivers by track id and can miss a live camera.
+  const framesDecodedOn = async () => Object.fromEntries(await Promise.all(pairs.map(async ([observer, sender]) => {
+    const frames = await tileVideoFrames(observers[observer], peerIDOn[observer][sender]);
+    return [`${observer}<-${sender}`, frames < 0 ? null : frames];
+  })));
   let armer;
   let badArmer;
   let sampler;
@@ -4512,7 +4515,7 @@ async function scenarioTwoFastTwoBad() {
     const baselineFps = {};
     for (const [observer, sender] of pairs) {
       const key = `${observer}<-${sender}`;
-      assert.ok(baselineA[key] !== null && baselineB[key] !== null, `${key} has no inbound camera stats before the impairment`);
+      assert.ok(baselineA[key] !== null && baselineB[key] !== null, `${key} has no camera tile before the impairment`);
       baselineFps[key] = (baselineB[key] - baselineA[key]) / 8;
       assert.ok(baselineFps[key] > 0, `${key} decoded no camera frames on the fast tiers`);
     }
@@ -4559,7 +4562,7 @@ async function scenarioTwoFastTwoBad() {
     sampler = null;
     for (const [observer, sender] of pairs) {
       const key = `${observer}<-${sender}`;
-      assert.ok(impairedA[key] !== null && impairedB[key] !== null, `${key} has no inbound camera stats in the impaired window`);
+      assert.ok(impairedA[key] !== null && impairedB[key] !== null, `${key} has no camera tile in the impaired window`);
       const impairedFps = (impairedB[key] - impairedA[key]) / windowSeconds;
       console.log(`[${tag}] ${key} camera frames per second with P2 and P3 impaired: ${impairedFps.toFixed(1)} (baseline ${baselineFps[key].toFixed(1)})`);
       assert.ok(impairedFps >= 0.8 * baselineFps[key],
