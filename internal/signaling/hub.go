@@ -38,13 +38,17 @@ const (
 	// outboundQueueSize must hold the worst-case join replay (at the 100
 	// participant cap: ack + chat history + roster + media states + screen
 	// state ≈ 202 messages) with headroom for concurrent room chatter.
-	outboundQueueSize   = 512
-	maxJoinAttempts     = 5
-	chatRoomID          = "default"
-	chatHistoryLimit    = 100
-	chatHistoryTTL      = 30 * time.Minute
-	reactionBurstLimit  = 6
-	reactionBurstWindow = 3 * time.Second
+	outboundQueueSize = 512
+	maxJoinAttempts   = 5
+	// roomFullNoticeInterval bounds how often the room hears about refused
+	// joins. A full room refuses every join, and each refusal from a fresh
+	// socket costs an attacker nothing, so the notice is not repeated faster.
+	roomFullNoticeInterval = 5 * time.Second
+	chatRoomID             = "default"
+	chatHistoryLimit       = 100
+	chatHistoryTTL         = 30 * time.Minute
+	reactionBurstLimit     = 6
+	reactionBurstWindow    = 3 * time.Second
 
 	// Chat fan-out is the most expensive room event (history entry, N-member
 	// queue writes), so it is burst-limited per connection far above normal
@@ -242,6 +246,9 @@ type Hub struct {
 	roomMembers map[*client]struct{}
 	router      *media.Router
 	pending     map[string]*pendingReconnect
+	// lastRoomFullNotice is when the room last heard that a join was refused
+	// for capacity; see broadcastRoomFull.
+	lastRoomFullNotice time.Time
 	// announced holds the participant IDs the room currently knows as
 	// present: added when admit broadcasts participant_joined, removed just
 	// before participant_left goes out. The roster replay lists exactly these,
@@ -1495,7 +1502,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			participant, err = h.Meeting.Join(msg.Name)
 			if err != nil {
 				if errors.Is(err, meeting.ErrMeetingFull) {
-					h.broadcastToRoom(Message{Version: ProtocolVersion, Type: TypeRoomFull})
+					h.broadcastRoomFull()
 				}
 				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 				continue
@@ -2390,4 +2397,18 @@ func (h *Hub) broadcastToRoom(msg Message) {
 		_ = c.writePrepared(&msg)
 	}
 	h.mu.RUnlock()
+}
+
+// broadcastRoomFull tells the room that a join was refused for capacity, at
+// most once per roomFullNoticeInterval.
+func (h *Hub) broadcastRoomFull() {
+	h.mu.Lock()
+	now := time.Now()
+	if !h.lastRoomFullNotice.IsZero() && now.Sub(h.lastRoomFullNotice) < roomFullNoticeInterval {
+		h.mu.Unlock()
+		return
+	}
+	h.lastRoomFullNotice = now
+	h.mu.Unlock()
+	h.broadcastToRoom(Message{Version: ProtocolVersion, Type: TypeRoomFull})
 }
