@@ -7600,13 +7600,17 @@ function setReceiveVideo(enabled) {
 
 function updateScreenShareUI() {
   participantElements.forEach((element, participantID) => {
-    element.item.dataset.sharing = String(participantID === screenShareOwner);
-    if (element.shareLabel) element.shareLabel.hidden = participantID !== screenShareOwner;
+    const sharing = String(participantID === screenShareOwner);
+    if (element.item.dataset.sharing !== sharing) element.item.dataset.sharing = sharing;
+    const shareLabelHidden = participantID !== screenShareOwner;
+    if (element.shareLabel && element.shareLabel.hidden !== shareLabelHidden) element.shareLabel.hidden = shareLabelHidden;
   });
   updateParticipantPagination();
   if (participants) {
-    participants.dataset.sharingOwner = String(Boolean(screenShareOwner));
-    participants.dataset.sharingLocal = String(screenShareOwner === localParticipantID);
+    const sharingOwner = String(Boolean(screenShareOwner));
+    if (participants.dataset.sharingOwner !== sharingOwner) participants.dataset.sharingOwner = sharingOwner;
+    const sharingLocal = String(screenShareOwner === localParticipantID);
+    if (participants.dataset.sharingLocal !== sharingLocal) participants.dataset.sharingLocal = sharingLocal;
   }
   meetingViewState.activeScreenShareId = screenShareOwner || (screenStream ? localParticipantID : null);
   participantElements.forEach((element) => updateParticipantVideoVisibility(element));
