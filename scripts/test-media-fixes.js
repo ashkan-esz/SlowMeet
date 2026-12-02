@@ -432,4 +432,13 @@ pinSandbox.setPinnedParticipant("me");
 assert.deepEqual(pinSandbox.pinnedParticipantIDs, ["alice"],
   "hiding self-view must unpin only the local participant");
 
+// Enter on the tile's participant menu button must reach the button's own
+// activation instead of being swallowed as a tile focus gesture.
+const tileKeydownSource = slice(appSource, "meetingLayoutHost.addEventListener(\"keydown\"",
+  "meetingLayoutHost.addEventListener(\"click\"");
+assert.match(tileKeydownSource, /if \(event\.key === "Enter" && innerControl\) return;/,
+  "Enter on a control inside a tile must not be prevented by the tile handler");
+assert.ok(tileKeydownSource.indexOf("innerControl) return;") < tileKeydownSource.indexOf("event.preventDefault();"),
+  "the inner-control guard must run before the Enter preventDefault");
+
 console.log("Media fix checks passed (pass 4)");

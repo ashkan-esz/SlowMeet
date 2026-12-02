@@ -1192,6 +1192,10 @@ function openParticipantMenu(participantID, trigger) {
 meetingLayoutHost.addEventListener("keydown", (event) => {
   const item = event.target.closest?.(".participant-tile");
   if (!item) return;
+  // Enter on a control inside the tile (such as the participant menu button)
+  // must keep its own activation; only Enter on the tile itself focuses it.
+  const innerControl = event.target !== item && event.target.closest?.("button, a, input, select, textarea");
+  if (event.key === "Enter" && innerControl) return;
   if (event.key === "Enter") {
     event.preventDefault();
     focusedParticipantID = item.dataset.participantId;
