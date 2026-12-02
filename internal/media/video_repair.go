@@ -185,7 +185,14 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	}
 	// Do not wait for missing packets before forwarding a frame: retransmissions
 	// and reordered packets can follow it through the same bounded pacer queue.
-	if frame.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, frame.lastTimestamp) {
+	late := frame.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, frame.lastTimestamp)
+	// lastTimestamp is the last complete frame's, so a resend of a frame that
+	// the frame in assembly pushed out is not late by it. Such a packet is
+	// looked up in the history here as well, not dropped by add.
+	if !late && frame.active && rtpTimestampAfter(frame.timestamp, packet.Timestamp) {
+		late = history.find(packet, time.Now()) != nil
+	}
+	if late {
 		now := time.Now()
 		prior := history.find(packet, now)
 		if prior == nil {
