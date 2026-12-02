@@ -2213,7 +2213,7 @@ const functionBody = (source, header) => {
   const diagnosticsStart = appSource.indexOf("async function runDiagnosticsUpdate() {");
   const uplinkAwait = appSource.indexOf("await sampleCameraUplinkLoss();", diagnosticsStart);
   const peerGuard = appSource.indexOf("if (peer !== currentPeer) return;", uplinkAwait);
-  const nextWrite = appSource.indexOf("audioUplinkJitterMs = audioUplinkJitterFromReport(report);", uplinkAwait);
+  const nextWrite = appSource.indexOf("audioUplinkJitterMs = audioUplinkJitterFromReport(reportStats);", uplinkAwait);
   if (diagnosticsStart < 0 || uplinkAwait < 0 || peerGuard < 0 || peerGuard > nextWrite) {
     throw new Error("runDiagnosticsUpdate must re-check the peer after awaiting the uplink sample");
   }

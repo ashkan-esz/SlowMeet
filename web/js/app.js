@@ -6183,7 +6183,10 @@ async function runDiagnosticsUpdate() {
   // The uplink sample awaits getStats; a reconnect may have replaced the peer
   // meanwhile, and this tick must not write the old connection's numbers (b).
   if (peer !== currentPeer) return;
-  audioUplinkJitterMs = audioUplinkJitterFromReport(report);
+  // Chrome builds a fresh object for every stat on each walk of an RTCStatsReport,
+  // so the report is walked once and the passes below reuse its entries.
+  const reportStats = [...report.values()];
+  audioUplinkJitterMs = audioUplinkJitterFromReport(reportStats);
   const values = {
     rttMs: null,
     jitterMs: null,
@@ -6299,7 +6302,7 @@ async function runDiagnosticsUpdate() {
   values.availableOutgoingKbps = Number.isFinite(selectedPair?.availableOutgoingBitrate)
     ? Math.round(selectedPair.availableOutgoingBitrate / 1000)
     : null;
-  for (const stat of report.values()) {
+  for (const stat of reportStats) {
     if (stat.type === "codec" && stat.id && stat.mimeType) {
       codecById.set(stat.id, stat.mimeType);
     }
@@ -6312,7 +6315,7 @@ async function runDiagnosticsUpdate() {
       if (owner) trackStatsOwners.set(stat.id, owner);
     }
   }
-  for (const stat of report.values()) {
+  for (const stat of reportStats) {
     timestamp = Math.max(timestamp, stat.timestamp || 0);
     if (stat.type === "outbound-rtp" && stat.kind === "video") {
       sentBytes += stat.bytesSent || 0;
