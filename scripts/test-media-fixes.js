@@ -380,4 +380,15 @@ const removeSpeakerSource = slice(appSource, "function removeSpeakerAnalyzer(",
 assert.match(removeSpeakerSource, /speakerLevels\.delete\(participantID\)/,
   "removing a speaker analyzer must drop its stored level");
 
+// Audio senders get high priority over the camera on a thin uplink, set in the
+// same setParameters write as the audio bitrate cap (no extra call, no delay).
+const audioSenderLoop = slice(appSource, "for (const sender of targetPeer.getSenders()) {\n    if (sender.track?.kind !== \"audio\") continue;",
+  "\n}\n\n// isCaptureDownStep");
+assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.maxBitrate = audioBitrate;/,
+  "the audio sender path must keep its bitrate cap");
+assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.priority = "high";/,
+  "the audio sender path must set priority high");
+assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.networkPriority = "high";/,
+  "the audio sender path must set networkPriority high");
+
 console.log("Media fix checks passed (pass 4)");

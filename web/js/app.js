@@ -6863,6 +6863,11 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
     const parameters = sender.getParameters();
     parameters.encodings = parameters.encodings?.length ? parameters.encodings : [{}];
     parameters.encodings[0].maxBitrate = audioBitrate;
+    // On a thin uplink the audio stream should win the send budget over the
+    // camera. priority changes allocation between streams, not buffering, so
+    // no delay is added.
+    parameters.encodings[0].priority = "high";
+    parameters.encodings[0].networkPriority = "high";
     await sender.setParameters(parameters).catch(() => {});
   }
 }
