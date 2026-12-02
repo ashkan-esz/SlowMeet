@@ -59,8 +59,8 @@ func TestSourceQualityKeepaliveReSendsSteadyValueAfterInterval(t *testing.T) {
 	if got := len(receiver.outbound); got != 1 {
 		t.Fatalf("unchanged value after the keepalive interval: receiver got %d frames, want 1", got)
 	}
-	if frame := <-receiver.outbound; frame.msg == nil || frame.msg.UplinkLoss10 != 80 {
-		t.Fatalf("keepalive frame = %+v, want the steady loss 80", frame.msg)
+	if frame := decodeOutFrame(t, <-receiver.outbound); frame.UplinkLoss10 != 80 {
+		t.Fatalf("keepalive frame = %+v, want the steady loss 80", frame)
 	}
 }
 
@@ -83,8 +83,8 @@ func TestSourceQualityKeepaliveSkipsUnmeasuredSender(t *testing.T) {
 		t.Fatalf("a measurement that went away: receiver got %d frames, want 2", got)
 	}
 	<-receiver.outbound
-	if frame := <-receiver.outbound; frame.msg == nil || frame.msg.UplinkLoss10 != -1 {
-		t.Fatalf("unmeasured loss relayed as %+v, want -1", frame.msg)
+	if frame := decodeOutFrame(t, <-receiver.outbound); frame.UplinkLoss10 != -1 {
+		t.Fatalf("unmeasured loss relayed as %+v, want -1", frame)
 	}
 	h.relaySourceQuality("p0", start.Add(10*time.Second))
 	if got := len(receiver.outbound); got != 0 {
@@ -109,8 +109,8 @@ func TestSourceQualityKeepaliveDoesNotResendStaleSelfReport(t *testing.T) {
 	if got := len(receiver.outbound); got != 1 {
 		t.Fatalf("self-report: receiver got %d frames, want 1", got)
 	}
-	if frame := <-receiver.outbound; frame.msg == nil || frame.msg.UplinkLoss10 != 80 {
-		t.Fatalf("self-report relayed as %+v, want loss 80", frame.msg)
+	if frame := decodeOutFrame(t, <-receiver.outbound); frame.UplinkLoss10 != 80 {
+		t.Fatalf("self-report relayed as %+v, want loss 80", frame)
 	}
 	for _, elapsed := range []time.Duration{sourceQualityKeepaliveInterval, 2 * sourceQualityKeepaliveInterval, 10 * time.Second} {
 		h.relaySourceQuality("p0", start.Add(elapsed))
@@ -145,8 +145,8 @@ func TestSourceQualityKeepaliveMixedCaseAgesOutStaleSelfReport(t *testing.T) {
 	if got := len(receiver.outbound); got != 1 {
 		t.Fatalf("mixed case with a fresh report at +2 s: receiver got %d frames, want 1", got)
 	}
-	if frame := <-receiver.outbound; frame.msg == nil || frame.msg.UplinkLoss10 != 80 || frame.msg.AudioLoss10 != 0 {
-		t.Fatalf("keepalive frame = %+v, want audio loss 0 and the self-reported loss 80", frame.msg)
+	if frame := decodeOutFrame(t, <-receiver.outbound); frame.UplinkLoss10 != 80 || frame.AudioLoss10 != 0 {
+		t.Fatalf("keepalive frame = %+v, want audio loss 0 and the self-reported loss 80", frame)
 	}
 
 	// The sender has stopped reporting: the report is stale at +6 s and +10 s.
@@ -506,6 +506,20 @@ func newSocketBackedClient(t *testing.T, participantID string) *client {
 	return c
 }
 
+// decodeOutFrame returns the message a queued frame carries: the struct of a
+// frame queued by message, or the decoded bytes of a pre-encoded one.
+func decodeOutFrame(t *testing.T, frame outFrame) Message {
+	t.Helper()
+	if frame.msg != nil {
+		return *frame.msg
+	}
+	var msg Message
+	if err := json.Unmarshal(frame.raw, &msg); err != nil {
+		t.Fatalf("queued frame %q: %v", frame.raw, err)
+	}
+	return msg
+}
+
 // drainQueuedMessages returns every message queued for c so far, decoding the
 // pre-encoded downlink frames.
 func drainQueuedMessages(t *testing.T, c *client) []Message {
@@ -514,15 +528,7 @@ func drainQueuedMessages(t *testing.T, c *client) []Message {
 	for {
 		select {
 		case frame := <-c.outbound:
-			if frame.msg != nil {
-				out = append(out, *frame.msg)
-				continue
-			}
-			var msg Message
-			if err := json.Unmarshal(frame.raw, &msg); err != nil {
-				t.Fatalf("queued frame %q: %v", frame.raw, err)
-			}
-			out = append(out, msg)
+			out = append(out, decodeOutFrame(t, frame))
 		default:
 			return out
 		}
