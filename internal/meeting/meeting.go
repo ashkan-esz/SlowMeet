@@ -64,6 +64,12 @@ func validName(name string) bool {
 		if unicode.IsControl(char) {
 			return false
 		}
+		// Format characters (bidi overrides and isolates, zero-width spaces)
+		// make the stored name render differently from how it reads. Zero-width
+		// joiners stay allowed because they glue emoji sequences together.
+		if unicode.Is(unicode.Cf, char) && char != '‌' && char != '‍' {
+			return false
+		}
 	}
 	return true
 }
