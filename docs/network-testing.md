@@ -1270,6 +1270,12 @@ TURN/TCP fallback. None of them runs in CI. They also cover:
 - `seat-handover-churn` and `seat-handover-churn-simulcast`: a new
   participant taking a departed one's seat, with every page binding the
   newcomer to its own tile.
+- `two-fast-two-bad` (netns): P1 and P4 on the fast tiers, P2 on moderate
+  and P3 on severe, both directions. For 30 s P1 and P4 must keep the top
+  Automatic level in every sample, never pause their cameras, keep their
+  peer connections, and decode each other's cameras at 0.8x their own
+  baseline frame rate; P1 and P4 must hear each other and both bad
+  participants. After the lift both bad cameras and both ladders recover.
 - `simulcast-mixed-room`: every 360p camera sends a 180 px and a 360 px
   layer (B12); a receiver on the `narrow-downlink` tier (450 kbit, fits
   only the low layers) steps down and decodes every camera at 180 px while
