@@ -1642,7 +1642,9 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
       // follow or axe's label-content-name-mismatch fires.
       if (chatToggle) updateControlLabel(chatToggle, "Open chat");
       if (!own) {
-        const preview = body.length > 120 ? `${body.slice(0, 120)}…` : body;
+        // Count code points so an emoji at the cut is kept whole, not split into a lone surrogate.
+        const characters = Array.from(body);
+        const preview = characters.length > 120 ? `${characters.slice(0, 120).join("")}…` : body;
         showToast(`${author}: ${preview}`);
       }
     }
