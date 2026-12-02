@@ -646,6 +646,34 @@ async function tileVideoFrames(page, participantID) {
   }, participantID);
 }
 
+// tileVideoFrameGain returns the frames a tile's <video> presented over
+// durationMs, sampled once a second, or null when the tile has no camera
+// video. With simulcast the viewer re-binds the tile to another layer track,
+// which reloads the element and restarts totalVideoFrames at zero; a sample
+// on a new track therefore counts from zero instead of as a negative gain.
+async function tileVideoFrameGain(page, participantID, durationMs) {
+  const sample = () => page.evaluate((id) => {
+    const video = document.querySelector(`li[data-participant-id='${id}'] video:not(.screen-video)`);
+    if (!video || typeof video.getVideoPlaybackQuality !== "function") return null;
+    return {
+      frames: video.getVideoPlaybackQuality().totalVideoFrames,
+      track: video.srcObject?.getVideoTracks?.()[0]?.id ?? ""
+    };
+  }, participantID);
+  let previous = await sample();
+  if (!previous) return null;
+  let gained = 0;
+  const deadline = Date.now() + durationMs;
+  while (Date.now() < deadline) {
+    await delay(1000);
+    const current = await sample();
+    if (!current) return null;
+    gained += current.track === previous.track ? Math.max(0, current.frames - previous.frames) : current.frames;
+    previous = current;
+  }
+  return gained;
+}
+
 // --- Scenarios -------------------------------------------------------------
 
 async function scenarioStaggeredJoins() {
@@ -4559,15 +4587,29 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     }
 
     // Baseline: P1 and P4 decode each other's cameras on the fast tiers alone.
-    const baselineA = await framesDecodedOn();
-    await delay(8000);
-    const baselineB = await framesDecodedOn();
     const baselineFps = {};
-    for (const [observer, sender] of pairs) {
-      const key = `${observer}<-${sender}`;
-      assert.ok(baselineA[key] !== null && baselineB[key] !== null, `${key} has no camera tile before the impairment`);
-      baselineFps[key] = (baselineB[key] - baselineA[key]) / 8;
-      assert.ok(baselineFps[key] > 0, `${key} decoded no camera frames on the fast tiers`);
+    if (simulcast) {
+      // A simulcast viewer can move a tile between layer tracks; each switch
+      // reloads the <video>, which restarts totalVideoFrames at zero. The
+      // gain is counted per second, and a sample on a new track counts from zero.
+      const gains = await Promise.all(pairs.map(([observer, sender]) =>
+        tileVideoFrameGain(observers[observer], peerIDOn[observer][sender], 8000)));
+      pairs.forEach(([observer, sender], index) => {
+        const key = `${observer}<-${sender}`;
+        assert.ok(gains[index] !== null, `${key} has no camera tile before the impairment`);
+        baselineFps[key] = gains[index] / 8;
+        assert.ok(baselineFps[key] > 0, `${key} decoded no camera frames on the fast tiers`);
+      });
+    } else {
+      const baselineA = await framesDecodedOn();
+      await delay(8000);
+      const baselineB = await framesDecodedOn();
+      for (const [observer, sender] of pairs) {
+        const key = `${observer}<-${sender}`;
+        assert.ok(baselineA[key] !== null && baselineB[key] !== null, `${key} has no camera tile before the impairment`);
+        baselineFps[key] = (baselineB[key] - baselineA[key]) / 8;
+        assert.ok(baselineFps[key] > 0, `${key} decoded no camera frames on the fast tiers`);
+      }
     }
     console.log(`[${tag}] baseline camera frames per second: ${JSON.stringify(baselineFps)}`);
     const identityBefore = { P1: await connectionIdentity(observers.P1), P4: await connectionIdentity(observers.P4) };
