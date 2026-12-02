@@ -1148,7 +1148,7 @@ load_legacy_install_settings() {
             caddy_source=$managed
         fi
         mapfile -t proxy_domains < <(
-            sed -nE 's/^[[:space:]]*https?:\/\/([^[:space:]{]+)[[:space:]]*\{.*/\1/p' "$caddy_source" \
+            sed -nE 's/^[[:space:]]*https?:\/\/([^[:space:]{:]+)[[:space:]]*\{.*/\1/p' "$caddy_source" \
                 | tr '[:upper:]' '[:lower:]' | sort -u
         )
         env_port=$(read_env_value HTTP_PUBLISH_PORT)
