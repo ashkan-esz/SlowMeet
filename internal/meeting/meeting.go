@@ -188,3 +188,12 @@ func (m *Meeting) Count() int {
 	defer m.mu.RUnlock()
 	return len(m.participants)
 }
+
+// Get returns the current record of a participant, including its raised-hand
+// queue position, and false if the participant is no longer in the meeting.
+func (m *Meeting) Get(id string) (Participant, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	participant, ok := m.participants[id]
+	return participant, ok
+}

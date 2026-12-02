@@ -836,6 +836,13 @@ func (h *Hub) reclaim(c *client, token string) (meeting.Participant, bool, bool)
 		c.participantID = previous.participantID
 		c.participant = previous.participant
 	}
+	// The raised-hand queue moves while a participant is away (a departure
+	// renumbers the rest, and the client's own copy is not refreshed then), so
+	// the copy taken at disconnect can be stale. The meeting's record is
+	// canonical and is what the resume acknowledgement and participant_joined carry.
+	if current, ok := h.Meeting.Get(c.participant.ID); ok {
+		c.participant = current
+	}
 	c.reconnectToken = token
 	c.resumed = true
 	h.activeTokens[token] = c

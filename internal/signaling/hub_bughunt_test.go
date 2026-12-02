@@ -81,3 +81,45 @@ func TestChatHistoryExpiryKeepsHistoryForJoinDuringExpiry(t *testing.T) {
 		t.Fatal("chat history was deleted while a participant was in the room")
 	}
 }
+
+func TestResumeCarriesCurrentHandOrder(t *testing.T) {
+	h := newDeferTestHub(t)
+	first, err := h.Meeting.Join("Ali")
+	if err != nil {
+		t.Fatalf("join first: %v", err)
+	}
+	second, err := h.Meeting.Join("Sara")
+	if err != nil {
+		t.Fatalf("join second: %v", err)
+	}
+	if _, err := h.Meeting.SetRaisedHand(second.ID, true); err != nil {
+		t.Fatalf("raise second: %v", err)
+	}
+	// The first participant raises its hand second, so its disconnect-time
+	// copy records queue position 2.
+	changed, err := h.Meeting.SetRaisedHand(first.ID, true)
+	if err != nil || len(changed) != 1 || changed[0].HandOrder != 2 {
+		t.Fatalf("raise first = %+v, %v; want order 2", changed, err)
+	}
+	staleCopy := changed[0]
+
+	// The first participant drops into its grace window, and then the second
+	// leaves for good, which moves the first to position 1 in the meeting.
+	oldClient := newDeferTestClient(first.ID)
+	oldClient.conn = nil
+	const token = "resume-token"
+	h.mu.Lock()
+	h.pending[token] = &pendingReconnect{participant: staleCopy, token: token, client: oldClient}
+	h.mu.Unlock()
+	if left, _ := h.Meeting.LeaveWithHandChanges(second.ID); !left {
+		t.Fatal("second did not leave")
+	}
+
+	resumed, ok, _ := h.reclaim(newDeferTestClient(""), token)
+	if !ok {
+		t.Fatal("reclaim did not resume the pending participant")
+	}
+	if resumed.HandOrder != 1 {
+		t.Fatalf("resumed HandOrder = %d, want the current position 1", resumed.HandOrder)
+	}
+}
