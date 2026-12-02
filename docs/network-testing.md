@@ -1293,6 +1293,11 @@ TURN/TCP fallback. None of them runs in CI. They also cover:
   both shaping only what those participants send. The same good-pair checks
   apply, and each P2/P3 camera must either advance on P1 and P4 or be marked
   paused or degraded on their tile.
+- `two-fast-two-bad-simulcast` (netns, `SIMULCAST_ENABLED=true`): the
+  `two-fast-two-bad` room with simulcast on. P1 and P4 sample their own
+  per-sender camera caps and subscription payloads through the impaired
+  window; the good peer must never be capped (in `senderLayers` or
+  `camera_layers`), and how often P2 and P3 are capped is only logged.
 - `simulcast-mixed-room`: every 360p camera sends a 180 px and a 360 px
   layer (B12); a receiver on the `narrow-downlink` tier (450 kbit, fits
   only the low layers) steps down and decodes every camera at 180 px while
