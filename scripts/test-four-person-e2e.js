@@ -3831,9 +3831,12 @@ async function scenarioResendsUnderUploadLoss() {
         // picture with delay.
         const video = await pages.get("P1").evaluate(async () => {
           const peer = [...(window.__slowMeetTest?.peerConnections || [])].at(-1);
-          const totals = { frames: 0, freezes: 0, freezeSeconds: 0, plis: 0, bufferSeconds: 0, bufferFrames: 0 };
+          // heights: the picture size of each stream now, what a sender's
+          // ladder costs the viewer when it keeps the frames coming.
+          const totals = { frames: 0, freezes: 0, freezeSeconds: 0, plis: 0, bufferSeconds: 0, bufferFrames: 0, heights: [] };
           (await peer.getStats()).forEach((stat) => {
             if (stat.type !== "inbound-rtp" || stat.kind !== "video") return;
+            if (stat.frameHeight) totals.heights.push(stat.frameHeight);
             totals.frames += stat.framesDecoded || 0;
             totals.freezes += stat.freezeCount || 0;
             totals.freezeSeconds += stat.totalFreezesDuration || 0;
@@ -3966,6 +3969,8 @@ async function scenarioResendsUnderUploadLoss() {
           uplinkLossPct: median(samples.map((sample) => sample.uplinkLossPct)),
           rttMs: median(samples.map((sample) => sample.rttMs)),
           minLevel: samples.length ? Math.min(...samples.map((sample) => sample.level)) : null,
+          // Seconds spent at ladder level 0, 1, 2 and 3.
+          levelSeconds: [0, 1, 2, 3].map((level) => samples.filter((sample) => sample.level === level).length),
           poorSeconds: samples.filter((sample) => sample.poor).length,
           audioLossPctAtP1: audio.length ? median(audio.map((sample) => sample.lossPct)) : undefined,
           audioLossPctMaxAtP1: audio.length ? max(audio.map((sample) => sample.lossPct)) : undefined,
@@ -3985,7 +3990,13 @@ async function scenarioResendsUnderUploadLoss() {
         plis: last.plis - first.plis,
         // How long a frame waited in P1's buffer before it was shown.
         bufferMs: last.bufferFrames > first.bufferFrames
-          ? Math.round((last.bufferSeconds - first.bufferSeconds) / (last.bufferFrames - first.bufferFrames) * 1000) : null
+          ? Math.round((last.bufferSeconds - first.bufferSeconds) / (last.bufferFrames - first.bufferFrames) * 1000) : null,
+        // The picture heights seen over the phase and for how many
+        // stream-seconds each (three streams, one sample a second).
+        heightSeconds: inside.reduce((seen, sample) => {
+          for (const height of sample.heights || []) seen[height] = (seen[height] || 0) + 1;
+          return seen;
+        }, {})
       })}`);
     }
     for (const { name, moved } of serverMoves) console.log(`[resend] server, ${name}: ${moved.join("; ") || "nothing moved"}`);
