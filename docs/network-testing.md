@@ -368,27 +368,21 @@ what should change. Fixing an issue means flipping that assertion.
   off (P3 sent `media_state` with video on, then off). The harness now
   reads and clicks in one step in the page.
 
-- **Open, measured: at 20 % random upload loss the ladder still costs
-  frames.** B27 keeps a sender's level on upload loss only while its send
-  estimate is at least twice what it sends. At 20 % and 30 % the browser
-  has cut the estimate to the send rate, the link reads as full and the
-  ladder walks to the floor as before. One run each, three cameras, held
-  at a fixed "high" profile against Automatic: 34.1 against 16.0 frames a
-  second of 45 at 20 %, with 26.9 against 17.9 s of frozen picture; 23.3
-  against 14.3 at 30 %, with 47.8 against 23.6 s frozen. Held, the viewer
-  gets more frames and more seconds of frozen picture; the listener loses
-  18 to 31 % of the audio either way. No sign the page has separates this from a link that is
-  full (the round trip is flat at 20 ms in both, but it is also under its
-  bar on the thin link below), so the rule was left there.
-
-- **Open, measured: with a camera that sends 650 kbps the rule of B27 does
-  not hold the level.** Three such senders on 10 % random upload loss read
-  an estimate of 1250 to 1550 kbps against 590 to 900 sent, under twice,
-  so the loss counts as a full link and they step to levels 2, 1 and 2.
-  The viewer got the same either way in the runs of B28 (33.7 frames a
-  second of 45 on Automatic, 33.8 and 36.9 held at "high"), so nothing was
-  changed. The test pattern of B27's own runs sends 110 kbps and leaves
-  the estimate four times over it.
+- **Open, measured: on heavy random upload loss the ladder still walks a
+  sender down, and the page cannot tell that from a link that is full.**
+  B27 keeps a sender's level on upload loss only while its send estimate
+  is at least twice what it sends. A camera of 650 kbps leaves less room
+  than that already at 10 % (1250 to 1800 kbps against 650 to 1100 sent),
+  and at 20 % the browser cuts the estimate to 180 to 530 kbps, part of
+  the time under the 220 kbps the classifier itself calls poor. A sender
+  at the floor on 20 % random loss and one at the floor on 300 kbit with
+  8 % read the same: a low estimate, a flat round trip, about 10 % upload
+  loss. What differs shows only when more is sent (on the full link the
+  round trip grows by 40 to 70 ms and the listener loses 28 to 53 % of
+  the audio), so a rule that held the level for one would hold it for
+  the other. B31 changed what the low levels send instead. What a call
+  on Automatic gets is in B31's table: level with held senders at 5 and
+  10 %, 32 to 36 of 45 frames a second at 20 % against 40 held.
 
 - **Measured: how soon the server asks for a lost packet stays, how often
   went from twice to three and then five times** (every 100 ms; B25, B29, B30). The table
@@ -430,7 +424,7 @@ what should change. Fixing an issue means flipping that assertion.
   (`videoFrameBuffer.add`). The server asks twice, 100 ms apart, so the
   second resend usually gets through. Not measured.
 
-- **Fixed: B1–B9 and B11–B30.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B31.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -1084,6 +1078,45 @@ what should change. Fixing an issue means flipping that assertion.
     `internal/webrtc/nack_generator_test.go`.
     The generator is the library's code taken over: when the library is
     brought up to date it has to be compared by hand.
+  - B31, the two lowest camera profiles costing a viewer its frames: B26
+    to B30 were measured with senders held at "high". On Automatic, with
+    the busy camera of B28, three senders and a fourth watching, 30 s on
+    the bad link, what the viewer got of 45 frames a second:
+
+    | the senders' link | Automatic | held at "high" | where the ladders were |
+    | --- | --- | --- | --- |
+    | 5 % upload loss | 45.0, 44.8 fps; 5.8, 2.2 s frozen | 44.9 fps; 2.0 s | level 3, some seconds at 2 |
+    | 10 % | 43.5, 43.7 fps; 6.9, 5.3 s | 45.1 fps; 8.8 s | levels 3 and 2 |
+    | 20 % | 22.8, 21.7 fps; 15.9, 15.6 s | 39.8 fps; 13.0 s | 11 to 20 s at level 0, 5 to 12 s at level 1 |
+    | 10 %, round trip 160 ms | 30.1 fps; 28.6 s | 44.9 fps; 39.6 s | 20 to 25 s at level 1 |
+    | 300 kbit and 8 % (`thin-uplink`) | 8.0, 6.3 fps; 27.6, 26.6 s; audio loss 8 to 12 % | 6.7, 10.4 fps; 62.8, 56.2 s; audio loss 28 to 53 % | 19 to 23 s at level 0 |
+
+    At 5 and 10 % the repairs reach a call left on Automatic. At 20 % and
+    on the slow round trip the ladder cost 15 to 17 frames a second and the
+    listener lost the same audio either way; on the full link it is what
+    keeps the audio. The page cannot tell the two apart (open note above).
+    What costs the frames is that level 0 sent 5 and level 1 sent 10 a
+    second; the viewer's picture was 240 high in every run, held or not.
+    A browser held at "high" on the same small budget (170 to 270 kbps at
+    20 % loss) keeps 15 and shrinks the picture. And what protects the
+    audio on the full link is the low levels' bitrate (90 and 180 kbps),
+    not their frame rate. Tried, on Automatic:
+
+    | the senders' link | levels 0 and 1 at 5 and 10 fps (before) | at 10 and 15 (now) | both at 15 |
+    | --- | --- | --- | --- |
+    | 20 % | 22.8, 21.7 fps; 15.9, 15.6 s frozen | 35.9, 32.4 fps; 13.3, 14.4 s | 42.0, 43.0 fps; 18.3, 21.1 s |
+    | 10 %, round trip 160 ms | 30.1 fps; 28.6 s | 35.9 fps; 26.0 s | 43.5 fps; 37.1 s |
+    | `thin-uplink`, the viewer | 6.3 to 9.6 fps; 26.6 to 32.6 s (four runs) | 10.0 to 12.8 fps; 19.9 to 34.9 s (four) | 7.6 to 23.8 fps; 25.3 to 42.0 s (five) |
+    | `thin-uplink`, audio loss per sender | 8 to 12 %, mean 10.5 | 8.3 to 15.4 %, mean 11.0 | 9.8 to 18.9 %, mean 13.0 |
+
+    Both at 15 gives the most frames and costs audio on the full link, why
+    is not known (the senders put the same 77 to 94 kbps on the wire), so
+    the profiles are 10 and 15 (`profiles` in `web/js/app.js`). At the
+    floor on the full link a sender encodes 3 to 6 frames a second
+    whatever the limit says; 90 kbps does not carry more of this picture.
+    The same two profiles are what a user gets who picks "slow" or "very
+    slow" by hand. Audio loss at 20 % is 18 to 22 % in every column: audio
+    is not resent. Random loss on an emulated link and a noisy picture.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
