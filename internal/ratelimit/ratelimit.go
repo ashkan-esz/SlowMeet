@@ -5,6 +5,7 @@
 package ratelimit
 
 import (
+	"container/list"
 	"net"
 	"net/http"
 	"net/netip"
@@ -20,14 +21,18 @@ import (
 const maxBuckets = 4096
 
 type bucket struct {
+	key    string
 	tokens float64
 	last   time.Time
+	// elem places the bucket in Limiter.recent, most recently used first.
+	elem *list.Element
 }
 
 type Limiter struct {
 	mu        sync.Mutex
 	buckets   map[string]*bucket
-	rate      float64 // tokens per second
+	recent    list.List // *bucket values, most recently used at the front
+	rate      float64   // tokens per second
 	burst     float64
 	now       func() time.Time
 	lastSweep time.Time
@@ -67,17 +72,21 @@ func (l *Limiter) AllowAttempt(key string) bool {
 	if key == "" {
 		return false
 	}
-	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// Sample the clock under the lock so bucket timestamps never move backwards.
+	now := l.now()
 	l.sweepLocked(now)
 	b := l.buckets[key]
 	if b == nil {
 		if len(l.buckets) >= maxBuckets {
 			l.evictLeastRecentLocked()
 		}
-		b = &bucket{tokens: l.burst, last: now}
+		b = &bucket{key: key, tokens: l.burst, last: now}
+		b.elem = l.recent.PushFront(b)
 		l.buckets[key] = b
+	} else {
+		l.recent.MoveToFront(b.elem)
 	}
 	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
 		b.tokens = min(b.tokens+elapsed*l.rate, l.burst)
@@ -95,13 +104,14 @@ func (l *Limiter) RefundAttempt(key string) {
 	if key == "" {
 		return
 	}
-	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	now := l.now()
 	b := l.buckets[key]
 	if b == nil {
 		return
 	}
+	l.recent.MoveToFront(b.elem)
 	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
 		b.tokens = min(b.tokens+elapsed*l.rate, l.burst)
 	}
@@ -127,24 +137,21 @@ func (l *Limiter) sweepLocked(now time.Time) {
 	for key, b := range l.buckets {
 		if now.Sub(b.last) > idleLimit {
 			delete(l.buckets, key)
+			l.recent.Remove(b.elem)
 		}
 	}
 }
 
 // evictLeastRecentLocked drops the bucket whose last use is oldest. Every
-// access stamps last, so this is the least recently used key.
+// access moves its bucket to the front of recent, so the back is the least
+// recently used key. This is O(1) instead of a scan of the whole map.
 func (l *Limiter) evictLeastRecentLocked() {
-	var oldestKey string
-	var oldest time.Time
-	first := true
-	for key, b := range l.buckets {
-		if first || b.last.Before(oldest) {
-			oldestKey, oldest, first = key, b.last, false
-		}
+	oldest := l.recent.Back()
+	if oldest == nil {
+		return
 	}
-	if !first {
-		delete(l.buckets, oldestKey)
-	}
+	b := l.recent.Remove(oldest).(*bucket)
+	delete(l.buckets, b.key)
 }
 
 // ClientIP returns the socket peer address without trusting proxy headers.

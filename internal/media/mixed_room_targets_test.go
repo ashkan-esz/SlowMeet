@@ -3,9 +3,11 @@ package media
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"SlowMeet/internal/metrics"
 	"github.com/pion/rtp"
 )
 
@@ -166,6 +168,105 @@ func TestThreeSaturatedTargetsDoNotDelayHealthyTarget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Two of one audio publisher's four receivers have blocked writers and two
+// are healthy. The saturated mailboxes must expire and drop their own backlog
+// without a single drop or any delay reaching the healthy pair.
+func TestTwoSaturatedAudioTargetsDoNotDelayHealthyPair(t *testing.T) {
+	t.Parallel()
+	const packetCount = 50
+	const spacing = 20 * time.Millisecond
+	router := NewRouter()
+	// A virtual clock moves one 20 ms Opus frame per packet, so expiry is exact
+	// and a briefly descheduled healthy writer cannot age a packet.
+	var clock atomic.Int64
+	now := func() time.Time { return time.Unix(0, clock.Load()) }
+	audio := &publication{tracks: map[string]*publicationTarget{}}
+
+	release := make(chan struct{})
+	stop := make(chan struct{})
+	var writers sync.WaitGroup
+	t.Cleanup(func() { close(stop); close(release); writers.Wait() })
+	blockedStarted := make(chan struct{}, 2)
+	var blockedTargets []*publicationTarget
+	var healthyPackets []chan *rtp.Packet
+	var healthyDrops []*metrics.AudioDrops
+	for i := 0; i < 4; i++ {
+		target := newPublicationTarget(nil, targetAudioQueueDepth)
+		if i < 2 {
+			// Saturated receivers use the router's counter, as newTarget does.
+			target.audio = newAudioMailbox(&router.audioDrops, now)
+			blockedTargets = append(blockedTargets, target)
+			writers.Add(1)
+			go func() {
+				defer writers.Done()
+				target.audio.writePackets(func(*rtp.Packet) error {
+					select {
+					case blockedStarted <- struct{}{}:
+					default:
+					}
+					<-release
+					return nil
+				}, nil, stop)
+			}()
+		} else {
+			// Each healthy receiver gets its own counter so any drop on it is visible.
+			drops := &metrics.AudioDrops{}
+			received := make(chan *rtp.Packet, packetCount)
+			target.audio = newAudioMailbox(drops, now)
+			healthyPackets = append(healthyPackets, received)
+			healthyDrops = append(healthyDrops, drops)
+			writers.Add(1)
+			go func() {
+				defer writers.Done()
+				target.audio.writePackets(func(packet *rtp.Packet) error {
+					received <- packet
+					return nil
+				}, nil, stop)
+			}()
+		}
+		audio.tracks[fmt.Sprintf("receiver-%d", i)] = target
+	}
+
+	for i := 0; i < packetCount; i++ {
+		clock.Store(int64(time.Duration(i) * spacing))
+		packet := &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: uint16(i)}, Payload: make([]byte, 120)}
+		router.forwardAudioPacket(audio, packet)
+		// Each healthy writer must hand over this packet before the clock moves,
+		// so it is delivered in sequence order with nothing queued behind it.
+		for index, received := range healthyPackets {
+			select {
+			case got := <-received:
+				if got != packet {
+					t.Fatalf("healthy receiver %d got seq %d at packet %d, want seq %d",
+						index, got.SequenceNumber, i, packet.SequenceNumber)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("healthy receiver %d did not receive audio packet %d", index, i)
+			}
+		}
+	}
+	for index, received := range healthyPackets {
+		if extra := len(received); extra != 0 {
+			t.Fatalf("healthy receiver %d holds %d extra packets after the stream", index, extra)
+		}
+	}
+	for index, drops := range healthyDrops {
+		if got := drops.Snapshot(); got.QueueOverflow != 0 || got.QueueExpired != 0 {
+			t.Fatalf("healthy receiver %d recorded drops from saturated receivers: %+v", index, got)
+		}
+	}
+	for i := 0; i < len(blockedTargets); i++ {
+		select {
+		case <-blockedStarted:
+		case <-time.After(time.Second):
+			t.Fatal("saturated audio writer did not start")
+		}
+	}
+	if got := router.AudioDrops(); got.QueueExpired == 0 {
+		t.Fatalf("saturated receivers recorded no expired backlog: %+v", got)
 	}
 }
 

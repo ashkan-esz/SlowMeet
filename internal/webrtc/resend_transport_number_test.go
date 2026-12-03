@@ -28,7 +28,7 @@ type resendChain struct {
 
 func newResendChain(t *testing.T, ssrc, rtxSSRC uint32) *resendChain {
 	t.Helper()
-	_, registry, meter, err := newMediaEngineAndRegistry(&pion.SettingEngine{})
+	_, registry, meter, _, err := newMediaEngineAndRegistry(&pion.SettingEngine{})
 	if err != nil {
 		t.Fatal(err)
 	}

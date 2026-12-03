@@ -665,7 +665,7 @@ if (profileNameForQuality("low") !== "slow" ||
   const profileNames = ["very-slow", "slow", "normal", "high", "very-good", "ultra"];
   const automaticProfileCount = profileNames.indexOf("very-good");
   const select = (storedProfile, defaultVideoQuality) =>
-    initialProfileSelection({ storedProfile, defaultVideoQuality, profileNames, automaticProfileCount });
+    initialProfileSelection({ storedProfile, defaultVideoQuality, profileNames, otherProfiles: ["custom"], automaticProfileCount });
   const auto = (adaptationLevel) => ({ value: "auto", adaptationLevel, serverDefaultProfile: false, stored: false });
   deepStrictEqual(select(undefined, "low"), auto(2), "server low starts Automatic at normal");
   deepStrictEqual(select(undefined, "medium"), auto(2), "server medium starts Automatic at normal");
@@ -685,6 +685,9 @@ if (profileNameForQuality("low") !== "slow" ||
     { value: "auto", adaptationLevel: 2, serverDefaultProfile: false, stored: true },
     "a saved Automatic wins over a fixed server default");
   deepStrictEqual(select("removed-profile", "low"), auto(2), "an unknown saved profile falls back to the server default");
+  deepStrictEqual(select("custom", "low"),
+    { value: "custom", adaptationLevel: 2, serverDefaultProfile: false, stored: true },
+    "a saved Custom profile is kept; the app sets its own ladder level");
 
   const appSource = require("node:fs").readFileSync(require("node:path").join(__dirname, "../web/js/app.js"), "utf8");
   if (appSource.includes('config.default_video_quality === "low" ? "slow"')) {
@@ -2216,6 +2219,56 @@ if (appSource.includes("classifyParticipantQuality(remoteStats")) {
     "entries without a participant id are ignored");
 }
 
+// Two good and two bad senders in one room, decided in one tick. The good
+// senders (P1 and P4 at 0 % loss) follow the global layer and are not listed;
+// the bad senders (P2 at 8 %, P3 at 12 %) are capped at low. Identical ticks
+// that feed the returned state back must not flip any layer.
+{
+  const assert = require("node:assert/strict");
+  const { chooseSenderCameraLayers } = require("../web/js/adaptation-policy.js");
+  const senders = [
+    { id: "P1", videoLossPct: 0 },
+    { id: "P2", videoLossPct: 8 },
+    { id: "P3", videoLossPct: 12 },
+    { id: "P4", videoLossPct: 0 }
+  ];
+  const first = chooseSenderCameraLayers({ globalLayer: "high", senders });
+  assert.deepEqual(first.layers, { P2: "low", P3: "low" },
+    "the two bad senders must be capped at low; the two good senders must not be listed");
+  assert.equal(first.state.P1.cap, "high");
+  assert.equal(first.state.P4.cap, "high");
+  assert.equal(first.state.P2.cap, "low");
+  assert.equal(first.state.P3.cap, "low");
+
+  let state = first.state;
+  for (let tick = 1; tick <= 3; tick++) {
+    const next = chooseSenderCameraLayers({ globalLayer: "high", senders, previous: state });
+    assert.deepEqual(next.layers, { P2: "low", P3: "low" }, `identical tick ${tick} must not flip any layer`);
+    assert.deepEqual(next.state, first.state, `identical tick ${tick} must leave the state unchanged`);
+    state = next.state;
+  }
+
+  // Stale report: P2 reports no loss figure while its previous state is capped
+  // at low. Current policy: a report with no loss figure is rank 2 (supports the
+  // global layer), so it counts as one raise sample. The streak goes to 1 and
+  // P2 stays at low until raiseSamples (3) consecutive such reports. This pins
+  // the current behaviour; production code is not changed by this test.
+  const stale = chooseSenderCameraLayers({
+    globalLayer: "high",
+    senders: [
+      { id: "P1", videoLossPct: 0 },
+      { id: "P2" },
+      { id: "P3", videoLossPct: 12 },
+      { id: "P4", videoLossPct: 0 }
+    ],
+    previous: { P2: { cap: "low", raiseStreak: 0 } }
+  });
+  assert.deepEqual(stale.layers, { P2: "low", P3: "low" },
+    "one stale report with no loss figure must not lift P2 off low yet");
+  assert.deepEqual(stale.state.P2, { cap: "low", raiseStreak: 1 },
+    "a stale report counts as one raise sample toward high");
+}
+
 // Wiring: the per-sender caps are sent in the subscription message only when
 // non-empty, and are part of the payload compared before each send.
 for (const behavior of [
@@ -2296,7 +2349,7 @@ const functionBody = (source, header) => {
   const diagnosticsStart = appSource.indexOf("async function runDiagnosticsUpdate() {");
   const uplinkAwait = appSource.indexOf("await sampleCameraUplinkLoss();", diagnosticsStart);
   const peerGuard = appSource.indexOf("if (peer !== currentPeer) return;", uplinkAwait);
-  const nextWrite = appSource.indexOf("audioUplinkJitterMs = audioUplinkJitterFromReport(report);", uplinkAwait);
+  const nextWrite = appSource.indexOf("audioUplinkJitterMs = audioUplinkJitterFromReport(reportStats);", uplinkAwait);
   if (diagnosticsStart < 0 || uplinkAwait < 0 || peerGuard < 0 || peerGuard > nextWrite) {
     throw new Error("runDiagnosticsUpdate must re-check the peer after awaiting the uplink sample");
   }

@@ -369,6 +369,14 @@ type relayPacketConn struct {
 	relayAddr   netip.Addr
 	relayAddrOK bool
 	closeOnce   sync.Once
+	// lastSource is the IPv4 source of the previous read, and lastAddr is the
+	// address ReadFrom returned for it. lastPublic is the same port at publicIP,
+	// built on first use. They are never modified once returned. Only ReadFrom
+	// touches them, and ReadFrom must not be called from more than one goroutine
+	// at once: pion's packetConnHandler is the only reader.
+	lastSource netip.AddrPort
+	lastAddr   *net.UDPAddr
+	lastPublic *net.UDPAddr
 }
 
 // isRelayPort reports whether port is a relay socket that is open now.
@@ -419,10 +427,13 @@ func (c *relayPacketConn) ReadFrom(buffer []byte) (int, net.Addr, error) {
 			return n, nil, err
 		}
 		if ap.Addr().Is4() {
-			s := &relayUDPAddr{ip: ap.Addr().As4()}
-			s.addr.IP = s.ip[:]
-			s.addr.Port = int(ap.Port())
-			source = &s.addr
+			if c.lastAddr == nil || ap != c.lastSource {
+				s := &relayUDPAddr{ip: ap.Addr().As4()}
+				s.addr.IP = s.ip[:]
+				s.addr.Port = int(ap.Port())
+				c.lastSource, c.lastAddr, c.lastPublic = ap, &s.addr, nil
+			}
+			source = c.lastAddr
 		} else {
 			source = &net.UDPAddr{IP: ap.Addr().AsSlice(), Port: int(ap.Port()), Zone: ap.Addr().Zone()}
 		}
@@ -432,10 +443,18 @@ func (c *relayPacketConn) ReadFrom(buffer []byte) (int, net.Addr, error) {
 	if err != nil || !c.addresses.translate {
 		return n, source, err
 	}
-	// The address is allocated per read by the net package, so it is ours to
-	// rewrite in place.
+	// Only addresses that were not cached are rewritten in place. A cached
+	// address is never changed once returned, so its publicIP twin is kept
+	// separately.
 	if udp, ok := source.(*net.UDPAddr); ok && udp.IP.Equal(c.addresses.relayIP) && !c.isRelayPort(udp.Port) {
-		udp.IP = c.addresses.publicIP
+		if udp != c.lastAddr {
+			udp.IP = c.addresses.publicIP
+			return n, udp, nil
+		}
+		if c.lastPublic == nil {
+			c.lastPublic = &net.UDPAddr{IP: c.addresses.publicIP, Port: udp.Port}
+		}
+		return n, c.lastPublic, nil
 	}
 	return n, source, nil
 }

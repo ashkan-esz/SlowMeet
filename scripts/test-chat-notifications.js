@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const appSource = fs.readFileSync(path.join(__dirname, "../web/js/app.js"), "utf8");
 const indexSource = fs.readFileSync(path.join(__dirname, "../web/index.html"), "utf8");
@@ -10,10 +11,19 @@ const addChatMessageSource = appSource.slice(addChatMessageStart, addChatMessage
 
 assert.ok(addChatMessageStart >= 0 && addChatMessageEnd > addChatMessageStart,
   "chat message handler should be present");
-assert.match(addChatMessageSource, /if \(!system && chatClosed\) \{[\s\S]*?if \(!own\) \{[\s\S]*?showToast\(/,
+// The toast sits inside the closed-chat, not-replayed block and is guarded by
+// its own !own check; the spans stay inside that block, not across the function.
+assert.match(addChatMessageSource,
+  /if \(!system && chatClosed\) \{\n(?:\s*\/\/[^\n]*\n)+\s*if \(!replayed\) \{\n\s*unreadMessages \+= 1;[\s\S]*?\n\s*if \(!own\) \{\n(?:\s*\/\/[^\n]*\n)*(?:\s*const characters = Array\.from\(body\);\n)?\s*const preview = [^\n]*\n\s*showToast\(/,
   "only incoming chat messages should show a toast while chat is closed");
-assert.match(addChatMessageSource, /const preview = body\.length > 120 \? `\$\{body\.slice\(0, 120\)\}…` : body;/,
-  "long message previews should be truncated");
+assert.match(addChatMessageSource, /const characters = Array\.from\(body\);\s*const preview = characters\.length > 120 \? `\$\{characters\.slice\(0, 120\)\.join\(""\)\}…` : body;/,
+  "long message previews should be truncated by code point");
+// Run the preview lines from app.js: an emoji straddling the 120-unit cut must stay whole.
+const previewSource = addChatMessageSource.match(/const characters = Array\.from\(body\);\n\s*const preview = [^\n]*;/)[0];
+const previewContext = { body: `${"a".repeat(119)}😀${"b".repeat(20)}` };
+vm.runInNewContext(`${previewSource}\nthis.preview = preview;`, previewContext);
+assert.equal(previewContext.preview, `${"a".repeat(119)}😀…`,
+  "a truncated preview must not end in a lone surrogate half of an emoji");
 assert.match(addChatMessageSource, /showToast\(`\$\{author\}: \$\{preview\}`\);/,
   "the toast should show the sender followed directly by the message preview");
 assert.match(addChatMessageSource, /unreadMessages \+= 1;/,

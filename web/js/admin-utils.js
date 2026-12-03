@@ -71,6 +71,13 @@
     return Number.isFinite(kbps) && kbps > 0 ? Math.round(kbps * 1000) : kbps;
   }
 
+  // Keep the stored bps while the field still shows its display text, so saving
+  // an untouched field cannot round a bitrate that kbps text cannot express.
+  function bitrateFromField(text, stored) {
+    if (Number.isInteger(stored) && text === displayKbps(stored)) return stored;
+    return bitrateFromKbps(text);
+  }
+
   function validateSettings(values, defaults = {}) {
     const errors = {};
     const qualityRank = {low: 0, medium: 1, high: 2, 'very-good': 3, ultra: 4};
@@ -154,6 +161,7 @@
   global.classifyNetworkHealth = classifyNetworkHealth;
   global.displayKbps = displayKbps;
   global.bitrateFromKbps = bitrateFromKbps;
+  global.bitrateFromField = bitrateFromField;
   global.validateSettings = validateSettings;
   global.buildDiagnostics = buildDiagnostics;
   if (typeof module !== 'undefined') {
@@ -165,6 +173,7 @@
       classifyNetworkHealth,
       displayKbps,
       bitrateFromKbps,
+      bitrateFromField,
       validateSettings,
       buildDiagnostics
     };

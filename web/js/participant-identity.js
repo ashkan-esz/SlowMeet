@@ -10,7 +10,10 @@
   }
 
   function initialsFor(name) {
-    return name.trim().split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase() || '?';
+    // Index by code point: part[0] is a UTF-16 unit, so an emoji or other
+    // supplementary-plane character would leave a lone surrogate.
+    const letters = name.trim().split(/\s+/).map((part) => Array.from(part)[0] ?? '').join('');
+    return Array.from(letters).slice(0, 2).join('').toUpperCase() || '?';
   }
 
   const api = Object.freeze({ hashName, initialsFor });

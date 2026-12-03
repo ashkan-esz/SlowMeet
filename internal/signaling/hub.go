@@ -38,13 +38,17 @@ const (
 	// outboundQueueSize must hold the worst-case join replay (at the 100
 	// participant cap: ack + chat history + roster + media states + screen
 	// state ≈ 202 messages) with headroom for concurrent room chatter.
-	outboundQueueSize   = 512
-	maxJoinAttempts     = 5
-	chatRoomID          = "default"
-	chatHistoryLimit    = 100
-	chatHistoryTTL      = 30 * time.Minute
-	reactionBurstLimit  = 6
-	reactionBurstWindow = 3 * time.Second
+	outboundQueueSize = 512
+	maxJoinAttempts   = 5
+	// roomFullNoticeInterval bounds how often the room hears about refused
+	// joins. A full room refuses every join, and each refusal from a fresh
+	// socket costs an attacker nothing, so the notice is not repeated faster.
+	roomFullNoticeInterval = 5 * time.Second
+	chatRoomID             = "default"
+	chatHistoryLimit       = 100
+	chatHistoryTTL         = 30 * time.Minute
+	reactionBurstLimit     = 6
+	reactionBurstWindow    = 3 * time.Second
 
 	// Chat fan-out is the most expensive room event (history entry, N-member
 	// queue writes), so it is burst-limited per connection far above normal
@@ -242,6 +246,9 @@ type Hub struct {
 	roomMembers map[*client]struct{}
 	router      *media.Router
 	pending     map[string]*pendingReconnect
+	// lastRoomFullNotice is when the room last heard that a join was refused
+	// for capacity; see broadcastRoomFull.
+	lastRoomFullNotice time.Time
 	// announced holds the participant IDs the room currently knows as
 	// present: added when admit broadcasts participant_joined, removed just
 	// before participant_left goes out. The roster replay lists exactly these,
@@ -563,21 +570,22 @@ func (h *Hub) expireChatHistory(roomID string, history *roomChatHistory, depth i
 		// schedule/close event rather than looping indefinitely.
 		return
 	}
-	if h.Meeting.Count() != 0 {
-		h.mu.Lock()
-		if current := h.chatHistory[roomID]; current == history {
-			current.expiry = time.AfterFunc(chatHistoryExpiry, func() {
-				h.expireChatHistory(roomID, history, depth+1)
-			})
-		}
-		h.mu.Unlock()
+	// The occupancy check and the delete share one hold of h.mu. A join can
+	// land only before or after that hold, so it cannot slip between the check
+	// and the delete and find its history gone.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	current := h.chatHistory[roomID]
+	if current != history {
 		return
 	}
-	h.mu.Lock()
-	if current := h.chatHistory[roomID]; current == history {
-		delete(h.chatHistory, roomID)
+	if h.Meeting.Count() != 0 {
+		current.expiry = time.AfterFunc(chatHistoryExpiry, func() {
+			h.expireChatHistory(roomID, history, depth+1)
+		})
+		return
 	}
-	h.mu.Unlock()
+	delete(h.chatHistory, roomID)
 }
 
 func (h *Hub) disconnect(c *client) {
@@ -603,12 +611,6 @@ func (h *Hub) disconnect(c *client) {
 	// it under the same lock, so a rejoin never finds the token in neither map.
 	if c.reconnectToken != "" && !superseded && !graceEligible {
 		delete(h.activeTokens, c.reconnectToken)
-	}
-	clients := make([]*client, 0, len(h.roomMembers))
-	for client := range h.roomMembers {
-		if client.participant.ID != "" && client.participant.ID != c.participant.ID {
-			clients = append(clients, client)
-		}
 	}
 	h.mu.Unlock()
 
@@ -663,6 +665,15 @@ func (h *Hub) disconnect(c *client) {
 	}
 	h.pending[c.reconnectToken] = pending
 	delete(h.announced, c.participant.ID)
+	// The left event goes to the room as it stands under this same hold. A
+	// member admitted during teardown was replayed this participant (still
+	// announced then), so it must hear the departure too.
+	clients := make([]*client, 0, len(h.roomMembers))
+	for client := range h.roomMembers {
+		if client.participant.ID != "" && client.participant.ID != c.participant.ID {
+			clients = append(clients, client)
+		}
+	}
 	h.mu.Unlock()
 
 	left := Message{Version: ProtocolVersion, Type: TypeLeft, Participant: &c.participant}
@@ -825,6 +836,13 @@ func (h *Hub) reclaim(c *client, token string) (meeting.Participant, bool, bool)
 		c.participantID = previous.participantID
 		c.participant = previous.participant
 	}
+	// The raised-hand queue moves while a participant is away (a departure
+	// renumbers the rest, and the client's own copy is not refreshed then), so
+	// the copy taken at disconnect can be stale. The meeting's record is
+	// canonical and is what the resume acknowledgement and participant_joined carry.
+	if current, ok := h.Meeting.Get(c.participant.ID); ok {
+		c.participant = current
+	}
 	c.reconnectToken = token
 	c.resumed = true
 	h.activeTokens[token] = c
@@ -939,6 +957,7 @@ type sourceQualityState struct {
 	// The participant's own last report, the fallback for any value the SFU
 	// has not measured.
 	reportedLoss10, reportedJitterMs, reportedAudioJitterMs      int
+	reportedAt                                                   time.Time
 	sentLoss10, sentAudioLoss10, sentJitterMs, sentAudioJitterMs int
 	sentAt                                                       time.Time
 }
@@ -953,6 +972,16 @@ const (
 	// sourceQualityRefreshInterval is how often the hub re-reads the SFU's
 	// own measurements between the senders' reports.
 	sourceQualityRefreshInterval = 250 * time.Millisecond
+	// sourceQualityKeepaliveInterval is how long an unchanged measured value
+	// goes without being re-sent. The browser treats a sender's report older
+	// than 5 s (remoteSourceQualityMaxAgeMs) as unknown, which lifts that
+	// sender's camera cap, so a steady bad uplink must be re-sent well inside
+	// that window. It is above sourceQualityMinInterval so a steady value does
+	// not crowd out a real change.
+	sourceQualityKeepaliveInterval = 2 * time.Second
+	// sourceQualityReportMaxAge is the age past which the browser treats a
+	// sender's own report as unknown (remoteSourceQualityMaxAgeMs).
+	sourceQualityReportMaxAge = 5 * time.Second
 )
 
 func absInt(value int) int {
@@ -997,6 +1026,7 @@ func (h *Hub) noteSourceQuality(c *client, reportedLoss10, jitterMs, audioJitter
 	}
 	state.client = c
 	state.reportedLoss10, state.reportedJitterMs, state.reportedAudioJitterMs = reportedLoss10, jitterMs, audioJitterMs
+	state.reportedAt = now
 	h.armSourceQualityRefreshLocked()
 	h.mu.Unlock()
 	h.relaySourceQuality(participantID, now)
@@ -1022,6 +1052,17 @@ func (h *Hub) measuredSourceQuality(participantID string) (audioLoss10, videoLos
 // uplink queueing (B13); the report is the fallback for a value the SFU has
 // not measured. A worsening is relayed at once: until it arrives a receiver
 // charges it to its own link. Other changes wait sourceQualityMinInterval.
+// An unchanged value is re-sent once sourceQualityKeepaliveInterval has
+// passed since the last send, as a freshness keepalive: the browser ages out
+// a sender's report after 5 s and then lifts that sender's camera cap, which
+// is the wrong way round for a steady bad uplink. The keepalive runs only when
+// the SFU measured at least one value, and a value filled from the sender's
+// own report is re-sent only while that report is under sourceQualityReportMaxAge
+// old. So a mixed uplink (say, audio measured, video not) stays fresh while
+// the sender keeps reporting, and once the sender stops, its self-reported
+// value ages out in the browser. Nothing is re-sent while every SFU value is
+// unmeasured (-1). Called on every refresh tick (refreshSourceQuality), so the
+// keepalive needs no sender report.
 func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 	audioLoss10, videoLoss10, audioJitterMs, videoJitterMs := h.measuredSourceQuality(participantID)
 	h.mu.Lock()
@@ -1030,14 +1071,24 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 	if state == nil || h.closed {
 		return
 	}
+	// Whether the SFU measured anything, read before the sender's own report
+	// fills in the unmeasured values. Only a measured value may be kept fresh
+	// by the keepalive: a stale self-report must age out in the browser.
+	measuredBySFU := audioLoss10 >= 0 || videoLoss10 >= 0 || audioJitterMs >= 0 || videoJitterMs >= 0
+	// fromReport is whether a value below is the sender's own report rather
+	// than the SFU's measurement.
+	fromReport := false
 	if videoLoss10 < 0 {
 		videoLoss10 = state.reportedLoss10
+		fromReport = true
 	}
 	if videoJitterMs < 0 {
 		videoJitterMs = state.reportedJitterMs
+		fromReport = true
 	}
 	if audioJitterMs < 0 {
 		audioJitterMs = state.reportedAudioJitterMs
+		fromReport = true
 	}
 	first := state.sentAt.IsZero()
 	worse := videoLoss10-state.sentLoss10 >= sourceQualityLossStep ||
@@ -1049,7 +1100,15 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 		absInt(videoJitterMs-state.sentJitterMs) >= sourceQualityJitterStepMs ||
 		absInt(audioJitterMs-state.sentAudioJitterMs) >= sourceQualityJitterStepMs ||
 		(videoLoss10 < 0) != (state.sentLoss10 < 0) || (audioLoss10 < 0) != (state.sentAudioLoss10 < 0)
-	if !changed || (!first && !worse && now.Sub(state.sentAt) < sourceQualityMinInterval) {
+	if !changed {
+		if !measuredBySFU || now.Sub(state.sentAt) < sourceQualityKeepaliveInterval {
+			return
+		}
+		// A self-reported value is kept fresh only while the report is fresh.
+		if fromReport && now.Sub(state.reportedAt) >= sourceQualityReportMaxAge {
+			return
+		}
+	} else if !first && !worse && now.Sub(state.sentAt) < sourceQualityMinInterval {
 		return
 	}
 	// Only what the room was actually told counts as sent. Between a resume
@@ -1062,7 +1121,12 @@ func (h *Hub) relaySourceQuality(participantID string, now time.Time) {
 	}
 	state.sentLoss10, state.sentAudioLoss10, state.sentJitterMs, state.sentAudioJitterMs, state.sentAt =
 		videoLoss10, audioLoss10, videoJitterMs, audioJitterMs, now
-	h.broadcastExceptLocked(state.client, sourceQualityMessage(participantID, state))
+	raw := appendSourceQuality(make([]byte, 0, 160), participantID, state.sentLoss10, state.sentJitterMs, state.sentAudioJitterMs, state.sentAudioLoss10)
+	for member := range h.roomMembers {
+		if member != state.client {
+			_ = member.writeRaw(raw)
+		}
+	}
 }
 
 // armSourceQualityRefreshLocked schedules the next refreshSourceQuality. The
@@ -1171,7 +1235,7 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 	if h.closed {
 		return
 	}
-	buf := make([]byte, 0, 128*len(readings))
+	var buf []byte
 	for _, read := range readings {
 		c := read.c
 		if _, admitted := h.roomMembers[c]; !admitted {
@@ -1185,6 +1249,9 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 		c.downlinkSentAt, c.downlinkSentLoss10, c.downlinkSentJitterMs = now, read.loss10, read.jitterMs
 		// Encoded directly, byte-for-byte as json.Marshal would encode the
 		// Message (see appendDownlinkQuality); no Message is built or escapes.
+		if buf == nil {
+			buf = make([]byte, 0, 128*len(readings))
+		}
 		start := len(buf)
 		buf = appendDownlinkQuality(buf, c.participant.ID, read.loss10, read.jitterMs)
 		frame := buf[start:len(buf):len(buf)]
@@ -1492,20 +1559,24 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		participant, resumed, activeTakeover := h.reclaim(c, msg.ReconnectToken)
 		var err error
 		if !resumed {
+			// The join holds h.mu so that expireChatHistory's occupancy check
+			// cannot run between the join and the history it protects.
+			h.mu.Lock()
 			participant, err = h.Meeting.Join(msg.Name)
+			if err == nil {
+				c.participant = participant
+				c.participantID = participant.ID
+				c.reconnectToken = uuid.NewString()
+				h.activeTokens[c.reconnectToken] = c
+			}
+			h.mu.Unlock()
 			if err != nil {
 				if errors.Is(err, meeting.ErrMeetingFull) {
-					h.broadcastToRoom(Message{Version: ProtocolVersion, Type: TypeRoomFull})
+					h.broadcastRoomFull()
 				}
 				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 				continue
 			}
-			h.mu.Lock()
-			c.participant = participant
-			c.participantID = participant.ID
-			c.reconnectToken = uuid.NewString()
-			h.activeTokens[c.reconnectToken] = c
-			h.mu.Unlock()
 		}
 		h.cancelChatHistoryExpiry(chatRoomID)
 		c.opusDTX = cfg.OpusDTXEnabled
@@ -1755,14 +1826,19 @@ func (h *Hub) flushMediaState(c *client) {
 // c.deferMu. It reads only msg, never c.participant, because the retry timer
 // runs on its own goroutine.
 func (h *Hub) applyMediaState(c *client, msg Message) {
+	participantID := msg.ParticipantID
 	h.mu.Lock()
-	previousState, hadPreviousState := h.mediaStates[msg.ParticipantID]
-	h.mediaStates[msg.ParticipantID] = msg
+	previousState, hadPreviousState := h.mediaStates[participantID]
+	h.mediaStates[participantID] = msg
 	h.mu.Unlock()
-	h.broadcastExcept(c, msg)
+	if msg.raw != nil {
+		h.broadcastRawExcept(c, msg.raw)
+	} else {
+		h.broadcastExcept(c, msg)
+	}
 	if hadPreviousState && videoMediaStateBecameActive(previousState, msg) {
-		h.router.RequestVideoKeyFrameForPublisher(msg.ParticipantID, func(err error) {
-			h.Logger.Error("video_keyframe_request_failed", "participant_id", msg.ParticipantID,
+		h.router.RequestVideoKeyFrameForPublisher(participantID, func(err error) {
+			h.Logger.Error("video_keyframe_request_failed", "participant_id", participantID,
 				"direction", "publisher", "trigger", "media_state_resume", "error", err)
 		})
 	}
@@ -2372,6 +2448,17 @@ func (h *Hub) broadcastExcept(excluded *client, msg Message) {
 	h.mu.RUnlock()
 }
 
+// broadcastRawExcept fans out an already-encoded message to every room member except excluded.
+func (h *Hub) broadcastRawExcept(excluded *client, raw []byte) {
+	h.mu.RLock()
+	for c := range h.roomMembers {
+		if c != excluded {
+			_ = c.writeRaw(raw)
+		}
+	}
+	h.mu.RUnlock()
+}
+
 // broadcastExceptLocked is broadcastExcept for a caller that already holds
 // h.mu (read or write).
 func (h *Hub) broadcastExceptLocked(excluded *client, msg Message) {
@@ -2390,4 +2477,18 @@ func (h *Hub) broadcastToRoom(msg Message) {
 		_ = c.writePrepared(&msg)
 	}
 	h.mu.RUnlock()
+}
+
+// broadcastRoomFull tells the room that a join was refused for capacity, at
+// most once per roomFullNoticeInterval.
+func (h *Hub) broadcastRoomFull() {
+	h.mu.Lock()
+	now := time.Now()
+	if !h.lastRoomFullNotice.IsZero() && now.Sub(h.lastRoomFullNotice) < roomFullNoticeInterval {
+		h.mu.Unlock()
+		return
+	}
+	h.lastRoomFullNotice = now
+	h.mu.Unlock()
+	h.broadcastToRoom(Message{Version: ProtocolVersion, Type: TypeRoomFull})
 }

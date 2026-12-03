@@ -1046,6 +1046,11 @@ func (g *gzipResponseWriter) WriteHeader(status int) {
 		g.Header().Del("Content-Length")
 		g.Header().Set("Content-Encoding", "gzip")
 		g.Header().Add("Vary", "Accept-Encoding")
+		// A strong ETag names the identity bytes only; the gzip form is a
+		// different representation (RFC 9110 8.8.3), so weaken it.
+		if etag := g.Header().Get("ETag"); strings.HasPrefix(etag, `"`) {
+			g.Header().Set("ETag", "W/"+etag)
+		}
 	} else {
 		g.enabled = false
 	}

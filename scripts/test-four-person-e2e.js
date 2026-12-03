@@ -127,6 +127,10 @@ async function startServer({ profile = "default", port } = {}) {
       if (child.exitCode !== null) break;
       await delay(250);
     }
+    if (!ready) {
+      // The detached server would outlive a failed readiness check.
+      try { process.kill(-child.pid, "SIGKILL"); } catch (_) { child.kill("SIGKILL"); }
+    }
     assert.ok(ready, `local server did not become ready\n${handle.output.join("").slice(-8000)}`);
     handle.child = child;
   };
@@ -644,6 +648,48 @@ async function tileVideoFrames(page, participantID) {
     if (!video || typeof video.getVideoPlaybackQuality !== "function") return -1;
     return video.getVideoPlaybackQuality().totalVideoFrames;
   }, participantID);
+}
+
+// tileVideoFrameGain returns { frames, elapsedMs }: the frames a tile's <video>
+// presented between its first and last readable samples, sampled about once a
+// second until durationMs has passed, and the measured time between those two
+// samples. It returns null when no sample could read a camera tile, or when only
+// one did. A sample with no camera tile is skipped and the previous reading is
+// kept. With simulcast the viewer re-binds the tile to another layer track,
+// which reloads the element and restarts totalVideoFrames at zero; a sample on a
+// new track therefore counts from zero instead of as a negative gain.
+async function tileVideoFrameGain(page, participantID, durationMs) {
+  const sample = async () => {
+    const reading = await page.evaluate((id) => {
+      const video = document.querySelector(`li[data-participant-id='${id}'] video:not(.screen-video)`);
+      if (!video || typeof video.getVideoPlaybackQuality !== "function") return null;
+      return {
+        frames: video.getVideoPlaybackQuality().totalVideoFrames,
+        track: video.srcObject?.getVideoTracks?.()[0]?.id ?? ""
+      };
+    }, participantID);
+    return reading ? { ...reading, at: Date.now() } : null;
+  };
+  let first = null;
+  let previous = null;
+  let gained = 0;
+  const deadline = Date.now() + durationMs;
+  let current = await sample();
+  for (;;) {
+    if (current) {
+      if (!previous) {
+        first = current;
+      } else {
+        gained += current.track === previous.track ? Math.max(0, current.frames - previous.frames) : current.frames;
+      }
+      previous = current;
+    }
+    if (Date.now() >= deadline) break;
+    await delay(1000);
+    current = await sample();
+  }
+  if (!first || previous === first) return null;
+  return { frames: gained, elapsedMs: previous.at - first.at };
 }
 
 // --- Scenarios -------------------------------------------------------------
@@ -2031,26 +2077,27 @@ async function scenarioMixedQualityRoom() {
     const steady = await sampleCleanViewerSteadyState(pages.get("P1"), names[3], { durationMs: 15000, selfName: names[0] });
     const warm = steady.filter((sample) => sample.atMs >= 5000);
     assert.ok(warm.length >= 5, `too few steady-state samples for P1's view of P4 (${warm.length})`);
+    // Promoted from expectStrict after 6 of 6 strict runs passed (simulcast off).
     const goodShare = warm.filter((sample) => sample.quality === "good").length / warm.length;
-    expectStrict(goodShare >= 0.8,
+    assert.ok(goodShare >= 0.8,
       `clean P4 read "good" on P1's tile in only ${Math.round(goodShare * 100)}% of steady samples: ${warm.map((s) => s.quality).join(",")}`);
-    expectStrict(!warm.some((sample) => sample.quality === "poor"),
+    assert.ok(!warm.some((sample) => sample.quality === "poor"),
       `clean P4 read "poor" on P1's tile during steady state: ${warm.map((s) => s.quality).join(",")}`);
-    expectStrict(!steady.some((sample) => sample.stalled),
+    assert.ok(!steady.some((sample) => sample.stalled),
       "clean P4's tile carried data-video-stalled=\"true\" on P1's page");
     const badStatus = /reconnect|restarting|switching to relay|unable to connect|offline/i;
-    expectStrict(!warm.some((sample) => badStatus.test(sample.status)),
+    assert.ok(!warm.some((sample) => badStatus.test(sample.status)),
       `P1's own status line showed a connection problem during steady state: ${[...new Set(warm.map((s) => s.status))].join(" | ")}`);
-    expectStrict(!steady.some((sample) => sample.selfConnection === "disconnected"),
+    assert.ok(!steady.some((sample) => sample.selfConnection === "disconnected"),
       `P1's own tile reached dataset.connection="disconnected" during steady state: ${[...new Set(steady.map((s) => s.selfConnection))].join(",")}`);
     // The clean viewer's own camera is never the one the room pauses.
-    expectStrict(!warm.some((sample) => sample.selfCamera === "paused"),
+    assert.ok(!warm.some((sample) => sample.selfCamera === "paused"),
       `P1's own tile reached dataset.camera="paused" during steady state: ${[...new Set(warm.map((s) => s.selfCamera))].join(",")}`);
     // Outbound video on P1 keeps encoding across the window (skipped when the
     // page exposes no camera sender stats).
     const encodedSamples = warm.map((sample) => sample.encoded).filter((value) => value !== null);
     if (encodedSamples.length >= 2) {
-      expectStrict(encodedSamples.at(-1) > encodedSamples[0],
+      assert.ok(encodedSamples.at(-1) > encodedSamples[0],
         `P1's outbound video framesEncoded did not increase across steady state: ${encodedSamples.join(",")}`);
     } else {
       console.log("[mixed] no outbound camera stats on P1; skipped the framesEncoded check");
@@ -3779,15 +3826,20 @@ async function scenarioResendsUnderUploadLoss() {
         if (reading) for (const role of ["P2", "P3"]) if (reading[role]) audioSamples[role].push({ t: sampler.elapsed(), ...reading[role] });
         // The picture P1 gets of the three cameras, summed: what the limit
         // on asking again must not cost.
+        // bufferSeconds over bufferFrames is how long a frame waited in
+        // P1's buffer before it was shown: a repair must not buy its
+        // picture with delay.
         const video = await pages.get("P1").evaluate(async () => {
           const peer = [...(window.__slowMeetTest?.peerConnections || [])].at(-1);
-          const totals = { frames: 0, freezes: 0, freezeSeconds: 0, plis: 0 };
+          const totals = { frames: 0, freezes: 0, freezeSeconds: 0, plis: 0, bufferSeconds: 0, bufferFrames: 0 };
           (await peer.getStats()).forEach((stat) => {
             if (stat.type !== "inbound-rtp" || stat.kind !== "video") return;
             totals.frames += stat.framesDecoded || 0;
             totals.freezes += stat.freezeCount || 0;
             totals.freezeSeconds += stat.totalFreezesDuration || 0;
             totals.plis += stat.pliCount || 0;
+            totals.bufferSeconds += stat.jitterBufferDelay || 0;
+            totals.bufferFrames += stat.jitterBufferEmittedCount || 0;
           });
           return totals;
         }).catch(() => null);
@@ -3930,7 +3982,10 @@ async function scenarioResendsUnderUploadLoss() {
       console.log(`[resend] P1 receives ${JSON.stringify({
         phase: name, framesPerSecond: Math.round((last.frames - first.frames) / Math.max(1, last.t - first.t) * 10) / 10,
         freezes: last.freezes - first.freezes, freezeSeconds: Math.round((last.freezeSeconds - first.freezeSeconds) * 10) / 10,
-        plis: last.plis - first.plis
+        plis: last.plis - first.plis,
+        // How long a frame waited in P1's buffer before it was shown.
+        bufferMs: last.bufferFrames > first.bufferFrames
+          ? Math.round((last.bufferSeconds - first.bufferSeconds) / (last.bufferFrames - first.bufferFrames) * 1000) : null
       })}`);
     }
     for (const { name, moved } of serverMoves) console.log(`[resend] server, ${name}: ${moved.join("; ") || "nothing moved"}`);
@@ -4464,6 +4519,309 @@ async function scenarioOneFastThreeBadUplinks() {
     await waitForAudioFlow(pages.get(role), `${role} receiving audio after the three bad uplinks lifted`);
   }
   console.log(`[${tag}] the room recovered after the tiers were lifted and P3 rejoined`);
+  await assertMedia();
+}
+
+// Two good links and two bad uplinks, the mix a real room is likely to have:
+// P1 and P4 on the fast tiers, P2 on moderate and P3 on severe, both bad
+// links in both directions. P1 and P4 must keep the top Automatic level for
+// the whole window, never pause their cameras, keep showing each other's
+// cameras at the baseline rate, keep hearing each other and both bad
+// participants, and keep their peer connections. The bad cameras recover on
+// lift.
+async function scenarioTwoFastTwoBad() {
+  return runTwoFastTwoBad({ tag: "two-fast-two-bad", badTiers: { P2: "moderate", P3: "severe" }, include: ["fast-4"] });
+}
+
+// The shared body of the two-good/two-bad scenarios. badTiers maps the two
+// bad roles to their tiers; include names the opt-in tiers that must be
+// installed (fast-4, plus any opt-in bad tier).
+async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
+  await setupRoom();
+  await unmuteAllForAudioGuarantee();
+  await clearStaleVideoSuspensions();
+  if (simulcast) {
+    for (const [role, page] of pages) {
+      assert.equal(await page.evaluate(() => simulcastEnabled), true, `${role} did not get simulcast from the server`);
+    }
+  }
+  const fastRoles = ["P1", "P4"];
+  const badRoles = Object.keys(badTiers);
+  const fastTierByRole = { P1: "fast", P4: "fast-4" };
+  const observers = { P1: pages.get("P1"), P4: pages.get("P4") };
+  const peerIDOn = {
+    P1: { P4: await participantIDFor(observers.P1, names[3]), P2: await participantIDFor(observers.P1, names[1]), P3: await participantIDFor(observers.P1, names[2]) },
+    P4: { P1: await participantIDFor(observers.P4, names[0]), P2: await participantIDFor(observers.P4, names[1]), P3: await participantIDFor(observers.P4, names[2]) }
+  };
+  const fastPeer = { P1: "P4", P4: "P1" };
+  const pairs = [["P1", "P4"], ["P4", "P1"]];
+  // Decoded frames come from the observer's camera tile, not inbound RTP stats:
+  // tileInboundRtp matches receivers by track id and can miss a live camera.
+  const framesDecodedOn = async () => Object.fromEntries(await Promise.all(pairs.map(async ([observer, sender]) => {
+    const frames = await tileVideoFrames(observers[observer], peerIDOn[observer][sender]);
+    return [`${observer}<-${sender}`, frames < 0 ? null : frames];
+  })));
+  // The bad cameras must reach the good pair too (or be marked as paused or
+  // degraded on the observer's tile), so they are read in the impaired window.
+  const badCameraPairs = [["P1", "P2"], ["P1", "P3"], ["P4", "P2"], ["P4", "P3"]];
+  const badFramesOn = async () => Object.fromEntries(await Promise.all(badCameraPairs.map(async ([observer, sender]) => {
+    const frames = await tileVideoFrames(observers[observer], peerIDOn[observer][sender]);
+    return [`${observer}<-${sender}`, frames < 0 ? null : frames];
+  })));
+  let armer;
+  let badArmer;
+  let sampler;
+  let capSampling = null;
+  let restoreQuality = null;
+  installRoomQdisc({ include });
+  try {
+    if (simulcast) {
+      // Force a layered camera sender on every page: the cap checks below read
+      // senderLayers, which stays empty unless a sender publishes two layers.
+      // Only the camera quality is set; the profile stays on Automatic because
+      // the checks below require each sample's selected profile to be "auto".
+      restoreQuality = new Map();
+      for (const [role, page] of pages) {
+        restoreQuality.set(role, await page.evaluate(() => document.querySelector("#camera-quality").value));
+        await openSettingsPanel(page);
+        await page.selectOption("#camera-quality", "360p");
+      }
+    }
+    armer = armParticipantTiers(fastTierByRole);
+    for (const role of fastRoles) await waitForShapedLink(role, 15);
+    await restartAutomaticLadders();
+    await Promise.all(fastRoles.map((role) => waitForTopAutomaticLevel(role, 45000, "on the fast tiers before P2 and P3 turned bad")));
+    if (simulcast) {
+      // Checked only after the good pair's Automatic ladder reaches the top
+      // level: before that the camera sends a single small layer.
+      for (const role of fastRoles) {
+        const deadline = Date.now() + 30000;
+        let heights = {};
+        const distinctHeights = () => new Set(Object.values(heights).filter((h) => h > 0)).size;
+        while (Date.now() < deadline) {
+          heights = await cameraLayerHeights(pages.get(role));
+          if (Object.keys(heights).length >= 2 && distinctHeights() >= 2) break;
+          await delay(1000);
+        }
+        console.log(`[${tag}] ${role} camera layer heights: ${JSON.stringify(heights)}`);
+        assert.ok(Object.keys(heights).length >= 2 && distinctHeights() >= 2,
+          `${role}'s 360p camera does not send two layers at the top level (heights ${JSON.stringify(heights)})`);
+      }
+    }
+    for (const role of fastRoles) {
+      const deadline = Date.now() + 20000;
+      while ((await degradedTileIDs(observers[role])).length && Date.now() < deadline) await delay(500);
+      assert.deepEqual(await degradedTileIDs(observers[role]), [], `${role}'s tiles were degraded on the fast tiers before P2 and P3 turned bad`);
+    }
+
+    // Baseline: P1 and P4 decode each other's cameras on the fast tiers alone.
+    const baselineFps = {};
+    if (simulcast) {
+      // A simulcast viewer can move a tile between layer tracks; each switch
+      // reloads the <video>, which restarts totalVideoFrames at zero. The
+      // gain is counted per second, and a sample on a new track counts from zero.
+      const gains = await Promise.all(pairs.map(([observer, sender]) =>
+        tileVideoFrameGain(observers[observer], peerIDOn[observer][sender], 8000)));
+      pairs.forEach(([observer, sender], index) => {
+        const key = `${observer}<-${sender}`;
+        assert.ok(gains[index] !== null, `${key} has no camera tile before the impairment`);
+        baselineFps[key] = gains[index].frames / (gains[index].elapsedMs / 1000);
+        assert.ok(baselineFps[key] > 0, `${key} decoded no camera frames on the fast tiers`);
+      });
+    } else {
+      const baselineA = await framesDecodedOn();
+      await delay(8000);
+      const baselineB = await framesDecodedOn();
+      for (const [observer, sender] of pairs) {
+        const key = `${observer}<-${sender}`;
+        assert.ok(baselineA[key] !== null && baselineB[key] !== null, `${key} has no camera tile before the impairment`);
+        baselineFps[key] = (baselineB[key] - baselineA[key]) / 8;
+        assert.ok(baselineFps[key] > 0, `${key} decoded no camera frames on the fast tiers`);
+      }
+    }
+    console.log(`[${tag}] baseline camera frames per second: ${JSON.stringify(baselineFps)}`);
+    const identityBefore = { P1: await connectionIdentity(observers.P1), P4: await connectionIdentity(observers.P4) };
+
+    // P2 turns moderate and P3 severe. Only their traffic is moved (override
+    // filters): rebuilding the qdisc would step the fast participants' delay.
+    badArmer = armParticipantTiers(badTiers, undefined, { override: true });
+    const windowStart = Date.now();
+    // With simulcast the good pair's frames are sampled across the window
+    // (tileVideoFrameGain), so a layer switch inside it cannot shrink the count.
+    const impairedA = simulcast ? null : await framesDecodedOn();
+    const badA = await badFramesOn();
+    // With simulcast on, each fast viewer samples its own per-sender camera
+    // caps and subscription payloads across the same impaired window.
+    capSampling = simulcast ? Promise.all([
+      sampleCleanViewerSteadyState(observers.P1, names[3], { selfName: names[0], durationMs: 30000 }),
+      sampleCleanViewerSteadyState(observers.P4, names[0], { selfName: names[3], durationMs: 30000 })
+    ]) : null;
+    // Read below once the window ends; this keeps an earlier failure from
+    // leaving the sampling rejection unhandled.
+    capSampling?.catch(() => {});
+    sampler = startAdaptationSampler(fastRoles);
+    const impairedGainRun = simulcast
+      ? Promise.all(pairs.map(([observer, sender]) => tileVideoFrameGain(observers[observer], peerIDOn[observer][sender], 30000)))
+      : null;
+    // Read after the audio loop; this keeps an earlier failure from leaving the
+    // sampling rejection unhandled.
+    impairedGainRun?.catch(() => {});
+
+    // Audio is sampled through the whole impaired window, one slice per second,
+    // so a dropout inside the window is seen and not only one after it. A pair
+    // counts as advancing in a slice when its inbound audio bytes grew.
+    // P1 and P4 hear each other and both bad participants.
+    const audioPairs = [["P1", "P4"], ["P4", "P1"], ["P1", "P2"], ["P1", "P3"], ["P4", "P2"], ["P4", "P3"]];
+    const audioKey = ([observer, sender]) => `${observer}<-${sender}`;
+    const audio = Object.fromEntries(audioPairs.map((pair) => [audioKey(pair), { advances: 0, slices: 0, run: 0, longestGap: 0, previous: -1 }]));
+    for (const pair of audioPairs) {
+      audio[audioKey(pair)].previous = await tileAudioBytes(observers[pair[0]], peerIDOn[pair[0]][pair[1]]);
+    }
+    for (let slice = 0; slice < 30; slice++) {
+      await delay(1000);
+      for (const pair of audioPairs) {
+        const [observer, sender] = pair;
+        const stat = audio[audioKey(pair)];
+        const current = await tileAudioBytes(observers[observer], peerIDOn[observer][sender]);
+        stat.slices++;
+        if (stat.previous >= 0 && current > stat.previous) {
+          stat.advances++;
+          stat.run = 0;
+        } else {
+          stat.run++;
+          stat.longestGap = Math.max(stat.longestGap, stat.run);
+        }
+        stat.previous = current;
+      }
+    }
+    const impairedB = simulcast ? null : await framesDecodedOn();
+    const impairedGains = impairedGainRun ? await impairedGainRun : null;
+    const badB = await badFramesOn();
+    const windowSeconds = (Date.now() - windowStart) / 1000;
+    const sampled = await sampler.stop();
+    sampler = null;
+    for (const [index, [observer, sender]] of pairs.entries()) {
+      const key = `${observer}<-${sender}`;
+      let impairedFps;
+      if (simulcast) {
+        const gain = impairedGains[index];
+        assert.ok(gain !== null, `${key} has no camera tile in the impaired window`);
+        impairedFps = gain.frames / (gain.elapsedMs / 1000);
+      } else {
+        assert.ok(impairedA[key] !== null && impairedB[key] !== null, `${key} has no camera tile in the impaired window`);
+        impairedFps = (impairedB[key] - impairedA[key]) / windowSeconds;
+      }
+      console.log(`[${tag}] ${key} camera frames per second with P2 and P3 impaired: ${impairedFps.toFixed(1)} (baseline ${baselineFps[key].toFixed(1)})`);
+      assert.ok(impairedFps >= 0.8 * baselineFps[key],
+        `${key} decoded ${impairedFps.toFixed(1)} fps with P2 and P3 impaired, under 0.8x the ${baselineFps[key].toFixed(1)} fps baseline`);
+    }
+    // The bad cameras reach the good pair: each P2/P3 camera either advanced
+    // in the window or is marked paused or degraded on the observer's tile
+    // (a severe sender may be auto-paused by protect-audio).
+    for (const [observer, sender] of badCameraPairs) {
+      const key = `${observer}<-${sender}`;
+      assert.ok(badA[key] !== null && badB[key] !== null, `${key} has no camera tile in the impaired window`);
+      const advanced = Math.max(0, badB[key] - badA[key]);
+      const fps = advanced / windowSeconds;
+      const marked = (await degradedTileIDs(observers[observer])).includes(peerIDOn[observer][sender]);
+      console.log(`[${tag}] ${key} bad camera frames per second with P2 and P3 impaired: ${fps.toFixed(1)} (marked paused or degraded at window end: ${marked})`);
+      assert.ok(advanced >= 1 || marked,
+        `${key} decoded no camera frames with P2 and P3 impaired and its tile was not marked paused or degraded`);
+    }
+
+    for (const pair of audioPairs) {
+      const key = audioKey(pair);
+      const stat = audio[key];
+      console.log(`[${tag}] ${key} audio: longest gap ${stat.longestGap} slices without advancing, advanced in ${stat.advances} of ${stat.slices} slices with P2 and P3 impaired`);
+    }
+    for (const pair of [["P1", "P4"], ["P4", "P1"]]) {
+      const key = audioKey(pair);
+      assert.ok(audio[key].longestGap <= 2,
+        `${key} audio went ${audio[key].longestGap} consecutive seconds without advancing with P2 and P3 impaired`);
+    }
+    for (const pair of audioPairs.filter(([, sender]) => badRoles.includes(sender))) {
+      const key = audioKey(pair);
+      assert.ok(audio[key].advances * 2 >= audio[key].slices,
+        `${key} audio advanced in only ${audio[key].advances} of ${audio[key].slices} slices with P2 and P3 impaired`);
+    }
+
+    for (const role of fastRoles) {
+      const samples = sampled.timeline.get(role);
+      const summary = summarizeAdaptationTimeline(samples);
+      assert.ok(samples.length >= 10, `${role} produced only ${samples.length} ladder samples in the impaired window`);
+      assert.ok(samples.every((sample) => sample.selected === "auto"), `${role} left the Automatic profile while P2 and P3 were impaired`);
+      assert.equal(summary.minLevel, topAutomaticLevel,
+        `${role} stepped down from the top Auto level on its fast tier: ${formatAdaptationTimeline(samples)}; not good: ${formatNotGoodSamples(samples)}`);
+      assert.equal(summary.suspendedSamples, 0,
+        `${role} paused its camera while P2 and P3 were impaired: ${formatAdaptationTimeline(samples)}`);
+      // The bad cameras are degraded on P1 and P4 by design; the other fast
+      // participant's camera must never read as degraded.
+      const fastDegraded = samples.find((sample) => sample.degradedTiles.includes(peerIDOn[role][fastPeer[role]]));
+      assert.equal(fastDegraded, undefined,
+        `${role} saw ${fastPeer[role]}'s camera degraded at ${fastDegraded?.t}s while P2 and P3 were impaired`);
+    }
+
+    // Simulcast: the good peer is never capped below the global camera layer
+    // on the other fast viewer's page (senderLayers, or camera_layers in the
+    // last subscription payload). How often P2 and P3 are capped is logged only.
+    if (simulcast) {
+      const capturedSamples = await capSampling;
+      for (const [index, role] of fastRoles.entries()) {
+        const samples = capturedSamples[index];
+        const goodID = peerIDOn[role][fastPeer[role]];
+        assert.ok(samples.length >= 10, `${role} produced only ${samples.length} camera-layer samples in the impaired window`);
+        assert.ok(!samples.some((sample) => goodID in sample.senderLayers),
+          `${role} capped the good ${fastPeer[role]} below the global camera layer: ${samples.map((s) => JSON.stringify(s.senderLayers)).join(" ")}`);
+        const lastSubscription = samples.at(-1)?.subscription || "";
+        if (lastSubscription.includes("camera_layers")) {
+          const { camera_layers: cameraLayers = {} } = JSON.parse(lastSubscription);
+          assert.ok(!(goodID in cameraLayers),
+            `${role}'s last video subscription listed the good ${fastPeer[role]} in camera_layers: ${lastSubscription}`);
+        }
+        for (const bad of badRoles) {
+          const badID = peerIDOn[role][bad];
+          const capped = samples.filter((sample) => badID in sample.senderLayers).length;
+          console.log(`[${tag}] ${role} caps ${bad} below the global camera layer in ${capped} of ${samples.length} samples (logged only)`);
+        }
+      }
+    }
+
+    // Each fast participant's peer connection and signaling socket survive the window.
+    for (const role of fastRoles) {
+      const after = await connectionIdentity(observers[role]);
+      assert.deepEqual(after, { ...identityBefore[role], state: "connected" },
+        `${role}'s peer connection was rebuilt or its signaling socket reconnected while P2 and P3 were impaired`);
+    }
+
+    // Lift the bad tiers, then the bad cameras and both ladders recover.
+    badArmer.stopped = true;
+    await badArmer.done;
+    netemTiers.liftTierOverrides();
+    badArmer = undefined;
+    for (const role of fastRoles) {
+      for (const bad of badRoles) await waitForTileState(observers[role], peerIDOn[role][bad], "camera", "on", 90000);
+    }
+    await Promise.all(fastRoles.map((role) => waitForTopAutomaticLevel(role, 90000, "after P2 and P3 were lifted")));
+    for (const role of roles) {
+      await waitForAudioFlow(pages.get(role), `${role} receiving audio after P2 and P3 were lifted`);
+    }
+    console.log(`[${tag}] P2 and P3 cameras and both fast ladders recovered after the bad tiers were lifted`);
+  } finally {
+    if (sampler) await sampler.stop();
+    // Wait for the 30 s cap sampling so it cannot run into the next scenario
+    // when an assertion above throws; a sampling rejection is handled here.
+    if (capSampling) await capSampling.catch(() => {});
+    if (badArmer) badArmer.stopped = true;
+    if (armer) armer.stopped = true;
+    clearRoomProfiles();
+    if (restoreQuality) {
+      for (const [role, quality] of restoreQuality) {
+        const page = pages.get(role);
+        await openSettingsPanel(page).catch(() => {});
+        await page.selectOption("#camera-quality", quality).catch(() => {});
+      }
+    }
+  }
   await assertMedia();
 }
 
@@ -5896,6 +6254,9 @@ const scenarios = [
   { name: "delay-and-jitter-links", description: "A pure-latency link (RTT ~350 ms, poor-not-critical) degrades interactivity while throughput survives, and a jitter-only link steps the ladder down without suspending video; the clean pair stays unaffected and everything recovers.", run: scenarioDelayAndJitterLinks, netns: true },
   { name: "all-fast-link-top-quality", description: "All four participants on a shaped-but-fast link (20 mbit, RTT ~20 ms, no loss): every Automatic ladder reaches the top level and holds it with the top profile's sender bitrate, no pause, and no degraded tile; while one link turns moderate the other three hold the top level, and after it lifts the whole room returns to the top level.", run: scenarioAllFastLinkTopQuality, netns: true },
   { name: "one-fast-three-bad-uplinks", description: "One fast link and three participants impaired in both directions (moderate/severe/moderate): audio flows for everyone and from every bad publisher, the good camera reaches each bad participant as a trickle or a degradation reaction, the bad cameras degrade on the good participant, the severe participant leaving does not disturb the good participant's connection, and the room recovers on lift.", run: scenarioOneFastThreeBadUplinks, netns: true },
+  { name: "two-fast-two-bad-uplinks", group: "resilience", description: "Two fast links and two bad uploads (P2 lossy-uplink: 10 % loss on a 10 gbit link, P3 thin-uplink: 300 kbit with 8 % loss, both upload-only): P1 and P4 keep the top Automatic level, never pause their cameras, keep decoding each other's cameras at 0.8x their baseline rate and keep their peer connections, P1 and P4 hear each other and both bad participants, and the bad cameras and ladders recover on lift.", run: () => runTwoFastTwoBad({ tag: "two-fast-two-bad-uplinks", badTiers: { P2: "lossy-uplink", P3: "thin-uplink" }, include: ["fast-4", "lossy-uplink", "thin-uplink"] }), netns: true },
+  { name: "two-fast-two-bad", group: "resilience", description: "Two fast links and two bad uplinks (P2 moderate, P3 severe, both directions): P1 and P4 keep the top Automatic level, never pause their cameras, keep decoding each other's cameras at 0.8x their baseline rate and keep their peer connections, P1 and P4 hear each other and both bad participants, and the bad cameras and ladders recover on lift.", run: scenarioTwoFastTwoBad, netns: true },
+  { name: "two-fast-two-bad-simulcast", group: "resilience", server: "simulcast", description: "The two-fast-two-bad room (P2 moderate, P3 severe, both directions) with simulcast on: the same good-pair checks apply, and across the impaired window P1 and P4 never cap the other fast participant's camera below the global layer (senderLayers or camera_layers); how often P2 and P3 are capped is logged.", run: () => runTwoFastTwoBad({ tag: "two-fast-two-bad-simulcast", badTiers: { P2: "moderate", P3: "severe" }, include: ["fast-4"], simulcast: true }), netns: true },
   { name: "bad-downlink-among-bad-senders", description: "One participant's own download loses 12 % (no rate cap, clean uplink) while the other three send over uploads losing 10 %: the discount for the senders' own loss must not hide the receiver's, so its link still reads poor and its ladder steps down, and the room recovers.", run: scenarioBadDownlinkAmongBadSenders, netns: true },
   { name: "lossy-downlink-clean-senders", description: "One participant's download loses 12 % and carries only video, from three senders on clean links: the SFU measures the loss although every lost packet is resent, and the room recovers.", run: scenarioLossyDownlinkCleanSenders, netns: true },
   { name: "all-four-impaired", description: "All four participants on a moderate link of their own at once: audio keeps flowing everywhere, the impairment does not turn into a peer-rebuild storm, and every camera and Automatic ladder recovers when the links lift.", run: scenarioAllFourImpaired, netns: true },
@@ -5940,6 +6301,10 @@ function scenarioFilter() {
   const selected = scenarios.filter(({ name, group }) =>
     (group && groups.includes(group)) ||
     raw.some((entry) => group ? name === entry : (name === entry || name.includes(entry))));
+  // An entry that names nothing would otherwise be dropped while the rest run.
+  const unknown = raw.filter((entry) => !scenarios.some(({ name, group }) =>
+    group ? name === entry : (name === entry || name.includes(entry))));
+  assert.ok(!unknown.length, `unknown MEDIA_E2E_FOUR_SCENARIO entries: ${unknown.join(", ")}; known scenarios:\n  ${scenarios.map((scenario) => scenario.name).join("\n  ")}`);
   assert.ok(selected.length, `no scenario matches MEDIA_E2E_FOUR_SCENARIO=${process.env.MEDIA_E2E_FOUR_SCENARIO || ""} MEDIA_E2E_FOUR_GROUP=${process.env.MEDIA_E2E_FOUR_GROUP || ""}; known scenarios:\n  ${scenarios.map((scenario) => scenario.name).join("\n  ")}`);
   return shardOf(selected);
 }

@@ -151,9 +151,9 @@ assert.match(appSource, /while \(chatMessages\.children\.length > 300\) chatMess
 
 // Screen-share adaptation keeps learned degradation across same-budget
 // refreshes (profile/config changes) and only resets when the budget changes.
-const adaptationUpdate = slice(adaptationSource, "async update(bitrate, fps) {", "},\n      sample,");
-assert.match(adaptationUpdate, /if \(nextBitrate === maxBitrate && nextFrameRate === maxFrameRate\) \{/,
-  "same-budget updates must preserve the adapted frame rate and resolution");
+const adaptationUpdate = slice(adaptationSource, "async update(bitrate, fps, options = {}) {", "},\n      sample,");
+assert.match(adaptationUpdate, /if \(!reset && nextBitrate === maxBitrate && nextFrameRate === maxFrameRate\) \{/,
+  "same-budget updates must preserve the adapted frame rate and resolution unless the participant reset them");
 
 // Pass 2: a microphone enabled after a failed join-time capture must adopt
 // the reserved recvonly audio transceiver and renegotiate.
@@ -165,10 +165,21 @@ const replaceLocalDeviceSource = appSource.slice(
 assert.match(replaceLocalDeviceSource,
   /!sender && audioTransceiver && peer\?\.getTransceivers\(\)\.includes\(audioTransceiver\)[\s\S]*?audioTransceiver\.direction = "sendrecv";[\s\S]*?await audioTransceiver\.sender\.replaceTrack\(nextTrack\);[\s\S]*?await renegotiateLocalMedia\(\);/,
   "a late microphone must be adopted onto the reserved m-line and renegotiated");
+// The device test must check the camera and microphone selected in Settings.
+const runDeviceTestSource = slice(appSource, "async function runDeviceTest()",
+  "\nfunction setLocalMediaControls()");
+assert.match(runDeviceTestSource, /deviceId: \{ exact: selectedDeviceIDs\.video \}/,
+  "the device test must request the selected camera");
+assert.match(runDeviceTestSource, /navigator\.mediaDevices\.getUserMedia\(audioCaptureConstraints\(selectedDeviceIDs\.audio\)\)/,
+  "the device test must request the selected microphone");
 for (const resetSite of appSource.matchAll(/videoTransceiver = undefined;/g)) {
   // both reset sites (reconnect teardown and leave) must clear the audio
   // transceiver alongside the video one
+  assert.match(appSource.slice(resetSite.index, resetSite.index + 120), /audioTransceiver = undefined;/,
+    "each videoTransceiver reset must also clear audioTransceiver");
 }
+assert.equal((appSource.match(/videoTransceiver = undefined;/g) || []).length, 2,
+  "the video transceiver must be reset on reconnect teardown and leave");
 assert.equal((appSource.match(/audioTransceiver = undefined;/g) || []).length, 2,
   "the audio transceiver must be reset on reconnect teardown and leave");
 
@@ -193,11 +204,50 @@ assert.match(enableCameraOnceSource,
 assert.match(enableCameraOnceSource,
   /localCameraTrack = undefined;\n\s*localCameraStream = undefined;/,
   "a dead parked capture must be discarded");
+assert.match(enableCameraOnceSource,
+  /if \(localCameraTrack\) localStream\?\.removeTrack\(localCameraTrack\);\n\s*localCameraTrack = undefined;/,
+  "a dead parked capture must also leave the local stream");
+assert.match(appSource,
+  /targetStream\?\.getVideoTracks\(\)\.find\(\(track\) => track\.readyState === "live"\)/,
+  "profile constraints must target a live video track, not an ended one");
 
 // Profile refreshes while a screen share is active must resolve against the
 // screen stream so the camera-quality preset cannot cap the share's fps.
-assert.ok((appSource.match(/applyProfile\(profile\.value, peer, screenStream \|\| localStream\)/g) || []).length >= 5,
+assert.ok((appSource.match(/applyProfile\(profile\.value, peer, screenStream \|\| localStream(?:, \{[^}]*\})?\)/g) || []).length >= 5,
   "profile change, config_update, adaptation, and the pre-existing sites must resolve against the active stream");
+assert.match(appSource,
+  /await applyProfile\((?:profile\.value === "custom" \? "custom" : )?profiles\[adaptationLevel\]\.name, peer, screenStream \|\| localStream\);/,
+  "the auto-ladder step must resolve against the active screen stream, not the camera preset");
+
+// A failed screen-share start must restore the camera only after the start
+// promise has cleared; requestCameraState refuses to run while it is pending.
+const toggleScreenShareSource = slice(appSource, "async function toggleScreenShare(",
+  "\nasync function stopScreenShare()");
+assert.match(toggleScreenShareSource,
+  /startScreenShare\(\)\.then\(async \(restoreCamera\) => \{[\s\S]*?screenShareStartPromise = undefined;[\s\S]*?if \(restoreCamera\) await requestCameraState\(true\)/,
+  "the camera restore must run after the share start promise is cleared");
+const startScreenShareSource = slice(appSource, "async function startScreenShare(",
+  "\nasync function toggleScreenShare()");
+assert.doesNotMatch(startScreenShareSource, /await requestCameraState\(true\)/,
+  "startScreenShare must not restore the camera while its own start promise is pending");
+
+// An automatic video pause with the camera off and no share reports nothing.
+assert.match(appSource,
+  /if \(!videoSuspended && \(cameraRequested \|\| screenStream\)\) \{\s*\n\s*await setVideoSending\(false, true\);/,
+  "the automatic video pause must only engage while video is actually being sent");
+
+// Status-only connection updates must not mark metrics as sampled ("Live").
+assert.match(appSource, /lastSampleAt: values\.timestamp \|\| connectionMetrics\.lastSampleAt,/,
+  "a status-only metrics update must keep the previous sample time");
+assert.doesNotMatch(appSource, /updateConnectionMetrics\(\{ ice: peer\?\.iceConnectionState, timestamp: Date\.now\(\) \}\)/,
+  "setConnection must not stamp a sample time");
+
+// A stat stream that disappears between ticks shrinks the byte sums; the
+// bitrate deltas must not go negative.
+for (const field of ["outboundKbps", "inboundKbps", "outboundAudioKbps", "inboundAudioKbps"]) {
+  assert.match(appSource, new RegExp(`values\\.${field} = Math\\.max\\(0, Math\\.round\\(`),
+    `${field} must be clamped at zero when a stats stream disappears`);
+}
 
 // Successful reconnects must increment the visible reconnects metric.
 assert.match(appSource, /wasReconnectResume = Boolean\(reconnectToken\);/,
@@ -245,7 +295,7 @@ assert.match(setSenderEncodingActiveSource,
 const adaptationTick = slice(appSource, "const { poor, good, transportHealthy } = networkCondition;",
   "} else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable))");
 assert.match(adaptationTick,
-  /const atFloorProfile = profile\.value === "auto" && adaptationLevel === 0;/,
+  /const atFloorProfile = isAdaptiveProfile\(\) && adaptationLevel === 0;/,
   "the floor profile must be detected for ungated video recovery");
 assert.match(adaptationTick,
   /const recoverable = pauseCondition\.good \|\| \(atFloorProfile && !pauseCondition\.poor && !critical\) \|\| suspendedHealthy;/,
@@ -315,11 +365,12 @@ assert.match(restoreCatch, /await new Promise\(\(resolve\) => setTimeout\(resolv
   "a failed camera restore must retry once before dropping the intent");
 
 // Auto-profile down-steps skip live capture reconfiguration; the encoder's
-// degradation preference shrinks resolution without stalling the track.
+// degradation preference shrinks resolution without stalling the track. A
+// participant's own change (userInitiated) reconfigures capture either way.
 assert.match(appSource, /function isCaptureDownStep\(videoTrack, targetHeight\) \{/,
   "down-step detection must exist");
 assert.match(appSource,
-  /if \(!options\.captureConstraintsApplied && !isCaptureDownStep\(videoTrack, height\)\) \{\s*\n\s*await applyVideoCaptureConstraints/,
+  /if \(!options\.captureConstraintsApplied && \(options\.userInitiated \|\| !isCaptureDownStep\(videoTrack, height\)\)\) \{\s*\n\s*await applyVideoCaptureConstraints/,
   "down-steps must skip capture reconfiguration");
 
 // Inbound stat ownership: direct track and receiver owners win over the
@@ -380,4 +431,158 @@ const removeSpeakerSource = slice(appSource, "function removeSpeakerAnalyzer(",
 assert.match(removeSpeakerSource, /speakerLevels\.delete\(participantID\)/,
   "removing a speaker analyzer must drop its stored level");
 
-console.log("Media fix checks passed (pass 4)");
+// Remote voices run through the AudioContext once it wraps their element, so a
+// speaker change must move the context's sink as well as the element's.
+const setSpeakerOutputSource = slice(appSource, "async function setSpeakerOutput(",
+  "\nasync function replaceLocalDevice(");
+const speakerSinkCalls = { element: [], context: [] };
+const speakerContext = {
+  setSinkId: (id) => { speakerSinkCalls.context.push(id); return Promise.resolve(); },
+};
+const speakerSandbox = {
+  audioContext: speakerContext,
+  remoteAudioElements: new Set([{
+    setSinkId: (id) => { speakerSinkCalls.element.push(id); return Promise.resolve(); },
+  }]),
+  setSelectedDevice: () => {},
+  showToast: () => assert.fail("a supported speaker change must not show the unsupported toast"),
+};
+vm.runInNewContext(`${setSpeakerOutputSource}\nthis.setSpeakerOutput = setSpeakerOutput;`, speakerSandbox);
+async function checkSpeakerOutputSinks() {
+  await speakerSandbox.setSpeakerOutput("headset-1");
+  assert.deepEqual(speakerSinkCalls.context, ["headset-1"],
+    "a speaker change must set the AudioContext sink so analyzed remote audio follows it");
+  assert.deepEqual(speakerSinkCalls.element, ["headset-1"],
+    "a speaker change must still set each remote element's sink");
+}
+
+// Hiding self-view while another participant is pinned must drop only the
+// local pin; the invalid-id branch used to clear the whole pin list.
+const setPinnedSource = slice(appSource, "function setPinnedParticipant(",
+  "\nfunction setParticipantTileHidden(");
+const pinSandbox = {
+  localParticipantID: "me",
+  selfViewVisible: false,
+  pinnedParticipantIDs: ["alice", "me"],
+  automaticPinnedParticipantID: null,
+  automaticPinDismissedPairKey: null,
+  pinnedBeforeLeave: new Map(),
+  participantPairKey: () => null,
+  participantElements: new Map([["alice", { item: { classList: { toggle() {} } } }],
+    ["me", { item: { classList: { toggle() {} } } }]]),
+  meetingViewState: {},
+  participants: { classList: { toggle() {} }, dataset: {} },
+  updateParticipantAriaLabel: () => {},
+  updateParticipantPagination: () => {},
+  renderMeetingLayout: () => {},
+  pinParticipant: (ids, id) => [...ids, id].slice(-2),
+  unpinParticipant: (ids, id) => ids.filter((item) => item !== id),
+};
+vm.runInNewContext(`${setPinnedSource}\nthis.setPinnedParticipant = setPinnedParticipant;`, pinSandbox);
+pinSandbox.setPinnedParticipant("me");
+assert.deepEqual(pinSandbox.pinnedParticipantIDs, ["alice"],
+  "hiding self-view must unpin only the local participant");
+
+// Enter on the tile's participant menu button must reach the button's own
+// activation instead of being swallowed as a tile focus gesture.
+const tileKeydownSource = slice(appSource, "meetingLayoutHost.addEventListener(\"keydown\"",
+  "meetingLayoutHost.addEventListener(\"click\"");
+assert.match(tileKeydownSource, /if \(event\.key === "Enter" && innerControl\) return;/,
+  "Enter on a control inside a tile must not be prevented by the tile handler");
+assert.ok(tileKeydownSource.indexOf("innerControl) return;") < tileKeydownSource.indexOf("event.preventDefault();"),
+  "the inner-control guard must run before the Enter preventDefault");
+
+// A lost Space keyup (focus left the window mid-hold) must end push-to-talk,
+// otherwise the microphone stays open and the next tap toggles the wrong way.
+const pushToTalkBlurSource = slice(appSource, "window.addEventListener(\"blur\", () => {\n  if (!pushToTalkActive)",
+  "\nfunction mountDebugParticipants(");
+assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTalkActive = false;\s*mic\.click\(\);/,
+  "losing window focus must end an active push-to-talk and mute the microphone");
+
+// A screen share on another page reveals that page once; Previous and Next must
+// still move the user afterwards instead of snapping back on every pass.
+const paginationSource = [
+  slice(appSource, "function updateParticipantPagination(", "\nfunction setParticipantPage("),
+  slice(appSource, "function setParticipantPage(", "\nfunction setPipPosition("),
+].join("\n");
+const paginationElements = new Map();
+for (let index = 0; index < 12; index += 1) {
+  paginationElements.set(`remote-${index}`, { item: { hidden: false, classList: { toggle() {}, remove() {} } } });
+}
+paginationElements.set("me", { item: { hidden: false, classList: { toggle() {}, remove() {} } } });
+const paginationSandbox = {
+  participants: { classList: { toggle() {} }, dataset: {} },
+  participantElements: paginationElements,
+  hiddenParticipantIDs: new Set(),
+  localParticipantID: "me",
+  selfViewVisible: false,
+  screenShareOwner: "remote-10",
+  revealedScreenShareOwner: undefined,
+  pinnedParticipantIDs: [],
+  revealedPinnedKey: "",
+  participantPage: 0,
+  participantPageSize: 9,
+  focusedParticipantID: undefined,
+  participantMenuOwner: undefined,
+  participantPagination: null,
+  participantPageStatus: null,
+  participantPagePrevious: null,
+  participantPageNext: null,
+  receiveVideoEnabled: true,
+  requestParticipantLayout: () => {},
+  closeParticipantMenu: () => {},
+  updateParticipantAriaLabel: () => {},
+  sendVideoSubscriptions: () => {},
+};
+vm.runInNewContext(`${paginationSource}\nthis.updateParticipantPagination = updateParticipantPagination;` +
+  "\nthis.setParticipantPage = setParticipantPage;", paginationSandbox);
+paginationSandbox.updateParticipantPagination();
+assert.equal(paginationSandbox.participantPage, 1,
+  "a screen share on another page must reveal that page once");
+paginationSandbox.setParticipantPage(-1);
+assert.equal(paginationSandbox.participantPage, 0,
+  "Previous must move off the sharer's page while the share continues");
+
+// Leaving an expanded tile must not pull focus out of the chat rail; focus only
+// moves back while it is still in the meeting or was lost with the tile.
+const stageFocusSource = slice(appSource, "function stageFocusMayMoveFocus(", "\nfunction clearStageFocus(");
+const stageFocusSandbox = {
+  document: { activeElement: "chat-input", body: "body-node" },
+  // The body check is what detects focus lost with a removed tile.
+  meetingLayoutHost: { contains: (node) => node === "tile-in-host" },
+};
+vm.runInNewContext(`${stageFocusSource}\nthis.stageFocusMayMoveFocus = stageFocusMayMoveFocus;`, stageFocusSandbox);
+assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), false,
+  "focus in the chat rail must not be moved by a stage-focus cleanup");
+stageFocusSandbox.document.activeElement = "body-node";
+assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), true,
+  "focus lost to the body (for example after a tile was removed) may be restored");
+stageFocusSandbox.document.activeElement = "tile-in-host";
+assert.equal(stageFocusSandbox.stageFocusMayMoveFocus(undefined), true,
+  "focus still inside the meeting layout may be restored");
+
+// Off-screen reaction bubbles must fan out on the same 4-column grid as their badge.
+const reactionOffsetSource = slice(appSource, "  let fallbackIndex = 0;", "\n    const bubbleTarget = tileVisible");
+assert.match(reactionOffsetSource, /reaction\.style\.setProperty\("--reaction-stage-offset-y", `\$\{Math\.floor\(fallbackIndex \/ 4\) \* 44\}px`\);/,
+  "the badge offset must use the 4-column grid");
+assert.match(reactionOffsetSource, /bubble\.style\.setProperty\("--reaction-stage-offset-y", `\$\{Math\.floor\(fallbackIndex \/ 4\) \* 44\}px`\);/,
+  "the bubble offset must use the same 4-column grid as the badge");
+
+// Audio senders get high priority over the camera on a thin uplink, set in the
+// same setParameters write as the audio bitrate cap (no extra call, no delay).
+const audioSenderLoop = slice(appSource, "for (const sender of targetPeer.getSenders()) {\n    if (sender.track?.kind !== \"audio\") continue;",
+  "\n}\n\n// isCaptureDownStep");
+assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.maxBitrate = audioBitrate;/,
+  "the audio sender path must keep its bitrate cap");
+assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.priority = "high";/,
+  "the audio sender path must set priority high");
+assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.networkPriority = "high";/,
+  "the audio sender path must set networkPriority high");
+
+
+checkSpeakerOutputSinks().then(() => {
+  console.log("Media fix checks passed (pass 4)");
+}, (error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

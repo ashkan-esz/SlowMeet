@@ -30,9 +30,28 @@ import (
 // 25 kbps at 2, 24 to 53 at 4, 60 to 108 at 8, and the viewer's picture was
 // not worse than without a limit in any run (15.5 fps and 29 s frozen at 2;
 // 10 fps and 51 s at 8). Runs of 2, 3 and 4 could not be told apart by
-// picture, so it is the smallest: two requests repair 99 % of what a 10 %
-// loss takes, and on a slow link every further one is a duplicate resend.
-const MaxNacksPerLostPacket = 2
+// picture then, and it was 2. That was a camera of a packet a frame, before
+// the server passed resends on (B26, B28). With a camera of 650 kbps, five
+// packets a frame, the packets that two requests leave unrepaired (one lost
+// packet in a hundred at 10 % loss) each freeze a viewer for about three
+// seconds, until its browser asks for a keyframe. Three cameras, what the
+// viewer got of 45 frames a second: at 10 % loss 34 to 37 with 2, 42 to 43
+// with 3, 45 with 4 (20 to 27 s, 10 to 14 s, 7 to 10 s frozen); at 20 %
+// loss 22 with 2 and 42 with 3. A sender resent 119 to 142 kbps at 2, 155
+// to 208 at 3, 217 to 256 at 4 of a stream of about 1000. On a link that
+// is full (300 kbit and 8 %) the three could not be told apart. It was 3
+// then: most of the gain for a third more resends, every further request
+// being mostly duplicates.
+//
+// The server's own generator (nack_generator.go) is told when a resend has
+// arrived and asks again only for what is still missing, so a further
+// request costs something only when it is needed (B30). With it a sender
+// on 10 % loss resent 65 to 92 kbps whether the limit was 3, 4 or 5, and
+// the viewer got 42 to 43 frames a second at 3, 43 to 45 at 4, 45 at 5 with
+// no keyframe asked for; on a round trip of 160 ms 40 at 3 and 45 at 5; at
+// 20 % loss 33 at 3 and 40 at 5. It is 5. The limit itself stays for the
+// packets that never come: the last ones of a camera that was turned off.
+const MaxNacksPerLostPacket = 5
 
 type Peer struct {
 	connection *pion.PeerConnection
@@ -41,6 +60,9 @@ type Peer struct {
 	// downlink measures what reaches the participant of what this peer
 	// sends (downlink_meter.go).
 	downlink *downlinkMeter
+	// nacks asks the participant again for the packets of its streams that
+	// did not arrive (nack_generator.go). Nil in a peer built without it.
+	nacks *nackGenerator
 }
 
 func NewPeer(iceServers []string) (*Peer, error) {
@@ -143,14 +165,14 @@ func NewPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 // negotiation are unchanged; TestCustomRegistrySDPMatchesDefault pins the
 // negotiated SDP against a default-construction peer. Re-verify this recipe
 // against interceptor.go if the pion version is ever bumped.
-func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEngine, *interceptor.Registry, *downlinkMeter, error) {
+func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEngine, *interceptor.Registry, *downlinkMeter, *nackGenerator, error) {
 	loggerFactory := settingEngine.LoggerFactory
 	if loggerFactory == nil {
 		loggerFactory = logging.NewDefaultLoggerFactory()
 	}
 	mediaEngine := &pion.MediaEngine{}
 	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	registry := &interceptor.Registry{}
 	// ConfigureTWCCSenderWithOptions (below) only generates feedback for what
@@ -178,31 +200,35 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	registry.Add(downlink)
 	stamper, err := twcc.NewHeaderExtensionInterceptor()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	registry.Add(stamper)
 	registry.Add(resendHeaderCloner{})
-	if err := pion.ConfigureNackWithOptions(mediaEngine, registry,
-		[]nack.GeneratorOption{
-			nack.WithGeneratorLoggerFactory(loggerFactory),
-			nack.GeneratorMaxNacksPerPacket(MaxNacksPerLostPacket),
-		},
-		nack.WithResponderLoggerFactory(loggerFactory)); err != nil {
-		return nil, nil, nil, err
+	// What pion.ConfigureNackWithOptions does, with the generator replaced
+	// by one that can be told a resend arrived (nack_generator.go). The
+	// responder, which answers the receivers' requests, is the library's.
+	responder, err := nack.NewResponderInterceptor(nack.WithResponderLoggerFactory(loggerFactory))
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
+	mediaEngine.RegisterFeedback(pion.RTCPFeedback{Type: "nack"}, pion.RTPCodecTypeVideo)
+	mediaEngine.RegisterFeedback(pion.RTCPFeedback{Type: "nack", Parameter: "pli"}, pion.RTPCodecTypeVideo)
+	registry.Add(responder)
+	nacks := newNackGenerator(MaxNacksPerLostPacket)
+	registry.Add(nacks)
 	if err := pion.ConfigureRTCPReportsWithOptions(registry,
 		[]report.ReceiverOption{report.WithReceiverLoggerFactory(loggerFactory)},
 		report.WithSenderLoggerFactory(loggerFactory)); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err := pion.ConfigureSimulcastExtensionHeaders(mediaEngine); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err := pion.ConfigureTWCCSenderWithOptions(mediaEngine, registry,
 		twcc.WithLoggerFactory(loggerFactory)); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return mediaEngine, registry, downlink, nil
+	return mediaEngine, registry, downlink, nacks, nil
 }
 
 func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int, ipv4Only bool, publicIP string) (*Peer, error) {
@@ -263,7 +289,7 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 			})
 		}
 	}
-	mediaEngine, registry, downlink, err := newMediaEngineAndRegistry(&settingEngine)
+	mediaEngine, registry, downlink, nacks, err := newMediaEngineAndRegistry(&settingEngine)
 	if err != nil {
 		return nil, fmt.Errorf("configure media engine and interceptors: %w", err)
 	}
@@ -273,7 +299,7 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 	if err != nil {
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
-	return &Peer{connection: connection, ciphers: ciphers, downlink: downlink}, nil
+	return &Peer{connection: connection, ciphers: ciphers, downlink: downlink, nacks: nacks}, nil
 }
 
 // localInterfaceHasIP reports whether ip is assigned to a local interface.
@@ -300,6 +326,16 @@ func (p *Peer) DownlinkQuality() (loss10, jitterMs, packets int, ok bool) {
 		return 0, 0, 0, false
 	}
 	return p.downlink.quality(time.Now())
+}
+
+// ResendArrived tells the peer that a packet of one of the participant's
+// streams came as a resend, so it is not asked for again. A resend comes on
+// the retransmission stream, which the request generator does not read.
+func (p *Peer) ResendArrived(ssrc uint32, sequence uint16) {
+	if p == nil {
+		return
+	}
+	p.nacks.markArrived(ssrc, sequence)
 }
 
 func (p *Peer) Connection() *pion.PeerConnection {

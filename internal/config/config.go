@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -236,8 +237,8 @@ func LoadFromEnv() (Config, error) {
 		TURNUsername:          os.Getenv("TURN_USERNAME"),
 		TURNPassword:          os.Getenv("TURN_PASSWORD"),
 		TURNSharedSecret:      os.Getenv("TURN_SHARED_SECRET"),
-		TURNCredentialTTL:     time.Duration(turnCredentialTTLSeconds) * time.Second,
-		TURNTCPRotateInterval: time.Duration(turnTCPRotateSeconds) * time.Second,
+		TURNCredentialTTL:     secondsDuration(int64(turnCredentialTTLSeconds)),
+		TURNTCPRotateInterval: secondsDuration(int64(turnTCPRotateSeconds)),
 
 		TURNServerEnabled:      turnServerEnabled,
 		TURNServerPort:         turnServerPort,
@@ -268,7 +269,7 @@ func LoadFromEnv() (Config, error) {
 		MaxVideoBitrate:     maxVideoBitrate,
 		MaxAudioBitrate:     maxAudioBitrate,
 		EnableScreenShare:   enableScreenShare,
-		ReconnectTimeout:    time.Duration(reconnectSeconds) * time.Second,
+		ReconnectTimeout:    secondsDuration(int64(reconnectSeconds)),
 		LogLevel:            envString("LOG_LEVEL", "info"),
 	}
 	if err := cfg.Validate(); err != nil {
@@ -606,6 +607,20 @@ func envString(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// secondsDuration converts whole seconds to a Duration. Values beyond the
+// Duration range saturate instead of wrapping, so a huge setting cannot wrap
+// into a small in-range value that passes Validate.
+func secondsDuration(seconds int64) time.Duration {
+	const maxSeconds = math.MaxInt64 / int64(time.Second)
+	switch {
+	case seconds > maxSeconds:
+		return time.Duration(math.MaxInt64)
+	case seconds < -maxSeconds:
+		return time.Duration(math.MinInt64)
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 func envInt(key string, fallback int) (int, error) {

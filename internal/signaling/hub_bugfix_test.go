@@ -1,6 +1,7 @@
 package signaling
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -66,11 +67,19 @@ func awaitMediaState(t *testing.T, c *client, audioEnabled bool) Message {
 	for {
 		select {
 		case frame := <-c.outbound:
-			if frame.msg == nil || frame.msg.Type != TypeMediaState || frame.msg.AudioEnabled == nil {
+			msg := frame.msg
+			if frame.raw != nil {
+				var decoded Message
+				if err := json.Unmarshal(frame.raw, &decoded); err != nil {
+					t.Fatalf("decode queued frame: %v", err)
+				}
+				msg = &decoded
+			}
+			if msg == nil || msg.Type != TypeMediaState || msg.AudioEnabled == nil {
 				continue
 			}
-			if *frame.msg.AudioEnabled == audioEnabled {
-				return *frame.msg
+			if *msg.AudioEnabled == audioEnabled {
+				return *msg
 			}
 		case <-deadline:
 			t.Fatalf("no media_state with audio_enabled=%t was broadcast", audioEnabled)

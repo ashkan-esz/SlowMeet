@@ -539,6 +539,9 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .device-row label, .setting-line label, .stats-list dt { color: var(--lm-text-dim); font-size: 11px; }
 .meeting-sidebar select { min-width: 0; max-width: 170px; padding: 7px 9px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); font-size: 11px; }
 .setting-note { color: var(--lm-text-dim); font-size: 11px; line-height: 1.45; }
+.settings-advanced { margin-block: 10px; }
+.settings-advanced summary { cursor: pointer; font-size: 12px; color: var(--lm-text); }
+.settings-advanced[open] summary { margin-block-end: 6px; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block-start: 14px; cursor: pointer; }
 .switch-row strong, .switch-row small { display: block; }
 .switch-row strong { font-size: 12px; }
@@ -1963,6 +1966,8 @@ body { overflow-x: hidden; }
 .participant-tile[data-sharing="true"] .screen-video { object-fit: contain; }
 .screen-video { object-fit: contain !important; background: #07090c; }
 .camera-video { object-fit: cover; }
+/* Set by app.js (video-fit.js) when cover would crop a large part of the camera picture. */
+.participant-tile[data-video-fit="contain"] .participant-video .camera-video { object-fit: contain; }
 .layout-parking { display: none; }
 .right-sidebar { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .meeting-sidebar .rail-header,
@@ -2942,8 +2947,14 @@ body { overflow-x: hidden; }
   min-width: 0;
   min-height: 0;
   aspect-ratio: auto !important;
+  /* One cell exactly the stage's size. With the default auto row, the video's
+     height: 100% resolved against a row sized by the video itself, so a 4:3 or
+     upright camera grew taller than the tile and was clipped whatever its
+     object-fit. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 .participant-tile > .participant-video > video {
+  grid-area: 1 / 1;
   width: 100% !important;
   height: 100% !important;
 }

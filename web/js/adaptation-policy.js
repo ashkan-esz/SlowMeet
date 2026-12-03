@@ -509,11 +509,14 @@ function profileNameForQuality(quality) {
 // browser to a fixed 360x240 "slow" profile that the ladder cannot climb
 // from. A server default above Automatic's ceiling ("very-good", "ultra") is
 // an explicit choice of more than Automatic gives and stays a fixed profile.
-function initialProfileSelection({ storedProfile, defaultVideoQuality, profileNames, automaticProfileCount } = {}) {
+// otherProfiles lists saved picker values that are not ladder rungs (Custom);
+// they are kept as saved, and the caller sets their ladder level.
+function initialProfileSelection({ storedProfile, defaultVideoQuality, profileNames, otherProfiles, automaticProfileCount } = {}) {
   const names = Array.isArray(profileNames) ? profileNames : [];
+  const others = Array.isArray(otherProfiles) ? otherProfiles : [];
   const normalLevel = Math.max(0, names.indexOf("normal"));
-  if (storedProfile && (storedProfile === "auto" || names.includes(storedProfile))) {
-    const storedLevel = storedProfile === "auto" ? normalLevel : names.indexOf(storedProfile);
+  if (storedProfile && (storedProfile === "auto" || names.includes(storedProfile) || others.includes(storedProfile))) {
+    const storedLevel = names.includes(storedProfile) ? names.indexOf(storedProfile) : normalLevel;
     return { value: storedProfile, adaptationLevel: storedLevel, serverDefaultProfile: false, stored: true };
   }
   const known = ["low", "medium", "high", "very-good", "ultra"].includes(defaultVideoQuality);

@@ -74,6 +74,10 @@ let refreshTimer;
 let refreshInFlight;
 let settingsRequest;
 let publicPolicyRequest;
+// Snapshot of the form as last loaded or saved; differs from the form only by unsaved edits.
+let formBaseline = null;
+// Bumped when a save starts or succeeds so a settings GET that began earlier cannot overwrite it.
+let settingsGeneration = 0;
 
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
@@ -291,7 +295,7 @@ function loadPublicPolicy() {
       if (!response.ok) return false;
       const values = await response.json();
       settingsValues = {...values, ...settingsValues};
-      applySettingsToForm(settingsValues);
+      applyLoadedSettings(settingsValues);
       renderPolicySummary(settingsValues);
       return true;
     } catch (_) {
@@ -311,15 +315,32 @@ function collectSettings() {
     default_video_codec: fields.default_video_codec.value,
     video_codecs: Object.entries(videoCodecFields)
       .filter(([, field]) => field.checked).map(([codec]) => codec),
-    max_video_bitrate: bitrateFromKbps(fields.max_video_bitrate.value),
+    max_video_bitrate: bitrateFromField(fields.max_video_bitrate.value, settingsValues.max_video_bitrate),
     max_video_fps: Number(fields.max_video_fps.value),
-    max_audio_bitrate: bitrateFromKbps(fields.max_audio_bitrate.value),
+    max_audio_bitrate: bitrateFromField(fields.max_audio_bitrate.value, settingsValues.max_audio_bitrate),
     screen_share_enabled: fields.screen_share_enabled.checked,
     retain_chat_history: fields.retain_chat_history.checked,
     enabled_connection_methods: Object.entries(connectionMethodFields)
       .filter(([, field]) => field.checked)
       .map(([method]) => method)
   };
+}
+
+function captureFormBaseline() {
+  formBaseline = JSON.stringify(collectSettings());
+}
+
+// A missing baseline counts as dirty so server values can never replace input we have not snapshotted.
+function hasUnsavedEdits() {
+  return formBaseline === null || JSON.stringify(collectSettings()) !== formBaseline;
+}
+
+// Server values replace the form only when the admin has no unsaved edits to lose.
+function applyLoadedSettings(values) {
+  if (hasUnsavedEdits()) return false;
+  applySettingsToForm(values);
+  captureFormBaseline();
+  return true;
 }
 
 function applySettingsToForm(values) {
@@ -404,14 +425,20 @@ function renderMetrics(values) {
     networkHealthStatus.textContent = networkHealth.label;
     networkHealthStatus.dataset.level = networkHealth.level;
   }
-  const degraded = networkHealth.level === "warning" || networkHealth.level === "danger";
   metricFields.network.textContent = !hasSamples
     ? "Awaiting network sample"
     : networkHealth.detail;
-  if (serviceAvailability === "available") {
-    setServiceState(degraded ? "warning" : "success", degraded ? "Network watch" : "Service ready",
-      degraded ? networkHealth.detail : "Meeting path is available");
-  }
+  renderNetworkRail(values);
+}
+
+// The service rail reports network quality once health checks have settled.
+// /health and /ready and /metrics run concurrently, so either side may arrive first.
+function renderNetworkRail(values) {
+  if (serviceAvailability !== "available") return;
+  const networkHealth = classifyNetworkHealth(values);
+  const degraded = networkHealth.level === "warning" || networkHealth.level === "danger";
+  setServiceState(degraded ? "warning" : "success", degraded ? "Network watch" : "Service ready",
+    degraded ? networkHealth.detail : "Meeting path is available");
 }
 
 async function refreshHealth() {
@@ -447,6 +474,7 @@ async function refreshStatus() {
   setServiceState("checking", "Checking service", "Refreshing health and readiness", false);
   refreshInFlight = (async () => {
     const [healthResult, metricsResult] = await Promise.allSettled([refreshHealth(), refreshMetrics()]);
+    if (metricsResult.status === "fulfilled") renderNetworkRail(latestMetrics);
     if (healthResult.status === "rejected") {
       if (serviceLabel.textContent === "Checking service") {
         serviceAvailability = "unavailable";
@@ -487,6 +515,7 @@ function scheduleRefresh() {
 function loadSettings({silent = false} = {}) {
   if (!password.value) return Promise.resolve(false);
   if (settingsRequest) return settingsRequest;
+  const generation = settingsGeneration;
   settingsRequest = (async () => {
     try {
       const response = await fetch("/admin/config", {
@@ -505,11 +534,13 @@ function loadSettings({silent = false} = {}) {
         return false;
       }
       const values = await response.json();
+      // A save started after this request was sent; its response is the newer state.
+      if (generation !== settingsGeneration) return false;
       settingsValues = {...settingsValues, ...values};
-      applySettingsToForm(values);
+      const applied = applyLoadedSettings(values);
       renderValidation({});
       renderPolicySummary(values);
-      if (!silent) setFormStatus("Loaded.");
+      if (!silent) setFormStatus(applied ? "Loaded." : "Loaded. Unsaved edits were kept.");
       setSaveState("Authenticated", "info");
       recordEvent("Settings loaded");
       return true;
@@ -531,6 +562,7 @@ form.addEventListener("submit", async (event) => {
     setFormStatus("Review the highlighted settings before saving.", "danger");
     return;
   }
+  settingsGeneration += 1;
   save.disabled = true;
   setFormStatus("Saving…");
   save.textContent = "Saving settings…";
@@ -552,7 +584,9 @@ form.addEventListener("submit", async (event) => {
     } else {
       const confirmed = await response.json();
       settingsValues = {...settingsValues, ...confirmed};
+      settingsGeneration += 1;
       applySettingsToForm(confirmed);
+      captureFormBaseline();
       renderValidation({});
       renderPolicySummary(settingsValues);
       if (confirmed.persisted === false) {
@@ -616,5 +650,7 @@ fitStickySide();
 if (!location.hash || location.hash === "#overview") {
   window.scrollTo(0, 0);
 }
+// Snapshot the form before any async load can run, so early edits are seen as unsaved.
+captureFormBaseline();
 loadPublicPolicy();
 refreshStatus();

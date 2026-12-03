@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -49,17 +50,41 @@ func TestMainExitsNonzeroOnListenFailure(t *testing.T) {
 	)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMainExitsNonzeroOnListenFailure$")
 	cmd.Env = env
-	if err := cmd.Run(); err == nil {
-		t.Fatal("process exited successfully despite the occupied HTTP address")
-	} else {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			t.Fatalf("child process failed to run: %v", err)
-		}
-		if exitErr.ExitCode() != 1 {
-			t.Fatalf("child exit code = %d, want 1", exitErr.ExitCode())
-		}
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("process exited successfully despite the occupied HTTP address\n%s", output)
 	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("child process failed to run: %v\n%s", err, output)
+	}
+	if exitErr.ExitCode() != 1 {
+		t.Fatalf("child exit code = %d, want 1\n%s", exitErr.ExitCode(), output)
+	}
+	// Exit 1 is shared by every startup failure, so the output must name the
+	// HTTP listener as the stage that failed.
+	if !strings.Contains(string(output), "HTTP server failed") {
+		t.Fatalf("the failure must come from the HTTP listener:\n%s", output)
+	}
+}
+
+// syncBuffer collects child output. exec's copy goroutines write it while the
+// child runs, and the test reads it on failure paths before the child exits.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // relayChildEnv is the environment for a child process running main() with
@@ -177,7 +202,7 @@ func TestMainServesTheBuiltInRelayAndStopsCleanly(t *testing.T) {
 
 	cmd := exec.Command(os.Args[0], "-test.run=^"+name+"$")
 	cmd.Env = relayChildEnv(t, name, httpAddr, turnPort)
-	var output bytes.Buffer
+	var output syncBuffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start child: %v", err)

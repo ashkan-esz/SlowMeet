@@ -496,6 +496,27 @@ The built-in `very-good` profile is 720p at 60 FPS and `ultra` is 1080p at
 30 FPS. The starter settings allow both with a 3 Mbps video ceiling, a 60 FPS
 ceiling, and a 96 kbps audio ceiling.
 
+#### Participant video controls
+
+Each participant can lower (never raise past the server) their own video
+in Settings → Bandwidth. The choices are stored in the browser.
+
+- **Video profile → Custom (my limits)** adapts to the network like
+  Automatic, but climbs up to the participant's own ceiling instead of
+  stopping at `high` (480p, 24 FPS, 650 kbps). Camera quality sets the
+  ceiling's resolution; **Advanced video** sets its frame rate and maximum
+  bitrate. Changing either of those switches the profile to Custom.
+- **Screen share frame rate / max bitrate** cap the screen-share budget in
+  every profile.
+- **Incoming video quality** caps the simulcast layer this participant
+  receives (high, medium, low). It is shown only with `SIMULCAST_ENABLED=true`;
+  without simulcast there is one layer and nothing to choose.
+
+`MAX_VIDEO_QUALITY`, `MAX_VIDEO_BITRATE` and `MAX_VIDEO_FPS` still bound
+every choice: options above them are disabled, and the SFU enforces them.
+Settings also shows what the camera actually sends (size, frame rate, and
+what limits it), so a participant can see whether a limit took effect.
+
 `/health` and `/ready` expose service health. `/metrics` exposes
 Prometheus-compatible counters and the latest network samples, including active
 participants, peer connections, reconnects, ICE failures, RTT, packet loss,
