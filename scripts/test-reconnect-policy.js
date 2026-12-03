@@ -30,8 +30,10 @@ function createManualTimers() {
   };
 }
 
-// The same decisions app.js makes in its signaling socket close handler and
-// its media-connected handler, driven by manual timers.
+// A model of the decisions app.js makes in its signaling socket close handler
+// and its media-connected handler, driven by manual timers. It checks the policy
+// sequence only; the wiring checks below tie app.js's real handler to the same
+// policy and to the Offline status text.
 function createClient(timers, maxAttempts = 5) {
   const client = { attempts: 0, offline: false, redials: 0, statuses: [] };
   client.socketClosed = () => {
@@ -110,6 +112,8 @@ assert.match(appSource,
   /reconnectAttempts\+\+;\s*setConnection\("fair", "Reconnecting"\);\s*const reconnectStep = nextReconnectStep\(reconnectAttempts, maxReconnectAttempts\);\s*if \(reconnectStep\.offline\) \{/,
   "the socket close handler must take its decision from nextReconnectStep");
 assert.match(appSource, /const delay = reconnectStep\.delayMs;\s*showStatus\(`Reconnecting in \$\{Math\.ceil\(delay \/ 1000\)\}s\.\.\.`\);/);
+assert.match(appSource, /showStatus\("Offline\. Select Leave to try again\."\);/,
+  "app.js must show the Offline status when the policy gives up");
 assert.doesNotMatch(appSource, /2000 \* 2 \*\* Math\.min\(reconnectAttempts/,
   "the backoff formula must live only in reconnect-policy.js");
 const policyAt = indexSource.indexOf('<script defer src="/js/reconnect-policy.js"></script>');

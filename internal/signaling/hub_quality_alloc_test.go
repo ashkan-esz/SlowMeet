@@ -64,6 +64,79 @@ func TestRelayDownlinkQualityMeasuredAllocs(t *testing.T) {
 	}
 }
 
+// A media_state that does not resume video is fanned out from its prepared
+// bytes: applying it must not allocate once the room's queues are drained.
+func TestApplyMediaStateFanOutAllocatesNothing(t *testing.T) {
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	defer h.Close()
+	video := true
+	msg := Message{Type: TypeMediaState, ParticipantID: "p0", VideoEnabled: &video}
+	msg.prepare()
+	sender := &client{conn: &websocket.Conn{}, outbound: make(chan outFrame, 4), participant: meeting.Participant{ID: "p0"}}
+	members := []*client{sender}
+	for i := 1; i < 3; i++ {
+		members = append(members, &client{
+			conn:        &websocket.Conn{},
+			outbound:    make(chan outFrame, 4),
+			participant: meeting.Participant{ID: fmt.Sprintf("p%d", i)},
+		})
+	}
+	h.mu.Lock()
+	for _, c := range members {
+		h.roomMembers[c] = struct{}{}
+	}
+	h.mediaStates["p0"] = msg
+	h.mu.Unlock()
+	allocs := testing.AllocsPerRun(100, func() {
+		h.applyMediaState(sender, msg)
+		for _, c := range members[1:] {
+			select {
+			case <-c.outbound:
+			default:
+				t.Fatal("no media_state frame queued for a recipient")
+			}
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("applyMediaState allocated %v times per media_state, want 0", allocs)
+	}
+}
+
+// A steady downlink is re-sent once a second, so the ticks in between must not
+// allocate the frame buffer for frames they never send.
+func TestRelayDownlinkQualityNotDueAllocatesNothing(t *testing.T) {
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	defer h.Close()
+	h.downlinkQualityForTest = func(string) (int, int) { return 30, 20 }
+	c := &client{
+		conn:        &websocket.Conn{},
+		outbound:    make(chan outFrame, 4),
+		participant: meeting.Participant{ID: "p0"},
+	}
+	h.mu.Lock()
+	h.roomMembers[c] = struct{}{}
+	h.mu.Unlock()
+	now := time.Now()
+	h.relayDownlinkQuality(now)
+	select {
+	case <-c.outbound:
+	default:
+		t.Fatal("no downlink quality frame queued for the first measurement")
+	}
+	next := now.Add(100 * time.Millisecond)
+	allocs := testing.AllocsPerRun(100, func() {
+		h.relayDownlinkQuality(next)
+		select {
+		case <-c.outbound:
+			t.Fatal("a not-due downlink measurement was re-sent")
+		default:
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("relayDownlinkQuality on a not-due tick allocated %v times, want 0", allocs)
+	}
+}
+
 // Each 250 ms tick re-arms the refresh timer; it must reuse one timer rather
 // than allocating a new AfterFunc per tick.
 func TestRefreshSourceQualityTickAllocatesNothing(t *testing.T) {

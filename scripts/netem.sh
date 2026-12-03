@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-  echo "Usage: sudo $0 --interface IFACE --scenario SCENARIO [--duration SECONDS]" >&2
+  echo "Usage: sudo $0 --interface IFACE --scenario SCENARIO --duration SECONDS" >&2
   echo "Scenarios: 1mbit, 500kbit, 200kbit, 100kbit, changing" >&2
   exit 2
 }
@@ -41,6 +41,12 @@ done
 case "$duration" in
   ''|*[!0-9]*) usage ;;
 esac
+# The profile is removed on exit, so a run without a hold time would drop the
+# shaping before any test could use it.
+[ "$duration" -gt 0 ] || {
+  echo "--duration SECONDS is required (greater than 0)" >&2
+  exit 2
+}
 
 cleanup() {
   tc qdisc del dev "$interface" root 2>/dev/null || true
@@ -75,10 +81,6 @@ case "$scenario" in
     apply_profile 100kbit 300ms 5%
     ;;
   changing)
-    [ "$duration" -gt 0 ] || {
-      echo "--duration is required for the changing scenario" >&2
-      exit 2
-    }
     slice=$((duration / 4))
     [ "$slice" -gt 0 ] || slice=1
     apply_profile 1mbit 50ms 0
@@ -97,6 +99,6 @@ case "$scenario" in
     ;;
 esac
 
-if [ "$duration" -gt 0 ] && [ "$scenario" != "changing" ]; then
+if [ "$scenario" != "changing" ]; then
   sleep "$duration"
 fi

@@ -578,6 +578,10 @@ var (
 	// ICE agents stay inside their disconnected window, so the blackout test
 	// proves media freezes and then recovers without any renegotiation.
 	weakNetTierBlackout = weakNetTier{rate: "10gbit", delay: "50ms", loss: "100%"}
+	// The end-to-end moderate and severe links with the same netem queue
+	// cap, so the Go mesh congests the way the end-to-end run does.
+	weakNetTierE2EModerate = weakNetTier{rate: "200kbit", delay: "200ms", loss: "8%", limit: "20"}
+	weakNetTierE2ESevere   = weakNetTier{rate: "100kbit", delay: "300ms", loss: "12%", limit: "20"}
 )
 
 // weakNetTierID names a subscriber after its tier so failure messages and
@@ -594,6 +598,10 @@ func weakNetTierID(tier weakNetTier) string {
 		return "capped"
 	case weakNetTierBlackout:
 		return "blackout"
+	case weakNetTierE2EModerate:
+		return "e2e-moderate"
+	case weakNetTierE2ESevere:
+		return "e2e-severe"
 	default:
 		return "subscriber"
 	}
@@ -1654,6 +1662,138 @@ func TestWeakNetSymmetricMeshIsolatesCleanParticipant(t *testing.T) {
 	// on a thin uplink starved its audio (B8).
 	if nacks := clean.nacks.count() - nacksBefore; nacks > 5 {
 		t.Errorf("%s's camera sender saw %d NACKs although only the receivers' downlinks are lossy: downlink loss must stop at the SFU", clean.id, nacks)
+	}
+	if t.Failed() {
+		return
+	}
+
+	removeWeakNetProfile(t)
+	time.Sleep(3 * time.Second)
+	lifted := weakNetMeshSnapshot(members)
+	for _, receiver := range members {
+		for _, publisher := range members {
+			if publisher == receiver {
+				continue
+			}
+			key := weakNetMeshFlowKey(publisher, receiver)
+			got := weakNetMeshDelta(lifted[key], impaired[key])
+			if got.audio == 0 {
+				t.Errorf("%s audio stopped flowing after the impairment was lifted", key)
+			}
+			if got.video == 0 {
+				t.Errorf("%s video stopped flowing after the impairment was lifted", key)
+			}
+		}
+	}
+	for _, member := range members {
+		waitWeakNetConnected(t, member.client, member.id+" client")
+	}
+}
+
+// Two clean participants in a room of four, where the other two sit on the
+// end-to-end moderate and severe links. The clean pair shares no impaired hop:
+// each clean member's stream to the other crosses only the default class, so
+// it must reach the other at the mixed-quality room's clean floor. Every audio
+// flow touching a clean member still crosses the impaired member's link, and
+// the isolation ordering of the symmetric mesh test holds for each clean one.
+func TestWeakNetTwoCleanTwoImpairedPublishers(t *testing.T) {
+	skipWithoutWeakNetNamespace(t)
+	limits := Limits{MaxAudioBitrate: 32_000, MaxVideoBitrate: 150_000, MaxVideoFPS: 30}
+	members := newWeakNetMeshFixture(t, limits,
+		weakNetTierClean, weakNetTierClean, weakNetTierE2EModerate, weakNetTierE2ESevere)
+	cleans, bad := members[:2], members[2:]
+
+	const window = 8 * time.Second
+	// The clean floor over the same 8 second window as the mixed-quality room's
+	// clean subscriber.
+	const cleanAudioFloor, cleanVideoFloor = 150, 60
+	installWeakNetMeshQdisc(t, members)
+	before := weakNetMeshSnapshot(members)
+	nacksBefore := make([]int, len(cleans))
+	for i, clean := range cleans {
+		nacksBefore[i] = clean.nacks.count()
+	}
+	time.Sleep(window)
+	impaired := weakNetMeshSnapshot(members)
+	flow := func(publisher, receiver *weakNetMeshMember) weakNetMeshFlow {
+		key := weakNetMeshFlowKey(publisher, receiver)
+		return weakNetMeshDelta(impaired[key], before[key])
+	}
+	for _, receiver := range members {
+		for _, publisher := range members {
+			if publisher != receiver {
+				got := flow(publisher, receiver)
+				t.Logf("%s (%s) -> %s (%s): audio=%d video=%d gaps=%d repaired=%d", publisher.id, weakNetTierID(publisher.tier),
+					receiver.id, weakNetTierID(receiver.tier), got.audio, got.video, got.gaps, got.repaired)
+			}
+		}
+	}
+
+	for _, clean := range cleans {
+		for _, other := range cleans {
+			if other == clean {
+				continue
+			}
+			got := flow(other, clean)
+			if got.audio < cleanAudioFloor || got.video < cleanVideoFloor {
+				t.Errorf("%s received %d audio and %d video packets from the clean %s, want >= %d and >= %d: the clean pair's link must add no impairment",
+					clean.id, got.audio, got.video, other.id, cleanAudioFloor, cleanVideoFloor)
+			}
+		}
+	}
+
+	// The most audio any flow can carry over the window: the SFU's audio
+	// budget. A bad member's tier must cost at least its preset loss.
+	audioBudget := float64(rateForKind(pion.RTPCodecTypeAudio, limits)) / float64(12+weakNetAudioPayloadBytes) * window.Seconds()
+	for _, member := range bad {
+		uplinkFloor, downlinkFloor := weakNetMeshAudioFloors(t, member.tier, limits, len(members), window)
+		tierCeiling := int(audioBudget * (1 - weakNetMeshTierLoss(t, member.tier)))
+		t.Logf("%s (%s) audio floors from the tier preset: uplink %d, downlink %d; ceiling %d",
+			member.id, weakNetTierID(member.tier), uplinkFloor, downlinkFloor, tierCeiling)
+
+		for _, clean := range cleans {
+			fromBad := flow(member, clean)
+			if fromBad.audio < uplinkFloor {
+				t.Errorf("%s received %d audio packets from %s (%s uplink), want >= %d derived from the tier preset: audio must cross a bad uplink",
+					clean.id, fromBad.audio, member.id, weakNetTierID(member.tier), uplinkFloor)
+			}
+			toBad := flow(clean, member)
+			if toBad.audio < downlinkFloor {
+				t.Errorf("%s received %d audio packets from %s across its %s downlink, want >= %d derived from the tier preset",
+					member.id, toBad.audio, clean.id, weakNetTierID(member.tier), downlinkFloor)
+			}
+			if toBad.video == 0 {
+				t.Errorf("%s's camera never reached %s across its %s downlink", clean.id, member.id, weakNetTierID(member.tier))
+			}
+			if fromBad.audio > tierCeiling || toBad.audio > tierCeiling {
+				t.Errorf("%s flows carried %d (from) and %d (to) audio packets, above %d: the %s tier never reached the member's port",
+					member.id, fromBad.audio, toBad.audio, tierCeiling, weakNetTierID(member.tier))
+			}
+
+			// Isolation, as in the symmetric mesh: the clean participant hears
+			// a bad publisher best, and a bad receiver gets the clean one
+			// through one impaired hop but the other bad publisher through two.
+			for _, other := range bad {
+				if other == member {
+					continue
+				}
+				if viaBad := flow(member, other); fromBad.audio <= viaBad.audio {
+					t.Errorf("%s's audio reached the clean %s (%d packets) no better than the bad %s (%d): the clean downlink must add no impairment",
+						member.id, clean.id, fromBad.audio, other.id, viaBad.audio)
+				}
+				if fromOther := flow(other, member); toBad.audio <= fromOther.audio {
+					t.Errorf("%s received the clean %s's audio (%d packets) no better than the bad %s's (%d): the clean uplink must add no impairment",
+						member.id, clean.id, toBad.audio, other.id, fromOther.audio)
+				}
+			}
+		}
+	}
+	// Loss on a receiver's downlink stops at the SFU, so a clean publisher's
+	// camera sender must not be asked to resend once per lossy receiver.
+	for i, clean := range cleans {
+		if nacks := clean.nacks.count() - nacksBefore[i]; nacks > 5 {
+			t.Errorf("%s's camera sender saw %d NACKs although only the receivers' downlinks are lossy: downlink loss must stop at the SFU", clean.id, nacks)
+		}
 	}
 	if t.Failed() {
 		return

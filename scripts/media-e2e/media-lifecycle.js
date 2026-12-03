@@ -190,7 +190,7 @@ const scenarios = [
         await assertVideoSenderIDs(fixture, senderIDs, "A queued resume after pending stop");
         await assertCameraScenarioHealthy(fixture, "A queued resume after pending stop while B stays live");
       } finally {
-        await page.evaluate(() => window.__slowMeetTest?.cameraDetachGate?.release?.());
+        await page.evaluate(() => window.__slowMeetTest?.cameraDetachGate?.release?.()).catch(() => {});
       }
     }
   },

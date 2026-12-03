@@ -93,7 +93,10 @@ func (f *forwardLoss) observe(sequence uint16, now time.Time) {
 	if delta > 0 {
 		f.lastSeq, f.ext = sequence, ext
 	}
-	if now.Sub(f.windowStart) >= forwardLossWindow {
+	// Only an in-order packet opens the next window: a late one takes the
+	// sequence number of a span the previous window already counted, and
+	// would make the new window expect every sequence since it.
+	if delta > 0 && now.Sub(f.windowStart) >= forwardLossWindow {
 		f.closeWindow()
 		f.startWindow(ext, now)
 		f.count = 1

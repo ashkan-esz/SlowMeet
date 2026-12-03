@@ -117,14 +117,20 @@ func (m *downlinkMeter) BindLocalStream(info *interceptor.StreamInfo, writer int
 	}
 	return interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
 		if extension := header.GetExtension(id); len(extension) >= 2 {
-			m.recordSent(binary.BigEndian.Uint16(extension), time.Now())
+			// time.Since reads only the monotonic clock, which is all Sub uses here.
+			m.recordSentAfter(binary.BigEndian.Uint16(extension), time.Since(m.start))
 		}
 		return writer.Write(header, payload, attributes)
 	})
 }
 
 func (m *downlinkMeter) recordSent(sequence uint16, now time.Time) {
-	micros := uint64(now.Sub(m.start).Microseconds()) + 1
+	m.recordSentAfter(sequence, now.Sub(m.start))
+}
+
+// recordSentAfter stores sequence as sent elapsed after m.start.
+func (m *downlinkMeter) recordSentAfter(sequence uint16, elapsed time.Duration) {
+	micros := uint64(elapsed.Microseconds()) + 1
 	m.sent[int(sequence)%downlinkRingSize].Store(uint64(sequence)<<48 | micros&(1<<48-1))
 }
 

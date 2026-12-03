@@ -179,6 +179,22 @@ async function main() {
     }
   }
   {
+    // A frame-rate cap below the 5 fps floor is a hard ceiling: a budget cut must
+    // not raise the encoder's maxFramerate above it.
+    const harness = makeSenderHarness();
+    try {
+      await harness.adaptation.update(500_000, 3);
+      await harness.adaptation.sample();
+      harness.report = { bytesSent: 100_000, timestamp: 1_000 };
+      await harness.adaptation.sample();
+      await harness.adaptation.update(200_000, 3);
+      assert.ok(harness.adaptation.state().frameRate <= 3, "the adapted frame rate stays within a 3 fps cap");
+      assert.ok(harness.parameters.encodings[0].maxFramerate <= 3, "the encoder maxFramerate stays within a 3 fps cap");
+    } finally {
+      harness.adaptation.stop();
+    }
+  }
+  {
     // Over-cap share: 800 kbps measured, cut to 400 kbps. Expected
     // ceil(15 × 400/800) = 8.
     const harness = makeSenderHarness();
@@ -495,6 +511,27 @@ async function main() {
       assert.equal(restarted.adaptation.state().resolutionScale, 1, "a counter running backwards is not starvation");
     } finally {
       restarted.adaptation.stop();
+    }
+  }
+
+  // A participant raising the screen-share frame-rate limit gets the new rate
+  // at once (reset), while a plain budget refresh keeps the learned rate and
+  // recovers in steps.
+  {
+    const capped = makeSenderHarness();
+    try {
+      await capped.adaptation.update(600000, 30);
+      await capped.adaptation.update(600000, 5);
+      assert.equal(capped.adaptation.state().frameRate, 5);
+      await capped.adaptation.update(600000, 30);
+      assert.equal(capped.adaptation.state().frameRate, 5, "without reset the learned rate is kept");
+      await capped.adaptation.update(600000, 30, { reset: true });
+      assert.equal(capped.adaptation.state().frameRate, 30, "reset starts at the full new rate");
+      assert.equal(capped.parameters.encodings[0].maxFramerate, 30);
+      await capped.adaptation.update(600000, 30, { reset: true });
+      assert.equal(capped.adaptation.state().frameRate, 30, "a same-budget reset still applies");
+    } finally {
+      capped.adaptation.stop();
     }
   }
 

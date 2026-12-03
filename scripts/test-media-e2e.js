@@ -237,7 +237,13 @@ async function startLocalServer(maxParticipants = 2, { connectionMethodTest = fa
   };
   processHandle.stdout.on("data", keep);
   processHandle.stderr.on("data", keep);
-  await waitForServer(`http://${address}/`, processHandle, output);
+  try {
+    await waitForServer(`http://${address}/`, processHandle, output);
+  } catch (error) {
+    // The detached server would outlive a failed readiness wait.
+    try { process.kill(-processHandle.pid, "SIGKILL"); } catch (_) { processHandle.kill("SIGKILL"); }
+    throw error;
+  }
   return {
     url: `http://${address}`,
     async stop() {

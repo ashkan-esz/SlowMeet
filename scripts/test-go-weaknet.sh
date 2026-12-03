@@ -78,7 +78,7 @@ xargs -P "$jobs" -I '{}' /bin/sh -c '
   (
     unshare --user --map-root-user --net --fork --kill-child=TERM /bin/sh -c "$inner" sh "$test_dir/weaknet.test" "^$1\$" 2>&1
     echo "$?" >"$test_dir/status/$1"
-  ) | sed -u "s/^/[$1] /"
+  ) | tee "$test_dir/status/$1.log" | sed -u "s/^/[$1] /"
 ' sh '{}' <"$test_dir/tests"
 
 failed=0
@@ -86,6 +86,9 @@ while read -r name; do
   code=$(cat "$test_dir/status/$name" 2>/dev/null || echo missing)
   if [ "$code" != 0 ]; then
     echo "FAIL $name (exit $code)" >&2
+    failed=1
+  elif grep -q -- '--- SKIP' "$test_dir/status/$name.log" && ! grep -q -- '--- PASS' "$test_dir/status/$name.log"; then
+    echo "FAIL $name (every run was skipped)" >&2
     failed=1
   fi
 done <"$test_dir/tests"

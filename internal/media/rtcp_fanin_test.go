@@ -40,7 +40,7 @@ func recordTestMailboxLoss(target *publicationTarget, sequence uint16) {
 	}
 	losses.mu.Lock()
 	losses.slots[int(sequence)%len(losses.slots)] = targetVideoLoss{
-		sequence: sequence, timestamp: uint32(sequence) * 3000, expires: time.Now().Add(videoRepairWindow),
+		sequence: sequence, timestamp: uint32(sequence) * 3000, expires: lossClock(time.Now()) + int64(videoRepairWindow),
 	}
 	losses.mu.Unlock()
 }

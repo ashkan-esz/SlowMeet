@@ -31,7 +31,18 @@
 set -u
 
 CONTAINER="${SLOWMEET_CONTAINER:-}"
-HTTP_PORT="${HTTP_PUBLISH_PORT:-8080}"
+ENV_FILE="${SLOWMEET_ENV_FILE:-/opt/slowmeet/.env}"
+
+# Value of KEY in the installer's .env (empty when missing or unreadable).
+env_value() {
+  [ -r "$ENV_FILE" ] || return 0
+  sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | tr -d "\"'\r"
+}
+
+# The installer stores the host port it chose in .env; the shell value wins
+# when set, and 8080 is the default when neither is present.
+HTTP_PORT="${HTTP_PUBLISH_PORT:-$(env_value HTTP_PUBLISH_PORT)}"
+HTTP_PORT="${HTTP_PORT:-8080}"
 ADMIN_PASSWORD="${SLOWMEET_ADMIN_PASSWORD:-}"
 BASELINE_DIR="${SLOWMEET_DIAG_BASELINE_DIR:-}"
 DURATION="${2:-180}"
@@ -56,6 +67,12 @@ outdir() {
   chmod 700 "$OUT"
 }
 
+# Per-user directory holding the baseline pointer. It is not a fixed name in
+# /tmp, where another local user could pre-create the file.
+state_dir() {
+  printf '%s\n' "${HOME:-/root}/.local/state/slowmeet-diag"
+}
+
 # Prints `docker inspect` JSON without the container environment, which holds
 # ADMIN_PASSWORD, TURN_SHARED_SECRET and MEETING_PASSWORD. Falls back to
 # blanking secret-looking variables when jq is not installed.
@@ -67,15 +84,11 @@ inspect_redacted() {
   fi
 }
 
-# curl reads the admin password from a 0600 header file, so it never appears
-# in argv (visible to other users through ps).
+# curl reads the admin password from stdin (a pipe), so it never appears in argv
+# (visible to other users through ps) and is never written to disk, even when
+# the script is interrupted mid-request.
 admin_curl() {
-  local hdr rc=0
-  hdr="$(mktemp)" || return 1
-  printf 'X-Admin-Password: %s\n' "$ADMIN_PASSWORD" >"$hdr"
-  curl -s -H "@$hdr" "$@" || rc=$?
-  rm -f "$hdr"
-  return "$rc"
+  curl -sf -H @/dev/stdin "$@" < <(printf 'X-Admin-Password: %s\n' "$ADMIN_PASSWORD")
 }
 
 cgroup_cpu_stat() {
@@ -121,7 +134,11 @@ capture_cpu() {
   ice_min="${ICE_UDP_PORT_MIN:-50000}"
   ice_max="${ICE_UDP_PORT_MAX:-50100}"
   docker exec "$CONTAINER" sh -c 'cat /proc/net/udp /proc/net/udp6 2>/dev/null' 2>/dev/null \
-    | awk -v min="$ice_min" -v max="$ice_max" '{split($2,a,":"); port=strtonum("0x" a[2]); if (port>=min && port<=max) n++} END {print "ice_udp_sockets=" n+0 " range=" min "-" max}' \
+    | awk -v min="$ice_min" -v max="$ice_max" '
+        # mawk (the Debian/Ubuntu default awk) has no strtonum, so parse the hex port here.
+        function hexval(s,   i, v) { v = 0; s = tolower(s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
+        { split($2, a, ":"); port = hexval(a[2]); if (port >= min && port <= max) n++ }
+        END { print "ice_udp_sockets=" n + 0 " range=" min "-" max }' \
     >"$1/udp-sockets.txt" 2>/dev/null || echo 'ice_udp_sockets=unknown' >"$1/udp-sockets.txt"
 }
 
@@ -143,20 +160,30 @@ case "${1:-}" in
     capture_limits
     capture_cpu "$OUT"
     capture_logs_recent
-    echo "$OUT" > /tmp/slowmeet-diag-baseline-dir
-    echo "baseline saved in $OUT (snapshot reference for 'summary')"
+    if mkdir -p -m 700 "$(state_dir)" && printf '%s\n' "$OUT" >"$(state_dir)/baseline-dir"; then
+      echo "baseline saved in $OUT (snapshot reference for 'summary')"
+    else
+      echo "error: could not record the baseline in $(state_dir); summary needs SLOWMEET_DIAG_BASELINE_DIR=$OUT" >&2
+      exit 1
+    fi
     ;;
   watch)
     find_container; outdir
     echo "== watching $CONTAINER logs for ${DURATION}s — reproduce the Reconnecting cycle NOW =="
-    docker logs -f -t --since 1s "$CONTAINER" 2>&1 \
-      | grep -E "$EVENT_RE" --line-buffered \
-      | while IFS= read -r line; do echo "$line" | tee -a "$OUT/logs-during-repro.txt"; done &
+    # The pipeline runs inside a subshell so its members are its children; killing
+    # only the subshell would leave docker logs -f and grep running.
+    (
+      docker logs -f -t --since 1s "$CONTAINER" 2>&1 \
+        | grep -E "$EVENT_RE" --line-buffered \
+        | while IFS= read -r line; do echo "$line" | tee -a "$OUT/logs-during-repro.txt"; done
+    ) &
     WATCH_PID=$!
     sleep 2
     capture_cpu "$OUT"
     sleep "$DURATION"
-    kill $WATCH_PID 2>/dev/null
+    pkill -P "$WATCH_PID" 2>/dev/null
+    kill "$WATCH_PID" 2>/dev/null
+    wait "$WATCH_PID" 2>/dev/null
     capture_cpu "$OUT"
     echo "repro window captured: $OUT/logs-during-repro.txt ($(wc -l < "$OUT/logs-during-repro.txt" 2>/dev/null || echo 0) lines)"
     ;;
@@ -166,10 +193,18 @@ case "${1:-}" in
       echo "error: set SLOWMEET_ADMIN_PASSWORD (the app's admin password)" >&2; exit 1
     fi
     echo "== capturing 30s CPU profile — keep the repro active =="
-    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/profile?seconds=30" -o "$OUT/cpu-pprof.pb"
-    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/heap?seconds=1" -o "$OUT/heap-pprof.pb"
-    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/goroutine?debug=1" \
-      | head -1 >"$OUT/goroutines.txt"
+    profile_fail() {
+      echo "error: $1 (SlowMeet is expected on 127.0.0.1:${HTTP_PORT}; set HTTP_PUBLISH_PORT if it differs)" >&2
+      exit 1
+    }
+    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/profile?seconds=30" -o "$OUT/cpu-pprof.pb" \
+      || profile_fail "CPU profile request failed"
+    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/heap?seconds=1" -o "$OUT/heap-pprof.pb" \
+      || profile_fail "heap profile request failed"
+    admin_curl "http://127.0.0.1:${HTTP_PORT}/debug/pprof/goroutine?debug=1" -o "$OUT/goroutines.raw" \
+      || profile_fail "goroutine dump request failed"
+    head -1 "$OUT/goroutines.raw" >"$OUT/goroutines.txt"
+    rm -f "$OUT/goroutines.raw"
     cat "$OUT/goroutines.txt"
     echo "profiles saved in $OUT (analyze locally with: go tool pprof -http=:0 cpu-pprof.pb)"
     ;;
@@ -261,8 +296,8 @@ case "${1:-}" in
     ;;
   summary)
     find_container; outdir
-    if [ -z "$BASELINE_DIR" ] && [ -r /tmp/slowmeet-diag-baseline-dir ]; then
-      BASELINE_DIR="$(cat /tmp/slowmeet-diag-baseline-dir)"
+    if [ -z "$BASELINE_DIR" ] && [ -r "$(state_dir)/baseline-dir" ]; then
+      BASELINE_DIR="$(cat "$(state_dir)/baseline-dir")"
     fi
     if [ -z "$BASELINE_DIR" ] || [ ! -r "$BASELINE_DIR/cpu.stat" ]; then
       echo "error: no baseline found (run 'baseline' first, or set SLOWMEET_DIAG_BASELINE_DIR)" >&2; exit 1

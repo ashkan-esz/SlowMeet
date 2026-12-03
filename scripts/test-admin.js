@@ -9,6 +9,7 @@ const {
   classifyNetworkHealth,
   displayKbps,
   bitrateFromKbps,
+  bitrateFromField,
   validateSettings,
   buildDiagnostics
 } = require('../web/js/admin-utils.js');
@@ -31,6 +32,10 @@ assert.equal(classifyNetworkHealth({network_samples_total: 1, average_rtt_ms: 60
 assert.equal(classifyNetworkHealth({network_samples_total: 1, last_video_kbps: 500}).label, 'No sample');
 assert.equal(displayKbps(64000), '64');
 assert.equal(bitrateFromKbps('64'), 64000);
+// An untouched field must save the stored bitrate, even when kbps text cannot show it exactly.
+assert.equal(bitrateFromField(displayKbps(96450), 96450), 96450, "an untouched non-kbps bitrate is not rounded on save");
+assert.equal(bitrateFromField(displayKbps(64000), 64000), 64000);
+assert.equal(bitrateFromField('97', 96450), 97000, "an edited field uses the typed kbps value");
 assert.equal(Object.keys(validateSettings({
   max_participants: 5,
   default_video_quality: 'ultra',
@@ -89,8 +94,21 @@ assert.match(adminSource, /fetch\("\/config", \{cache: "no-store"\}\)/);
 assert.match(adminSource, /const confirmed = await response\.json\(\);/);
 assert.match(adminSource, /last_network_sample_timestamp_seconds/);
 assert.match(adminSource, /document\.addEventListener\("visibilitychange"/);
-assert.match(adminSource, /applySettingsToForm\(settingsValues\)/);
+assert.match(adminSource, /applyLoadedSettings\(settingsValues\)/);
 assert.match(adminSource, /if \(!password\.value\) return Promise\.resolve\(false\);/);
+// Blurring the password must not revert unsaved edits, and a settings GET that
+// raced a save must not overwrite the saved state.
+assert.match(adminSource, /function hasUnsavedEdits\(\) \{\n  return formBaseline === null \|\| JSON\.stringify\(collectSettings\(\)\) !== formBaseline;\n\}/);
+assert.doesNotMatch(adminSource, /formBaseline !== null && /);
+assert.match(adminSource, /captureFormBaseline\(\);\nloadPublicPolicy\(\);/);
+assert.match(adminSource, /function applyLoadedSettings\(values\) \{\n  if \(hasUnsavedEdits\(\)\) return false;/);
+assert.match(adminSource, /const applied = applyLoadedSettings\(values\);/);
+assert.match(adminSource, /if \(generation !== settingsGeneration\) return false;/);
+assert.doesNotMatch(adminSource, /applySettingsToForm\(values\);\n      renderValidation/);
+// The service rail must show network degradation whichever of /metrics or
+// /health+/ready settles first in a refresh.
+assert.match(adminSource, /const \[healthResult, metricsResult\] = await Promise\.allSettled\(\[refreshHealth\(\), refreshMetrics\(\)\]\);\n    if \(metricsResult\.status === "fulfilled"\) renderNetworkRail\(latestMetrics\);/);
+assert.match(adminSource, /function renderNetworkRail\(values\) \{\n  if \(serviceAvailability !== "available"\) return;/);
 assert.match(adminMarkup, /id="health-check"/);
 assert.match(adminMarkup, /id="ready-check"/);
 assert.match(adminMarkup, /id="network-health-status"/);

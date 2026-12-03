@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"math"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -24,7 +25,9 @@ type Metrics struct {
 	rttEwmaMilli atomic.Uint64
 	// rttAverageSeeded reports whether rttEwmaMilli holds an average. A zero
 	// average is a real value (a 0 ms sample), so it cannot mark "unseeded".
-	rttAverageSeeded  atomic.Bool
+	rttAverageSeeded atomic.Bool
+	// rttMu serializes writers of rttEwmaMilli and rttAverageSeeded.
+	rttMu             sync.Mutex
 	lastRTTMs         atomic.Int64
 	lastPacketLoss10  atomic.Int64
 	lastJitterMs      atomic.Int64
@@ -140,19 +143,19 @@ func (m *Metrics) ObserveNetwork(rttMs, packetLoss10, jitterMs, videoKbps, audio
 }
 
 // recordRTT folds one reported RTT into the exponentially weighted window.
+// The seeded check and the average update share one critical section, so a
+// concurrent first sample cannot see "unseeded" and overwrite the average
+// that another reporter just wrote. Readers load the average before the flag
+// in Snapshot's order of publication: the value is stored before the flag.
 func (m *Metrics) recordRTT(rttMs float64) {
-	for {
-		seeded := m.rttAverageSeeded.Load()
-		previous := m.rttEwmaMilli.Load()
-		next := rttMs
-		if seeded {
-			next = math.Float64frombits(previous)*(1-rttEwmaAlpha) + rttMs*rttEwmaAlpha
-		}
-		if m.rttEwmaMilli.CompareAndSwap(previous, math.Float64bits(next)) {
-			m.rttAverageSeeded.Store(true)
-			return
-		}
+	m.rttMu.Lock()
+	defer m.rttMu.Unlock()
+	next := rttMs
+	if m.rttAverageSeeded.Load() {
+		next = math.Float64frombits(m.rttEwmaMilli.Load())*(1-rttEwmaAlpha) + rttMs*rttEwmaAlpha
 	}
+	m.rttEwmaMilli.Store(math.Float64bits(next))
+	m.rttAverageSeeded.Store(true)
 }
 
 func (m *Metrics) Snapshot() Snapshot {

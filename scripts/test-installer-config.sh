@@ -331,9 +331,13 @@ https_reason=
 FAIL_CADDY_RELOAD_ONCE=yes
 RELOAD_COUNT_FILE="$TEMP_DIR/caddy/unrelated-reload-failed"
 export FAIL_CADDY_RELOAD_ONCE RELOAD_COUNT_FILE
-if (HTTPS_CONFLICTS=; activate_caddy_site final "$caddyfile") >/dev/null 2>&1; then
+if caddy_err=$( (HTTPS_CONFLICTS=; activate_caddy_site final "$caddyfile") 2>&1 >/dev/null ); then
     fail 'a Caddy activation failure without a 443 conflict was accepted'
 fi
+case "$caddy_err" in
+    *'for a reason other than a TCP port 443 conflict'*) ;;
+    *) fail "a Caddy activation failure without a 443 conflict did not report that reason: $caddy_err" ;;
+esac
 unset FAIL_CADDY_RELOAD_ONCE RELOAD_COUNT_FILE
 
 # COMPOSE_FILE in the install directory's .env makes every installer Compose
@@ -360,8 +364,8 @@ printf 'HTTP_PUBLISH_PORT=1111\nCOMPOSE_FILE=docker-compose.yml:deploy/compose.h
 PATH="$TEMP_DIR/bin:$PATH" compose up -d --build
 assert_not_contains "$DOCKER_ARGS_FILE" ' -f '
 assert_contains "$DOCKER_ARGS_FILE" 'compose up -d --build'
-grep -Fq 'HTTP_ADDR##*:' "$INSTALLER" \
-    || fail 'the readiness check must use the port the app listens on, not a fixed 8080'
+grep -Fq '"http://$h:${HTTP_ADDR##*:}/ready"' "$INSTALLER" \
+    || fail 'the readiness check must probe /ready on the port the app listens on, not a fixed 8080'
 
 # The installer chooses host networking by itself only where it is safe, and
 # records it as COMPOSE_FILE so later runs keep it.
@@ -579,3 +583,18 @@ grep -qx 'set_env SIMULCAST_ENABLED false' "$INSTALLER" \
     || fail 'a fresh install must write SIMULCAST_ENABLED=false'
 
 printf 'Installer configuration checks passed.\n'
+
+# An Xray-mode managed block has two site headers: the HTTP redirect on the
+# domain and the backend on its own port. Both name the SlowMeet host, so an
+# update or uninstall must still find exactly one domain in that block.
+caddy_tls_mode=xray
+xray_legacy_caddyfile="$TEMP_DIR/caddy/xray-legacy-Caddyfile"
+write_caddy_site final "$xray_legacy_caddyfile"
+ENV_FILE="$TEMP_DIR/absent.env"
+INSTALL_DIR="$TEMP_DIR/absent-install"
+NGINX_SITE="$TEMP_DIR/nginx/absent.conf"
+domain=''
+app_port=''
+load_legacy_install_settings "$xray_legacy_caddyfile"
+[[ "$domain" == meet.example.com && "$app_port" == 8080 ]] \
+    || fail "an Xray-mode managed block was not read as one SlowMeet site: domain=$domain port=$app_port"

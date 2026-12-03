@@ -16,6 +16,9 @@ const {
   planCameraSimulcast,
   fitCameraSimulcastEncodings,
   applyServerDefaults,
+  audioUploadQualityBitrates,
+  isAudioUploadQuality,
+  resolveAudioUploadBitrate,
   resolveCodecName,
   profileNameForQuality,
   isBelowBitrate,
@@ -613,6 +616,31 @@ if (configured.fps !== 15 || configured.audioBitrate !== 48000 || profile.fps !=
 }
 if (applyServerDefaults(profile, { videoFPS: 5, audioBitrate: 24000 }, false) !== profile) {
   throw new Error("disabled server defaults should preserve the selected profile");
+}
+// The audio upload quality is independent of the video profile: a fixed
+// choice overrides the profile's audio bitrate, "auto" keeps it, and the host
+// maximum caps both.
+for (const [choice, profileAudio, hostMax, want] of [
+  ["auto", 24000, 96000, 24000],
+  ["auto", 96000, 64000, 64000],
+  ["low", 96000, 96000, 24000],
+  ["standard", 24000, 96000, 32000],
+  ["good", 24000, 96000, 48000],
+  ["high", 24000, 96000, 64000],
+  ["best", 24000, 96000, 96000],
+  ["best", 24000, 48000, 48000],
+  ["bogus", 32000, 96000, 32000],
+  [null, 48000, 96000, 48000],
+  ["best", 24000, undefined, 96000]
+]) {
+  const got = resolveAudioUploadBitrate(choice, profileAudio, hostMax);
+  if (got !== want) {
+    throw new Error(`audio upload ${choice} over ${profileAudio} capped at ${hostMax}: got ${got}, want ${want}`);
+  }
+}
+if (!isAudioUploadQuality("auto") || !Object.keys(audioUploadQualityBitrates).every(isAudioUploadQuality) ||
+    isAudioUploadQuality("toString") || isAudioUploadQuality("") || isAudioUploadQuality(null)) {
+  throw new Error("audio upload quality choices should be exactly auto plus the fixed levels");
 }
 const codecById = new Map([["C1", "video/VP8"], ["C2", "audio/opus"]]);
 if (resolveCodecName(codecById, "C1") !== "video/VP8" ||
@@ -1266,6 +1294,20 @@ const indexSource = fs.readFileSync(path.join(__dirname, "..", "web/index.html")
 if (!indexSource.includes('id="audio-only" type="checkbox" autocomplete="off"') ||
     indexSource.includes('id="audio-only" type="checkbox" checked')) {
   throw new Error("protect-audio toggle must default to off");
+}
+// The audio upload quality picker offers exactly the choices the policy knows,
+// Automatic first, and app.js applies it to the audio senders alone.
+const audioUploadSelect = indexSource.match(/<select id="audio-upload-quality"[^>]*>(.*?)<\/select>/);
+const audioUploadValues = audioUploadSelect
+  ? [...audioUploadSelect[1].matchAll(/<option value="([^"]+)"/g)].map((match) => match[1])
+  : [];
+if (JSON.stringify(audioUploadValues) !== JSON.stringify(["auto", ...Object.keys(audioUploadQualityBitrates)])) {
+  throw new Error(`audio upload quality options must be auto plus the policy levels, got ${audioUploadValues}`);
+}
+if (!appSource.includes("resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate)") ||
+    !appSource.includes('writeStoredValue("meeting.audioUploadQuality", value);') ||
+    !appSource.includes("{ audioOnly: true }")) {
+  throw new Error("audio upload quality must resolve the audio cap, persist, and apply to audio senders only");
 }
 const sidebarPosition = indexSource.indexOf('id="meeting-sidebar"');
 const stagePosition = indexSource.indexOf('<section class="stage-panel"');
@@ -2133,6 +2175,56 @@ if (appSource.includes("classifyParticipantQuality(remoteStats")) {
     "entries without a participant id are ignored");
 }
 
+// Two good and two bad senders in one room, decided in one tick. The good
+// senders (P1 and P4 at 0 % loss) follow the global layer and are not listed;
+// the bad senders (P2 at 8 %, P3 at 12 %) are capped at low. Identical ticks
+// that feed the returned state back must not flip any layer.
+{
+  const assert = require("node:assert/strict");
+  const { chooseSenderCameraLayers } = require("../web/js/adaptation-policy.js");
+  const senders = [
+    { id: "P1", videoLossPct: 0 },
+    { id: "P2", videoLossPct: 8 },
+    { id: "P3", videoLossPct: 12 },
+    { id: "P4", videoLossPct: 0 }
+  ];
+  const first = chooseSenderCameraLayers({ globalLayer: "high", senders });
+  assert.deepEqual(first.layers, { P2: "low", P3: "low" },
+    "the two bad senders must be capped at low; the two good senders must not be listed");
+  assert.equal(first.state.P1.cap, "high");
+  assert.equal(first.state.P4.cap, "high");
+  assert.equal(first.state.P2.cap, "low");
+  assert.equal(first.state.P3.cap, "low");
+
+  let state = first.state;
+  for (let tick = 1; tick <= 3; tick++) {
+    const next = chooseSenderCameraLayers({ globalLayer: "high", senders, previous: state });
+    assert.deepEqual(next.layers, { P2: "low", P3: "low" }, `identical tick ${tick} must not flip any layer`);
+    assert.deepEqual(next.state, first.state, `identical tick ${tick} must leave the state unchanged`);
+    state = next.state;
+  }
+
+  // Stale report: P2 reports no loss figure while its previous state is capped
+  // at low. Current policy: a report with no loss figure is rank 2 (supports the
+  // global layer), so it counts as one raise sample. The streak goes to 1 and
+  // P2 stays at low until raiseSamples (3) consecutive such reports. This pins
+  // the current behaviour; production code is not changed by this test.
+  const stale = chooseSenderCameraLayers({
+    globalLayer: "high",
+    senders: [
+      { id: "P1", videoLossPct: 0 },
+      { id: "P2" },
+      { id: "P3", videoLossPct: 12 },
+      { id: "P4", videoLossPct: 0 }
+    ],
+    previous: { P2: { cap: "low", raiseStreak: 0 } }
+  });
+  assert.deepEqual(stale.layers, { P2: "low", P3: "low" },
+    "one stale report with no loss figure must not lift P2 off low yet");
+  assert.deepEqual(stale.state.P2, { cap: "low", raiseStreak: 1 },
+    "a stale report counts as one raise sample toward high");
+}
+
 // Wiring: the per-sender caps are sent in the subscription message only when
 // non-empty, and are part of the payload compared before each send.
 for (const behavior of [
@@ -2213,7 +2305,7 @@ const functionBody = (source, header) => {
   const diagnosticsStart = appSource.indexOf("async function runDiagnosticsUpdate() {");
   const uplinkAwait = appSource.indexOf("await sampleCameraUplinkLoss();", diagnosticsStart);
   const peerGuard = appSource.indexOf("if (peer !== currentPeer) return;", uplinkAwait);
-  const nextWrite = appSource.indexOf("audioUplinkJitterMs = audioUplinkJitterFromReport(report);", uplinkAwait);
+  const nextWrite = appSource.indexOf("audioUplinkJitterMs = audioUplinkJitterFromReport(reportStats);", uplinkAwait);
   if (diagnosticsStart < 0 || uplinkAwait < 0 || peerGuard < 0 || peerGuard > nextWrite) {
     throw new Error("runDiagnosticsUpdate must re-check the peer after awaiting the uplink sample");
   }

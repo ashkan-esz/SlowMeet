@@ -12,6 +12,8 @@ assert.equal(initialsFor("Ada Lovelace"), "AL");
 assert.equal(initialsFor("Grace Brewster Murray Hopper"), "GB", "only the first two initials are shown");
 assert.equal(initialsFor("  alan   turing  "), "AT", "surrounding and repeated whitespace is ignored");
 assert.equal(initialsFor(""), "?", "a blank name should use the fallback initial");
+assert.equal(initialsFor("\u{1F600} Alice"), "\u{1F600}A", "an emoji initial is kept whole, not split into a surrogate");
+assert.equal(initialsFor("Ada \u{1F600}"), "A\u{1F600}", "a trailing emoji initial is kept whole");
 
 const helperSource = fs.readFileSync(require.resolve("../web/js/participant-identity.js"), "utf8");
 const browserWindow = {};
