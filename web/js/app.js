@@ -2986,9 +2986,18 @@ let selectedAudioUploadQuality = isAudioUploadQuality(storedAudioUploadQuality) 
 // The last camera quality that was not "off": Custom keeps its size from it
 // while the camera is off (screen share still resolves the Custom ladder).
 let lastCameraQuality = selectedCameraQuality === "off" ? "360p" : selectedCameraQuality;
+// The two lowest profiles protect the audio by their bitrate, not by their
+// frame rate. They sent 5 and 10 frames a second; a sender the ladder had
+// walked down on heavy upload loss then gave its viewers a third of the
+// frames a browser held at "high" gives on the same small budget (it keeps
+// 15 and shrinks the picture), for the same audio loss. With 10 and 15 a
+// viewer of three such senders got 32 to 36 of 45 frames a second at 20 %
+// loss in place of 22 to 23. Both at 15 gave 42 to 43, but on a link that
+// is full (300 kbit and 8 % loss) the listener then lost 13 % of the audio
+// against 10.5 to 11 % (docs/network-testing.md, B31).
 const profiles = [
-  { name: "very-slow", width: 240, height: 160, fps: 5, bitrate: 90000, audioBitrate: 24000 },
-  { name: "slow", width: 360, height: 240, fps: 10, bitrate: 180000, audioBitrate: 32000 },
+  { name: "very-slow", width: 240, height: 160, fps: 10, bitrate: 90000, audioBitrate: 24000 },
+  { name: "slow", width: 360, height: 240, fps: 15, bitrate: 180000, audioBitrate: 32000 },
   { name: "normal", width: 640, height: 360, fps: 15, bitrate: 400000, audioBitrate: 48000 },
   { name: "high", width: 854, height: 480, fps: 24, bitrate: 650000, audioBitrate: 96000 },
   { name: "very-good", width: 1280, height: 720, fps: 60, bitrate: 1800000, audioBitrate: 96000 },
