@@ -3,7 +3,9 @@ package webrtc
 import (
 	"io"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
@@ -11,6 +13,23 @@ import (
 )
 
 const nackTestSSRC = 0x1234
+
+// nackTestClock gives every look of a test its own time, one retry time
+// after the look before it, so a packet asked for at one look is due again
+// at the next.
+var nackTestClock = &nackLookClock{now: time.Unix(1_700_000_000, 0)}
+
+type nackLookClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *nackLookClock) next() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(nackRetry)
+	return c.now
+}
 
 // nackTestStream binds a stream that takes NACKs to the generator and
 // returns a function that delivers packets with the given sequence numbers
@@ -47,7 +66,7 @@ func nackTestStream(t *testing.T, generator *nackGenerator, ssrc uint32) func(se
 // stream's publisher for.
 func asked(generator *nackGenerator, ssrc uint32) []uint16 {
 	var sequences []uint16
-	for _, request := range generator.requests(1, make([]uint16, nackLogSize)) {
+	for _, request := range generator.requests(1, make([]uint16, nackLogSize), nackTestClock.next()) {
 		if request.MediaSSRC != ssrc {
 			continue
 		}
@@ -126,6 +145,89 @@ func TestNackGeneratorIgnoresMarksItDoesNotExpect(t *testing.T) {
 	deliver(1003)
 	if got := asked(generator, nackTestSSRC); !slices.Equal(got, []uint16{1001}) {
 		t.Fatalf("asked for %v after the stream went on; want 1001 alone", got)
+	}
+}
+
+// The generator looks more often than it asks again: a packet is asked for
+// at the first look after it went missing, and then left for the retry
+// time, in which its resend can come back. Looking often without that
+// asked for the same packet again before the resend could be there (two
+// to three times the resends at a look every 20 ms).
+func TestNackGeneratorLeavesAPacketItAskedForUntilTheRetryTime(t *testing.T) {
+	t.Parallel()
+	generator := newNackGenerator(3)
+	deliver := nackTestStream(t, generator, nackTestSSRC)
+	deliver(10, 12)
+	scratch := make([]uint16, nackLogSize)
+	start := time.Unix(1_800_000_000, 0)
+	requested := func(after time.Duration) int {
+		return len(generator.requests(1, scratch, start.Add(after)))
+	}
+
+	if requested(0) != 1 {
+		t.Fatal("the first look after a packet went missing did not ask for it")
+	}
+	for _, after := range []time.Duration{20, 40, 60, 80} {
+		if requested(after*time.Millisecond) != 0 {
+			t.Fatalf("asked again %d ms after the first request, before the retry time", after)
+		}
+	}
+	if requested(100*time.Millisecond) != 1 {
+		t.Fatal("did not ask again once the retry time had passed")
+	}
+	// A packet lost in the meantime is asked for at once, alone.
+	deliver(14)
+	requests := generator.requests(1, scratch, start.Add(120*time.Millisecond))
+	if len(requests) != 1 || len(requests[0].Nacks) != 1 || requests[0].Nacks[0].PacketID != 13 {
+		t.Fatalf("a look 20 ms after a retry asked for %+v; want the newly lost packet 13 alone", requests)
+	}
+}
+
+// A look can come a little early. That must not cost the packet a whole
+// look more: half a look of slack is allowed on the retry time.
+func TestNackGeneratorAsksAgainAtALookThatComesSlightlyEarly(t *testing.T) {
+	t.Parallel()
+	generator := newNackGenerator(3)
+	deliver := nackTestStream(t, generator, nackTestSSRC)
+	deliver(10, 12)
+	scratch := make([]uint16, nackLogSize)
+	start := time.Unix(1_800_000_000, 0)
+	if len(generator.requests(1, scratch, start)) != 1 {
+		t.Fatal("the first look did not ask")
+	}
+	if len(generator.requests(1, scratch, start.Add(nackRetry-3*time.Millisecond))) != 1 {
+		t.Fatal("a look 3 ms before the retry time did not ask again")
+	}
+}
+
+// A participant with its camera off has no stream to ask for anything, and
+// the generator does not look until one is bound; then it does.
+func TestNackGeneratorStartsLookingWhenAStreamIsBound(t *testing.T) {
+	t.Parallel()
+	generator := newNackGenerator(1)
+	generator.interval = time.Millisecond
+	written := make(chan *rtcp.TransportLayerNack, 4)
+	generator.BindRTCPWriter(interceptor.RTCPWriterFunc(func(packets []rtcp.Packet, _ interceptor.Attributes) (int, error) {
+		for _, packet := range packets {
+			if nack, ok := packet.(*rtcp.TransportLayerNack); ok {
+				written <- nack
+			}
+		}
+		return 0, nil
+	}))
+	t.Cleanup(func() { _ = generator.Close() })
+	// Long enough for many looks, had the loop been looking.
+	time.Sleep(20 * time.Millisecond)
+
+	deliver := nackTestStream(t, generator, nackTestSSRC)
+	deliver(10, 12)
+	select {
+	case request := <-written:
+		if request.MediaSSRC != nackTestSSRC || request.Nacks[0].PacketID != 11 {
+			t.Fatalf("wrote %+v; want a request for 11", request)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no request for a packet lost on a stream bound after the generator started")
 	}
 }
 

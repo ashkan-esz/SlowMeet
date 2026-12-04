@@ -19,10 +19,20 @@ const (
 	// nackLogSize is how many of the latest sequence numbers a stream's log
 	// covers, as in the library. A power of two.
 	nackLogSize = 512
-	// nackInterval is how often the generator looks for missing packets, as
-	// in the library. Looking every 50 ms was inside the spread of the runs
-	// and every 20 ms clearly worse (docs/network-testing.md).
-	nackInterval = 100 * time.Millisecond
+	// nackInterval is how often the generator looks for missing packets,
+	// and so how soon one is asked for the first time. The library looks
+	// every 100 ms. With a camera of 650 kbps on 10 % upload loss a look
+	// every 20 ms took the stops a viewer of three cameras saw in 30 s from
+	// 28 to 39 down to 10 to 21, and the frozen picture from 8 to 10 s to 3
+	// to 6 s, for 3 to 9 kbps more resends a sender (B32).
+	nackInterval = 20 * time.Millisecond
+	// nackRetry is how long a packet that was asked for is left before it
+	// is asked for again: the time a resend needs to come back, as before.
+	// Asking again at every look of 20 ms removed nearly every stop but
+	// drew two to three resends for each lost packet. Timing it to how long
+	// resends had been taking was tried twice and was worse at 20 % loss
+	// and on a link that is full (docs/network-testing.md).
+	nackRetry = 100 * time.Millisecond
 )
 
 // nackGenerator asks a publisher again for the packets of a stream that did
@@ -40,30 +50,43 @@ type nackGenerator struct {
 	interceptor.NoOp
 
 	maxRequests uint16
-	interval    time.Duration
+	// interval is how often the generator looks for missing packets; retry
+	// is how long it leaves a packet it has asked for before asking again.
+	interval time.Duration
+	retry    time.Duration
 
 	mu      sync.Mutex
 	streams map[uint32]*nackStream
 	started bool
 	closed  bool
 	done    chan struct{}
-	wg      sync.WaitGroup
+	// bound wakes the loop when a stream is bound while it has none.
+	bound chan struct{}
+	wg    sync.WaitGroup
 }
 
 // nackStream is what the generator knows of one incoming stream.
 type nackStream struct {
 	mu  sync.Mutex
 	log nackReceiveLog
-	// asked counts the requests made for each packet still missing.
-	asked map[uint16]uint16
+	// asked holds, for each packet still missing, how often it has been
+	// asked for and when last.
+	asked map[uint16]nackAsk
+}
+
+type nackAsk struct {
+	count uint16
+	at    time.Time
 }
 
 func newNackGenerator(maxRequests uint16) *nackGenerator {
 	return &nackGenerator{
 		maxRequests: maxRequests,
 		interval:    nackInterval,
+		retry:       nackRetry,
 		streams:     map[uint32]*nackStream{},
 		done:        make(chan struct{}),
+		bound:       make(chan struct{}, 1),
 	}
 }
 
@@ -87,10 +110,14 @@ func (g *nackGenerator) BindRemoteStream(info *interceptor.StreamInfo, reader in
 	if !streamTakesNacks(info) {
 		return reader
 	}
-	stream := &nackStream{asked: map[uint16]uint16{}}
+	stream := &nackStream{asked: map[uint16]nackAsk{}}
 	g.mu.Lock()
 	g.streams[info.SSRC] = stream
 	g.mu.Unlock()
+	select {
+	case g.bound <- struct{}{}:
+	default:
+	}
 
 	return interceptor.RTPReaderFunc(func(buffer []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
 		n, attributes, err := reader.Read(buffer, attributes)
@@ -165,11 +192,23 @@ func (g *nackGenerator) loop(writer interceptor.RTCPWriter) {
 	ticker := time.NewTicker(g.interval)
 	defer ticker.Stop()
 	for {
+		if !g.hasStreams() {
+			// Nobody to ask for anything (a participant with its camera
+			// off): no look until a stream is bound.
+			ticker.Stop()
+			select {
+			case <-g.done:
+				return
+			case <-g.bound:
+			}
+			ticker.Reset(g.interval)
+			continue
+		}
 		select {
 		case <-g.done:
 			return
-		case <-ticker.C:
-			for _, request := range g.requests(senderSSRC, missing) {
+		case now := <-ticker.C:
+			for _, request := range g.requests(senderSSRC, missing, now) {
 				// A failed write is a request not made; the next look asks
 				// again if the limit allows.
 				_, _ = writer.Write([]rtcp.Packet{request}, interceptor.Attributes{})
@@ -178,22 +217,33 @@ func (g *nackGenerator) loop(writer interceptor.RTCPWriter) {
 	}
 }
 
+func (g *nackGenerator) hasStreams() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.streams) > 0
+}
+
 // requests returns one NACK for every stream with packets still missing
-// that have not been asked for maxRequests times, and counts the requests.
-// scratch must hold nackLogSize sequence numbers.
-func (g *nackGenerator) requests(senderSSRC uint32, scratch []uint16) []*rtcp.TransportLayerNack {
+// that are due: not asked for yet, or asked for less than maxRequests times
+// and not within the retry time. It counts the requests. scratch must hold
+// nackLogSize sequence numbers.
+func (g *nackGenerator) requests(senderSSRC uint32, scratch []uint16, now time.Time) []*rtcp.TransportLayerNack {
 	var requests []*rtcp.TransportLayerNack
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// A look can come a little early; half a look of slack keeps a packet
+	// from waiting a whole look longer for that.
+	notBefore := now.Add(-(g.retry - g.interval/2))
 	for ssrc, stream := range g.streams {
-		if request := stream.request(senderSSRC, ssrc, g.maxRequests, scratch); request != nil {
+		if request := stream.request(senderSSRC, ssrc, g.maxRequests, scratch, now, notBefore); request != nil {
 			requests = append(requests, request)
 		}
 	}
 	return requests
 }
 
-func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratch []uint16) *rtcp.TransportLayerNack {
+func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratch []uint16, now, notBefore time.Time,
+) *rtcp.TransportLayerNack {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	missing := s.log.missing(scratch)
@@ -206,10 +256,14 @@ func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratc
 	}
 	count := 0
 	for _, sequence := range missing {
-		if maxRequests > 0 && s.asked[sequence] >= maxRequests {
+		ask := s.asked[sequence]
+		if maxRequests > 0 && ask.count >= maxRequests {
 			continue
 		}
-		s.asked[sequence]++
+		if ask.count > 0 && ask.at.After(notBefore) {
+			continue
+		}
+		s.asked[sequence] = nackAsk{count: ask.count + 1, at: now}
 		// Reuse the front of the scratch for what will be asked: count
 		// never runs ahead of the position being read.
 		missing[count] = sequence
