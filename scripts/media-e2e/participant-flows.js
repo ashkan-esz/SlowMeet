@@ -506,11 +506,11 @@ const scenarios = [
       await sidebar.waitFor({ state: "visible" });
       const focusOrder = await sidebar.evaluate((element) => [...element.querySelectorAll(
         "button, select, input, summary, textarea, [tabindex]"
-      )].filter((item) => !item.disabled && item.offsetParent !== null).length);
+      )].filter((item) => !item.disabled && item.offsetParent !== null && item.checkVisibility()).length);
       assert.ok(focusOrder > 1, "settings sidebar should expose multiple focus targets");
       await sidebar.evaluate((element) => {
         const focusable = [...element.querySelectorAll("button, select, input, summary, textarea, [tabindex]")]
-          .filter((item) => !item.disabled && item.offsetParent !== null);
+          .filter((item) => !item.disabled && item.offsetParent !== null && item.checkVisibility());
         focusable.at(-1).focus();
       });
       await page.keyboard.press("Tab");
@@ -518,7 +518,7 @@ const scenarios = [
       await page.keyboard.press("Shift+Tab");
       assert.equal(await sidebar.evaluate((element) => {
         const focusable = [...element.querySelectorAll("button, select, input, summary, textarea, [tabindex]")]
-          .filter((item) => !item.disabled && item.offsetParent !== null);
+          .filter((item) => !item.disabled && item.offsetParent !== null && item.checkVisibility());
         return document.activeElement === focusable.at(-1);
       }), true);
       await page.keyboard.press("Escape");

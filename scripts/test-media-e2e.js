@@ -2294,7 +2294,18 @@ async function activeVideoSenderID(page) {
     .find(({ sender }) => sender.track?.kind === "video")?.senderID ?? null);
 }
 
+// Settings groups start collapsed; scenarios drive the controls inside them,
+// so every group is expanded before the sidebar opens.
+async function expandSettingsGroups(page) {
+  await page.evaluate(() => {
+    for (const group of document.querySelectorAll("#meeting-sidebar details[data-settings-group]")) {
+      group.open = true;
+    }
+  });
+}
+
 async function openMeetingSidebar(page, trigger) {
+  await expandSettingsGroups(page);
   await page.locator(trigger).click();
   await page.waitForFunction(() => document.querySelector("#meeting-sidebar")?.getAttribute("aria-hidden") === "false",
     null, { timeout: 10000 });

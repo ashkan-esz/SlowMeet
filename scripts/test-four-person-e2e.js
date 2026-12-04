@@ -391,6 +391,13 @@ async function sendChat(page, text) {
 // The #more button toggles the settings sidebar, so open it only when the
 // panel is not already up (a previous scenario may have left it open).
 async function openSettingsPanel(page) {
+  // Settings groups start collapsed; scenarios drive the controls inside
+  // them, so every group is expanded before the visibility check.
+  await page.evaluate(() => {
+    for (const group of document.querySelectorAll("#meeting-sidebar details[data-settings-group]")) {
+      group.open = true;
+    }
+  });
   const quality = page.locator("#camera-quality");
   if (!(await quality.isVisible().catch(() => false))) {
     await page.locator("#more").click();

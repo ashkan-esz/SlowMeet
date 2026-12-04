@@ -1767,6 +1767,7 @@ function setOpenPanel(panel, trigger = null) {
   document.querySelectorAll("#meeting-sidebar > .settings-section").forEach((section) => {
     section.hidden = section.id === "people-section" ? nextPanel !== "people" : nextPanel !== "settings";
   });
+  syncBandwidthGroupHint();
   if (nextPanel === "people") renderPeopleList();
 }
 
@@ -1946,7 +1947,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Tab" && meeting.classList.contains("sidebar-open")) {
-    const focusable = [...meetingSidebar.querySelectorAll("button, select, input, summary, textarea, [tabindex]")].filter((element) => !element.disabled && element.offsetParent !== null);
+    const focusable = [...meetingSidebar.querySelectorAll("button, select, input, summary, textarea, [tabindex]")].filter((element) => !element.disabled && element.offsetParent !== null && !hiddenByClosedDetails(element));
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
@@ -3649,6 +3650,50 @@ closeSidebar.addEventListener("click", () => {
 sidebarBackdrop.addEventListener("click", () => {
   closeOpenPanel();
 });
+
+// A closed <details> keeps its content in the layout tree, so offsetParent is
+// still set on controls the user cannot reach. The sidebar focus trap must
+// skip them, or its "last" element is one that can never hold focus and Tab
+// leaves the sidebar. A closed group's own summary stays reachable.
+function hiddenByClosedDetails(element) {
+  let node = element;
+  for (;;) {
+    const details = node.parentElement?.closest("details:not([open])");
+    if (!details) return false;
+    if (!(node.tagName === "SUMMARY" && node.parentElement === details)) return true;
+    node = details;
+  }
+}
+
+// Settings groups start collapsed; the ones the user opened are remembered.
+const settingsGroupsStorageKey = "meeting.settingsGroups";
+const settingsGroupDetails = [...meetingSidebar.querySelectorAll("details[data-settings-group]")];
+const bandwidthGroupHint = document.querySelector("#bandwidth-group-hint");
+
+// The collapsed Bandwidth header names the current choices, so reading what
+// is selected needs no expanding. Setting a select's value from code fires no
+// change event, so the code paths that do it call this themselves.
+function syncBandwidthGroupHint() {
+  const labels = [profile, cameraQuality]
+    .map((select) => select?.selectedOptions[0]?.textContent.trim())
+    .filter(Boolean);
+  setTextIfChanged(bandwidthGroupHint, labels.join(" · "));
+}
+
+const rememberedSettingsGroups = window.SlowMeetSettingsGroups.parseOpenGroups(
+  readStoredValue(settingsGroupsStorageKey),
+  settingsGroupDetails.map((details) => details.dataset.settingsGroup));
+for (const details of settingsGroupDetails) {
+  details.open = rememberedSettingsGroups.includes(details.dataset.settingsGroup);
+  details.addEventListener("toggle", () => {
+    writeStoredValue(settingsGroupsStorageKey, window.SlowMeetSettingsGroups.serializeOpenGroups(
+      settingsGroupDetails.filter((group) => group.open).map((group) => group.dataset.settingsGroup)));
+    syncBandwidthGroupHint();
+  });
+}
+meetingSidebar.addEventListener("change", syncBandwidthGroupHint);
+syncBandwidthGroupHint();
+
 function setLocalVideoMirror(enabled) {
   const local = participantElements.get(localParticipantID);
   if (!local) return;
@@ -4330,12 +4375,14 @@ fetch("/config").then((response) => response.json()).then((config) => {
     if (!peer) adaptationLevel = selection.adaptationLevel;
   }
   videoLimitsChanged({ toTop: true });
+  syncBandwidthGroupHint();
   if (peer) applyProfile(profile.value, peer, screenStream || localStream);
 }).catch(() => {});
 if (storedProfile && [...profile.options].some((option) => option.value === storedProfile)) {
   profile.value = storedProfile;
 }
 if (cameraQuality) cameraQuality.value = selectedCameraQuality;
+syncBandwidthGroupHint();
 if (audioUploadQuality) audioUploadQuality.value = selectedAudioUploadQuality;
 if (profile.value === "custom") adaptationLevel = activeLadder().length - 1;
 refreshCameraConstraints();
@@ -8250,6 +8297,7 @@ leave.addEventListener("click", () => {
   profile.value = nextSelection.value;
   if (profile.value === "custom") adaptationLevel = activeLadder().length - 1;
   cameraQuality.value = selectedCameraQuality;
+  syncBandwidthGroupHint();
   audioOnly.checked = audioOnlyPreference;
   cameraBeforeAudioOnly = false;
   pendingCandidates.splice(0);

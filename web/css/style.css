@@ -1501,6 +1501,49 @@ html:has(.meeting-shell:not([hidden])) #root {
 .meeting-sidebar select, .chat-composer textarea { color: var(--lm-text); background: var(--lm-surface-hover); border-color: var(--lm-border); }
 .meeting-sidebar select:hover { border-color: var(--lm-accent); }
 .section-count { color: var(--lm-text-muted); background: var(--lm-surface-hover); }
+/* Collapsible settings groups: a header row that expands to its details. */
+.settings-group { padding-block: 0; }
+.settings-group > details > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding-block: 10px;
+  font-weight: 400;
+  list-style: none;
+  cursor: pointer;
+  border-radius: var(--lm-radius-sm);
+  -webkit-tap-highlight-color: transparent;
+}
+.settings-group > details > summary::-webkit-details-marker { display: none; }
+.settings-group > details > summary::after {
+  content: "";
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  margin-inline: 2px 4px;
+  border-block-end: 1.5px solid var(--lm-text-muted);
+  border-inline-end: 1.5px solid var(--lm-text-muted);
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform var(--lm-duration) ease, border-color var(--lm-duration) ease;
+}
+.settings-group > details[open] > summary::after { transform: translateY(2px) rotate(-135deg); }
+.settings-group > details > summary:hover::after { border-color: var(--lm-text); }
+.settings-group > details > summary h3 { flex: 1 1 auto; min-width: 0; margin: 0; }
+.settings-group__heading { display: grid; flex: 1 1 auto; gap: 2px; min-width: 0; }
+.settings-group__heading .eyebrow { color: var(--lm-text-muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; }
+.settings-group__heading h3 { font-size: 14px; }
+.connection-summary .settings-group__heading .setting-note { margin-block-start: 0; }
+.settings-group__hint { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--lm-text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.settings-group__body { padding-block: 2px 16px; }
+.settings-group .settings-group__body > :first-child { margin-block-start: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .settings-group > details > summary::after { transition: none; }
+}
+/* The visually hidden switch inputs sit past the row's end edge and made the
+   narrow sidebar scroll sideways; anchor them inside the row. */
+.meeting-sidebar .switch-row { position: relative; }
+.meeting-sidebar .switch-row input { inset-block-start: 0; inset-inline-end: 0; }
 .people-list__item { border-block-end-color: rgba(52, 64, 77, .7); }
 .people-list__name { color: var(--lm-text); }
 .people-list__name small, .people-list__state { color: var(--lm-text-muted); }

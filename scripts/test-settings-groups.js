@@ -1,0 +1,62 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {parseOpenGroups, serializeOpenGroups} = require("../web/js/settings-groups.js");
+
+const groups = ["status", "connection", "devices", "bandwidth", "diagnostics"];
+
+// The stored list is user-editable localStorage; every malformed value must
+// degrade to "everything collapsed" instead of throwing.
+assert.deepEqual(parseOpenGroups('["devices","bandwidth"]', groups), ["devices", "bandwidth"],
+  "a stored list parses to its ids");
+assert.deepEqual(parseOpenGroups('["bandwidth","devices"]', groups), ["devices", "bandwidth"],
+  "parsed ids follow the sidebar order, not the stored order");
+assert.deepEqual(parseOpenGroups('["devices","devices","removed-group"]', groups), ["devices"],
+  "unknown and repeated ids are dropped");
+assert.deepEqual(parseOpenGroups("", groups), [], "an empty string opens nothing");
+assert.deepEqual(parseOpenGroups("garbage", groups), [], "garbage opens nothing");
+assert.deepEqual(parseOpenGroups('{"devices":true}', groups), [], "a non-array value opens nothing");
+assert.deepEqual(parseOpenGroups('"devices"', groups), [], "a bare string opens nothing");
+assert.deepEqual(parseOpenGroups("[1,null,{}]", groups), [], "non-string entries open nothing");
+assert.deepEqual(parseOpenGroups(null, groups), [], "no stored value opens nothing");
+assert.deepEqual(parseOpenGroups(undefined, groups), [], "an undefined value opens nothing");
+assert.deepEqual(parseOpenGroups('["devices"]', undefined), [], "no known groups opens nothing");
+
+assert.equal(serializeOpenGroups(["devices", "bandwidth"]), '["devices","bandwidth"]',
+  "open ids serialize to a JSON array");
+assert.equal(serializeOpenGroups(["devices", "devices", "", null, 3]), '["devices"]',
+  "repeated, empty and non-string ids are not stored");
+assert.equal(serializeOpenGroups([]), "[]", "no open groups serialize to an empty array");
+assert.equal(serializeOpenGroups(null), "[]", "a missing list serializes to an empty array");
+assert.deepEqual(parseOpenGroups(serializeOpenGroups(["status", "diagnostics"]), groups),
+  ["status", "diagnostics"], "a serialized list round-trips");
+
+assert.equal(typeof globalThis.SlowMeetSettingsGroups.parseOpenGroups, "function",
+  "the module also exposes itself on globalThis for the browser");
+
+// The sidebar markup must offer exactly these groups, all collapsed until the
+// user (or the remembered list) opens them.
+const indexSource = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
+const markedGroups = [...indexSource.matchAll(/<details([^>]*)data-settings-group="([^"]+)"([^>]*)>/g)];
+assert.deepEqual(markedGroups.map((match) => match[2]), groups,
+  "index.html must carry the five settings groups in sidebar order");
+for (const match of markedGroups) {
+  assert.ok(!/\bopen\b/.test(match[1] + match[3]), `settings group ${match[2]} must start collapsed`);
+}
+const moduleScriptAt = indexSource.indexOf('<script defer src="/js/settings-groups.js"></script>');
+const appScriptAt = indexSource.indexOf('<script defer src="/js/app.js"></script>');
+assert.ok(moduleScriptAt !== -1, "index.html must load settings-groups.js");
+assert.ok(appScriptAt > moduleScriptAt, "settings-groups.js must load before app.js");
+
+const appSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "app.js"), "utf8");
+for (const behavior of [
+  "SlowMeetSettingsGroups.parseOpenGroups",
+  "SlowMeetSettingsGroups.serializeOpenGroups",
+  'details.addEventListener("toggle"',
+  // Controls inside a collapsed group keep an offsetParent, so the sidebar
+  // focus trap needs its own check or Tab escapes past the last header.
+  "element.offsetParent !== null && !hiddenByClosedDetails(element)"
+]) {
+  assert.ok(appSource.includes(behavior), `settings group behavior is missing: ${behavior}`);
+}
+console.log("Settings group tests passed");

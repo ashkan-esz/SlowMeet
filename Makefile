@@ -24,7 +24,7 @@ PODMAN_COMPOSE ?= podman compose -f podman-compose.yml
 	podman-check podman-build podman-up podman-turn-up podman-down podman-logs \
 	container-config container-parity image-build image-build-podman image-check release-preflight \
 	image-publish image-publish-docker image-publish-podman \
-	test-login-url test-path-memory test-weaknet test-weaknet-extended test-known-failing-go \
+	test-login-url test-path-memory test-settings-groups test-weaknet test-weaknet-extended test-known-failing-go \
 	test-media-e2e-four-netns test-media-e2e-four-netns-strict test-media-e2e-four-resilience test-media-e2e-four-resilience-slow \
 	test-media-e2e-four-reconnect test-media-e2e-four-reconnect-expiry test-soak-netns-strict
 
@@ -61,7 +61,7 @@ tidy: ## Synchronize Go module dependencies
 	$(GO) mod tidy
 
 test-js: ## Run all JavaScript checks
-	$(MAKE) test-js-syntax test-admin test-protocol test-connection-methods test-login-url test-opus-dtx test-video-quality test-video-codec test-relay-rotation test-plain-relay-probe test-path-memory test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-video-fit test-participant-identity test-connection-history test-media-fixes test-error-routing
+	$(MAKE) test-js-syntax test-admin test-protocol test-connection-methods test-login-url test-opus-dtx test-video-quality test-video-codec test-relay-rotation test-plain-relay-probe test-path-memory test-settings-groups test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-video-fit test-participant-identity test-connection-history test-media-fixes test-error-routing
 
 test-js-syntax: ## Syntax-check every browser JavaScript file
 	@status=0; \
@@ -107,6 +107,9 @@ test-builtin-turn-e2e: ## Verify TURN over UDP and TCP through the built-in rela
 
 test-path-memory: ## Test remembered direct-UDP failure freshness rules
 	$(NODE) scripts/test-path-memory.js
+
+test-settings-groups: ## Test the collapsible settings sidebar groups
+	$(NODE) scripts/test-settings-groups.js
 
 test-adaptation: ## Test media adaptation behavior
 	$(NODE) scripts/test-adaptation.js
