@@ -151,10 +151,11 @@
               <button id="mobile-receive-video" class="more-action" type="button" aria-pressed="true">Turn off incoming video</button>
             </div>
           </section>
-          <section id="connection-summary" class="settings-section settings-group connection-summary" data-panel="settings" data-level="connecting" aria-labelledby="connection-summary-title">
+          <section id="connection-summary" class="settings-section settings-group connection-summary" data-panel="settings" data-level="connecting" aria-labelledby="connection-group-title">
             <details data-settings-group="connection">
-            <summary><div class="settings-group__row"><div class="settings-group__heading"><span class="eyebrow">Connection</span><div class="settings-group__title-line"><span class="connection-summary-dot" aria-hidden="true"></span><h3 id="connection-summary-title">Connecting</h3></div><span id="connection-summary-copy" class="setting-note">Connecting to the room.</span></div><span id="connection-metrics-status" class="section-count">No sample</span></div></summary>
+            <summary><div class="settings-group__row"><h3 id="connection-group-title">Connection</h3><span id="connection-summary-title" class="settings-group__hint">Connecting</span></div></summary>
             <div class="settings-group__body">
+            <p id="connection-summary-copy" class="setting-note">Connecting to the room.</p>
             <p id="connection-active-path" class="setting-note">Using: measuring…</p>
             <p id="connection-preference" class="setting-note">Data preference: Automatic</p>
             <div class="setting-line">
@@ -171,6 +172,7 @@
             </div>
             <p id="settings-connection-method-help" class="setting-note" role="status">Choose a network path for this meeting.</p>
             <p class="setting-note incoming-video-help">Incoming video controls only what this device receives. Others can still see you if your camera is on.</p>
+            <div class="section-title-row connection-metrics-heading"><span class="connection-metrics-heading__label">Metrics</span><span id="connection-metrics-status" class="section-count">No sample</span></div>
             <dl id="connection-metrics" class="stats-list connection-metrics-list" aria-label="Connection metrics">
               <div><dt>Status</dt><dd id="metric-status">Connecting</dd></div>
               <div><dt>ICE</dt><dd id="metric-ice-state">No sample</dd></div>

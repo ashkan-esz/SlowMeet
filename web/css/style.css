@@ -1041,10 +1041,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 .rail-header { padding-block-end: 8px; border-block-end-color: var(--lm-border); }
 .rail-header h2, .settings-section h3 { color: var(--lm-text); }
 .rail-header .eyebrow, .device-row label, .setting-line label, .stats-list dt { color: var(--lm-text-dim); }
-.connection-summary-heading, .section-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.connection-summary-heading { justify-content: flex-start; }
-.connection-summary-heading h3 { margin: 2px 0 0; font-size: 14px; }
-.connection-summary-dot { width: 10px; height: 10px; flex: 0 0 auto; background: var(--lm-success); border-radius: 50%; box-shadow: 0 0 0 4px rgba(99, 214, 156, .12); }
+.section-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .connection-summary .setting-note { margin-block-start: 10px; }
 .settings-section { border-block-end-color: var(--lm-border); }
 .meeting-sidebar select, .chat-composer textarea { color: var(--lm-text); background: var(--lm-surface-2); border-color: var(--lm-border); }
@@ -1493,10 +1490,6 @@ html:has(.meeting-shell:not([hidden])) #root {
 .rail-header h2, .settings-section h3 { color: var(--lm-text); }
 .rail-header .eyebrow, .device-row label, .setting-line label, .stats-list dt,
 .setting-note, .switch-row small, .chat-message__meta { color: var(--lm-text-muted); }
-.connection-summary-dot { background: var(--lm-text-muted); box-shadow: 0 0 0 4px rgba(170, 181, 194, .12); }
-.connection-summary[data-level="good"] .connection-summary-dot { background: var(--lm-success); box-shadow: 0 0 0 4px rgba(98, 211, 154, .12); }
-.connection-summary[data-level="fair"] .connection-summary-dot { background: var(--lm-warning); box-shadow: 0 0 0 4px rgba(242, 198, 109, .12); }
-.connection-summary[data-level="poor"] .connection-summary-dot { background: var(--lm-danger); box-shadow: 0 0 0 4px rgba(239, 101, 109, .12); }
 .settings-section { border-block-end-color: var(--lm-border); }
 .meeting-sidebar select, .chat-composer textarea { color: var(--lm-text); background: var(--lm-surface-hover); border-color: var(--lm-border); }
 .meeting-sidebar select:hover { border-color: var(--lm-accent); }
@@ -1529,19 +1522,13 @@ html:has(.meeting-shell:not([hidden])) #root {
 .settings-group > details[open] > summary > .settings-group__row::after { transform: translateY(2px) rotate(-135deg); }
 .settings-group > details > summary:hover > .settings-group__row::after { border-color: var(--lm-text); }
 .settings-group__row h3 { flex: 1 1 auto; min-width: 0; margin: 0; }
-.settings-group__heading { display: grid; flex: 1 1 auto; gap: 3px; min-width: 0; }
-.settings-group__heading .eyebrow { color: var(--lm-text-muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; }
-/* The status dot sits on the title line, so every group title starts at the
-   same edge. Its margin leaves room for the dot's halo. */
-.settings-group__title-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.settings-group__title-line .connection-summary-dot { margin-inline-start: 4px; }
-.settings-group__title-line h3 { flex: 0 1 auto; font-size: 14px; }
-.connection-summary .settings-group__heading .setting-note { margin-block-start: 0; }
 .settings-group__hint { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--lm-text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .settings-group__body { padding-block: 2px 16px; }
 .settings-group .settings-group__body > :first-child { margin-block-start: 0; }
 /* The connection group lists its live metrics under the path controls. */
-.settings-group__body .connection-metrics-list { margin-block: 14px 0; padding-block-start: 8px; border-block-start: 1px solid var(--lm-border); }
+.connection-metrics-heading { margin-block-start: 14px; padding-block-start: 12px; border-block-start: 1px solid var(--lm-border); }
+.connection-metrics-heading__label { color: var(--lm-text); font-size: 12px; font-weight: 700; }
+.settings-group__body .connection-metrics-list { margin-block: 6px 0; }
 @media (prefers-reduced-motion: reduce) {
   .settings-group__row::after { transition: none; }
 }
@@ -1565,12 +1552,8 @@ html:has(.meeting-shell:not([hidden])) #root {
   .mobile-more-actions .more-action { height: 100%; padding-block: 8px; line-height: 1.25; text-align: start; white-space: normal; }
   .settings-group__row { min-height: 52px; }
   .settings-group__row h3 { font-size: 15px; }
-  /* The Live status header is one row like the others: no eyebrow, and its
-     description shows only once the group is expanded. */
-  .settings-group__title-line h3 { font-size: 15px; }
-  .settings-group__heading .eyebrow { display: none; }
-  .connection-summary details:not([open]) .settings-group__heading .setting-note { display: none; }
   .settings-group__hint { font-size: 13px; }
+  .connection-metrics-heading__label { font-size: 14px; }
   .meeting-sidebar .section-count { font-size: 12px; }
   .meeting-sidebar .setting-note { font-size: 13px; }
   .meeting-sidebar .device-row,
