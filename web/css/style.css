@@ -1540,6 +1540,8 @@ html:has(.meeting-shell:not([hidden])) #root {
 .settings-group__hint { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--lm-text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .settings-group__body { padding-block: 2px 16px; }
 .settings-group .settings-group__body > :first-child { margin-block-start: 0; }
+/* The connection group lists its live metrics under the path controls. */
+.settings-group__body .connection-metrics-list { margin-block: 14px 0; padding-block-start: 8px; border-block-start: 1px solid var(--lm-border); }
 @media (prefers-reduced-motion: reduce) {
   .settings-group__row::after { transition: none; }
 }
@@ -1563,8 +1565,11 @@ html:has(.meeting-shell:not([hidden])) #root {
   .mobile-more-actions .more-action { height: 100%; padding-block: 8px; line-height: 1.25; text-align: start; white-space: normal; }
   .settings-group__row { min-height: 52px; }
   .settings-group__row h3 { font-size: 15px; }
-  .settings-group__title-line h3 { font-size: 16px; }
-  .settings-group__heading .eyebrow { font-size: 11px; }
+  /* The Live status header is one row like the others: no eyebrow, and its
+     description shows only once the group is expanded. */
+  .settings-group__title-line h3 { font-size: 15px; }
+  .settings-group__heading .eyebrow { display: none; }
+  .connection-summary details:not([open]) .settings-group__heading .setting-note { display: none; }
   .settings-group__hint { font-size: 13px; }
   .meeting-sidebar .section-count { font-size: 12px; }
   .meeting-sidebar .setting-note { font-size: 13px; }

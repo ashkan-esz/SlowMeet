@@ -3,14 +3,18 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {parseOpenGroups, serializeOpenGroups} = require("../web/js/settings-groups.js");
 
-const groups = ["status", "connection", "devices", "bandwidth", "diagnostics"];
+const groups = ["connection", "bandwidth", "devices", "diagnostics"];
 
 // The stored list is user-editable localStorage; every malformed value must
 // degrade to "everything collapsed" instead of throwing.
-assert.deepEqual(parseOpenGroups('["devices","bandwidth"]', groups), ["devices", "bandwidth"],
+assert.deepEqual(parseOpenGroups('["bandwidth","devices"]', groups), ["bandwidth", "devices"],
   "a stored list parses to its ids");
-assert.deepEqual(parseOpenGroups('["bandwidth","devices"]', groups), ["devices", "bandwidth"],
+assert.deepEqual(parseOpenGroups('["devices","bandwidth"]', groups), ["bandwidth", "devices"],
   "parsed ids follow the sidebar order, not the stored order");
+// Live status and Connection were separate groups once; a list stored then
+// still names "status", which no longer exists.
+assert.deepEqual(parseOpenGroups('["status","connection","devices"]', groups), ["connection", "devices"],
+  "an id from an older sidebar layout is dropped");
 assert.deepEqual(parseOpenGroups('["devices","devices","removed-group"]', groups), ["devices"],
   "unknown and repeated ids are dropped");
 assert.deepEqual(parseOpenGroups("", groups), [], "an empty string opens nothing");
@@ -28,8 +32,8 @@ assert.equal(serializeOpenGroups(["devices", "devices", "", null, 3]), '["device
   "repeated, empty and non-string ids are not stored");
 assert.equal(serializeOpenGroups([]), "[]", "no open groups serialize to an empty array");
 assert.equal(serializeOpenGroups(null), "[]", "a missing list serializes to an empty array");
-assert.deepEqual(parseOpenGroups(serializeOpenGroups(["status", "diagnostics"]), groups),
-  ["status", "diagnostics"], "a serialized list round-trips");
+assert.deepEqual(parseOpenGroups(serializeOpenGroups(["connection", "diagnostics"]), groups),
+  ["connection", "diagnostics"], "a serialized list round-trips");
 
 assert.equal(typeof globalThis.SlowMeetSettingsGroups.parseOpenGroups, "function",
   "the module also exposes itself on globalThis for the browser");
@@ -39,7 +43,7 @@ assert.equal(typeof globalThis.SlowMeetSettingsGroups.parseOpenGroups, "function
 const indexSource = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
 const markedGroups = [...indexSource.matchAll(/<details([^>]*)data-settings-group="([^"]+)"([^>]*)>/g)];
 assert.deepEqual(markedGroups.map((match) => match[2]), groups,
-  "index.html must carry the five settings groups in sidebar order");
+  "index.html must carry the four settings groups in sidebar order");
 for (const match of markedGroups) {
   assert.ok(!/\bopen\b/.test(match[1] + match[3]), `settings group ${match[2]} must start collapsed`);
 }
