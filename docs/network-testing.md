@@ -429,7 +429,7 @@ what should change. Fixing an issue means flipping that assertion.
   lost packets) and 13 times at 20 % (of about 1300). The server asks for
   such a packet again, so it costs one resend and 100 ms each time.
 
-- **Fixed: B1–B9 and B11–B33.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B34.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -1195,6 +1195,35 @@ what should change. Fixing an issue means flipping that assertion.
     not measured here (its own runs are in
     `docs/two-good-two-bad-options.md`, item 13).
     `scripts/test-media-fixes.js` asks that the line stays out.
+  - B34, a shared screen frozen for six seconds and then shrunk after a
+    codec change: seen in the live check of 5 December (the screen changed
+    from AV1 to VP9: "0 of 64" frames in the next 12 s) and reproduced
+    locally 3 of 3 with no loss. That zero is partly the check's counting
+    (the viewer's old stream ends in the window and takes its count with
+    it). Counted stream by stream, second by second, a 1920x1080 share:
+
+    | after AV1 to VP9 | requests to the sender in the first second | keyframes made | no new frame for | then |
+    | --- | --- | --- | --- | --- |
+    | before | 3 | 3 | about 6 s (the viewer had 2 frames) | shrunk to 1280x720, 10 fps, stays there |
+    | repeats 1 s apart (now) | 1 | 2 | about 4 s | 1920x1080, 10 fps |
+
+    The server asks a publisher for a keyframe up to three times, 250 ms
+    apart, and stops once one has started to arrive (`keyFrameComing`,
+    B23). A camera's does within 250 ms. A full-size screen's does not
+    right after a codec change, so all three went out, the browser made
+    three full keyframes in a second and then encoded nothing while it
+    paid for them, and the page, taking the encoder for starved, shrank
+    the share (B21). The repeats to a screen are now a second apart
+    (`screenKeyFrameRetryDelay`, `keyFrameRetryDelay` in
+    `internal/media/router.go`); a camera's stay at 250 ms.
+    VP9 to AV1 has no stall. AV1 to H.264 is not this and is unchanged:
+    one request before and after, and the encoder gives nothing until the
+    page shrinks the share at about 6 s. Still two keyframes for one
+    request, and about 4 s without a frame: the first request reaches the
+    browser while its new encoder is making its first keyframe anyway.
+    Headless Chrome with software encoders on one machine; a generated
+    screen in which a small counter changes.
+    `TestScreenKeyFrameRequestsAreRepeatedMoreSlowly`.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
@@ -1656,7 +1685,9 @@ and then VP9 after a codec change; run it only on an empty room).
   150 of 150 encoded frames decoded in 10 s, no packet lost. Screen in
   AV1: 119 of 120 in 12 s. Screen in VP9 after the change: 0 of 64 in the
   first 12 s, 118 of 120 in the next once the sender had shrunk the
-  picture (scale 1.5), which is what the check allows for. On the server
+  picture (scale 1.5), which is what the check allows for (what that
+  zero was is B34: about six seconds without a frame, found and mended
+  after this deploy, so not in it). On the server
   afterwards: no frame dropped for any reason, no mailbox drop, 7
   keyframes, no NACK relayed, no error in the log. The path from the
   test machine to that server lost nothing, so this shows that the build
