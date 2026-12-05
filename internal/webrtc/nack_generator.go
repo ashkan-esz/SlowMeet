@@ -23,8 +23,8 @@ const (
 	// and so how soon one is asked for the first time. The library looks
 	// every 100 ms. With a camera of 650 kbps on 10 % upload loss a look
 	// every 20 ms took the stops a viewer of three cameras saw in 30 s from
-	// 28 to 39 down to 10 to 21, and the frozen picture from 8 to 10 s to 3
-	// to 6 s, for 3 to 9 kbps more resends a sender (B32).
+	// 28 to 37 down to 10 to 21, and the frozen picture from 8 to 10 s to 3
+	// to 6 s, for a few kbps more resends a sender (B32).
 	nackInterval = 20 * time.Millisecond
 	// nackRetry is how long a packet that was asked for is left before it
 	// is asked for again: the time a resend needs to come back, as before.

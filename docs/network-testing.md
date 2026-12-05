@@ -384,9 +384,10 @@ what should change. Fixing an issue means flipping that assertion.
   on Automatic gets is in B31's table: level with held senders at 5 and
   10 %, 32 to 36 of 45 frames a second at 20 % against 40 held.
 
-- **Measured: how soon the server asks for a lost packet stays, how often
-  went from twice to three and then five times** (every 100 ms; B25, B29, B30). The table
-  is from before B29, with two requests as the setting. With the busy camera of B28,
+- **Measured: how often the server asks for a lost packet went from twice
+  to three and then five times, and how soon from within 100 ms to within
+  20** (B25, B29, B30, B32). The table is from before B29, with two requests
+  as the setting and the library's generator. With the busy camera of B28,
   three senders on 10 % upload loss held at "high", two runs each, what the
   viewer got of 45 frames a second:
 
@@ -399,8 +400,9 @@ what should change. Fixing an issue means flipping that assertion.
   | every 100 ms, four times | 160 ms | 43.2, 44.6 fps | 37.0, 35.6 s | 1, 0 | 120–166 kbps |
 
   Asking every 50 ms is inside the spread of two runs; every 20 ms is
-  clearly worse, and why is not known (the senders resent as much, so the
-  requests were answered). Four requests on the slow round trip gave 1 to
+  clearly worse. Why was not known then; B32 found it: that generator
+  asked twice within 40 ms and gave up, so a packet whose resends were
+  both lost stayed lost. Four requests on the slow round trip gave 1 to
   8 frames a second more in runs that differ by 6 among themselves, for
   twice the resends; not enough by itself, and B29 then measured the short
   round trip. On the slow round
@@ -417,14 +419,26 @@ what should change. Fixing an issue means flipping that assertion.
   `MEDIA_E2E_RESEND_DELAY` sets the delay of the bad link in
   `resends-under-upload-loss`.
 
-- **Open, from the code: a resend that comes while the next frame but one
-  is arriving is dropped.** A late packet is passed on when its timestamp
-  is not after the last frame that went out; one whose frame lies between
-  that and the frame being put together is ignored by the frame buffer
-  (`videoFrameBuffer.add`). The server asks twice, 100 ms apart, so the
-  second resend usually gets through. Not measured.
+- **Measured and left as it is: a resend that comes while the next frame
+  but one is arriving is dropped.** A late packet is passed on when its
+  timestamp is not after the last frame that completed; one whose frame
+  lies between that and the frame being put together is ignored by the
+  frame buffer (`videoFrameBuffer.add`), which happens when the frame after
+  it has lost its last packet too. Counted with the busy camera, three
+  senders held at "high": once in 30 s at 10 % upload loss (of about 700
+  lost packets) and 13 times at 20 % (of about 1300). The server asks for
+  such a packet again, so it costs one resend and 100 ms each time.
 
-- **Fixed: B1–B9 and B11–B31.** Their tests now enforce the fix without a gate.
+- **Open, seen in passing: on the full link the listener loses more audio
+  than two days before.** `thin-uplink` (300 kbit and 8 %, shared by the
+  three senders, Automatic, the busy camera): 8 to 15 % of the audio lost
+  per sender, mean about 11, in six runs on 3 December; 12 to 29 %, mean
+  19.4, in four runs on 5 December with the same request setting. The
+  senders at the floor put 96 to 119 kbps on the wire against 77 to 94.
+  In between came a rebase onto other work (a separate audio upload
+  quality, browsers starting on Automatic) and a reboot. Not traced.
+
+- **Fixed: B1–B9 and B11–B32.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -1117,6 +1131,48 @@ what should change. Fixing an issue means flipping that assertion.
     The same two profiles are what a user gets who picks "slow" or "very
     slow" by hand. Audio loss at 20 % is 18 to 22 % in every column: audio
     is not resent. Random loss on an emulated link and a noisy picture.
+  - B32, a lost packet waiting up to 100 ms before it was asked for: what
+    was left after B30 on a lossy upload is short stops, each a frame
+    waiting for one resend. The generator looked for gaps every 100 ms.
+    It now looks every 20 ms and leaves a packet it has asked for alone
+    for 100 ms, as before (`nackInterval`, `nackRetry` in
+    `internal/webrtc/nack_generator.go`); one with no stream to ask for
+    does not look at all. Busy camera of B28, three senders held at "high",
+    30 s, the viewer at 45 of 45 frames a second unless said:
+
+    | upload loss | the server looks, asks again after | stops | frozen, summed | resent per sender |
+    | --- | --- | --- | --- | --- |
+    | 10 % | every 100 ms, 100 ms (before) | 28, 31, 33, 34, 37 | 7.9, 8.4, 8.8, 8.8, 10.3 s | 65–81 kbps |
+    | 10 % | every 20 ms, 100 ms (now) | 21, 10 | 5.9, 2.9 s | 68–77 kbps |
+    | 10 % | every 50 ms, 50 ms | 4 | 1.0 s | 84–92 kbps |
+    | 10 % | every 20 ms, 20 ms | 0, 1 | 0, 0.2 s | 164–210 kbps |
+    | 10 % | every 20 ms, timed to resends, smoothed | 41, 49 | 13.4, 16.9 s | 65–82 kbps |
+    | 10 % | every 20 ms, timed to the quickest resend | 5, 5 | 1.2, 1.2 s | 89–106 kbps |
+    | 20 % | every 100 ms, 100 ms (before) | 58, 39 | 16.3, 13.0 s | 81–98 kbps |
+    | 20 % | every 20 ms, 100 ms (now) | 51, 47 | 14.5, 14.3 s | 82–106 kbps |
+    | 20 % | every 20 ms, timed to resends, smoothed | 106 | 43.4 s | 67–96 kbps |
+    | 20 % | every 20 ms, timed to the quickest resend | 10; 37 fps, 5 keyframes | 14.2 s | 121–131 kbps |
+
+    The first request sooner is worth a third to two thirds of the stops
+    at 10 % and nothing clear at 20 %. Most of the stops that are left are
+    the second try: one resend in ten is lost itself and waits the 100 ms.
+    Asking again sooner removes them and was not kept. At every look it
+    draws two to three resends a lost packet. Timed to how long resends
+    take, smoothed, every resend that answered a second request pushed the
+    time up and it ended longer than 100 ms. Timed to the quickest of the
+    latest sixteen it worked at 10 %, but at 20 % the five requests are
+    spent within 200 ms and the viewer lost frames and got keyframes
+    again, and on the full link the listener lost 15 to 25 % of the audio.
+    On `thin-uplink`, Automatic, same day, four runs each: 19.4 % of the
+    audio lost per sender with the old setting (12 to 29), 14.4 % with the
+    new (11.5 to 18.4).
+    `TestNackGeneratorLeavesAPacketItAskedForUntilTheRetryTime`,
+    `TestNackGeneratorAsksAgainAtALookThatComesSlightlyEarly`,
+    `TestNackGeneratorStartsLookingWhenAStreamIsBound`.
+    On a round trip of 160 ms, one run: 108 stops and 30.0 s frozen against
+    115 to 131 and about 40 s before; the round trip is most of the wait
+    there. Resends stay at about 18 % of the stream. Random loss on an
+    emulated link and a noisy picture.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
