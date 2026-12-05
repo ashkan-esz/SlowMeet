@@ -429,16 +429,7 @@ what should change. Fixing an issue means flipping that assertion.
   lost packets) and 13 times at 20 % (of about 1300). The server asks for
   such a packet again, so it costs one resend and 100 ms each time.
 
-- **Open, seen in passing: on the full link the listener loses more audio
-  than two days before.** `thin-uplink` (300 kbit and 8 %, shared by the
-  three senders, Automatic, the busy camera): 8 to 15 % of the audio lost
-  per sender, mean about 11, in six runs on 3 December; 12 to 29 %, mean
-  19.4, in four runs on 5 December with the same request setting. The
-  senders at the floor put 96 to 119 kbps on the wire against 77 to 94.
-  In between came a rebase onto other work (a separate audio upload
-  quality, browsers starting on Automatic) and a reboot. Not traced.
-
-- **Fixed: B1–B9 and B11–B32.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B33.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -1173,6 +1164,37 @@ what should change. Fixing an issue means flipping that assertion.
     115 to 131 and about 40 s before; the round trip is most of the wait
     there. Resends stay at about 18 % of the stream. Random loss on an
     emulated link and a noisy picture.
+  - B33, a high network priority on the audio sender costing the audio on
+    a full link: seen in passing in B32's runs. On `thin-uplink` (300 kbit
+    and 8 %, shared by the three senders, Automatic, the busy camera) the
+    listener lost 8 to 15 % of each sender's audio on 3 December and 12 to
+    29 % on 5 December with the same request setting; in between came a
+    rebase onto about 150 commits of other work and a reboot. The code of
+    3 December and master, turn about on one afternoon, say it is the code.
+    The senders at the lowest level send half again as much video on
+    master for about the same send estimate (58 to 98 kbps against 74 to
+    84), three of them overfill the link, a queue builds and the audio
+    pays. `c5db27a` set `priority` and `networkPriority` to "high" on the
+    audio sender, so that audio wins the send budget on a thin uplink
+    (`applyAudioSenderBitrate`, `web/js/app.js`). Each line by itself:
+
+    | audio sender | audio lost per sender | video per sender at the floor | on the wire | round trip |
+    | --- | --- | --- | --- | --- |
+    | code of 3 December (neither), four runs | 9.7–12.5 %, mean 11.3 | 38–49 kbps | 79–87 kbps | 60–71 ms |
+    | master (both), four runs | 12–24 %, mean 18.4 | 58–85 kbps | 91–132 kbps | 60–101 ms |
+    | master, neither, two runs | 8–10.2 % | 43–49 kbps | 83–86 kbps | 60–67 ms |
+    | master, `priority` only, two runs | 9.6–11.5 % | 42–48 kbps | 76–89 kbps | 60–64 ms |
+    | master, `networkPriority` only, two runs | 12.2–25.5 % | 59–69 kbps | 97–105 kbps | 88–106 ms |
+    | after the change, four runs | 8.2–11.5 %, mean 9.9 | 37–48 kbps | 76–87 kbps | 60 ms |
+
+    `networkPriority` is taken out; `priority` stays. Why a mark for
+    routers changes how much the camera sends is not known: the emulated
+    link sorts packets by port (`roomQdiscCommands` in
+    `scripts/netem-tiers.js`), not by the mark. One machine and one
+    emulated link; whether `priority` alone buys the audio anything is
+    not measured here (its own runs are in
+    `docs/two-good-two-bad-options.md`, item 13).
+    `scripts/test-media-fixes.js` asks that the line stays out.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
