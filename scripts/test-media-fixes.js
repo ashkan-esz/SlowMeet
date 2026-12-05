@@ -576,8 +576,11 @@ assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.maxBitrate = audioBit
   "the audio sender path must keep its bitrate cap");
 assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.priority = "high";/,
   "the audio sender path must set priority high");
-assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.networkPriority = "high";/,
-  "the audio sender path must set networkPriority high");
+// networkPriority "high" on the audio sender made the cameras send half
+// again as much at the lowest level and cost the audio on a full shared
+// link (B33); it must not come back unmeasured.
+assert.doesNotMatch(audioSenderLoop, /encodings\[0\]\.networkPriority\s*=/,
+  "the audio sender path must not set networkPriority (B33: it raised audio loss on a full link from 10 % to 18 %)");
 
 
 checkSpeakerOutputSinks().then(() => {

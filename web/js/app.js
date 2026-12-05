@@ -7176,8 +7176,13 @@ async function applyAudioSenderBitrate(targetPeer, audioBitrate) {
     // On a thin uplink the audio stream should win the send budget over the
     // camera. priority changes allocation between streams, not buffering, so
     // no delay is added.
+    // networkPriority is left alone on purpose. Set to "high" beside this it
+    // made each camera send half again as much at the lowest level (58 to 85
+    // kbps against 43 to 49) with the same send estimate; three senders on
+    // one link of 300 kbit then overfilled it and the listener lost 18 % of
+    // the audio against 10 % (docs/network-testing.md, B33). priority alone
+    // does not do that.
     parameters.encodings[0].priority = "high";
-    parameters.encodings[0].networkPriority = "high";
     await sender.setParameters(parameters).catch(() => {});
   }
 }
