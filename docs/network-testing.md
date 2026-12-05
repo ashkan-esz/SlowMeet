@@ -1643,6 +1643,26 @@ Remove impairment after every test:
 sudo tc qdisc del dev IFACE root
 ```
 
+## Deployed check
+
+What the tests above measure is an emulated link on one machine. The
+deployed server is checked with one real call after each deploy:
+`node scripts/live-call-check.js https://<host>` (two headless Chrome
+participants with cameras, one sharing a generated 1920x1080 screen, AV1
+and then VP9 after a codec change; run it only on an empty room).
+
+- **5 December 2026, `0e7c76c`** (from `0f233bd` of 24 November; B24 to
+  B33 and the other work in between). `RESULT: OK`. Cameras both ways:
+  150 of 150 encoded frames decoded in 10 s, no packet lost. Screen in
+  AV1: 119 of 120 in 12 s. Screen in VP9 after the change: 0 of 64 in the
+  first 12 s, 118 of 120 in the next once the sender had shrunk the
+  picture (scale 1.5), which is what the check allows for. On the server
+  afterwards: no frame dropped for any reason, no mailbox drop, 7
+  keyframes, no NACK relayed, no error in the log. The path from the
+  test machine to that server lost nothing, so this shows that the build
+  runs and a call passes there; it does not show the repairs of B26 to
+  B32 at work.
+
 ## Expected behavior
 
 | Available bandwidth | Expected result |
