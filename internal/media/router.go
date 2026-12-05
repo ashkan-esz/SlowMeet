@@ -455,7 +455,18 @@ type videoKeyFrameRetry struct {
 }
 
 const (
-	videoKeyFrameRetryDelay   = 250 * time.Millisecond
+	videoKeyFrameRetryDelay = 250 * time.Millisecond
+	// screenKeyFrameRetryDelay is the same for a shared screen. The repeats
+	// stop once a keyframe has started to arrive (keyFrameComing). A
+	// camera's does within 250 ms; a 1920x1080 screen's does not, least of
+	// all right after a codec change, so all three requests went out, the
+	// browser made three full keyframes in a second, and then encoded
+	// nothing for about five more while it paid for them. The viewer saw
+	// two frames in six seconds, and the page, taking the encoder for
+	// starved, shrank the share to 1280x720 for good. With a second
+	// between the requests one reaches the sender, the stall is about four
+	// seconds and the share stays at full size (B34).
+	screenKeyFrameRetryDelay  = time.Second
 	videoKeyFrameRequestCount = 3
 	maxVideoFrameBufferBytes  = 16 << 20
 	// maxQueuedVideoFrames is how many complete frames wait for the pacer.
@@ -1248,11 +1259,20 @@ func (r *Router) scheduleVideoKeyFrameRetryLocked(pub *publication, receiverID s
 		startedAt:   time.Now().UnixNano(),
 		onError:     onError,
 	}
-	request.timer = time.AfterFunc(videoKeyFrameRetryDelay, func() {
+	request.timer = time.AfterFunc(pub.keyFrameRetryDelay(), func() {
 		r.retryVideoKeyFrame(key, request)
 	})
 	r.videoKeyFrameRetries[key] = request
 	return request
+}
+
+// keyFrameRetryDelay is how long the server waits before it repeats a
+// keyframe request to this publication's sender.
+func (pub *publication) keyFrameRetryDelay() time.Duration {
+	if pub.role == SourceRoleScreen {
+		return screenKeyFrameRetryDelay
+	}
+	return videoKeyFrameRetryDelay
 }
 
 func (r *Router) retryVideoKeyFrame(key videoKeyFrameRequestKey, request *videoKeyFrameRetry) {
@@ -1283,7 +1303,7 @@ func (r *Router) retryVideoKeyFrame(key videoKeyFrameRequestKey, request *videoK
 		// Re-arm the same timer: its callback is this function with the same
 		// key and request, and request.timer is set before any callback can
 		// run (scheduleVideoKeyFrameRetryLocked holds r.mu across both).
-		request.timer.Reset(videoKeyFrameRetryDelay)
+		request.timer.Reset(request.publication.keyFrameRetryDelay())
 	}
 	r.mu.Unlock()
 
