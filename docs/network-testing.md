@@ -1693,6 +1693,12 @@ and then VP9 after a codec change; run it only on an empty room).
   test machine to that server lost nothing, so this shows that the build
   runs and a call passes there; it does not show the repairs of B26 to
   B32 at work.
+- **5 December 2026, later, `d27c764`** (B34 on top of the above).
+  `RESULT: OK`. Cameras both ways: 150 of 150. Screen in AV1: 117 of 120
+  in 12 s. Screen in VP9 after the change: 121 of 120 in the first 12 s,
+  at full size (scale 1), where the deploy before it read 0 of 64 and
+  needed the picture shrunk. No frame or mailbox drop on the server, 5
+  keyframes (7 before), no error in the log.
 
 ## Expected behavior
 
