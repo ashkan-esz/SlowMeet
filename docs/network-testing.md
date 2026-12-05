@@ -439,7 +439,14 @@ what should change. Fixing an issue means flipping that assertion.
   are not it. Tried and without effect: the server not sending its own
   request while a keyframe has started to arrive (`keyFrameComing` in
   `writeVideoKeyFrame`); the request still came and the second keyframe
-  with it. Where that request comes from is not found.
+  with it. The request is the viewer's own and it is needed: the server
+  has the sender's first H.264 keyframe at second 1, the viewer has
+  received no frame at all by second 4 and asks every 200 ms (1, 6, 11
+  requests by seconds 2, 3 and 4), and the server passes one on. The first
+  keyframe went by before the viewer's side of the new stream was
+  connected. What would mend it is the server keeping a publication's
+  latest keyframe for a receiver that connects just after it, or holding
+  the new stream back until its receivers are ready; neither is tried.
 
 - **Fixed: B1–B9 and B11–B35.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
