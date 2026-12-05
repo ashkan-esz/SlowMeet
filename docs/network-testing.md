@@ -429,6 +429,17 @@ what should change. Fixing an issue means flipping that assertion.
   lost packets) and 13 times at 20 % (of about 1300). The server asks for
   such a packet again, so it costs one resend and 100 ms each time.
 
+- **Open, measured: a shared screen changed to H.264 still stalls and is
+  shrunk.** A 1920x1080 share changed from AV1 to H.264 (OpenH264, headless
+  Chrome, no loss): the sender makes its first keyframe by itself, gets
+  one keyframe request two to three seconds later and makes a second, then
+  encodes nothing until the page shrinks the share to 1280x720 at about
+  6 s, where it stays. One request before B34 and after, so the repeats
+  are not it. Tried and without effect: the server not sending its own
+  request while a keyframe has started to arrive (`keyFrameComing` in
+  `writeVideoKeyFrame`); the request still came and the second keyframe
+  with it. Where that request comes from is not found.
+
 - **Fixed: B1–B9 and B11–B34.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
