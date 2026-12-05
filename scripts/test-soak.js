@@ -549,6 +549,10 @@ function formatBytes(bytes) {
 }
 
 (async () => {
+  // Declared outside the try so the finally below stops the audio sampler;
+  // a block-scoped flag left it looping on the closed pages and kept the
+  // process alive after the soak finished.
+  let sampling = false;
   try {
     server = await startServer();
     console.log(`joining ${participants} participants on ${server.url} ...`);
@@ -566,7 +570,7 @@ function formatBytes(bytes) {
     // sent/received audio bytes relative to the correlation epoch; a dark
     // interval shows up as a flat-lined received counter with a timestamp
     // that aligns against server.log events and the netem snapshots.
-    let sampling = true;
+    sampling = true;
     (async () => {
       while (sampling) {
         const participants = [];
