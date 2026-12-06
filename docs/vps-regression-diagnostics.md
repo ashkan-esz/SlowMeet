@@ -261,6 +261,36 @@ values), `logs-capture.txt` (the media-path event fingerprints),
 Rates and deltas are computed post-hoc from the counter series. The capture is
 read-only and safe during a live call; archive the directory the same way.
 
+## Comparing two deployments (snapshot, doctor, compare)
+
+`snapshot` prints one diffable text description of a host: non-secret `.env`
+values (secret keys show only `<redacted:set|empty>`, unknown keys only their
+presence), the admin overrides persisted in `data/config.json`, listeners,
+`ufw status`, certificate SANs and expiry (file copy and the one served on
+443), certbot renewal hooks, the network sysctls, UDP error counters on the
+host and in the container, per-socket UDP drops, selected `/metrics` values,
+`systemd-detect-virt`, and the running build next to the `/opt/slowmeet`
+checkout. `doctor` prints `WARN` lines for: an empty `TRUSTED_PROXY_CIDRS`
+behind Caddy, haproxy or nginx; retired coturn keys (`TURN_CONFIG_FILE`,
+`TURN_CPUS`, `TURN_MEMORY_LIMIT`, `TURN_PIDS_LIMIT`); built-in TURN with no
+UDP `turn:` URL; a renewal hook that restarts a container that does not exist;
+a missing `/etc/slowmeet/domain`; a certificate expiring within 21 days; and a
+running build that differs from the checkout HEAD.
+
+```sh
+# On a VPS (both read-only):
+./scripts/diagnose-vps-regression.sh snapshot > snapshot.txt
+./scripts/diagnose-vps-regression.sh doctor            # or: doctor snapshot.txt
+
+# From a workstation: snapshot both hosts over ssh (nothing is copied to them),
+# run doctor on each, measure ping / STUN :3478 loss and median RTT / HTTPS
+# timing (curl --noproxy '*') / tracepath PMTU, then diff the snapshots.
+./scripts/compare-deployments.sh fin.example.org meet.example.org
+```
+
+`make test-vps-diagnostics` runs the checks for all three, including a seeded
+fake secret that must not appear in any output.
+
 ## Client-side capture (browser)
 
 During the same repro:
