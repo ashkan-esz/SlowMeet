@@ -200,7 +200,7 @@ TURN_SERVER_PORT TURN_SERVER_REALM TURN_SERVER_RELAY_IP \
 TURN_SERVER_RELAY_PORT_MAX TURN_SERVER_RELAY_PORT_MIN TURN_SERVER_TLS_CERT_FILE \
 TURN_SERVER_TLS_PORT TURN_TCP_ROTATE_SECONDS TURN_URL TURN_URLS VIDEO_CODECS \
 $RETIRED_ENV_KEYS"
-SNAPSHOT_METRICS_RE='^slowmeet_(active_participants|peer_connections|turn_allocations|turn_stream_connections|connection_failures_total|reconnects_total|ice_restarts_total|audio_(admission|queue_overflow|queue_expired)_drops_total|audio_write_failures_total|video_frames_dropped_total|video_mailbox_drops_total|last_rtt_ms|last_packet_loss_percent)'
+SNAPSHOT_METRICS_RE='^slowmeet_(build_info|trusted_proxy_misconfigured|video_frame_wait_max_ms|active_participants|peer_connections|turn_allocations|turn_stream_connections|connection_failures_total|reconnects_total|ice_restarts_total|audio_(admission|queue_overflow|queue_expired)_drops_total|audio_write_failures_total|video_frames_dropped_total|video_mailbox_drops_total|last_rtt_ms|last_packet_loss_percent)'
 
 section() { printf '\n== %s ==\n' "$1"; }
 

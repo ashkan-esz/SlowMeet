@@ -1446,6 +1446,10 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     # is built. The subshell keeps the lowered priority to the build.
     (
         lower_own_priority
+        # The image stamps this commit into the binary, so /metrics
+        # (slowmeet_build_info) and the startup log name what is running.
+        SLOWMEET_VCS_REF="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+        export SLOWMEET_VCS_REF
         compose build
     )
 
@@ -3179,6 +3183,8 @@ cd "$INSTALL_DIR"
 # An interrupted installation by an older installer may have left coturn
 # running on the TURN ports.
 remove_coturn_container
+SLOWMEET_VCS_REF="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+export SLOWMEET_VCS_REF
 compose up -d --build
 if [[ "$container_engine" == podman ]]; then
     systemctl enable --now slowmeet-podman.service
