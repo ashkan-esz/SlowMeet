@@ -493,13 +493,35 @@ what should change. Fixing an issue means flipping that assertion.
   rule (`screen-share-adaptation.js`: two samples of 2 s under two frames a
   second) reads the wait as an encoder that cannot carry the picture and
   shrinks it, which costs the third keyframe and leaves the share at
-  1280x720 for the three minutes the rule holds a size. H.264 does carry
-  this picture at full size: the share started in H.264 ran at 1920x1080
-  and 5 frames a second on under 20 kbps once its keyframes were paid for.
-  So three things would shorten it and none is tried: the starvation rule
-  not judging while a keyframe is being paid for, the first keyframe not
-  being wasted (above), and a share's bitrate cap that is not this far
-  under what the link carries.
+  1280x720 for the three minutes the rule holds a size.
+
+  Tried and taken out again: the starvation rule not judging while a
+  keyframe is being paid for (what a keyframe's window sent, as a debt paid
+  down at the encoder's target; three keyframes in a row with no other
+  frame, or half a minute of paying, judged all the same). With it the
+  share changed to H.264 was not shrunk at 6 s, and was worse off. Three
+  seconds after the last frame it got, the viewer asked for a keyframe of
+  its own (its request count went from 12 to 13 between 7 and 7.5 s), the
+  sender made a third keyframe at full size at 8 s, the rule then saw three
+  keyframes in a row and shrank the share at 10 s, and frames ran steadily
+  from 14 s instead of 10.5 s: 3 frames at the viewer in the first 12 s
+  against 20, two runs each, alike. Nothing else moved: the change to VP9
+  gave 69 or 70 frames in 12 s with the rule and without and was never
+  shrunk, and a share started in VP9 on the 180 kbps profile was shrunk at
+  14.5 s and ran steadily from 20 s either way (405 to 407 frames in the
+  first minute, two runs each).
+  So the wait is bounded by the viewer, not by the sender: a pause of more
+  than 3 s after a keyframe brings a request for the next one. A keyframe
+  of this page in H.264 at 1920x1080 costs 3.6 to 3.9 s of a 542 kbps
+  target, and at 1280x720 (173 KB) 2.5 s; the rule's shrink at 6 s is what
+  ends the round of keyframes, and it is right to. The same shows on the
+  180 kbps profile, where VP9 at 1920x1080 made nothing but keyframes, one
+  every 5 s, until it was shrunk. A share started in H.264 did reach full
+  size after about 10 s with two keyframes and no third; why no further
+  request reached its sender is not looked into.
+  What is left that would shorten the stall, neither tried: the first
+  keyframe not being wasted (above), and a share's bitrate cap that is not
+  this far under what the link carries.
 
 - **Fixed: B1–B9 and B11–B35.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
