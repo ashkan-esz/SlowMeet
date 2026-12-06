@@ -23,6 +23,16 @@
 #                                                    # Optional binary CPU profile:
 #                                                    # SLOWMEET_CAPTURE_PROFILE=1 (+ password).
 #
+#   ./scripts/diagnose-vps-regression.sh snapshot    # stable text description of the host
+#                                                    # (non-secret env, overrides, listeners,
+#                                                    # ufw, certs, hooks, sysctls, UDP drops,
+#                                                    # metrics, revision) for diffing hosts
+#   ./scripts/diagnose-vps-regression.sh doctor [FILE|-]
+#                                                    # WARN lines for known misconfigurations,
+#                                                    # from a live snapshot or a saved one;
+#                                                    # exits 1 when anything warns
+#   (scripts/compare-deployments.sh runs both over ssh for two hosts.)
+#
 # Outputs land in /tmp/slowmeet-diag-<timestamp>-<random>/ (mode 0700) — archive
 # that directory and share it (it contains meeting IDs/names from logs; strip
 # those if needed). Never put the admin password in shared output; inspect.json
@@ -51,10 +61,13 @@ EVENT_RE='webrtc_state_changed|webrtc_connected|network_degraded|webrtc_failed|i
 # localhost curls must bypass any ambient HTTP proxy (proxy env breaks 127.0.0.1).
 export no_proxy="localhost,127.0.0.1" NO_PROXY="localhost,127.0.0.1"
 
+# Sets CONTAINER to the running SlowMeet container. Exits when there is none,
+# unless called as `find_container soft`, which returns 1 instead.
 find_container() {
   if [ -n "$CONTAINER" ]; then return 0; fi
-  CONTAINER="$(docker ps --format '{{.Names}}' | grep -i slowmeet | head -1)"
+  CONTAINER="$(docker ps --format '{{.Names}}' 2>/dev/null | grep -i slowmeet | head -1)"
   if [ -z "$CONTAINER" ]; then
+    [ "${1:-}" = soft ] && return 1
     echo "error: no running container matching 'slowmeet' found (set SLOWMEET_CONTAINER)" >&2
     exit 1
   fi
@@ -151,6 +164,465 @@ capture_logs_recent() {
             media_publication_read_stopped media_publication_replaced_track; do
     printf '%-40s %s\n' "$ev" "$(grep -c "$ev" "$OUT/logs-recent-filtered.txt" || true)"
   done | tee "$OUT/log-event-counts.txt"
+}
+
+# ---------------------------------------------------------------------------
+# snapshot / doctor
+#
+# `snapshot` prints one stable, line-oriented description of the deployment
+# (KEY=VALUE lines under "== section ==" headers) so two hosts can be diffed.
+# `doctor` reads a snapshot (live, or a saved file) and prints WARN lines for
+# known misconfigurations. Neither writes anything on the host.
+#
+# Secrets never reach the output: env values are printed only for allowlisted
+# keys, any key that looks secret is shown as <redacted:set|empty>, and as a
+# last pass every secret value found in .env or the container environment is
+# replaced wherever it appears in the text.
+
+# Host paths are read below this prefix (the tests point it at a fixture tree).
+DIAG_ROOT="${SLOWMEET_DIAG_ROOT:-}"
+INSTALL_DIR="${SLOWMEET_INSTALL_DIR:-$DIAG_ROOT/opt/slowmeet}"
+SECRET_KEY_RE='PASSWORD|SECRET|CREDENTIAL|KEY|TOKEN'
+RETIRED_ENV_KEYS='TURN_CONFIG_FILE TURN_CPUS TURN_MEMORY_LIMIT TURN_PIDS_LIMIT'
+CERT_WARN_DAYS="${SLOWMEET_CERT_WARN_DAYS:-21}"
+# Non-secret .env keys whose values are printed. Any other key is listed with
+# its presence only, so a stale or unknown key still shows up in a diff.
+ENV_ALLOWLIST="APP_ENV APP_NAME COMPOSE_FILE CONFIG_FILE DEFAULT_AUDIO_BITRATE \
+DEFAULT_VIDEO_CODEC DEFAULT_VIDEO_FPS DEFAULT_VIDEO_QUALITY ENABLE_SCREEN_SHARE \
+HTTP_ADDR HTTP_PUBLISH_ADDRESS HTTP_PUBLISH_PORT ICE_IPV4_ONLY ICE_PUBLIC_IP \
+ICE_TRANSPORT_POLICY ICE_UDP_PORT_MAX ICE_UDP_PORT_MIN LOG_LEVEL \
+MAX_AUDIO_BITRATE MAX_PARTICIPANTS MAX_VIDEO_BITRATE MAX_VIDEO_FPS \
+MAX_VIDEO_QUALITY OPUS_DTX_ENABLED RECONNECT_TIMEOUT_SECONDS SIMULCAST_ENABLED \
+SLOWMEET_CPUS SLOWMEET_GOGC SLOWMEET_GOMEMLIMIT SLOWMEET_MEMORY_LIMIT \
+SLOWMEET_PIDS_LIMIT STUN_SERVERS TRUSTED_PROXY_CIDRS TURN_CERT_DIR \
+TURN_CREDENTIAL_TTL_SECONDS TURN_SERVER_ENABLED TURN_SERVER_LISTEN_IP \
+TURN_SERVER_PORT TURN_SERVER_REALM TURN_SERVER_RELAY_IP \
+TURN_SERVER_RELAY_PORT_MAX TURN_SERVER_RELAY_PORT_MIN TURN_SERVER_TLS_CERT_FILE \
+TURN_SERVER_TLS_PORT TURN_TCP_ROTATE_SECONDS TURN_URL TURN_URLS VIDEO_CODECS \
+$RETIRED_ENV_KEYS"
+SNAPSHOT_METRICS_RE='^slowmeet_(active_participants|peer_connections|turn_allocations|turn_stream_connections|connection_failures_total|reconnects_total|ice_restarts_total|audio_(admission|queue_overflow|queue_expired)_drops_total|audio_write_failures_total|video_frames_dropped_total|video_mailbox_drops_total|last_rtt_ms|last_packet_loss_percent)'
+
+section() { printf '\n== %s ==\n' "$1"; }
+
+# Values of secret-looking keys in KEY=VALUE lines on stdin, one per line.
+secret_values() {
+  awk -v re="$SECRET_KEY_RE" '
+    /^[[:space:]]*#/ { next }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ {
+      k = $0; sub(/=.*/, "", k); v = substr($0, length(k) + 2)
+      gsub(/["\047\r]/, "", v)
+      if (toupper(k) ~ re && v != "") print v
+    }'
+}
+
+# Last line of defence on everything snapshot prints: KEY=VALUE lines with a
+# secret-looking key lose their value, and each value in $DIAG_SCRUB (passed
+# through the environment, not argv) is replaced wherever it occurs.
+scrub_secrets() {
+  awk -v re="$SECRET_KEY_RE" '
+    BEGIN { n = split(ENVIRON["DIAG_SCRUB"], s, "\n") }
+    {
+      line = $0
+      if (match(line, /^[A-Za-z0-9_.]+=/)) {
+        key = substr(line, 1, RLENGTH - 1)
+        if (toupper(key) ~ re && substr(line, RLENGTH + 1) !~ /^<redacted:(set|empty)>$/) line = key "=<redacted>"
+      }
+      for (i = 1; i <= n; i++) {
+        if (length(s[i]) < 4) continue
+        out = ""; rest = line
+        while ((p = index(rest, s[i])) > 0) {
+          out = out substr(rest, 1, p - 1) "<redacted>"
+          rest = substr(rest, p + length(s[i]))
+        }
+        line = out rest
+      }
+      print line
+    }'
+}
+
+# .env as env.KEY=VALUE lines, sorted, with the rules described above.
+snapshot_env() {
+  section "env ($ENV_FILE)"
+  if [ ! -r "$ENV_FILE" ]; then echo "env.file=unreadable"; return; fi
+  awk -v re="$SECRET_KEY_RE" -v allow=" $ENV_ALLOWLIST " '
+    /^[[:space:]]*#/ { next }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ {
+      k = $0; sub(/=.*/, "", k); v = substr($0, length(k) + 2)
+      gsub(/["\047\r]/, "", v)
+      if (!(k in val)) order[++n] = k
+      val[k] = v
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        k = order[i]; v = val[k]; state = (v == "" ? "empty" : "set")
+        if (toupper(k) ~ re) print "env." k "=<redacted:" state ">"
+        else if (index(allow, " " k " ")) print "env." k "=" v
+        else print "env." k "=<unlisted:" state ">"
+      }
+    }' "$ENV_FILE" | LC_ALL=C sort
+}
+
+# Settings the admin page persisted in data/config.json, which override .env.
+snapshot_overrides() {
+  section "admin overrides (data/config.json)"
+  if [ -z "$CONTAINER" ]; then echo "overrides.source=no-container"; return; fi
+  json="$(docker exec "$CONTAINER" sh -c 'cat "${CONFIG_FILE:-/app/data/config.json}" 2>/dev/null || cat /app/data/config.json 2>/dev/null' 2>/dev/null)"
+  if [ -z "$json" ]; then echo "overrides.file=absent"; return; fi
+  if ! command -v jq >/dev/null 2>&1; then echo "overrides.file=present (jq missing; values not shown)"; return; fi
+  printf '%s' "$json" | jq -r --arg re "$SECRET_KEY_RE" '
+    to_entries[]
+    | select(.key | ascii_upcase | test($re) | not)
+    | "override.\(.key)=\(.value | tojson)"' 2>/dev/null | LC_ALL=C sort \
+    || echo "overrides.file=unparseable"
+}
+
+snapshot_install_state() {
+  section "installer state"
+  local etc="$DIAG_ROOT/etc/slowmeet" f
+  for f in proxy-mode container-engine; do
+    if [ -r "$etc/$f" ]; then echo "install.$f=$(head -1 "$etc/$f")"; else echo "install.$f=missing"; fi
+  done
+  if [ -r "$etc/domain" ]; then
+    echo "install.domain_file=present"
+    echo "install.domain=$(head -1 "$etc/domain")"
+  else
+    echo "install.domain_file=missing"
+  fi
+  if [ -e "$INSTALL_DIR/.turn-enabled" ]; then echo "install.turn_marker=present"; else echo "install.turn_marker=missing"; fi
+}
+
+snapshot_containers() {
+  section "containers"
+  if ! command -v docker >/dev/null 2>&1; then echo "containers.available=no"; return; fi
+  echo "containers.available=yes"
+  echo "container.selected=${CONTAINER:-none}"
+  docker ps -a --format '{{.Names}}|{{.Label "com.docker.compose.service"}}|{{.State}}|{{.Image}}' 2>/dev/null \
+    | awk -F'|' 'NF >= 3 { printf "container=%s service=%s state=%s image=%s\n", $1, $2, $3, $4 }' | LC_ALL=C sort
+}
+
+# The running build next to the checkout it should come from. Installer builds
+# carry no revision label, so the image creation time is compared with the
+# HEAD commit time as well.
+snapshot_revision() {
+  section "revision"
+  local img created tag_img
+  if [ -n "$CONTAINER" ]; then
+    echo "revision.label=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$CONTAINER" 2>/dev/null)"
+    echo "revision.started_at=$(docker inspect --format '{{.State.StartedAt}}' "$CONTAINER" 2>/dev/null)"
+    img="$(docker inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null)"
+    echo "revision.container_image_id=$img"
+    tag_img="$(docker image inspect --format '{{.Id}}' "$(docker inspect --format '{{.Config.Image}}' "$CONTAINER" 2>/dev/null)" 2>/dev/null)"
+    echo "revision.tag_image_id=$tag_img"
+    created="$(docker image inspect --format '{{.Created}}' "$img" 2>/dev/null)"
+    echo "revision.image_created=$created"
+    [ -n "$created" ] && echo "revision.image_created_epoch=$(date -d "$created" +%s 2>/dev/null)"
+  fi
+  if git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" rev-parse HEAD >/dev/null 2>&1; then
+    echo "revision.checkout_head=$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" rev-parse HEAD)"
+    echo "revision.checkout_head_epoch=$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" log -1 --format=%ct)"
+    echo "revision.checkout_subject=$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" log -1 --format=%s)"
+    echo "revision.checkout_modified_files=$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
+  else
+    echo "revision.checkout_head=unavailable"
+  fi
+}
+
+snapshot_host() {
+  section "host"
+  local virt
+  virt="$(systemd-detect-virt 2>/dev/null)"
+  echo "host.virt=${virt:-unknown}"
+  echo "host.kernel=$(uname -r)"
+  echo "host.cpus=$(nproc 2>/dev/null)"
+  section "sysctl"
+  local k f
+  for k in net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default \
+           net.core.netdev_max_backlog net.core.default_qdisc net.ipv4.tcp_congestion_control; do
+    f="$DIAG_ROOT/proc/sys/$(printf '%s' "$k" | tr . /)"
+    if [ -r "$f" ]; then echo "sysctl.$k=$(cat "$f")"; else echo "sysctl.$k=unavailable"; fi
+  done
+}
+
+# Listening sockets as `listen=PROTO ADDRESS PROCESS`, without pids, so the
+# same service on two hosts diffs as equal.
+snapshot_listeners() {
+  section "listeners (ss -lntup)"
+  ss -lntupH 2>/dev/null | awk '{
+      proc = "-"
+      if (match($0, /users:\(\("[^"]+"/)) { proc = substr($0, RSTART + 9, RLENGTH - 10) }
+      print "listen=" $1 " " $5 " " proc
+    }' | LC_ALL=C sort -u
+  section "firewall (ufw status)"
+  ufw status 2>&1 | sed 's/^/ufw: /'
+}
+
+# Each certificate's names and expiry. Days left is what doctor checks.
+cert_lines() {
+  local label="$1" pem="$2" end san
+  end="$(printf '%s\n' "$pem" | openssl x509 -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
+  [ -n "$end" ] || { echo "cert.$label.status=unparseable"; return; }
+  san="$(printf '%s\n' "$pem" | openssl x509 -noout -text 2>/dev/null \
+    | grep -o 'DNS:[^,]*' | sed 's/^DNS://' | tr '\n' ',' | sed 's/,$//')"
+  echo "cert.$label.san=$san"
+  echo "cert.$label.not_after=$end"
+  echo "cert.$label.days_left=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))"
+}
+
+snapshot_certs() {
+  section "certificates"
+  local domain file pem
+  domain="$(head -1 "$DIAG_ROOT/etc/slowmeet/domain" 2>/dev/null)"
+  file="$DIAG_ROOT/etc/slowmeet/certs/fullchain.pem"
+  if [ ! -r "$file" ] && [ -n "$domain" ]; then file="$DIAG_ROOT/etc/letsencrypt/live/$domain/fullchain.pem"; fi
+  if [ -r "$file" ]; then
+    echo "cert.file.path=${file#"$DIAG_ROOT"}"
+    cert_lines file "$(cat "$file")"
+  else
+    echo "cert.file.path=none"
+  fi
+  # The certificate actually served on 443 (Caddy may manage its own).
+  if [ -n "$domain" ] && command -v openssl >/dev/null 2>&1; then
+    pem="$(timeout 5 openssl s_client -connect "${SLOWMEET_DIAG_TLS_ADDR:-127.0.0.1:443}" \
+      -servername "$domain" </dev/null 2>/dev/null | sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p')"
+    if [ -n "$pem" ]; then cert_lines served "$pem"; else echo "cert.served.status=no-answer"; fi
+  fi
+}
+
+# Container names a hook line restarts with docker/podman (compose or not).
+hook_restart_targets() {
+  awk '{
+    sub(/#.*/, "")
+    n = split($0, t, /[[:space:]]+/); engine = 0
+    for (i = 1; i <= n; i++) {
+      w = t[i]; sub(/.*\//, "", w)
+      if (w ~ /^(docker|podman|docker-compose|podman-compose)$/) { engine = 1; continue }
+      if (!engine || w != "restart") continue
+      for (j = i + 1; j <= n; j++) {
+        a = t[j]
+        if (a == "" ) continue
+        if (a ~ /^(;|&&|\|\||\||\)|>.*|2>.*)$/) break
+        if (a ~ /^-/) { if (a ~ /^(-t|--time|--timeout)$/) j++; continue }
+        stop = (a ~ /;$/); gsub(/[;"\047]/, "", a)
+        if (a != "" && a !~ /^\$/) print a
+        if (stop) break
+      }
+      engine = 0
+    }
+  }'
+}
+
+snapshot_hooks() {
+  section "certbot renewal hooks"
+  local le="$DIAG_ROOT/etc/letsencrypt" f found=0
+  for f in "$le"/renewal-hooks/pre/* "$le"/renewal-hooks/deploy/* "$le"/renewal-hooks/post/*; do
+    [ -f "$f" ] || continue
+    found=1
+    echo "hook.file=${f#"$DIAG_ROOT"}"
+    grep -E '(docker|podman|systemctl|service|restart|reload|kill)' "$f" | grep -vE '^[[:space:]]*#' \
+      | sed -E 's/^[[:space:]]+//' | sed "s|^|hook.cmd=${f#"$DIAG_ROOT"}: |"
+    hook_restart_targets <"$f" | sed 's/^/hook.restart_target=/'
+  done
+  for f in "$le"/renewal/*.conf; do
+    [ -f "$f" ] || continue
+    grep -qE '^(renew_hook|deploy_hook|post_hook|pre_hook)[[:space:]]*=' "$f" && found=1
+    grep -E '^(renew_hook|deploy_hook|post_hook|pre_hook)[[:space:]]*=' "$f" | while IFS= read -r line; do
+      echo "hook.cmd=${f#"$DIAG_ROOT"}: $line"
+      printf '%s\n' "${line#*=}" | hook_restart_targets | sed 's/^/hook.restart_target=/'
+    done
+  done
+  [ "$found" = 1 ] || echo "hook.file=none"
+}
+
+# UDP receive-buffer drops: host counters (nstat, not updating its history),
+# per-socket drops (ss -uanm), and the container's own network namespace.
+snapshot_udp() {
+  section "udp counters"
+  nstat -asz 2>/dev/null | awk '$1 ~ /^Udp6?(InDatagrams|NoPorts|InErrors|OutDatagrams|RcvbufErrors|SndbufErrors|InCsumErrors|MemErrors)$/ { print "nstat." $1 "=" $2 }'
+  local raw
+  raw="$(ss -uanmH 2>/dev/null)"
+  printf '%s\n' "$raw" | awk '
+    /skmem:/ {
+      s = $0; sub(/.*skmem:\(/, "", s); sub(/\).*/, "", s)
+      n = split(s, f, ","); rb = ""; d = 0
+      for (i = 1; i <= n; i++) { if (f[i] ~ /^rb[0-9]+$/) rb = substr(f[i], 3); else if (f[i] ~ /^d[0-9]+$/) d = substr(f[i], 2) + 0 }
+      total++; if (d > 0) { with++; sum += d }
+      next
+    }
+    NF >= 4 { local = $4 }
+    END { printf "udp.sockets=%d\nudp.sockets_with_drops=%d\nudp.socket_drops_sum=%d\n", total, with, sum }'
+  printf '%s\n' "$raw" | awk '
+    /skmem:/ { s = $0; if (match(s, /,d[0-9]+\)/)) { d = substr(s, RSTART + 2, RLENGTH - 3) + 0; if (d > 0) { rb = s; sub(/.*,rb/, "", rb); sub(/,.*/, "", rb); print d "\t" local "\t" rb } } next }
+    NF >= 4 { local = $4 }' | sort -rn | head -20 \
+    | awk -F'\t' '{ printf "udp.socket_drops=%s drops=%s rcvbuf=%s\n", $2, $1, $3 }'
+  [ -n "$CONTAINER" ] || return 0
+  docker exec "$CONTAINER" sh -c 'cat /proc/net/snmp 2>/dev/null' 2>/dev/null | awk '
+    $1 == "Udp:" { if (!h) { for (i = 2; i <= NF; i++) name[i] = $i; h = 1 } else { for (i = 2; i <= NF; i++) print "container.nstat.Udp" name[i] "=" $i } }'
+  docker exec "$CONTAINER" sh -c 'cat /proc/net/udp /proc/net/udp6 2>/dev/null' 2>/dev/null \
+    | awk '$1 ~ /^[0-9]+:$/ { n++; d = $NF + 0; if (d > 0) { w++; s += d } }
+      END { printf "container.udp.sockets=%d\ncontainer.udp.sockets_with_drops=%d\ncontainer.udp.socket_drops_sum=%d\n", n, w, s }'
+}
+
+snapshot_metrics() {
+  section "metrics (selected /metrics values)"
+  local m
+  m="$(curl -s --noproxy '*' --max-time 5 "http://127.0.0.1:${HTTP_PORT}/metrics" 2>/dev/null | grep -E "$SNAPSHOT_METRICS_RE")"
+  if [ -n "$m" ]; then printf '%s\n' "$m" | sed 's/^/metric: /'; else echo "metric: unavailable"; fi
+}
+
+snapshot_raw() {
+  echo "snapshot.version=1"
+  echo "snapshot.taken_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "snapshot.hostname=$(hostname 2>/dev/null)"
+  snapshot_host
+  snapshot_install_state
+  snapshot_env
+  snapshot_overrides
+  snapshot_containers
+  snapshot_revision
+  snapshot_listeners
+  snapshot_certs
+  snapshot_hooks
+  snapshot_udp
+  snapshot_metrics
+}
+
+run_snapshot() {
+  # Soft: a host whose app container is down still gets a host snapshot.
+  find_container soft || CONTAINER=""
+  if [ -n "$CONTAINER" ] && ! docker inspect "$CONTAINER" >/dev/null 2>&1; then CONTAINER=""; fi
+  local scrub
+  scrub="$( { [ -r "$ENV_FILE" ] && secret_values <"$ENV_FILE"
+              [ -n "$CONTAINER" ] && docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" 2>/dev/null | secret_values
+              [ -n "$ADMIN_PASSWORD" ] && printf '%s\n' "$ADMIN_PASSWORD"; } )"
+  # stdin is /dev/null: under `ssh host 'bash -s'` the script itself is stdin,
+  # and a command reading it would swallow the rest of the script.
+  snapshot_raw </dev/null 2>/dev/null | DIAG_SCRUB="$scrub" scrub_secrets
+}
+
+# ---- doctor: checks over a snapshot ----------------------------------------
+snap_get() { sed -n "s/^$1=//p" "$SNAP" | tail -n 1; }
+
+doctor_report() {
+  SNAP="$1"
+  warnings=0
+  warn() { echo "WARN $1: $2"; warnings=$((warnings + 1)); }
+  ok() { echo "ok   $1: $2"; }
+  skip() { echo "skip $1: $2"; }
+
+  # 1. Proxy in front of the app, but the app trusts no proxy: client IPs in
+  #    logs and rate limits all collapse to the proxy's address.
+  local proxies trusted proxy_mode
+  proxies="$(sed -n 's/^listen=tcp [^ ]* \(caddy\|haproxy\|nginx\)$/\1/p' "$SNAP" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+  proxy_mode="$(snap_get install.proxy-mode)"
+  case "$proxy_mode" in caddy|nginx) case " $proxies " in *" $proxy_mode "*) ;; *) proxies="${proxies:+$proxies }$proxy_mode" ;; esac ;; esac
+  trusted="$(snap_get env.TRUSTED_PROXY_CIDRS)"
+  if [ -z "$proxies" ]; then
+    skip trusted-proxy "no caddy, haproxy or nginx in front of the app"
+  elif ! grep -q '^env\.' "$SNAP"; then
+    skip trusted-proxy ".env not readable"
+  elif [ -z "$trusted" ]; then
+    warn trusted-proxy "TRUSTED_PROXY_CIDRS is empty while $proxies proxies to the app (set it to the proxy's source address, e.g. 127.0.0.1/32,::1/128)"
+  else
+    ok trusted-proxy "TRUSTED_PROXY_CIDRS=$trusted behind $proxies"
+  fi
+
+  # 2. Keys from the coturn era that nothing reads any more.
+  local retired="" k
+  for k in $RETIRED_ENV_KEYS; do grep -q "^env\.$k=" "$SNAP" && retired="$retired $k"; done
+  if [ -n "$retired" ]; then
+    warn retired-env "retired keys still in .env:$retired (coturn was replaced by the built-in relay; remove them)"
+  else
+    ok retired-env "no retired keys"
+  fi
+
+  # 3. Built-in TURN on, but browsers are never offered UDP TURN.
+  local turn_on urls udp="" u
+  turn_on="$(snap_get env.TURN_SERVER_ENABLED | tr '[:upper:]' '[:lower:]')"
+  case "$turn_on" in
+    1|t|true|yes|on)
+      urls="$(snap_get env.TURN_URLS)"; [ -n "$urls" ] || urls="$(snap_get env.TURN_URL)"
+      for u in $(printf '%s' "$urls" | tr ',' ' '); do
+        case "$u" in turn:*transport=tcp*) ;; turn:*) udp="$u" ;; esac
+      done
+      if [ -z "$udp" ]; then
+        warn turn-udp "TURN_SERVER_ENABLED=true but TURN_URLS has no UDP turn: URL (got '${urls:-empty}'); clients relay over TCP/TLS only"
+      else
+        ok turn-udp "UDP TURN offered ($udp)"
+      fi ;;
+    *) skip turn-udp "built-in TURN is off" ;;
+  esac
+
+  # 4. A renewal hook that restarts a container that is not there: renewal
+  #    fails (or silently does nothing) on the next run.
+  local targets t
+  targets="$(sed -n 's/^hook\.restart_target=//p' "$SNAP" | sort -u)"
+  if [ -z "$targets" ]; then
+    ok renewal-hook "no hook restarts a container"
+  elif [ "$(snap_get containers.available)" != yes ]; then
+    skip renewal-hook "container list unavailable; hooks restart: $(echo $targets)"
+  else
+    for t in $targets; do
+      if grep -qE "^container=$t |^container=[^ ]* service=$t " "$SNAP"; then
+        ok renewal-hook "hook restarts existing container $t"
+      else
+        warn renewal-hook "a certbot renewal hook restarts '$t', but no such container exists ($(grep -E "^hook\.cmd=.*restart.*$t" "$SNAP" | head -1 | sed 's/^hook\.cmd=//'))"
+      fi
+    done
+  fi
+
+  # 5. The deploy hook matches renewals on /etc/slowmeet/domain; without it,
+  #    every certificate renewal on the host refreshes SlowMeet's copies.
+  if [ "$(snap_get install.domain_file)" = missing ]; then
+    if [ "$(snap_get install.proxy-mode)" != missing ] || grep -q '^hook\.file=/' "$SNAP" || grep -q '^cert\.file\.path=/' "$SNAP"; then
+      warn domain-file "/etc/slowmeet/domain is missing (the certbot deploy hook cannot tell SlowMeet's certificate from others; re-run the installer update)"
+    else
+      skip domain-file "not an installer-managed HTTPS host"
+    fi
+  else
+    ok domain-file "$(snap_get install.domain)"
+  fi
+
+  # 6. Certificates close to expiry (file copy and the one served on 443).
+  local label days any=0
+  for label in file served; do
+    days="$(snap_get "cert.$label.days_left")"
+    [ -n "$days" ] || continue
+    any=1
+    if [ "$days" -lt "$CERT_WARN_DAYS" ]; then
+      warn cert-expiry "$label certificate expires in $days day(s) ($(snap_get "cert.$label.not_after"); renewal should have run by now)"
+    else
+      ok cert-expiry "$label certificate: $days days left"
+    fi
+  done
+  [ "$any" = 1 ] || skip cert-expiry "no certificate found"
+
+  # 7. Running build vs the checkout it should come from.
+  local head label_rev created head_epoch cid tid
+  head="$(snap_get revision.checkout_head)"
+  label_rev="$(snap_get revision.label)"
+  created="$(snap_get revision.image_created_epoch)"
+  head_epoch="$(snap_get revision.checkout_head_epoch)"
+  cid="$(snap_get revision.container_image_id)"
+  tid="$(snap_get revision.tag_image_id)"
+  if [ -z "$head" ] || [ "$head" = unavailable ]; then
+    skip revision "no git checkout at /opt/slowmeet"
+  elif printf '%s' "$label_rev" | grep -Eq '^[0-9a-f]{7,40}$'; then
+    case "$head" in
+      "$label_rev"*) ok revision "running ${label_rev:0:12} = checkout HEAD" ;;
+      *) warn revision "running revision ${label_rev:0:12} differs from checkout HEAD ${head:0:12}" ;;
+    esac
+  elif [ -n "$cid" ] && [ -n "$tid" ] && [ "$cid" != "$tid" ]; then
+    warn revision "the container runs an older image than the one now tagged (rebuilt but not restarted; HEAD ${head:0:12})"
+  elif [ -n "$created" ] && [ -n "$head_epoch" ] && [ "$created" -lt "$head_epoch" ]; then
+    warn revision "the running image was built $(( (head_epoch - created) / 60 )) min before checkout HEAD ${head:0:12} was committed (HEAD is not deployed)"
+  elif [ -n "$created" ] && [ -n "$head_epoch" ]; then
+    ok revision "image built after checkout HEAD ${head:0:12}"
+  else
+    skip revision "running image has no revision label or build time"
+  fi
+
+  echo "doctor: $warnings warning(s)"
+  [ "$warnings" -eq 0 ]
 }
 
 case "${1:-}" in
@@ -314,7 +786,24 @@ case "${1:-}" in
     echo; echo "== restarts check (container recreations reset RestartCount) =="
     docker inspect --format 'restarts={{.RestartCount}} started_at={{.State.StartedAt}}' "$CONTAINER"
     ;;
+  snapshot)
+    run_snapshot
+    ;;
+  doctor)
+    # doctor FILE (or -) checks a saved snapshot; plain doctor takes one now.
+    if [ -n "${2:-}" ]; then
+      if [ "$2" = - ]; then snap_file="$(mktemp)"; cat >"$snap_file"; else snap_file="$2"; fi
+      [ -r "$snap_file" ] || { echo "error: cannot read snapshot $snap_file" >&2; exit 2; }
+      doctor_report "$snap_file"; rc=$?
+      [ "$2" = - ] && rm -f "$snap_file"
+      exit "$rc"
+    fi
+    snap_file="$(mktemp)"
+    trap 'rm -f "$snap_file"' EXIT
+    run_snapshot >"$snap_file"
+    doctor_report "$snap_file"
+    ;;
   *)
-    sed -n '2,28p' "$0"; exit 2
+    sed -n '2,39p' "$0"; exit 2
     ;;
 esac

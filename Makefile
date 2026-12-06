@@ -255,6 +255,10 @@ test-media-e2e-real-single: ## Run headed physical A camera toggles with generat
 smoke: ## Run the local HTTP smoke test
 	./scripts/smoke.sh
 
+.PHONY: test-vps-diagnostics
+test-vps-diagnostics: ## Check the VPS diagnostics, snapshot/doctor and compare-deployments scripts with fakes (needs mawk, openssl, python3, jq)
+	bash scripts/test-diagnose-vps-regression.sh
+
 check: fmt-check test vet build test-js ## Run formatting, Go, JavaScript, and smoke-independent checks
 
 docker-build: ## Build the container image

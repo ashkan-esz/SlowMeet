@@ -38,15 +38,22 @@ fail() { echo "FAIL $1"; failures=$((failures + 1)); }
 cat >"$bin/docker" <<'EOF'
 #!/bin/sh
 case "$1" in
-  ps) echo slowmeet ;;
+  ps)
+    case "$*" in
+      *" -a "*) echo 'slowmeet-slowmeet-1|slowmeet|running|slowmeet-slowmeet' ;;
+      *) echo slowmeet ;;
+    esac ;;
   inspect)
     case "$*" in
+      *Config.Env*) [ -n "${FAKE_CONTAINER_ENV:-}" ] && cat "$FAKE_CONTAINER_ENV" ;;
       *--format*) echo 0123456789abcdef0123 ;;
       *) echo '[]' ;;
     esac ;;
   exec)
     case "$*" in
       *"/proc/net/udp"*) cat "$FAKE_UDP" 2>/dev/null ;;
+      *config.json*) cat "${FAKE_CONFIG_JSON:-/nonexistent}" 2>/dev/null ;;
+      *"/proc/net/snmp"*) cat "${FAKE_SNMP:-/nonexistent}" 2>/dev/null ;;
     esac ;;
   logs)
     case "$*" in
@@ -69,6 +76,7 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+case "$url" in */metrics) cat "${FAKE_METRICS:-/nonexistent}" 2>/dev/null; exit 0 ;; esac
 printf '%s\n' "$url" >>"$FAKE_CURL_LOG"
 printf '%s\n' "$hdr" >>"$FAKE_CURL_LOG"
 [ -n "${FAKE_CURL_HANG:-}" ] && sleep 3
@@ -224,6 +232,265 @@ test_no_password_file_after_interrupt() {
   fi
 }
 
+# ---- snapshot / doctor / compare-deployments --------------------------------
+
+# Seeded fake secrets. None of them may appear in any snapshot, doctor or
+# compare output, wherever the script finds them.
+CANARY_ENV='canary-env-Q7x9Lm2'
+CANARY_TURN='canary-turn-R4k8Pz1'
+CANARY_UNLISTED='canary-unlisted-W3j6Hn5'
+CANARY_CONTAINER='canary-container-T2v5Bc8'
+CANARY_CONFIG='canary-config-Y8d1Fs4'
+CANARIES="$CANARY_ENV $CANARY_TURN $CANARY_UNLISTED $CANARY_CONTAINER $CANARY_CONFIG sekret"
+
+assert_no_canary() {
+  local name="$1" file="$2" c leaked=""
+  for c in $CANARIES; do grep -rqF -- "$c" "$file" && leaked="$leaked $c"; done
+  if [ -z "$leaked" ]; then pass "$name leaks no secret"; else fail "$name leaks:$leaked"; fi
+}
+
+# A host tree with every kind of problem doctor knows about, plus secrets in
+# .env, the container env, config.json, /metrics and a renewal hook.
+make_host_root() {
+  local r="$1"
+  mkdir -p "$r/etc/slowmeet/certs" "$r/etc/letsencrypt/renewal-hooks/deploy" \
+    "$r/etc/letsencrypt/renewal" "$r/opt/slowmeet" "$r/proc/sys/net/core" "$r/proc/sys/net/ipv4"
+  cat >"$r/opt/slowmeet/.env" <<EOF
+ADMIN_PASSWORD=$CANARY_ENV
+MEETING_PASSWORD="$CANARY_ENV"
+TURN_SHARED_SECRET=$CANARY_TURN
+TURN_SERVER_TLS_KEY_FILE=/certs/$CANARY_TURN.pem
+CUSTOM_DEPLOY_NOTE=$CANARY_UNLISTED
+TRUSTED_PROXY_CIDRS=
+TURN_SERVER_ENABLED=true
+TURN_URLS=turns:meet.example.test:443?transport=tcp,turn:user:$CANARY_ENV@meet.example.test:3478?transport=tcp
+TURN_CONFIG_FILE=/etc/coturn/turnserver.conf
+TURN_CPUS=0.5
+ICE_UDP_PORT_MIN=50000
+EOF
+  echo caddy >"$r/etc/slowmeet/proxy-mode"
+  echo docker >"$r/etc/slowmeet/container-engine"
+  cat >"$r/etc/letsencrypt/renewal-hooks/deploy/old-coturn" <<EOF
+#!/bin/sh
+# restart coturn so it picks up the new certificate
+docker compose -f /opt/slowmeet/docker-compose.yml restart -t 5 coturn --env TOKEN=$CANARY_TURN
+EOF
+  printf 'renew_hook = docker restart slowmeet-slowmeet-1\n' >"$r/etc/letsencrypt/renewal/meet.example.test.conf"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 5 \
+    -subj /CN=meet.example.test -addext subjectAltName=DNS:meet.example.test \
+    -keyout "$r/key.pem" -out "$r/etc/slowmeet/certs/fullchain.pem" >/dev/null 2>&1
+  rm -f "$r/key.pem"
+  echo 4194304 >"$r/proc/sys/net/core/rmem_max"
+  echo fq >"$r/proc/sys/net/core/default_qdisc"
+  echo bbr >"$r/proc/sys/net/ipv4/tcp_congestion_control"
+  git -C "$r/opt/slowmeet" init -q
+  git -C "$r/opt/slowmeet" -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m fixture
+}
+
+snapshot_env_fixtures() {
+  printf 'ADMIN_PASSWORD=%s\nTURN_SHARED_SECRET=%s\nGOMEMLIMIT=200MiB\n' "$CANARY_ENV" "$CANARY_CONTAINER" >"$tmp/container.env"
+  printf '{"max_participants":8,"admin_token":"%s","default_video_codec":"vp8"}\n' "$CANARY_CONFIG" >"$tmp/config.json"
+  printf 'Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors\nUdp: 100 2 7 90 7\n' >"$tmp/snmp"
+  cat >"$tmp/metrics" <<EOF
+slowmeet_active_participants 3
+slowmeet_reconnects_total{reason="$CANARY_CONTAINER"} 4
+slowmeet_unrelated_gauge 9
+EOF
+}
+
+# Runs the diagnose script against the fixture host root.
+run_on_root() {
+  local r="$1"; shift
+  (
+    export SLOWMEET_DIAG_ROOT="$r" SLOWMEET_ENV_FILE="$r/opt/slowmeet/.env" \
+      SLOWMEET_DIAG_TLS_ADDR=127.0.0.1:1 SLOWMEET_ADMIN_PASSWORD=sekret \
+      FAKE_CONTAINER_ENV="$tmp/container.env" FAKE_CONFIG_JSON="$tmp/config.json" \
+      FAKE_SNMP="$tmp/snmp" FAKE_METRICS="$tmp/metrics"
+    run_script "$@"
+  )
+}
+
+test_snapshot_redacts_and_collects() {
+  snapshot_env_fixtures
+  make_host_root "$tmp/hostA"
+  run_on_root "$tmp/hostA" snapshot >"$tmp/snap.out" 2>&1
+  rc=$?
+  assert_no_canary "snapshot" "$tmp/snap.out"
+  local missing="" want
+  for want in 'env.ADMIN_PASSWORD=<redacted:set>' 'env.TURN_SERVER_TLS_KEY_FILE=<redacted:set>' \
+              'env.CUSTOM_DEPLOY_NOTE=<unlisted:set>' 'env.TURN_CPUS=0.5' 'override.max_participants=8' \
+              'override.default_video_codec="vp8"' 'container.nstat.UdpRcvbufErrors=7' \
+              'sysctl.net.core.rmem_max=4194304' 'sysctl.net.ipv4.tcp_congestion_control=bbr' \
+              'cert.file.san=meet.example.test' 'hook.restart_target=coturn' \
+              'hook.restart_target=slowmeet-slowmeet-1' 'metric: slowmeet_active_participants 3' \
+              'container=slowmeet-slowmeet-1 service=slowmeet state=running image=slowmeet-slowmeet' \
+              'revision.label=0123456789abcdef0123'; do
+    grep -qF -- "$want" "$tmp/snap.out" || missing="$missing
+    $want"
+  done
+  if grep -q 'admin_token\|unrelated_gauge' "$tmp/snap.out"; then missing="$missing
+    (secret config key or unselected metric printed)"; fi
+  if [ "$rc" -eq 0 ] && [ -z "$missing" ]; then
+    pass "snapshot collects env, overrides, certs, hooks, sysctls, UDP counters and metrics"
+  else
+    fail "snapshot collects the expected facts (rc=$rc), missing:$missing"
+  fi
+}
+
+# Live doctor on the problem host: every WARN case is found end to end.
+test_live_doctor_finds_problems() {
+  run_on_root "$tmp/hostA" doctor >"$tmp/doctor.out" 2>&1
+  rc=$?
+  assert_no_canary "live doctor" "$tmp/doctor.out"
+  local missing="" tag
+  for tag in trusted-proxy retired-env turn-udp renewal-hook domain-file cert-expiry revision; do
+    grep -q "^WARN $tag:" "$tmp/doctor.out" || missing="$missing $tag"
+  done
+  # The hook restarting the existing container must not warn.
+  if grep -q "^WARN renewal-hook: .*'slowmeet-slowmeet-1'" "$tmp/doctor.out"; then missing="$missing (false renewal-hook warning)"; fi
+  if [ "$rc" -eq 1 ] && [ -z "$missing" ]; then
+    pass "live doctor warns about every seeded problem"
+  else
+    fail "live doctor warns about every seeded problem (rc=$rc, missing:$missing)"; sed 's/^/  /' "$tmp/doctor.out"
+  fi
+}
+
+# A snapshot of a healthy host; each case below appends lines that break one
+# thing (doctor reads the last value of a key).
+healthy_snapshot() {
+  cat <<'EOF'
+install.proxy-mode=caddy
+install.domain_file=present
+install.domain=meet.example.test
+env.TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128
+env.TURN_SERVER_ENABLED=true
+env.TURN_URLS=turn:meet.example.test:3478?transport=udp,turns:meet.example.test:443?transport=tcp
+containers.available=yes
+container=slowmeet-slowmeet-1 service=slowmeet state=running image=slowmeet-slowmeet
+revision.label=unknown
+revision.container_image_id=sha256:aaaa
+revision.tag_image_id=sha256:aaaa
+revision.image_created_epoch=2000000000
+revision.checkout_head=1111111111111111111111111111111111111111
+revision.checkout_head_epoch=1900000000
+listen=tcp 0.0.0.0:443 caddy
+hook.file=/etc/letsencrypt/renewal-hooks/deploy/slowmeet
+hook.cmd=/etc/letsencrypt/renewal-hooks/deploy/slowmeet: systemctl reload "$proxy_mode"
+hook.restart_target=slowmeet
+cert.file.path=/etc/slowmeet/certs/fullchain.pem
+cert.file.not_after=Mar  1 00:00:00 2027 GMT
+cert.file.days_left=84
+EOF
+}
+
+doctor_case() {
+  local name="$1" extra="$2" want="$3"
+  { healthy_snapshot; printf '%s\n' "$extra"; } >"$tmp/case.snap"
+  out="$(bash "$script" doctor "$tmp/case.snap" 2>&1)"
+  rc=$?
+  warns="$(printf '%s\n' "$out" | grep -c '^WARN')"
+  if [ -z "$want" ]; then
+    if [ "$rc" -eq 0 ] && [ "$warns" -eq 0 ]; then pass "doctor: $name"; else fail "doctor: $name (rc=$rc)"; printf '%s\n' "$out" | sed 's/^/  /'; fi
+  elif [ "$rc" -eq 1 ] && [ "$warns" -eq 1 ] && printf '%s\n' "$out" | grep -q "^WARN $want:"; then
+    pass "doctor: $name"
+  else
+    fail "doctor: $name (rc=$rc, want one WARN $want)"; printf '%s\n' "$out" | sed 's/^/  /'
+  fi
+}
+
+test_doctor_fixtures() {
+  doctor_case "healthy host has no warnings" "" ""
+  doctor_case "empty TRUSTED_PROXY_CIDRS behind haproxy" "install.proxy-mode=none
+listen=tcp 0.0.0.0:443 haproxy
+env.TRUSTED_PROXY_CIDRS=" trusted-proxy
+  # No proxy listener and no installer proxy: an empty list is fine. This
+  # case also feeds the snapshot on stdin.
+  if [ "$( { healthy_snapshot | grep -v '^listen='; printf 'install.proxy-mode=missing\nenv.TRUSTED_PROXY_CIDRS=\n'; } \
+        | bash "$script" doctor - | grep -c '^WARN')" = 0 ]; then
+    pass "doctor: empty TRUSTED_PROXY_CIDRS without a proxy is fine (snapshot on stdin)"
+  else
+    fail "doctor: empty TRUSTED_PROXY_CIDRS without a proxy is fine (snapshot on stdin)"
+  fi
+  doctor_case "retired TURN_CONFIG_FILE" "env.TURN_CONFIG_FILE=/etc/coturn/turnserver.conf" retired-env
+  doctor_case "retired TURN_PIDS_LIMIT" "env.TURN_PIDS_LIMIT=" retired-env
+  doctor_case "built-in TURN with only TLS/TCP URLs" "env.TURN_URLS=turns:meet.example.test:443?transport=tcp,turn:meet.example.test:3478?transport=tcp" turn-udp
+  doctor_case "built-in TURN with no URLs at all" "env.TURN_URLS=" turn-udp
+  doctor_case "TURN off needs no UDP URL" "env.TURN_SERVER_ENABLED=false
+env.TURN_URLS=" ""
+  doctor_case "renewal hook restarts a missing container" "hook.restart_target=coturn
+hook.cmd=/etc/letsencrypt/renewal-hooks/deploy/coturn: docker restart coturn" renewal-hook
+  doctor_case "missing /etc/slowmeet/domain" "install.domain_file=missing" domain-file
+  doctor_case "certificate expiring in 20 days" "cert.file.days_left=20" cert-expiry
+  doctor_case "served certificate already expired" "cert.served.days_left=-3" cert-expiry
+  doctor_case "revision label differs from HEAD" "revision.label=2222222222222222222222222222222222222222" revision
+  doctor_case "revision label matches HEAD" "revision.label=1111111111111111111111111111111111111111" ""
+  doctor_case "image built before HEAD was committed" "revision.image_created_epoch=1800000000" revision
+  doctor_case "rebuilt image not restarted" "revision.tag_image_id=sha256:bbbb" revision
+}
+
+# compare-deployments end to end: a fake ssh runs `bash -s snapshot` locally
+# against a per-host fixture root, ping/tracepath are fakes, and the STUN
+# probe talks to a local responder.
+test_compare_deployments() {
+  local roots="$tmp/sshroots" stun_pid port
+  mkdir -p "$roots"
+  make_host_root "$roots/root@127.0.0.1"
+  make_host_root "$roots/root@127.0.0.2"
+  # Host B is healthy in the ways A is not.
+  printf 'TRUSTED_PROXY_CIDRS=127.0.0.1/32\nTURN_URLS=turn:meet.example.test:3478\n' >>"$roots/root@127.0.0.2/opt/slowmeet/.env"
+  sed -i '/^TURN_CONFIG_FILE\|^TURN_CPUS/d' "$roots/root@127.0.0.2/opt/slowmeet/.env"
+  echo meet.example.test >"$roots/root@127.0.0.2/etc/slowmeet/domain"
+  cat >"$bin/ssh" <<'EOF'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
+r="$FAKE_SSH_ROOTS/$1"; shift
+exec env SLOWMEET_DIAG_ROOT="$r" SLOWMEET_ENV_FILE="$r/opt/slowmeet/.env" sh -c "$*"
+EOF
+  printf '#!/bin/sh\necho "10 packets transmitted, 10 received, 0%% packet loss, time 1800ms"\necho "rtt min/avg/max/mdev = 0.1/0.2/0.3/0.05 ms"\n' >"$bin/ping"
+  printf '#!/bin/sh\necho "     Resume: pmtu 1500 hops 1 back 1"\n' >"$bin/tracepath"
+  chmod +x "$bin/ssh" "$bin/ping" "$bin/tracepath"
+  python3 -c '
+import socket, struct, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0))
+open(sys.argv[1], "w").write(str(s.getsockname()[1]))
+while True:
+    d, a = s.recvfrom(2048)
+    if len(d) >= 20: s.sendto(struct.pack(">HHI", 0x0101, 0, 0x2112A442) + d[8:20], a)
+' "$tmp/stun.port" &
+  stun_pid=$!
+  for _ in $(seq 1 50); do [ -s "$tmp/stun.port" ] && break; sleep 0.1; done
+  port="$(cat "$tmp/stun.port" 2>/dev/null)"
+  (
+    export PATH="$bin:$PATH" HOME="$tmp/home" FAKE_SSH_ROOTS="$roots" COMPARE_OUT_DIR="$tmp/compare" \
+      COMPARE_STUN_COUNT=5 COMPARE_STUN_PORT="$port" SLOWMEET_CONTAINER=fakecontainer \
+      SLOWMEET_DIAG_TLS_ADDR=127.0.0.1:1 FAKE_CONTAINER_ENV="$tmp/container.env" \
+      FAKE_CONFIG_JSON="$tmp/config.json" FAKE_SNMP="$tmp/snmp" FAKE_METRICS="$tmp/metrics" \
+      FAKE_CURL_LOG="$tmp/curl.log" FAKE_UDP="$tmp/udp"
+    bash "$root/scripts/compare-deployments.sh" 127.0.0.1 root@127.0.0.2
+  ) >"$tmp/compare.out" 2>&1
+  rc=$?
+  kill "$stun_pid" 2>/dev/null; wait "$stun_pid" 2>/dev/null
+  assert_no_canary "compare-deployments output" "$tmp/compare.out"
+  assert_no_canary "compare-deployments saved files" "$tmp/compare"
+  local missing="" want
+  for want in '==================== A: 127.0.0.1' '==================== B: root@127.0.0.2 (meet.example.test)' \
+              'WARN retired-env' 'stun.sent=5 stun.answered=5 stun.loss_pct=0.0 stun.rtt_median_ms=' \
+              'rtt min/avg/max/mdev' 'Resume: pmtu 1500' '-env.TURN_CPUS=0.5' '+install.domain=meet.example.test' \
+              '+env.TRUSTED_PROXY_CIDRS=127.0.0.1/32'; do
+    grep -qF -- "$want" "$tmp/compare.out" || missing="$missing
+    $want"
+  done
+  if [ "$rc" -eq 0 ] && [ -z "$missing" ]; then
+    pass "compare-deployments snapshots both hosts, runs doctor, measures links and diffs"
+  else
+    fail "compare-deployments (rc=$rc), missing:$missing"; sed 's/^/  /' "$tmp/compare.out" | head -80
+  fi
+}
+
+test_snapshot_redacts_and_collects
+test_live_doctor_finds_problems
+test_doctor_fixtures
+test_compare_deployments
 test_profile_port_from_env
 test_profile_failure_not_reported
 test_udp_socket_count_portable_awk
