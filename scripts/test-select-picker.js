@@ -59,39 +59,38 @@ assert.equal(typeaheadIndex([], 0, "a"), -1, "an empty list matches nothing");
 assert.equal(typeof globalThis.SlowMeetSelectPicker.optionParts, "function",
   "the module also exposes itself on globalThis for the browser");
 
-// Every dropdown in the settings sidebar is shown through a picker, and each
-// keeps its <select> so the app and the browser suites can still drive it.
+// Every dropdown in the settings sidebar is shown as a row, and each keeps its
+// <select> so the app and the browser suites can still drive it.
 const indexSource = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
 const sidebarStart = indexSource.indexOf('id="meeting-sidebar"');
 const sidebarSource = indexSource.slice(sidebarStart, indexSource.indexOf("</aside>", sidebarStart));
-const expected = {
-  "settings-connection-method": "list",
-  "profile": "list",
-  "audio-upload-quality": "list",
-  "settings-mic": "list",
-  "settings-camera": "list",
-  "settings-speaker": "list",
-  "camera-quality": "chips",
-  "video-codec": "chips",
-  "video-fps-cap": "chips",
-  "video-bitrate-cap": "chips",
-  "screen-fps-cap": "chips",
-  "screen-bitrate-cap": "chips",
-  "receive-quality": "chips"
-};
+const sidebarSelects = [
+  "settings-connection-method",
+  "profile", "camera-quality", "video-fps-cap", "video-bitrate-cap", "video-codec",
+  "screen-fps-cap", "screen-bitrate-cap",
+  "audio-upload-quality",
+  "receive-quality",
+  "settings-mic", "settings-camera", "settings-speaker"
+];
 const found = {};
 for (const match of sidebarSource.matchAll(/<select id="([^"]+)"([^>]*)>/g)) {
   found[match[1]] = /data-picker="([^"]+)"/.exec(match[2])?.[1] || "";
 }
-assert.deepEqual(found, expected, "each sidebar select must name its picker");
+assert.deepEqual(found, Object.fromEntries(sidebarSelects.map((id) => [id, "row"])),
+  "each sidebar select must be shown as a row, in this order");
+// A row's help note is found through the select's aria-describedby, so each
+// note a select names has to exist.
+for (const match of sidebarSource.matchAll(/<select id="([^"]+)"[^>]*aria-describedby="([^"]+)"/g)) {
+  assert.ok(sidebarSource.includes(`id="${match[2]}"`), `#${match[1]} names a help note that must exist: #${match[2]}`);
+}
 
 const moduleScriptAt = indexSource.indexOf('<script defer src="/js/select-picker.js"></script>');
 const appScriptAt = indexSource.indexOf('<script defer src="/js/app.js"></script>');
 assert.ok(moduleScriptAt !== -1, "index.html must load select-picker.js");
 assert.ok(appScriptAt > moduleScriptAt, "select-picker.js must load before app.js");
 
-// The hidden selects and the unchosen chips cannot take focus by Tab, so the
-// sidebar focus trap must not count them as its last element.
+// The hidden selects cannot take focus by Tab, so the sidebar focus trap must
+// not count them as its last element.
 const appSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "app.js"), "utf8");
 assert.ok(appSource.includes("element.tabIndex >= 0 && element.offsetParent !== null && !hiddenByClosedDetails(element)"),
   "the sidebar focus trap must skip elements that Tab cannot reach");

@@ -433,35 +433,44 @@ const scenarios = [
     }
   },
   {
-    // The sidebar shows chips and expanding lists in place of its selects.
-    // Each select stays as the source of truth, so the two must move together
-    // in both directions, and the keys a picker uses must stay with it.
+    // The sidebar shows each select as a row: its name, its current value,
+    // and choices that open under it. Each select stays as the source of
+    // truth, so the two must move together in both directions, and the keys
+    // a row uses must stay with it.
     name: "settings pickers mirror their selects",
     async run(fixture) {
       await joinPair(fixture);
       const page = pageFor(fixture, "A");
       await fixture.openSidebar("A", "#more");
-      const checkedChip = () => page.evaluate(() =>
-        document.querySelector('#camera-quality + .picker [aria-checked="true"]')?.textContent);
+      const noteShown = (id) => page.evaluate((noteID) =>
+        document.getElementById(noteID).getBoundingClientRect().height > 2, id);
 
-      const qualityChips = page.locator('#camera-quality + .picker [role="radio"]');
-      assert.equal(await qualityChips.count(), cameraQualities.length, "every camera quality should have a chip");
-      await qualityChips.filter({ hasText: /^720p$/ }).click();
-      assert.equal(await page.locator("#camera-quality").inputValue(), "720p", "a chip click should set the select");
+      const qualityButton = page.locator('#camera-quality + .picker [role="combobox"]');
+      const qualityOptions = page.locator("#camera-quality + .picker .picker__option");
+      await page.locator('label[for="camera-quality"]').click();
+      assert.equal(await qualityButton.getAttribute("aria-expanded"), "true", "clicking a row's name should open it");
+      assert.equal(await qualityOptions.count(), cameraQualities.length, "every camera quality should be listed");
+      await qualityOptions.filter({ hasText: /^720p$/ }).click();
+      assert.equal(await page.locator("#camera-quality").inputValue(), "720p", "choosing in a row should set the select");
       assert.equal(await page.evaluate(() => localStorage.getItem("meeting.cameraQuality")), "720p",
-        "a chip click should reach the app's change handler");
-      await page.locator("#camera-quality").selectOption("480p");
+        "choosing in a row should reach the app's change handler");
+      assert.equal(await page.locator("#camera-quality + .picker .picker__value").textContent(), "720p");
+      assert.equal(await qualityButton.getAttribute("aria-expanded"), "false", "choosing should close the row");
+      await page.locator("#camera-quality").selectOption("360p");
       await page.waitForFunction(() =>
-        document.querySelector('#camera-quality + .picker [aria-checked="true"]')?.textContent === "480p",
+        document.querySelector("#camera-quality + .picker .picker__value")?.textContent === "360p",
       null, { timeout: 5000 });
-      await qualityChips.filter({ hasText: /^480p$/ }).focus();
-      await page.keyboard.press("ArrowRight");
-      assert.equal(await page.locator("#camera-quality").inputValue(), "360p", "an arrow key should move to the next chip");
-      assert.equal(await checkedChip(), "360p");
-      assert.equal(await page.evaluate(() => document.activeElement?.textContent), "360p",
-        "focus should follow the chosen chip");
 
       const profileButton = page.locator('#profile + .picker [role="combobox"]');
+      // A row's help note shows only while the row is open, and opening one
+      // row closes another.
+      assert.equal(await noteShown("profile-help"), false, "a note should stay hidden until its row opens");
+      await qualityButton.click();
+      await profileButton.click();
+      assert.equal(await qualityButton.getAttribute("aria-expanded"), "false", "opening a row should close the open one");
+      assert.equal(await noteShown("profile-help"), true, "an open row should show its note");
+      await profileButton.click();
+      assert.equal(await noteShown("profile-help"), false, "closing a row should hide its note again");
       const profileValue = page.locator("#profile + .picker .picker__value");
       const sidebarOpen = () => page.evaluate(() =>
         document.querySelector("#meeting-sidebar")?.getAttribute("aria-hidden") === "false");

@@ -539,9 +539,6 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .device-row label, .setting-line label, .stats-list dt { color: var(--lm-text-dim); font-size: 11px; }
 .meeting-sidebar select { min-width: 0; max-width: 170px; padding: 7px 9px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); font-size: 11px; }
 .setting-note { color: var(--lm-text-dim); font-size: 11px; line-height: 1.45; }
-.settings-advanced { margin-block: 10px; }
-.settings-advanced summary { cursor: pointer; font-size: 12px; color: var(--lm-text); }
-.settings-advanced[open] summary { margin-block-end: 6px; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block-start: 14px; cursor: pointer; }
 .switch-row strong, .switch-row small { display: block; }
 .switch-row strong { font-size: 12px; }
@@ -1529,45 +1526,29 @@ html:has(.meeting-shell:not([hidden])) #root {
 .settings-group__hint { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--lm-text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .settings-group__body { padding-block: 2px 16px; }
 .settings-group .settings-group__body > :first-child { margin-block-start: 0; }
-/* Bandwidth: a status card, then Video, Audio and Display sub-sections. A
-   field keeps a control and its note together: tight inside, apart outside. */
+/* Settings cards: each set of settings is a bordered card of one-line rows
+   split by hairlines, under a small heading. Bandwidth opens with a status
+   card that says what is being sent. */
 .sending-card { padding: 10px 12px; background: var(--lm-surface-hover); border: 1px solid var(--lm-border); border-radius: var(--lm-radius-sm); }
 .sending-card__main { margin: 0; color: var(--lm-text); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.4; }
 .meeting-sidebar .sending-card__detail { margin: 3px 0 0; font-variant-numeric: tabular-nums; }
-.settings-subsection { margin-block-start: 16px; padding-block-start: 14px; border-block-start: 1px solid var(--lm-border); }
-.settings-subsection__title { margin: 0 0 10px; color: var(--lm-text-muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-.meeting-sidebar .setting-field { margin-block: 12px 0; }
-.meeting-sidebar .setting-field > .setting-line { margin-block: 0; }
-.meeting-sidebar .setting-field > .setting-line + .setting-line { margin-block-start: 8px; }
-.meeting-sidebar .setting-field > .setting-note { margin-block: 5px 0; }
-.meeting-sidebar .settings-subsection > .switch-row { margin-block-start: 12px; }
-.meeting-sidebar .settings-subsection > .setting-note { margin-block: 8px 0; }
-.meeting-sidebar .settings-subsection__title + .setting-field,
-.meeting-sidebar .settings-subsection__title + .switch-row { margin-block-start: 0; }
-/* The nested expander draws its own chevron inline, so it does not depend on
-   the browser's marker or on a flex <summary>. */
-.meeting-sidebar .settings-advanced { margin-block: 12px 0; }
-.meeting-sidebar .settings-advanced > summary { padding-block: 6px; list-style: none; color: var(--lm-text); font-size: 12px; font-weight: 700; }
-.meeting-sidebar .settings-advanced > summary::-webkit-details-marker { display: none; }
-.meeting-sidebar .settings-advanced > summary::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-inline: 2px 10px;
-  border-block-end: 1.5px solid var(--lm-text-muted);
-  border-inline-end: 1.5px solid var(--lm-text-muted);
-  transform: translateY(-1px) rotate(-45deg);
-  transition: transform var(--lm-duration) ease;
-}
-.meeting-sidebar .settings-advanced[open] > summary { margin-block-end: 0; }
-.meeting-sidebar .settings-advanced[open] > summary::before { transform: translateY(-3px) rotate(45deg); }
-.meeting-sidebar .settings-advanced > .setting-note { margin-block: 4px 0; }
-.meeting-sidebar .settings-advanced > .setting-line { margin-block: 12px 0; }
-.meeting-sidebar .settings-advanced > .setting-line + .setting-note { margin-block: 5px 0; }
-@media (prefers-reduced-motion: reduce) {
-  .meeting-sidebar .settings-advanced > summary::before { transition: none; }
-}
+.settings-card-group { margin-block-start: 16px; }
+.settings-card-group__title { margin: 0 0 8px; color: var(--lm-text-muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.meeting-sidebar .settings-card-group__note { margin: 8px 2px 0; }
+.settings-card { position: relative; overflow: hidden; background: var(--lm-surface-hover); border: 1px solid var(--lm-border); border-radius: var(--lm-radius-sm); }
+.settings-group__body > .settings-card { margin-block: 10px; }
+.meeting-sidebar .settings-card > .setting-line,
+.meeting-sidebar .settings-card > .device-row { min-height: 40px; margin: 0; padding-inline: 12px; }
+.meeting-sidebar .settings-card > .switch-row { min-height: 40px; margin: 0; padding: 10px 12px; }
+.meeting-sidebar .settings-card > .switch-row strong { font-size: 12px; font-weight: 600; }
+.meeting-sidebar .settings-card > .setting-line:not(:first-child),
+.meeting-sidebar .settings-card > .device-row:not(:first-child),
+.meeting-sidebar .settings-card > .switch-row:not(:first-child) { border-block-start: 1px solid var(--lm-border); }
+/* A row's help note shows only while the row is open. Closed, it is hidden
+   from sight but left in the page, so a live note (the codec line) is still
+   announced and the row's description is still read. */
+.meeting-sidebar .settings-card > .setting-note { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.meeting-sidebar .settings-card > .is-open + .setting-note { position: static; width: auto; height: auto; margin: 0; padding: 2px 12px 10px; overflow: visible; clip-path: none; white-space: normal; background: var(--lm-surface); }
 /* The connection group lists its live metrics under the path controls. */
 .connection-metrics-heading { margin-block-start: 14px; padding-block-start: 12px; border-block-start: 1px solid var(--lm-border); }
 .connection-metrics-heading__label { color: var(--lm-text); font-size: 12px; font-weight: 700; }
@@ -1621,21 +1602,19 @@ html:has(.meeting-shell:not([hidden])) #root {
 @media (prefers-reduced-motion: reduce) {
   .meeting-sidebar select { transition: none; }
 }
-/* Pickers (web/js/select-picker.js) stand in for the selects: chips for a
-   short scale, a button that expands its options in place for a long list.
-   The select stays in the row as the source of truth, one transparent pixel
-   placed inside the row so it can neither be seen nor widen the sidebar. */
-.meeting-sidebar .setting-line--stacked { position: relative; flex-direction: column; align-items: stretch; gap: 6px; }
+/* Rows (web/js/select-picker.js) stand in for the selects: the setting's
+   name, its current value, and its choices opening under the row. The select
+   stays in the row as the source of truth, one transparent pixel placed
+   inside the row so it can neither be seen nor widen the sidebar. The row is
+   a two-column grid; the picker's wrapper has no box of its own, so its
+   button sits beside the name and its list spans the row underneath. */
 .meeting-sidebar select.picker-native { position: absolute; inset-block-start: 0; inset-inline-start: 0; width: 1px; min-width: 0; max-width: none; height: 1px; min-height: 0; margin: 0; padding: 0; border: 0; opacity: 0; pointer-events: none; }
-.picker { min-width: 0; }
-.picker--chips { display: flex; flex-wrap: wrap; gap: 5px; }
-.picker__chip { min-height: 30px; padding: 0 9px; color: var(--lm-text-muted); background: var(--lm-surface-hover); border: 1px solid var(--lm-border); border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; }
-.picker__chip:hover:not(:disabled) { color: var(--lm-text); background: var(--lm-surface-active); }
-.picker__chip[aria-checked="true"] { color: var(--lm-text); background: rgba(133, 173, 255, .18); border-color: var(--lm-accent); }
-.picker__chip:disabled { opacity: .45; }
-.picker--list { display: grid; }
-.picker__button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 36px; padding: 0 12px; color: var(--lm-text); background: var(--lm-surface-hover); border: 1px solid var(--lm-border); border-radius: var(--lm-radius-sm); font-size: 12px; font-weight: 600; text-align: start; }
-.picker__button:hover:not(:disabled) { background: var(--lm-surface-active); border-color: var(--lm-accent); }
+.meeting-sidebar .settings-card .setting-line--row { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: stretch; gap: 0; min-height: 0; margin: 0; padding: 0; }
+.meeting-sidebar .settings-card .setting-line--row > label { display: flex; align-items: center; min-height: 40px; padding-inline-start: 12px; color: var(--lm-text); font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.meeting-sidebar .settings-card .setting-line--row:not(.is-open):hover { background: rgba(255, 255, 255, .04); }
+.picker--row { display: contents; }
+.picker__button { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; min-height: 40px; padding: 0 12px 0 14px; color: var(--lm-text-muted); background: transparent; border: 0; border-radius: 0; font-size: 12px; font-weight: 500; }
+.meeting-sidebar .picker__button:focus-visible { outline-offset: -2px; }
 .picker__button::after {
   content: "";
   flex: 0 0 auto;
@@ -1647,10 +1626,10 @@ html:has(.meeting-shell:not([hidden])) #root {
   transform: translateY(-2px) rotate(45deg);
   transition: transform var(--lm-duration) ease;
 }
-.picker__button[aria-expanded="true"] { border-color: var(--lm-accent); border-end-start-radius: 0; border-end-end-radius: 0; }
+.picker__button[aria-expanded="true"] { color: var(--lm-text); }
 .picker__button[aria-expanded="true"]::after { transform: translateY(2px) rotate(-135deg); }
 .picker__value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.picker__list { margin: 0; padding: 4px; list-style: none; background: var(--lm-surface); border: 1px solid var(--lm-accent); border-block-start: 0; border-end-start-radius: var(--lm-radius-sm); border-end-end-radius: var(--lm-radius-sm); }
+.picker__list { grid-column: 1 / -1; margin: 0; padding: 4px 6px 6px; list-style: none; background: var(--lm-surface); border-block-start: 1px solid var(--lm-border); }
 .picker__option { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; min-height: 34px; padding: 4px 8px; color: var(--lm-text); border-radius: 6px; font-size: 12px; cursor: pointer; }
 .picker__option::before { content: ""; width: 9px; height: 5px; border-block-end: 1.5px solid var(--lm-accent); border-inline-start: 1.5px solid var(--lm-accent); transform: translateY(-2px) rotate(-45deg); visibility: hidden; }
 .picker__option[aria-selected="true"] { font-weight: 700; }
@@ -1660,7 +1639,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 .picker__option-detail { grid-column: 2; color: var(--lm-text-muted); font-size: 11px; font-weight: 400; }
 .picker__option[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 @media (prefers-reduced-motion: reduce) {
-  .picker__chip, .picker__button, .picker__button::after { transition: none; }
+  .picker__button, .picker__button::after { transition: none; }
 }
 /* Diagnostics: one size for its actions, and no gap held open by an empty
    status line. */
@@ -1680,16 +1659,16 @@ html:has(.meeting-shell:not([hidden])) #root {
   .settings-group__icon { width: 20px; height: 20px; }
   .settings-group__hint { font-size: 13px; }
   .connection-metrics-heading__label { font-size: 14px; }
-  .picker--chips { gap: 8px; }
-  .picker__chip { min-height: 40px; padding: 0 14px; font-size: 14px; }
-  .picker__button { min-height: 48px; padding: 0 14px; font-size: 16px; font-weight: 500; }
+  .meeting-sidebar .settings-card .setting-line--row > label { min-height: 48px; padding-inline-start: 14px; font-size: 15px; }
+  .picker__button { min-height: 48px; padding-inline: 14px; font-size: 15px; }
   .picker__option { min-height: 44px; font-size: 15px; }
   .picker__option-detail { font-size: 12px; }
   .sending-card { padding: 12px 14px; }
   .sending-card__main { font-size: 14px; }
-  .settings-subsection__title { font-size: 12px; }
-  .meeting-sidebar .setting-field { margin-block-start: 16px; }
-  .meeting-sidebar .setting-field > .setting-line + .setting-line { margin-block-start: 12px; }
+  .settings-card-group__title { font-size: 12px; }
+  .meeting-sidebar .settings-card > .switch-row { padding: 12px 14px; }
+  .meeting-sidebar .settings-card > .switch-row strong { font-size: 15px; }
+  .meeting-sidebar .settings-card > .is-open + .setting-note { padding-inline: 14px; }
   .meeting-sidebar .section-count { font-size: 12px; }
   .meeting-sidebar .setting-note { font-size: 13px; }
   .meeting-sidebar .device-row,
@@ -1702,7 +1681,6 @@ html:has(.meeting-shell:not([hidden])) #root {
   .meeting-sidebar .switch-row { min-height: 44px; margin-block-start: 16px; }
   .meeting-sidebar .switch-row strong { font-size: 14px; }
   .meeting-sidebar .switch-row small { font-size: 12px; line-height: 1.4; }
-  .meeting-sidebar .settings-advanced summary { padding-block: 12px; font-size: 14px; }
   .meeting-sidebar .settings-group__body .text-button { min-height: 44px; font-size: 14px; }
 }
 .people-list__item { border-block-end-color: rgba(52, 64, 77, .7); }

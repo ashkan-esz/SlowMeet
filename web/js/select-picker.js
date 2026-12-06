@@ -1,7 +1,8 @@
-// The settings sidebar shows each <select> as chips or as a button that
-// expands its options in place. The <select> stays in the page as the source
-// of truth: the app keeps reading and writing it, and a control built here
-// mirrors it both ways. Without this script the selects simply show.
+// The settings sidebar shows each <select> as a row: its name, its current
+// value, and a list of choices that opens under the row. The <select> stays
+// in the page as the source of truth: the app keeps reading and writing it,
+// and the row built here mirrors it both ways. Without this script the
+// selects simply show.
 (function exposeSelectPicker(root) {
   // A disabled option carries its reason at the end of its text, as in
   // "TURN over UDP (Not configured on this server)" or "3 Mbps (server
@@ -93,71 +94,11 @@
     return node;
   }
 
-  function buildChips(select, id, labelId) {
-    const group = element("div", "picker picker--chips", {role: "radiogroup"});
-    if (labelId) group.setAttribute("aria-labelledby", labelId);
-    let options = [];
-    let signature = null;
-
-    function rebuild() {
-      group.replaceChildren(...options.map((option) => {
-        const chip = element("button", "picker__chip", {type: "button", role: "radio", "data-index": String(option.index)});
-        chip.textContent = option.label;
-        if (option.detail) chip.title = option.detail;
-        return chip;
-      }));
-    }
-
-    function render() {
-      const hadFocus = group.contains(root.document.activeElement);
-      options = readOptions(select);
-      const nextSignature = JSON.stringify(options);
-      if (nextSignature !== signature) {
-        signature = nextSignature;
-        rebuild();
-      }
-      const selected = select.selectedIndex;
-      const tabStop = options[selected] && !options[selected].disabled
-        ? selected
-        : options.findIndex((option) => !option.disabled);
-      [...group.children].forEach((chip, index) => {
-        chip.setAttribute("aria-checked", String(index === selected));
-        chip.tabIndex = index === tabStop ? 0 : -1;
-        chip.disabled = select.disabled || options[index].disabled;
-      });
-      if (hadFocus && !group.contains(root.document.activeElement)) group.children[tabStop]?.focus();
-    }
-
-    group.addEventListener("click", (event) => {
-      const chip = event.target.closest(".picker__chip");
-      if (chip) choose(select, Number(chip.dataset.index));
-    });
-    group.addEventListener("keydown", (event) => {
-      const chip = event.target.closest(".picker__chip");
-      if (!chip || event.ctrlKey || event.metaKey || event.altKey) return;
-      const from = Number(chip.dataset.index);
-      let target = -1;
-      if (event.key === "ArrowRight" || event.key === "ArrowDown") target = nextEnabledIndex(options, from, 1);
-      else if (event.key === "ArrowLeft" || event.key === "ArrowUp") target = nextEnabledIndex(options, from, -1);
-      else if (event.key === "Home") target = nextEnabledIndex(options, -1, 1);
-      else if (event.key === "End") target = nextEnabledIndex(options, options.length, -1);
-      else if (event.key === " " || event.key === "Enter") {
-        // The button's own activation still runs; the page's shortcuts do not.
-        event.stopPropagation();
-        return;
-      } else return;
-      event.preventDefault();
-      event.stopPropagation();
-      choose(select, target);
-      render();
-      group.children[target]?.focus();
-    });
-
-    return {root: group, render, focus: () => (group.querySelector('[tabindex="0"]') || group.firstElementChild)?.focus()};
-  }
-
-  function buildList(select, id, labelId) {
-    const wrapper = element("div", "picker picker--list");
+  // The wrapper is laid out with display: contents, so the button and the
+  // option list are placed by the row itself: the button beside the label,
+  // the list across the row's full width underneath.
+  function buildRow(select, id, labelId, line) {
+    const wrapper = element("div", "picker picker--row");
     const valueId = `${id}-value`;
     const listId = `${id}-list`;
     const button = element("button", "picker__button", {
@@ -230,6 +171,9 @@
       if (open === next) return;
       open = next;
       wrapper.dataset.open = String(open);
+      // The row carries the open state too: it is what the styles highlight
+      // and what reveals the help note that follows the row.
+      line?.classList.toggle("is-open", open);
       button.setAttribute("aria-expanded", String(open));
       list.hidden = !open;
       if (open) {
@@ -313,34 +257,44 @@
       }
     });
 
-    return {root: wrapper, render, focus: () => button.focus()};
+    return {
+      root: wrapper,
+      render,
+      toggle: () => {
+        if (button.disabled) return;
+        button.focus();
+        setOpen(!open);
+      }
+    };
   }
 
   function enhance(select) {
     if (!select || select.dataset.pickerReady === "true") return null;
-    const kind = select.dataset.picker;
-    if (kind !== "chips" && kind !== "list") return null;
+    if (select.dataset.picker !== "row") return null;
     pickerCount += 1;
     const id = `${select.id || "select"}-picker-${pickerCount}`;
     const label = select.id ? root.document.querySelector(`label[for="${select.id}"]`) : null;
     if (label && !label.id) label.id = `${id}-label`;
-    const picker = (kind === "chips" ? buildChips : buildList)(select, id, label?.id || "");
+    const line = select.closest(".setting-line, .device-row");
+    const picker = buildRow(select, id, label?.id || "", line);
     const described = select.getAttribute("aria-describedby");
-    const named = picker.root.querySelector(".picker__button") || picker.root;
-    if (described) named.setAttribute("aria-describedby", described);
+    if (described) picker.root.querySelector(".picker__button").setAttribute("aria-describedby", described);
 
     select.dataset.pickerReady = "true";
     select.classList.add("picker-native");
     select.tabIndex = -1;
     select.setAttribute("aria-hidden", "true");
-    select.closest(".setting-line, .device-row")?.classList.add("setting-line--stacked");
+    line?.classList.add("setting-line--row");
     select.after(picker.root);
-    // The label still names the select; a click on it should reach the
-    // control the user can see.
+    // The label still names the select, but the whole row is the control the
+    // user sees: a click on the name opens or closes the row.
     label?.addEventListener("click", (event) => {
       event.preventDefault();
-      picker.focus();
+      picker.toggle();
     });
+    // Pressing the name must not take focus from the row's button, or an
+    // open row would close on blur and then reopen on the click.
+    label?.addEventListener("mousedown", (event) => event.preventDefault());
 
     let scheduled = false;
     const schedule = () => {
