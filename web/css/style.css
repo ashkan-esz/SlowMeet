@@ -1527,11 +1527,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 .settings-group__body { padding-block: 2px 16px; }
 .settings-group .settings-group__body > :first-child { margin-block-start: 0; }
 /* Settings cards: each set of settings is a bordered card of one-line rows
-   split by hairlines, under a small heading. Bandwidth opens with a status
-   card that says what is being sent. */
-.sending-card { padding: 10px 12px; background: var(--lm-surface-hover); border: 1px solid var(--lm-border); border-radius: var(--lm-radius-sm); }
-.sending-card__main { margin: 0; color: var(--lm-text); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.4; }
-.meeting-sidebar .sending-card__detail { margin: 3px 0 0; font-variant-numeric: tabular-nums; }
+   split by hairlines, under a small heading. */
 .settings-card-group { margin-block-start: 16px; }
 .settings-card-group__title { margin: 0 0 8px; color: var(--lm-text-muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .meeting-sidebar .settings-card-group__note { margin: 8px 2px 0; }
@@ -1663,8 +1659,6 @@ html:has(.meeting-shell:not([hidden])) #root {
   .picker__button { min-height: 48px; padding-inline: 14px; font-size: 15px; }
   .picker__option { min-height: 44px; font-size: 15px; }
   .picker__option-detail { font-size: 12px; }
-  .sending-card { padding: 12px 14px; }
-  .sending-card__main { font-size: 14px; }
   .settings-card-group__title { font-size: 12px; }
   .meeting-sidebar .settings-card > .switch-row { padding: 12px 14px; }
   .meeting-sidebar .settings-card > .switch-row strong { font-size: 15px; }

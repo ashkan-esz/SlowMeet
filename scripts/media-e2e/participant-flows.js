@@ -467,8 +467,19 @@ const scenarios = [
       for (const id of ["camera-quality", "video-fps-cap", "video-bitrate-cap"]) {
         assert.equal(await checkedEntry(id), "Automatic", `#${id} should check Automatic under Automatic`);
       }
-      assert.match(await page.locator("#bandwidth-group-hint").textContent(), /^Automatic · \S.* · \d+×\d+$/,
-        "the Bandwidth header should show the applied step and size");
+      assert.match(await page.locator("#bandwidth-group-hint").textContent(), /^Automatic · [^·]+$/,
+        "the Bandwidth header should show the applied step and nothing else");
+      // Screen share and audio keep an Automatic of their own, and show what
+      // it comes to in the same way.
+      assert.match(await rowValue("screen-fps-cap"), /^Automatic · \d+ FPS$/, "Screen share frame rate should show its applied rate");
+      assert.match(await rowValue("screen-bitrate-cap"), /^Automatic · [\d.]+ (kbps|Mbps)$/,
+        "Screen share max bitrate should show its applied budget");
+      assert.match(await rowValue("audio-upload-quality"), /^Automatic · \d+ kbps$/, "Audio upload quality should show its applied bitrate");
+      await page.locator("#audio-upload-quality").selectOption("low");
+      await page.waitForFunction(() =>
+        document.querySelector("#audio-upload-quality + .picker .picker__value")?.textContent === "Low · 24 kbps",
+      null, { timeout: 5000 });
+      await page.locator("#audio-upload-quality").selectOption("auto");
       const fpsBefore = await page.locator("#video-fps-cap").inputValue();
       await page.locator('#video-fps-cap + .picker [role="combobox"]').click();
       await page.locator('#video-fps-cap + .picker .picker__option[aria-selected="true"]').click();
@@ -481,7 +492,14 @@ const scenarios = [
       assert.equal(await checkedEntry("video-fps-cap"), "24 FPS", "a fixed quality should check its own frame rate");
       assert.equal(await rowValue("video-fps-cap"), "24 FPS", "a fixed quality should show its own frame rate");
       assert.equal(await rowValue("video-bitrate-cap"), "650 kbps", "a fixed quality should show its own bitrate");
-      assert.doesNotMatch(await rowValue("camera-quality"), /^Automatic/, "a fixed quality should show the chosen resolution");
+      assert.equal(await rowValue("camera-quality"), "480p", "a fixed quality should set the resolution to its own size");
+      assert.equal(await page.locator("#camera-quality").inputValue(), "480p");
+      await page.locator("#profile").selectOption("normal");
+      await page.waitForFunction(() =>
+        document.querySelector("#camera-quality + .picker .picker__value")?.textContent === "360p", null, { timeout: 5000 });
+      await page.locator("#profile").selectOption("high");
+      await page.waitForFunction(() =>
+        document.querySelector("#camera-quality + .picker .picker__value")?.textContent === "480p", null, { timeout: 5000 });
 
       const qualityButton = page.locator('#camera-quality + .picker [role="combobox"]');
       const qualityOptions = page.locator("#camera-quality + .picker .picker__option");

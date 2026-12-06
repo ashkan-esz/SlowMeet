@@ -137,16 +137,42 @@
     if (applied.profileLabel) labels.profile = prefix + applied.profileLabel;
     const size = applied.width > 0 && applied.height > 0 ? `${Math.round(applied.width)}×${Math.round(applied.height)}` : "";
     if (!applied.cameraOff && size) labels.cameraQuality = prefix + size;
-    // The group's header sums the same thing up: the step and the picture
-    // size being sent, or that the camera is off.
-    if (labels.profile) labels.header = [labels.profile, applied.cameraOff ? "Off" : size].filter(Boolean).join(" · ");
+    // The group's header names the step alone; the rows carry the rest.
+    labels.header = labels.profile;
     if (applied.fps > 0) labels.videoFps = `${prefix}${Math.round(applied.fps)} FPS`;
     if (applied.bitrate > 0) labels.videoBitrate = prefix + formatBitrate(applied.bitrate);
     return labels;
   }
 
+  // The camera resolution a fixed quality is sent at: the smallest preset
+  // tall enough for the profile, so the camera captures no more than is
+  // sent, and never above maxHeight (the server's limit). presets maps a
+  // name to {height}; the result is a name, or "" when none fits.
+  function cameraQualityForHeight(presets, height, maxHeight = Infinity) {
+    const allowed = Object.entries(presets || {})
+      .filter(([, preset]) => preset.height <= maxHeight)
+      .sort((a, b) => a[1].height - b[1].height);
+    if (allowed.length === 0) return "";
+    const tallEnough = allowed.find(([, preset]) => preset.height >= height);
+    return (tallEnough || allowed[allowed.length - 1])[0];
+  }
+
+  // Screen share and audio keep an Automatic of their own. A row left on it
+  // names Automatic and what that comes to now. A value that is not
+  // Automatic is passed as null and leaves the row showing its own choice.
+  function automaticChoiceLabels({ screenFps = null, screenBitrate = null, audioBitrate = null } = {}) {
+    const prefix = "Automatic · ";
+    return {
+      screenFps: screenFps > 0 ? `${prefix}${Math.round(screenFps)} FPS` : "",
+      screenBitrate: screenBitrate > 0 ? prefix + formatBitrate(screenBitrate) : "",
+      audio: audioBitrate > 0 ? prefix + formatBitrate(audioBitrate) : ""
+    };
+  }
+
   const utilities = Object.freeze({
+    automaticChoiceLabels,
     automaticRowLabels,
+    cameraQualityForHeight,
     capOptions,
     normalizeCap,
     capNumber,

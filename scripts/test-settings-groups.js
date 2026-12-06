@@ -55,10 +55,17 @@ for (const id of [
   "profile", "camera-quality", "video-codec", "audio-upload-quality",
   "video-fps-cap", "video-bitrate-cap", "screen-fps-cap", "screen-bitrate-cap", "receive-quality",
   "audio-only", "opus-dtx", "self-view",
-  "effective-sending", "effective-profile", "video-codec-note",
+  "video-codec-note",
   "bandwidth-camera-title", "bandwidth-screen-title", "bandwidth-audio-title", "bandwidth-view-title"
 ]) {
   assert.ok(bandwidthMarkup.includes(`id="${id}"`), `the Bandwidth group must contain #${id}`);
+}
+// The two status lines the app writes ("Sending: ..." and the requested and
+// effective profile) are diagnostics now: the rows show what is applied.
+const diagnosticsMarkup = indexSource.slice(indexSource.indexOf('data-settings-group="diagnostics"'));
+for (const id of ["effective-sending", "effective-profile"]) {
+  assert.ok(diagnosticsMarkup.includes(`id="${id}"`), `the Diagnostics group must contain #${id}`);
+  assert.ok(!bandwidthMarkup.includes(`id="${id}"`), `#${id} must not sit in the Bandwidth group`);
 }
 const moduleScriptAt = indexSource.indexOf('<script defer src="/js/settings-groups.js"></script>');
 const appScriptAt = indexSource.indexOf('<script defer src="/js/app.js"></script>');

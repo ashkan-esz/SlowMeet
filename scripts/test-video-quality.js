@@ -227,11 +227,11 @@ assert.match(app, /function refreshQualityOptionLimits\(\)/, "limited choices mu
 const { automaticRowLabels } = require("../web/js/video-quality.js");
 assert.deepEqual(
   automaticRowLabels({ profileLabel: "High", width: 854, height: 480, fps: 24, bitrate: 650000 }),
-  { header: "Automatic · High · 854×480", profile: "Automatic · High", cameraQuality: "Automatic · 854×480", videoFps: "Automatic · 24 FPS", videoBitrate: "Automatic · 650 kbps" },
+  { header: "Automatic · High", profile: "Automatic · High", cameraQuality: "Automatic · 854×480", videoFps: "Automatic · 24 FPS", videoBitrate: "Automatic · 650 kbps" },
   "each row names Automatic and the applied value");
 assert.deepEqual(
   automaticRowLabels({ profileLabel: "Normal", width: 640.4, height: 359.6, fps: 15, bitrate: 1800000 }),
-  { header: "Automatic · Normal · 640×360", profile: "Automatic · Normal", cameraQuality: "Automatic · 640×360", videoFps: "Automatic · 15 FPS", videoBitrate: "Automatic · 1.8 Mbps" },
+  { header: "Automatic · Normal", profile: "Automatic · Normal", cameraQuality: "Automatic · 640×360", videoFps: "Automatic · 15 FPS", videoBitrate: "Automatic · 1.8 Mbps" },
   "sizes are rounded and a megabit budget is written in Mbps");
 assert.equal(automaticRowLabels({ profileLabel: "Ultra", width: 1920, height: 1080, fps: 30, bitrate: 3000000 }).videoBitrate,
   "Automatic · 3 Mbps", "a whole megabit has no decimal");
@@ -244,7 +244,38 @@ assert.deepEqual(automaticRowLabels({}),
   { header: "", profile: "", cameraQuality: "", videoFps: "", videoBitrate: "" },
   "missing values leave the rows alone");
 assert.equal(automaticRowLabels({ profileLabel: "Slow", width: 360, height: 240, fps: 15, bitrate: 180000, cameraOff: true }).header,
-  "Automatic · Slow · Off", "the header says a camera that is off is off");
+  "Automatic · Slow", "the header names the step alone, camera on or off");
+// Choosing a fixed quality sets the resolution to the profile's own size.
+const { cameraQualityForHeight } = require("../web/js/video-quality.js");
+for (const [name, expected] of [["very-slow", "240p"], ["slow", "240p"], ["normal", "360p"], ["high", "480p"],
+  ["very-good", "720p"], ["ultra", "1080p"]]) {
+  const height = profiles.find((item) => item.name === name).height;
+  assert.equal(cameraQualityForHeight(presets, height), expected, `${name} should set the resolution to ${expected}`);
+}
+assert.equal(cameraQualityForHeight(presets, 1080, 480), "480p", "the server's maximum resolution bounds the choice");
+assert.equal(cameraQualityForHeight(presets, 2160), "1080p", "a size above every preset takes the tallest");
+assert.equal(cameraQualityForHeight(presets, 360, 100), "", "no preset under the limit gives none");
+assert.equal(cameraQualityForHeight(null, 360), "", "no presets give none");
+assert.match(app, /videoQuality\.cameraQualityForHeight\(cameraQualityPresets, selected\.height, maxCameraHeight\(\)\)/,
+  "a fixed quality must set the resolution, under the server's limit");
+assert.match(app, /if \(quality && selectedCameraQuality !== "off" && quality !== selectedCameraQuality\) \{/,
+  "a camera that is off must stay off when the quality changes");
+
+// Screen share and audio keep an Automatic of their own: a row left on it
+// shows what that comes to, and a row with a chosen value is left alone.
+const { automaticChoiceLabels } = require("../web/js/video-quality.js");
+assert.deepEqual(automaticChoiceLabels({ screenFps: 24, screenBitrate: 650000, audioBitrate: 48000 }),
+  { screenFps: "Automatic · 24 FPS", screenBitrate: "Automatic · 650 kbps", audio: "Automatic · 48 kbps" },
+  "each automatic row names Automatic and its present value");
+assert.deepEqual(automaticChoiceLabels({ screenFps: null, screenBitrate: 1500000, audioBitrate: null }),
+  { screenFps: "", screenBitrate: "Automatic · 1.5 Mbps", audio: "" },
+  "a row with a chosen value keeps its own text");
+assert.deepEqual(automaticChoiceLabels(), { screenFps: "", screenBitrate: "", audio: "" }, "no values, no labels");
+assert.match(app, /videoQuality\.automaticChoiceLabels\(/, "app.js must label the screen share and audio rows");
+assert.match(app, /userVideoCaps\.screenFps === "auto" \? screen\?\.fps : null/,
+  "a chosen screen share frame rate must keep its own text");
+assert.match(app, /selectedAudioUploadQuality === "auto" \? sending\?\.audioBitrate : null/,
+  "a chosen audio quality must keep its own text");
 // The open list must agree with the closed row: under Automatic the app
 // asks each of the three rows to check Automatic, not the choice kept in it.
 assert.match(app, /select\.dataset\.pickerChecked = "auto";/, "the open list must check Automatic under Automatic");

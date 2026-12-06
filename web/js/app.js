@@ -3682,14 +3682,12 @@ const settingsGroupsStorageKey = "meeting.settingsGroups";
 const settingsGroupDetails = [...meetingSidebar.querySelectorAll("details[data-settings-group]")];
 const bandwidthGroupHint = document.querySelector("#bandwidth-group-hint");
 
-// The collapsed Bandwidth header names the current choices, so reading what
+// The collapsed Bandwidth header names the upload quality, so reading what
 // is selected needs no expanding. Setting a select's value from code fires no
 // change event, so the code paths that do it call this themselves.
 function syncBandwidthGroupHint() {
-  const labels = [profile, cameraQuality]
-    .map((select) => select?.selectedOptions[0]?.textContent.trim())
-    .filter(Boolean);
-  setTextIfChanged(bandwidthGroupHint, labels.join(" · "));
+  const label = profile.selectedOptions[0]?.textContent.trim().replace(/ \(server limit\)$/, "") || "";
+  setTextIfChanged(bandwidthGroupHint, label);
 }
 
 // Under Automatic the ladder decides what is sent, not the choices kept in
@@ -3731,7 +3729,25 @@ function syncAutomaticRowValues() {
       select.dataset.pickerChosenNote = select === cameraQuality ? "your maximum" : "your limit in Custom";
     }
   }
-  // The group's header follows suit; outside Automatic it names the choices.
+  // Screen share and audio have an Automatic of their own, whatever the
+  // upload quality. A row left on it shows what that comes to now.
+  const screen = resolveVideoProfile(profile.value, screenStream);
+  const sending = camera || resolveVideoProfile(profile.value, localStream || {});
+  const own = videoQuality.automaticChoiceLabels({
+    screenFps: userVideoCaps.screenFps === "auto" ? screen?.fps : null,
+    screenBitrate: userVideoCaps.screenBitrate === "auto" ? screen?.bitrate : null,
+    audioBitrate: selectedAudioUploadQuality === "auto" ? sending?.audioBitrate : null
+  });
+  for (const [select, label] of [
+    [screenFpsCapSelect, own.screenFps],
+    [screenBitrateCapSelect, own.screenBitrate],
+    [audioUploadQuality, own.audio]
+  ]) {
+    if (!select) continue;
+    if (!label) delete select.dataset.pickerDisplay;
+    else if (select.dataset.pickerDisplay !== label) select.dataset.pickerDisplay = label;
+  }
+  // The group's header follows suit; outside Automatic it names the quality.
   if (labels.header) setTextIfChanged(bandwidthGroupHint, labels.header);
   else syncBandwidthGroupHint();
 }
@@ -7352,6 +7368,16 @@ function fillCameraCapsFromProfile(selected) {
   userVideoCaps.videoBitrate = videoQuality.nearestCapOption("videoBitrate", selected.bitrate);
   writeStoredValue("meeting.videoFpsCap", userVideoCaps.videoFps);
   writeStoredValue("meeting.videoBitrateCap", userVideoCaps.videoBitrate);
+  // The resolution follows as well. A fixed quality is sent at its own size;
+  // an older resolution choice left in the row would cap it below that, or
+  // show a size that is not the one sent. A camera turned off stays off.
+  const quality = videoQuality.cameraQualityForHeight(cameraQualityPresets, selected.height, maxCameraHeight());
+  if (quality && selectedCameraQuality !== "off" && quality !== selectedCameraQuality) {
+    selectedCameraQuality = quality;
+    lastCameraQuality = quality;
+    if (cameraQuality) cameraQuality.value = quality;
+    writeStoredValue("meeting.cameraQuality", quality);
+  }
   refreshVideoCapSelects();
 }
 
