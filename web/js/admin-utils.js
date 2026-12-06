@@ -78,6 +78,12 @@
     return bitrateFromKbps(text);
   }
 
+  // Camera resolutions, smallest first, and the screen share bitrate bounds in
+  // bits per second. They mirror the server's validation.
+  const cameraQualityOrder = ['240p', '360p', '480p', '720p', '1080p'];
+  const minScreenBitrate = 100000;
+  const maxScreenBitrate = 8000000;
+
   function validateSettings(values, defaults = {}) {
     const errors = {};
     const qualityRank = {low: 0, medium: 1, high: 2, 'very-good': 3, ultra: 4};
@@ -96,17 +102,65 @@
     if (!Number.isInteger(values.max_video_bitrate) || values.max_video_bitrate < 1) {
       errors.max_video_bitrate = 'Maximum video bitrate must be positive.';
     }
-    const defaultVideoFPS = Number(defaults.default_video_fps);
+    // The defaults are edited in the same form; a caller that does not send
+    // them is checked against the values the server last reported.
+    const defaultVideoFPS = Number(values.default_video_fps ?? defaults.default_video_fps);
+    if (values.default_video_fps !== undefined &&
+      (!Number.isInteger(values.default_video_fps) || values.default_video_fps < 1 || values.default_video_fps > 60)) {
+      errors.default_video_fps = 'Default video FPS must be a whole number from 1 to 60.';
+    }
     if (!Number.isInteger(values.max_video_fps) || values.max_video_fps < 1 || values.max_video_fps > 60) {
       errors.max_video_fps = 'Maximum video FPS must be a whole number from 1 to 60.';
     } else if (Number.isFinite(defaultVideoFPS) && values.max_video_fps < defaultVideoFPS) {
       errors.max_video_fps = `Maximum video FPS cannot be below the default of ${defaultVideoFPS} FPS.`;
     }
-    const defaultAudioBitrate = Number(defaults.default_audio_bitrate);
+    const defaultAudioBitrate = Number(values.default_audio_bitrate ?? defaults.default_audio_bitrate);
+    if (values.default_audio_bitrate !== undefined &&
+      (!Number.isInteger(values.default_audio_bitrate) || values.default_audio_bitrate < 1)) {
+      errors.default_audio_bitrate = 'Default audio bitrate must be positive.';
+    }
     if (!Number.isInteger(values.max_audio_bitrate) || values.max_audio_bitrate < 1) {
       errors.max_audio_bitrate = 'Maximum audio bitrate must be positive.';
     } else if (Number.isFinite(defaultAudioBitrate) && values.max_audio_bitrate < defaultAudioBitrate) {
       errors.max_audio_bitrate = 'Maximum audio bitrate cannot be below the default audio bitrate.';
+    }
+    if (values.default_video_bitrate !== undefined) {
+      // Zero means Automatic, so it is valid under any maximum.
+      if (!Number.isInteger(values.default_video_bitrate) || values.default_video_bitrate < 0) {
+        errors.default_video_bitrate = 'Default video bitrate must be 0 (Automatic) or positive.';
+      } else if (Number.isInteger(values.max_video_bitrate) && values.default_video_bitrate > values.max_video_bitrate) {
+        errors.default_video_bitrate = 'Default video bitrate cannot exceed the maximum video bitrate.';
+      }
+    }
+    if (values.max_camera_quality !== undefined || values.default_camera_quality !== undefined) {
+      const maxRank = cameraQualityOrder.indexOf(values.max_camera_quality);
+      const defaultRank = cameraQualityOrder.indexOf(values.default_camera_quality);
+      if (maxRank < 0) errors.max_camera_quality = 'Choose a supported maximum camera resolution.';
+      if (defaultRank < 0) {
+        errors.default_camera_quality = 'Choose a supported default camera resolution.';
+      } else if (maxRank >= 0 && defaultRank > maxRank) {
+        errors.default_camera_quality = 'Default camera resolution cannot exceed the maximum camera resolution.';
+      }
+    }
+    if (values.max_screen_fps !== undefined || values.default_screen_fps !== undefined) {
+      const maxValid = Number.isInteger(values.max_screen_fps) && values.max_screen_fps >= 1 && values.max_screen_fps <= 60;
+      if (!maxValid) errors.max_screen_fps = 'Maximum screen share FPS must be a whole number from 1 to 60.';
+      if (!Number.isInteger(values.default_screen_fps) || values.default_screen_fps < 0) {
+        errors.default_screen_fps = 'Default screen share FPS must be 0 (Automatic) or a whole number of at least 1.';
+      } else if (maxValid && values.default_screen_fps > values.max_screen_fps) {
+        errors.default_screen_fps = 'Default screen share FPS cannot exceed the maximum screen share FPS.';
+      }
+    }
+    if (values.max_screen_bitrate !== undefined || values.default_screen_bitrate !== undefined) {
+      const maxValid = Number.isInteger(values.max_screen_bitrate) &&
+        values.max_screen_bitrate >= minScreenBitrate && values.max_screen_bitrate <= maxScreenBitrate;
+      if (!maxValid) errors.max_screen_bitrate = 'Maximum screen share bitrate must be from 100 to 8000 kbps.';
+      if (!Number.isInteger(values.default_screen_bitrate) ||
+        (values.default_screen_bitrate !== 0 && values.default_screen_bitrate < minScreenBitrate)) {
+        errors.default_screen_bitrate = 'Default screen share bitrate must be 0 (Automatic) or at least 100 kbps.';
+      } else if (maxValid && values.default_screen_bitrate > values.max_screen_bitrate) {
+        errors.default_screen_bitrate = 'Default screen share bitrate cannot exceed the maximum screen share bitrate.';
+      }
     }
     if (values.video_codecs !== undefined || values.default_video_codec !== undefined) {
       const videoCodecs = Array.isArray(values.video_codecs) ? values.video_codecs : [];
@@ -147,6 +201,15 @@
         max_video_bitrate: settings.max_video_bitrate ?? metrics.max_video_bitrate ?? null,
         max_video_fps: settings.max_video_fps ?? null,
         max_audio_bitrate: settings.max_audio_bitrate ?? metrics.max_audio_bitrate ?? null,
+        default_video_fps: settings.default_video_fps ?? null,
+        default_audio_bitrate: settings.default_audio_bitrate ?? null,
+        max_camera_quality: settings.max_camera_quality ?? null,
+        default_camera_quality: settings.default_camera_quality ?? null,
+        default_video_bitrate: settings.default_video_bitrate ?? null,
+        max_screen_fps: settings.max_screen_fps ?? null,
+        default_screen_fps: settings.default_screen_fps ?? null,
+        max_screen_bitrate: settings.max_screen_bitrate ?? null,
+        default_screen_bitrate: settings.default_screen_bitrate ?? null,
         screen_share_enabled: settings.screen_share_enabled ?? null,
         video_codecs: settings.video_codecs ?? null,
         default_video_codec: settings.default_video_codec ?? null

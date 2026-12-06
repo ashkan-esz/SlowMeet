@@ -39,7 +39,14 @@
     const number = capNumber(kind, value);
     if (number === null) return true;
     const limit = bitrateKinds.has(kind) ? Number(hostLimits?.maxVideoBitrate) : Number(hostLimits?.maxVideoFPS);
-    return !(limit > 0) || number <= limit;
+    if (limit > 0 && number > limit) return false;
+    // Screen share has ceilings of its own when the server sets them; they
+    // apply on top of the video ceilings above.
+    if (kind === "screenFps" || kind === "screenBitrate") {
+      const screenLimit = Number(kind === "screenBitrate" ? hostLimits?.maxScreenBitrate : hostLimits?.maxScreenFPS);
+      if (screenLimit > 0 && number > screenLimit) return false;
+    }
+    return true;
   }
 
   // The numeric option nearest to a value in the option's unit (fps, or
@@ -112,7 +119,60 @@
     return cameraLayerRank[layer] > cameraLayerRank[cap] ? cap : layer;
   }
 
+  // A bitrate as the settings rows write it: "650 kbps", "1.8 Mbps".
+  function formatBitrate(bitsPerSecond) {
+    const kbps = Math.round(bitsPerSecond / 1000);
+    return kbps >= 1000 ? `${Number((kbps / 1000).toFixed(1))} Mbps` : `${kbps} kbps`;
+  }
+
+  // What the Bandwidth rows show while upload quality is Automatic. The
+  // ladder, not the rows' own stored choices, decides what is sent then, so
+  // each row names Automatic and the value in force right now. applied is
+  // null under any other upload quality, and every label is then empty: the
+  // rows show their own choice. A camera that is off keeps its row at "Off".
+  function automaticRowLabels(applied) {
+    const labels = { header: "", profile: "", cameraQuality: "", videoFps: "", videoBitrate: "" };
+    if (!applied) return labels;
+    const prefix = "Automatic · ";
+    if (applied.profileLabel) labels.profile = prefix + applied.profileLabel;
+    const size = applied.width > 0 && applied.height > 0 ? `${Math.round(applied.width)}×${Math.round(applied.height)}` : "";
+    if (!applied.cameraOff && size) labels.cameraQuality = prefix + size;
+    // The group's header names the step alone; the rows carry the rest.
+    labels.header = labels.profile;
+    if (applied.fps > 0) labels.videoFps = `${prefix}${Math.round(applied.fps)} FPS`;
+    if (applied.bitrate > 0) labels.videoBitrate = prefix + formatBitrate(applied.bitrate);
+    return labels;
+  }
+
+  // The camera resolution a fixed quality is sent at: the smallest preset
+  // tall enough for the profile, so the camera captures no more than is
+  // sent, and never above maxHeight (the server's limit). presets maps a
+  // name to {height}; the result is a name, or "" when none fits.
+  function cameraQualityForHeight(presets, height, maxHeight = Infinity) {
+    const allowed = Object.entries(presets || {})
+      .filter(([, preset]) => preset.height <= maxHeight)
+      .sort((a, b) => a[1].height - b[1].height);
+    if (allowed.length === 0) return "";
+    const tallEnough = allowed.find(([, preset]) => preset.height >= height);
+    return (tallEnough || allowed[allowed.length - 1])[0];
+  }
+
+  // Screen share and audio keep an Automatic of their own. A row left on it
+  // names Automatic and what that comes to now. A value that is not
+  // Automatic is passed as null and leaves the row showing its own choice.
+  function automaticChoiceLabels({ screenFps = null, screenBitrate = null, audioBitrate = null } = {}) {
+    const prefix = "Automatic · ";
+    return {
+      screenFps: screenFps > 0 ? `${prefix}${Math.round(screenFps)} FPS` : "",
+      screenBitrate: screenBitrate > 0 ? prefix + formatBitrate(screenBitrate) : "",
+      audio: audioBitrate > 0 ? prefix + formatBitrate(audioBitrate) : ""
+    };
+  }
+
   const utilities = Object.freeze({
+    automaticChoiceLabels,
+    automaticRowLabels,
+    cameraQualityForHeight,
     capOptions,
     normalizeCap,
     capNumber,

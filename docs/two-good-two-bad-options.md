@@ -58,7 +58,7 @@ checks were made hard asserts, and 2 of 2 after.
 | 10 | Go weaknet test: two clean and two impaired publishers at the e2e tier numbers | test | 3 | 2 | 2 | 5 | done (round 1) |
 | 11 | Upload-only variant `two-fast-two-bad-uplinks` | test | 3 | 2 | 2 | 5 | done (round 2) |
 | 12 | Simulcast variant `two-fast-two-bad-simulcast`: the good peer is never capped | test | 3 | 2 | 2 | 5 | done (round 2) |
-| 13 | Audio sender `priority` and `networkPriority` "high" | audio | 2 | 1 | 1 | 4 | done (round 2); severe-sender audio 26-29 of 30 slices before, 28-30 after, in few runs |
+| 13 | Audio sender `priority` and `networkPriority` "high" | audio | 2 | 1 | 1 | 4 | done (round 2); severe-sender audio 26-29 of 30 slices before, 28-30 after, in few runs. `networkPriority` was taken out again: on a full link shared by three senders it raised the audio lost from 10 % to 18 % (`docs/network-testing.md`, B33) |
 | 14 | Unit test: one sender-cap decision with two good and two bad senders | test | 2 | 1 | 1 | 4 | done (round 1) |
 | 15 | Test: a stalled receiver cannot delay the refresh-tick relays | test | 2 | 1 | 1 | 4 | done (round 2) |
 | 16 | Video floor that leaves room for audio on a 100 kbit upload (the floor is 90 kbit video + 24 kbit audio, about 137 kbit on the wire) | client | 3 | 3 | 3 | 3 | open |

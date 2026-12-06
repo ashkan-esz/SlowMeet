@@ -182,7 +182,7 @@ func TestRouterForwardsRTPBetweenRealPeerConnections(t *testing.T) {
 		select {
 		case pli := <-feedback.pli:
 			t.Fatalf("%s publisher received an extra keyframe request after bounded retries: %#v", feedback.role, pli)
-		case <-time.After(2*videoKeyFrameRetryDelay + 50*time.Millisecond):
+		case <-time.After(2*keyFrameRetryDelayOfRole(feedback.role) + 50*time.Millisecond):
 		}
 	}
 
@@ -283,7 +283,7 @@ func TestRouterForwardsRTPBetweenRealPeerConnections(t *testing.T) {
 	select {
 	case pli := <-screenFeedback:
 		t.Fatalf("screen publisher received a retry after unpublish: %#v", pli)
-	case <-time.After(2*videoKeyFrameRetryDelay + 50*time.Millisecond):
+	case <-time.After(2*screenKeyFrameRetryDelay + 50*time.Millisecond):
 	}
 }
 

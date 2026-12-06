@@ -348,15 +348,43 @@ what should change. Fixing an issue means flipping that assertion.
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
-- **Open, seen twice: the fast participant of `one-fast-three-bad-uplinks`
-  steps down once as the three bad links begin.** In the first two seconds
-  it reads about 10 % and then 6 % loss on its own link, two poor samples,
-  goes from level 3 to 2 and is back after five seconds; the check wants no
-  step ("stepped its ladder down 1 times with three bad uplinks (B1)").
-  Once in 8 strict runs with two requests for a lost packet (and a third
-  run with one such sample, 9.4 %), once in 9 runs with three, 8 of them
-  the scenario alone. The senders' own loss reaches the reader a moment
-  after the loss itself, it seems; not looked into further.
+- **Closed, a fault of the test: the fast participant of
+  `one-fast-three-bad-uplinks` stepped down once as the three bad links
+  began.** In the first two seconds it read about 10 % and then 6 % loss on
+  its own link, went from level 3 to 2 and was back after five seconds; the
+  check wants no step ("stepped its ladder down 1 times with three bad
+  uplinks (B1)"). Twice in the 35 runs of this scenario whose logs were
+  kept. The scenario put the three bad participants on their tiers by
+  deleting the root qdisc and building it again, the fast participant's
+  class with it, which drops what that participant has queued and takes
+  its 10 ms of delay away and back (measured before for `two-fast-two-bad`,
+  see `overrideFilterCommands` in `scripts/netem-tiers.js`). In the 35 runs
+  the fast participant read loss on its own link at second 1 or 2 in 32:
+  0.5 to 3.8 % in 27, 5 to 10.6 % in 5, the two that stepped down among
+  them (10.4 then 5.7 %, 10.6 then 5.7 %: one burst, read first in the
+  server's window in progress and then in the complete one). At no later
+  second in any run, with the three senders bad for all 40 s. The scenario
+  now adds only the three bad participants' filters and leaves the fast
+  one's alone: 9 of 9 runs of the scenario alone passed, 0 % at every
+  sample, the top level in 39 of 39. In the one run that kept its samples
+  all 52 took the loss from the server's measurement of that participant's
+  download (`downlink_quality`), which has nothing of any sender in it; the
+  loss of the earlier runs was on the fast participant's own link.
+  What is true of the earlier guess, that a sender's loss reaches the
+  reader a moment after the loss itself: second 1 is still marked critical
+  in 9 of 9. That mark is the pause condition, judged on the page's own
+  estimate from its streams, not the ladder's. In the kept run the three
+  audio streams read 24, 46 and 46 % loss in that second while the relayed
+  sender reports said 19, 3.5 and 0 %. It is one sample (one run had a
+  second, at second 38), a pause needs three in a row, and the fast
+  participant paused in none of the runs. Left as it is.
+  B36 was expected to end it and did not: with the forwarded loss counted
+  across window edges, second 1 is marked critical in 4 of 5 runs (the
+  strict suite's and three of four runs of the scenario alone), with the
+  audio streams at 31 to 61 % and the relayed reports at 60, 33 and 8 %,
+  42, 0 and 38 %, 14, 48 and 27 % in the three kept samples. The reports
+  are no longer far under the streams as a whole, but one of the three is
+  still behind in each sample. Not looked into further.
 
 - **Closed, a fault of the test: `fluctuating-link` timed out in its room
   setup once** ("page.waitForFunction: Timeout 15000ms exceeded" in
@@ -384,9 +412,11 @@ what should change. Fixing an issue means flipping that assertion.
   on Automatic gets is in B31's table: level with held senders at 5 and
   10 %, 32 to 36 of 45 frames a second at 20 % against 40 held.
 
-- **Measured: how soon the server asks for a lost packet stays, how often
-  went from twice to three and then five times** (every 100 ms; B25, B29, B30). The table
-  is from before B29, with two requests as the setting. With the busy camera of B28,
+- **Measured: how often the server asks for a lost packet went from twice
+  to three and then five times, and how soon from within 100 ms to within
+  20** (B25, B29, B30, B32; since B35 the second request comes after 60 ms
+  instead of 100 where resends are quick). The table is from before B29, with two requests
+  as the setting and the library's generator. With the busy camera of B28,
   three senders on 10 % upload loss held at "high", two runs each, what the
   viewer got of 45 frames a second:
 
@@ -399,8 +429,9 @@ what should change. Fixing an issue means flipping that assertion.
   | every 100 ms, four times | 160 ms | 43.2, 44.6 fps | 37.0, 35.6 s | 1, 0 | 120–166 kbps |
 
   Asking every 50 ms is inside the spread of two runs; every 20 ms is
-  clearly worse, and why is not known (the senders resent as much, so the
-  requests were answered). Four requests on the slow round trip gave 1 to
+  clearly worse. Why was not known then; B32 found it: that generator
+  asked twice within 40 ms and gave up, so a packet whose resends were
+  both lost stayed lost. Four requests on the slow round trip gave 1 to
   8 frames a second more in runs that differ by 6 among themselves, for
   twice the resends; not enough by itself, and B29 then measured the short
   round trip. On the slow round
@@ -417,14 +448,98 @@ what should change. Fixing an issue means flipping that assertion.
   `MEDIA_E2E_RESEND_DELAY` sets the delay of the bad link in
   `resends-under-upload-loss`.
 
-- **Open, from the code: a resend that comes while the next frame but one
-  is arriving is dropped.** A late packet is passed on when its timestamp
-  is not after the last frame that went out; one whose frame lies between
-  that and the frame being put together is ignored by the frame buffer
-  (`videoFrameBuffer.add`). The server asks twice, 100 ms apart, so the
-  second resend usually gets through. Not measured.
+- **Measured and left as it is: a resend that comes while the next frame
+  but one is arriving is dropped.** A late packet is passed on when its
+  timestamp is not after the last frame that completed; one whose frame
+  lies between that and the frame being put together is ignored by the
+  frame buffer (`videoFrameBuffer.add`), which happens when the frame after
+  it has lost its last packet too. Counted with the busy camera, three
+  senders held at "high": once in 30 s at 10 % upload loss (of about 700
+  lost packets) and 13 times at 20 % (of about 1300). The server asks for
+  such a packet again, so it costs one resend and 100 ms each time.
 
-- **Fixed: B1–B9 and B11–B31.** Their tests now enforce the fix without a gate.
+- **Open, measured: a shared screen changed to H.264 still stalls and is
+  shrunk.** A 1920x1080 share changed from AV1 to H.264 (OpenH264, headless
+  Chrome, no loss): the sender makes its first keyframe by itself, gets
+  one keyframe request two to three seconds later and makes a second, then
+  encodes nothing until the page shrinks the share to 1280x720 at about
+  6 s, where it stays. One request before B34 and after, so the repeats
+  are not it. Tried and without effect: the server not sending its own
+  request while a keyframe has started to arrive (`keyFrameComing` in
+  `writeVideoKeyFrame`); the request still came and the second keyframe
+  with it. The request is the viewer's own and it is needed: the server
+  has the sender's first H.264 keyframe at second 1, the viewer has
+  received no frame at all by second 4 and asks every 200 ms (1, 6, 11
+  requests by seconds 2, 3 and 4), and the server passes one on. The first
+  keyframe went by before the viewer's side of the new stream was
+  connected. What would mend it is the server keeping a publication's
+  latest keyframe for a receiver that connects just after it, or holding
+  the new stream back until its receivers are ready; neither is tried.
+
+  Where the seconds go was then measured in bytes, half second by half
+  second (same page, 10 frames a second offered, the share's cap 650 kbps
+  and the encoder's target 542 kbps after a change, a send estimate of 1500
+  to 1900 kbps; two runs of each change, alike to the half second). The
+  sender makes no frame until its keyframes are paid for at the share's
+  bitrate, and a keyframe of this page is large:
+
+  | the share | keyframes | their size | the sender's next frame | at the size |
+  | --- | --- | --- | --- | --- |
+  | AV1 changed to VP9 | 2 | 2.45 Mbit (153 KB each) | between 4 and 4.5 s | 1920x1080 |
+  | AV1 changed to H.264 | 3 | 5.49 Mbit (266, 247 and 173 KB) | single frames from 9 s, steady from about 10.5 s | 1280x720 |
+  | started in H.264 | 2 | 3.95 Mbit with the one frame after them | at about 10 s (3 frames in the first 10 s) | 1920x1080 |
+  | started in VP9 | 1 | not split from the frames after it | 56 of 100 frames in the first 10 s | 1920x1080 |
+  | started in AV1 | 1 | not split from the frames after it | 91 to 93 of 100 frames in the first 10 s | 1920x1080 |
+
+  2.45 Mbit at 542 kbps is 4.5 s and 5.49 Mbit is 10.1 s: the stall is the
+  keyframes' size over the target, in both codecs. In the change to VP9 the
+  second keyframe follows the first inside half a second, on the server's
+  own request, and the viewer shows it at 2 s; the first one's bytes reach
+  the viewer and make no frame. In the change to H.264 the two keyframes
+  alone would have been paid for at 7.6 s. At 6 s the page's starvation
+  rule (`screen-share-adaptation.js`: two samples of 2 s under two frames a
+  second) reads the wait as an encoder that cannot carry the picture and
+  shrinks it, which costs the third keyframe and leaves the share at
+  1280x720 for the three minutes the rule holds a size.
+
+  Tried and taken out again: the starvation rule not judging while a
+  keyframe is being paid for (what a keyframe's window sent, as a debt paid
+  down at the encoder's target; three keyframes in a row with no other
+  frame, or half a minute of paying, judged all the same). With it the
+  share changed to H.264 was not shrunk at 6 s, and was worse off. Three
+  seconds after the last frame it got, the viewer asked for a keyframe of
+  its own (its request count went from 12 to 13 between 7 and 7.5 s), the
+  sender made a third keyframe at full size at 8 s, the rule then saw three
+  keyframes in a row and shrank the share at 10 s, and frames ran steadily
+  from 14 s instead of 10.5 s: 3 frames at the viewer in the first 12 s
+  against 20, two runs each, alike. Nothing else moved: the change to VP9
+  gave 69 or 70 frames in 12 s with the rule and without and was never
+  shrunk, and a share started in VP9 on the 180 kbps profile was shrunk at
+  14.5 s and ran steadily from 20 s either way (405 to 407 frames in the
+  first minute, two runs each).
+  So the wait is bounded by the viewer, not by the sender: a pause of more
+  than 3 s after a keyframe brings a request for the next one. A keyframe
+  of this page in H.264 at 1920x1080 costs 3.6 to 3.9 s of a 542 kbps
+  target, and at 1280x720 (173 KB) 2.5 s; the rule's shrink at 6 s is what
+  ends the round of keyframes, and it is right to. The same shows on the
+  180 kbps profile, where VP9 at 1920x1080 made nothing but keyframes, one
+  every 5 s, until it was shrunk: the viewer asked for each 3 s after the
+  one before had arrived (frames at 0.5, 5 and 10.5 s, requests at 3.5, 8
+  and 13.5 s).
+  A share started in H.264 reaches full size after about 10 s with two
+  keyframes and no third, and it is a near thing (logged from its first
+  second, two runs alike): the viewer shows the first keyframe at 2 s and
+  asks at 5 s, the sender having made nothing for 4.7 s; the second
+  keyframe is made at 5 s and shown at 7.5 s, and the sender's next frame
+  comes at 9 s, 4 s after it made the keyframe and 1.5 s after the viewer
+  got it, inside the 3 s. A keyframe takes 1.5 to 2.5 s to leave and
+  arrive, so the viewer's 3 s end 4.5 to 5.5 s after the keyframe is made,
+  about when the sender is done paying for it.
+  What is left that would shorten the stall, neither tried: the first
+  keyframe not being wasted (above), and a share's bitrate cap that is not
+  this far under what the link carries.
+
+- **Fixed: B1–B9 and B11–B39.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -1117,6 +1232,284 @@ what should change. Fixing an issue means flipping that assertion.
     The same two profiles are what a user gets who picks "slow" or "very
     slow" by hand. Audio loss at 20 % is 18 to 22 % in every column: audio
     is not resent. Random loss on an emulated link and a noisy picture.
+  - B32, a lost packet waiting up to 100 ms before it was asked for: what
+    was left after B30 on a lossy upload is short stops, each a frame
+    waiting for one resend. The generator looked for gaps every 100 ms.
+    It now looks every 20 ms and leaves a packet it has asked for alone
+    for 100 ms, as before (`nackInterval`, `nackRetry` in
+    `internal/webrtc/nack_generator.go`); one with no stream to ask for
+    does not look at all. Busy camera of B28, three senders held at "high",
+    30 s, the viewer at 45 of 45 frames a second unless said:
+
+    | upload loss | the server looks, asks again after | stops | frozen, summed | resent per sender |
+    | --- | --- | --- | --- | --- |
+    | 10 % | every 100 ms, 100 ms (before) | 28, 31, 33, 34, 37 | 7.9, 8.4, 8.8, 8.8, 10.3 s | 65–81 kbps |
+    | 10 % | every 20 ms, 100 ms (now) | 21, 10 | 5.9, 2.9 s | 68–77 kbps |
+    | 10 % | every 50 ms, 50 ms | 4 | 1.0 s | 84–92 kbps |
+    | 10 % | every 20 ms, 20 ms | 0, 1 | 0, 0.2 s | 164–210 kbps |
+    | 10 % | every 20 ms, timed to resends, smoothed | 41, 49 | 13.4, 16.9 s | 65–82 kbps |
+    | 10 % | every 20 ms, timed to the quickest resend | 5, 5 | 1.2, 1.2 s | 89–106 kbps |
+    | 20 % | every 100 ms, 100 ms (before) | 58, 39 | 16.3, 13.0 s | 81–98 kbps |
+    | 20 % | every 20 ms, 100 ms (now) | 51, 47 | 14.5, 14.3 s | 82–106 kbps |
+    | 20 % | every 20 ms, timed to resends, smoothed | 106 | 43.4 s | 67–96 kbps |
+    | 20 % | every 20 ms, timed to the quickest resend | 10; 37 fps, 5 keyframes | 14.2 s | 121–131 kbps |
+
+    The first request sooner is worth a third to two thirds of the stops
+    at 10 % and nothing clear at 20 %. Most of the stops that are left are
+    the second try: one resend in ten is lost itself and waits the 100 ms.
+    Asking again sooner removes them and was not kept (B35 has since made
+    the second request alone sooner, where resends are quick). At every look it
+    draws two to three resends a lost packet. Timed to how long resends
+    take, smoothed, every resend that answered a second request pushed the
+    time up and it ended longer than 100 ms. Timed to the quickest of the
+    latest sixteen it worked at 10 %, but at 20 % the five requests are
+    spent within 200 ms and the viewer lost frames and got keyframes
+    again, and on the full link the listener lost 15 to 25 % of the audio.
+    On `thin-uplink`, Automatic, same day, four runs each: 19.4 % of the
+    audio lost per sender with the old setting (12 to 29), 14.4 % with the
+    new (11.5 to 18.4).
+    `TestNackGeneratorLeavesAPacketItAskedForUntilTheRetryTime`,
+    `TestNackGeneratorAsksAgainAtALookThatComesSlightlyEarly`,
+    `TestNackGeneratorStartsLookingWhenAStreamIsBound`.
+    On a round trip of 160 ms, one run: 108 stops and 30.0 s frozen against
+    115 to 131 and about 40 s before; the round trip is most of the wait
+    there. Resends stay at about 18 % of the stream. Random loss on an
+    emulated link and a noisy picture.
+  - B33, a high network priority on the audio sender costing the audio on
+    a full link: seen in passing in B32's runs. On `thin-uplink` (300 kbit
+    and 8 %, shared by the three senders, Automatic, the busy camera) the
+    listener lost 8 to 15 % of each sender's audio on 3 December and 12 to
+    29 % on 5 December with the same request setting; in between came a
+    rebase onto about 150 commits of other work and a reboot. The code of
+    3 December and master, turn about on one afternoon, say it is the code.
+    The senders at the lowest level send half again as much video on
+    master for about the same send estimate (58 to 98 kbps against 74 to
+    84), three of them overfill the link, a queue builds and the audio
+    pays. `c5db27a` set `priority` and `networkPriority` to "high" on the
+    audio sender, so that audio wins the send budget on a thin uplink
+    (`applyAudioSenderBitrate`, `web/js/app.js`). Each line by itself:
+
+    | audio sender | audio lost per sender | video per sender at the floor | on the wire | round trip |
+    | --- | --- | --- | --- | --- |
+    | code of 3 December (neither), four runs | 9.7–12.5 %, mean 11.3 | 38–49 kbps | 79–87 kbps | 60–71 ms |
+    | master (both), four runs | 12–24 %, mean 18.4 | 58–85 kbps | 91–132 kbps | 60–101 ms |
+    | master, neither, two runs | 8–10.2 % | 43–49 kbps | 83–86 kbps | 60–67 ms |
+    | master, `priority` only, two runs | 9.6–11.5 % | 42–48 kbps | 76–89 kbps | 60–64 ms |
+    | master, `networkPriority` only, two runs | 12.2–25.5 % | 59–69 kbps | 97–105 kbps | 88–106 ms |
+    | after the change, four runs | 8.2–11.5 %, mean 9.9 | 37–48 kbps | 76–87 kbps | 60 ms |
+
+    `networkPriority` is taken out; `priority` stays. Why a mark for
+    routers changes how much the camera sends is not known: the emulated
+    link sorts packets by port (`roomQdiscCommands` in
+    `scripts/netem-tiers.js`), not by the mark. One machine and one
+    emulated link; whether `priority` alone buys the audio anything is
+    not measured here (its own runs are in
+    `docs/two-good-two-bad-options.md`, item 13).
+    `scripts/test-media-fixes.js` asks that the line stays out.
+  - B34, a shared screen frozen for six seconds and then shrunk after a
+    codec change: seen in the live check of 5 December (the screen changed
+    from AV1 to VP9: "0 of 64" frames in the next 12 s) and reproduced
+    locally 3 of 3 with no loss. That zero is partly the check's counting
+    (the viewer's old stream ends in the window and takes its count with
+    it). Counted stream by stream, second by second, a 1920x1080 share:
+
+    | after AV1 to VP9 | requests to the sender in the first second | keyframes made | no new frame for | then |
+    | --- | --- | --- | --- | --- |
+    | before | 3 | 3 | about 6 s (the viewer had 2 frames) | shrunk to 1280x720, 10 fps, stays there |
+    | repeats 1 s apart (now) | 1 | 2 | about 4 s | 1920x1080, 10 fps |
+
+    The server asks a publisher for a keyframe up to three times, 250 ms
+    apart, and stops once one has started to arrive (`keyFrameComing`,
+    B23). A camera's does within 250 ms. A full-size screen's does not
+    right after a codec change, so all three went out, the browser made
+    three full keyframes in a second and then encoded nothing while it
+    paid for them, and the page, taking the encoder for starved, shrank
+    the share (B21). The repeats to a screen are now a second apart
+    (`screenKeyFrameRetryDelay`, `keyFrameRetryDelay` in
+    `internal/media/router.go`); a camera's stay at 250 ms.
+    VP9 to AV1 has no stall. AV1 to H.264 is not this and is unchanged:
+    one request before and after, and the encoder gives nothing until the
+    page shrinks the share at about 6 s. Still two keyframes for one
+    request, and about 4 s without a frame: the first request reaches the
+    browser while its new encoder is making its first keyframe anyway.
+    Headless Chrome with software encoders on one machine; a generated
+    screen in which a small counter changes.
+    `TestScreenKeyFrameRequestsAreRepeatedMoreSlowly`.
+  - B35, a packet whose first resend was lost waiting 100 ms for the
+    second request: what B32 left on a lossy upload. The second request
+    for a packet now goes out after 60 ms instead of 100 while the
+    stream's resends are quick: while at least half of its latest sixteen
+    came within 60 ms, each counted from the first request for its packet
+    (`nackEarlyRetry`, `resendsAreQuick` in
+    `internal/webrtc/nack_generator.go`). The third to fifth request wait
+    100 ms as before, so the five are not spent at once (what B32 saw at
+    20 %). Busy camera of B28, three senders held at "high", 30 s, one run
+    at a time, the code before and after turn about on 6 December; the
+    viewer at 45 of 45 frames a second at 10 %:
+
+    | upload loss | second request after | stops | frozen, summed | resent per sender | a frame waits in the viewer's buffer |
+    | --- | --- | --- | --- | --- | --- |
+    | 10 % | 100 ms (before), five runs | 21, 19, 13, 18, 22 | 5.7, 5.1, 3.7, 4.6, 6.2 s | 67–86 kbps, mean 74 | 41–47 ms |
+    | 10 % | 60 ms where resends are quick (now), five runs | 11, 7, 11, 13, 10 | 3.1, 1.9, 2.9, 3.5, 2.7 s | 71–94 kbps, mean 83 | 37–41 ms |
+    | 20 % | 100 ms (before), 21 runs | 28–51, mean 41 | 9.6–17.5 s, mean 13.7 | 16–90 kbps, mean 46 | 44–65 ms |
+    | 20 % | 60 ms where resends are quick (now), 14 runs | 19–46, mean 34 | 8.2–14.6 s, mean 11.5 | 16–82 kbps, mean 49 | 41–51 ms |
+
+    At 20 % the viewer got 35.8 to 44.8 frames a second before (mean
+    41.1, 0 to 5 keyframes a run, mean 1.6) and 37.6 to 44.0 now (mean
+    41.3, 0 to 2 keyframes, mean 1.1): no difference that these runs can
+    show. That is not the 45 and no keyframe of B32's two runs at 20 %;
+    twelve runs of the code before, untouched, read 38.1 to 44.8 with 0
+    to 3 keyframes on this day, and why is not looked into. Runs at 20 %
+    differ by up to 9 frames a second among themselves with the same
+    code: in a first round (five runs and six) the new code was 2.2
+    behind, in a second (four each) 1.4 ahead. Three runs at once at
+    10 %: 16, 22, 21 and 13 stops before, 3 and 8 now. "Before" takes in
+    the untouched code and builds with the early request switched off,
+    "now" the final code and a measuring build with the same rule.
+
+    What it costs: about 9 kbps a sender at 10 %. On this link (a round
+    trip of 20 ms) a resend is back within 40 ms of its request for about
+    16 % of the lost packets, within 60 ms for about 68 %, and takes
+    longer than 100 ms for about 14 %; every one that takes longer than
+    60 ms is now asked for twice, about 30 % of the lost packets against
+    about 14 % before.
+
+    Where resends are not quick nothing changes, counted in a build that
+    counts its requests: on a round trip of 160 ms
+    (`MEDIA_E2E_RESEND_DELAY=150ms`) no second request went early in two
+    runs (103 and 112 stops against 113, 114 and 127 before; the round
+    trip is the wait there), and on `thin-uplink` (300 kbit and 8 %,
+    shared, Automatic) none in three runs. The listener there lost 8 to
+    14.8 % of each sender's audio in seven runs with the new rule (mean
+    11.3) and 8 to 18.8 % in nine runs before (mean 10.9).
+
+    Tried first and dropped, the same day: taking a link for quick when
+    the quickest of the latest sixteen resends came within 40 ms. With
+    the second request after 40 ms, 60 % of the lost packets were asked
+    for twice: 10, 10 and 7 stops for 77 to 116 kbps resent a sender
+    (mean 98). With it after 60 ms the stops at 10 % were as now, but on
+    the round trip of 160 ms a few resends come within 40 ms of a request
+    by chance, and 1 to 18 second requests a sender went early there.
+    Half of sixteen does not open on those.
+    How long a round trip still counts as quick was not measured: only
+    20 ms and 160 ms were. Random loss on an emulated link and a noisy
+    picture; the logs are in `soak-artifacts/round18-early-repeat/`.
+    `TestNackGeneratorAsksASecondTimeSoonerWhileResendsAreQuick`,
+    `TestNackGeneratorAsksEarlyOnlyWhileHalfTheLatestResendsWereQuick`,
+    `TestNackGeneratorTimesOnlyResendsItAskedFor`.
+  - B36, the forwarded-loss meter missing what fell on the edge of its
+    window (B1's measurement, `internal/media/forward_loss.go`). Found by
+    reading, in a review of the video and measurement code on 7 December;
+    B37 to B39 come from the same review. A window was closed by the first
+    packet a second after it began and the next window began at that
+    packet, so the sequence numbers skipped between the two were expected
+    by neither. 50 packets 20 ms apart, 15 skipped with 300 ms of silence
+    across the one-second mark, 50 more: 0.0 % in both windows, where 15 of
+    115 were never forwarded. An outage of more than a second was never
+    counted at all. The receivers then charged that loss to their own
+    links, which is what the meter is there to prevent. The next window now
+    expects from the number after the last one the window before it
+    expected: 23.0 % for that case.
+    Counting a silence brought three things with it, each found by a
+    reviewer's probe and fixed with it:
+    - A publication is not forwarded while nobody is subscribed to it or
+      every receiver is on another simulcast layer, and its numbers run on.
+      Counted, the receiver that came back found the layer reported as
+      losing nearly everything, and every receiver caps a sender's camera
+      at low on such a report. The router now tells the meter which
+      packets it was not asked to forward (`forwardLoss.skip`, from
+      `forwardAudioSized` and the pacer), and the count carries on behind
+      the last of them. The note holds the sequence number, not only that
+      there was a stretch: a resend of a packet from inside the stretch,
+      forwarded first when the receiver was back, used a plain mark up
+      and left 16 of 23 counted as lost.
+    - The meter standing still, which it did before this change as well:
+      a stretch of more than half the sequence space reads as backwards,
+      every packet after it was taken for a late one, and the figure of
+      before the stretch was reported as current until the numbers came
+      round (25 537 packets, eight and a half minutes at 50 a second, in
+      the probe). A participant alone in a room for eleven minutes is such
+      a stretch for its audio. Gone with the note above.
+    - A window left open when the last receiver went away being handed to
+      the one that came back, minutes later, as the last complete window.
+      An in-order packet that comes two seconds or more after the one
+      before it now publishes nothing of the windows before it
+      (`forwardStaleAfter`); an outage it ends is said at once, since the
+      receivers count it with that packet.
+
+    A randomized probe by a reviewer, 3000 runs of packets, gaps, late
+    packets, stretches nobody was sent and silences against what a
+    receiver would count, the code before against the code now: the meter
+    standing still in 1193 runs before (35 s at worst) and none now; a
+    figure of 5 % or more with nothing lost in the last three seconds in
+    923 and 141; a second with 30 % or more really lost of which less than
+    half was reported in 1494 and 15.
+    What a call sees that it did not: after an outage of a sender's upload
+    of a second or more, that sender is reported at a high figure for two
+    seconds (91 % falling to 75 % after three seconds without a packet, in
+    the probe). Receivers no longer take the outage for their own link. In a
+    simulcast room they also cap that sender's camera at low for about
+    five seconds after it is back (read from the client code, not run in
+    a browser). With Opus DTX, one lost packet of a silent microphone
+    reads 25 to 33 % audio loss for about a second wherever it falls;
+    before, only where it fell inside a window.
+    Left: a resend from a stretch nobody was sent that is forwarded after
+    the first new packet can be counted in the window in progress (one
+    window, as before); a paused screen share's packets are not noted, a
+    screen's loss not being reported.
+    Unit tests and the reviewers' probes only; the strict four-person
+    suite passed 18 of 18 with it. It did not end the critical mark at
+    second 1 of `one-fast-three-bad-uplinks` (see the closed note above).
+    `TestForwardLossCountsGapOnWindowEdge`,
+    `TestForwardLossLatePacketsAroundEdgeGap`,
+    `TestForwardLossResendFromASkippedStretchDoesNotEndIt`,
+    `TestForwardLossGoesOnAfterAStretchOfHalfTheSequenceSpace`,
+    `TestForwardLossDropsWhatItHeldBeforeALongSilence`,
+    `TestAudioNobodyWasSentIsNotForwardedLoss`,
+    `TestVideoNobodyWasSentIsNotForwardedLoss`.
+  - B37, a keyframe that passed while nobody received it holding back the
+    next viewer's keyframe for up to five seconds. The arrival of a
+    keyframe's first packet was recorded, the pacer threw the frame away
+    for want of a receiver before recording that it went out, and so the
+    keyframe counted as on its way until `keyFrameArrivalLimit` ran out:
+    for a viewer who subscribed just after it the server's first request
+    was not sent, the repeats ended as answered and the viewer's own
+    request was refused (B23's rules, applied to a keyframe that was
+    gone). The pacer now forgets the arrival of a keyframe it finds no
+    receiver for (`keyFrameWentToNobody`), by the arrival time the frame
+    carries, so a newer keyframe that has begun to arrive meanwhile is
+    left alone. With that, a keyframe thrown away no longer ends a request
+    series, and the repeats for a simulcast layer whose receiver had
+    already moved off it asked for two more keyframes nobody would get
+    (three requests where there was one); the repeats now end when nobody
+    is selected on the layer. Read from the code and shown in unit tests,
+    not seen in a call.
+    `TestKeyFrameNobodyReceivedDoesNotHoldBackANewReceiver`,
+    `TestKeyFrameOfAnUnselectedLayerDoesNotHoldBackTheSwitchToIt`,
+    `TestKeyFrameNotYetTakenByThePacerStillHoldsRequestsBack`,
+    `TestKeyFrameArrivingBehindADiscardedOneIsStillComing`,
+    `TestKeyFrameWithoutItsEndThatNobodyReceivedIsNotComing`,
+    `TestKeyFrameRepeatsEndWhenNobodyIsLeftOnTheLayer`.
+  - B38, the download meter reporting an old window as fresh
+    (`internal/webrtc/downlink_meter.go`). The first transport-cc feedback
+    after a pause closed the window that was open before the pause and
+    published it, and with the time of the last feedback just renewed the
+    figure passed for current: 20 % loss from ten seconds ago, for about a
+    second, to a participant whose page acts on it (`downlink_quality`).
+    The feedback that ends two windows or more without any now starts the
+    measurement again and publishes neither the open window nor the last
+    complete one (`downlinkStaleAfter`, the age at which `quality` already
+    reported nothing). Unit tests only.
+    `TestDownlinkMeterDropsTheWindowFromBeforeAFeedbackGap`,
+    `TestDownlinkMeterDropsTheClosedWindowFromBeforeAFeedbackGap`.
+  - B39, the server's record of received packets marking the wrong one
+    (`nackReceiveLog.add` in `internal/webrtc/nack_generator.go`). A packet
+    512 or more behind the newest took the slot of a newer number that
+    shares its place in the log; if that newer packet was missing it was
+    never asked for. Such a packet is now ignored, as `addLate` already
+    did. Rare: it takes a packet more than 512 late, or a duplicate of
+    one. Unit tests only.
+    `TestNackGeneratorAsksForAPacketAfterOneFromBehindTheLogCame`.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
@@ -1564,6 +1957,34 @@ Remove impairment after every test:
 ```sh
 sudo tc qdisc del dev IFACE root
 ```
+
+## Deployed check
+
+What the tests above measure is an emulated link on one machine. The
+deployed server is checked with one real call after each deploy:
+`node scripts/live-call-check.js https://<host>` (two headless Chrome
+participants with cameras, one sharing a generated 1920x1080 screen, AV1
+and then VP9 after a codec change; run it only on an empty room).
+
+- **5 December 2026, `0e7c76c`** (from `0f233bd` of 24 November; B24 to
+  B33 and the other work in between). `RESULT: OK`. Cameras both ways:
+  150 of 150 encoded frames decoded in 10 s, no packet lost. Screen in
+  AV1: 119 of 120 in 12 s. Screen in VP9 after the change: 0 of 64 in the
+  first 12 s, 118 of 120 in the next once the sender had shrunk the
+  picture (scale 1.5), which is what the check allows for (what that
+  zero was is B34: about six seconds without a frame, found and mended
+  after this deploy, so not in it). On the server
+  afterwards: no frame dropped for any reason, no mailbox drop, 7
+  keyframes, no NACK relayed, no error in the log. The path from the
+  test machine to that server lost nothing, so this shows that the build
+  runs and a call passes there; it does not show the repairs of B26 to
+  B32 at work.
+- **5 December 2026, later, `d27c764`** (B34 on top of the above).
+  `RESULT: OK`. Cameras both ways: 150 of 150. Screen in AV1: 117 of 120
+  in 12 s. Screen in VP9 after the change: 121 of 120 in the first 12 s,
+  at full size (scale 1), where the deploy before it read 0 of 64 and
+  needed the picture shrunk. No frame or mailbox drop on the server, 5
+  keyframes (7 before), no error in the log.
 
 ## Expected behavior
 

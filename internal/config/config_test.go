@@ -276,6 +276,8 @@ func TestValidateRejectsUnknownQualityAndLogLevel(t *testing.T) {
 		MaxVideoBitrate:     500000,
 		MaxAudioBitrate:     64000,
 		LogLevel:            "info",
+		MaxCameraQuality:    "1080p", DefaultCameraQuality: "360p",
+		MaxScreenFPS: 30, MaxScreenBitrate: 3000000,
 	}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("unknown video quality was accepted")
@@ -346,6 +348,8 @@ func TestValidateRejectsUnboundedBitratesAndMalformedICEServers(t *testing.T) {
 				MaxAudioBitrate:     64000,
 				STUNServers:         []string{"stun:stun.example.com:3478"},
 				TURNURLs:            []string{"turn:turn.example.com:3478?transport=udp"},
+				MaxCameraQuality:    "1080p", DefaultCameraQuality: "360p",
+				MaxScreenFPS: 30, MaxScreenBitrate: 3000000,
 			}
 			if err := cfg.Validate(); err != nil {
 				t.Fatalf("baseline configuration rejected: %v", err)
@@ -427,6 +431,127 @@ func TestServerTURNURLsSkipRelaysWhenTheServerIsDirectlyReachable(t *testing.T) 
 			}
 			if got := cfg.EffectiveTURNURLs(); len(got) != 2 {
 				t.Fatalf("browsers must still get every TURN URL, got %v", got)
+			}
+		})
+	}
+}
+
+func TestLoadFromEnvCameraAndScreenSettings(t *testing.T) {
+	for _, key := range configEnvKeys {
+		t.Setenv(key, "")
+	}
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv() error = %v", err)
+	}
+	if cfg.MaxCameraQuality != "1080p" || cfg.DefaultCameraQuality != "360p" ||
+		cfg.MaxScreenFPS != 30 || cfg.DefaultScreenFPS != 0 ||
+		cfg.MaxScreenBitrate != 3000000 || cfg.DefaultScreenBitrate != 0 || cfg.DefaultVideoBitrate != 0 {
+		t.Fatalf("unexpected camera and screen defaults: %+v", cfg)
+	}
+
+	t.Setenv("MAX_CAMERA_QUALITY", " 720P ")
+	t.Setenv("DEFAULT_CAMERA_QUALITY", "480p")
+	t.Setenv("MAX_SCREEN_FPS", "15")
+	t.Setenv("DEFAULT_SCREEN_FPS", "5")
+	t.Setenv("MAX_SCREEN_BITRATE", "1500000")
+	t.Setenv("DEFAULT_SCREEN_BITRATE", "800000")
+	t.Setenv("DEFAULT_VIDEO_BITRATE", "400000")
+	cfg, err = LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv() with camera and screen settings error = %v", err)
+	}
+	if cfg.MaxCameraQuality != "720p" || cfg.DefaultCameraQuality != "480p" ||
+		cfg.MaxScreenFPS != 15 || cfg.DefaultScreenFPS != 5 ||
+		cfg.MaxScreenBitrate != 1500000 || cfg.DefaultScreenBitrate != 800000 ||
+		cfg.DefaultVideoBitrate != 400000 {
+		t.Fatalf("camera and screen settings were not read: %+v", cfg)
+	}
+
+	t.Setenv("DEFAULT_CAMERA_QUALITY", "1080p")
+	if _, err := LoadFromEnv(); err == nil ||
+		!strings.Contains(err.Error(), "DEFAULT_CAMERA_QUALITY must not exceed MAX_CAMERA_QUALITY") {
+		t.Fatalf("default camera quality above the maximum: error = %v", err)
+	}
+	t.Setenv("DEFAULT_CAMERA_QUALITY", "480p")
+	t.Setenv("MAX_SCREEN_FPS", "fast")
+	if _, err := LoadFromEnv(); err == nil || !strings.Contains(err.Error(), "MAX_SCREEN_FPS must be an integer") {
+		t.Fatalf("non-numeric MAX_SCREEN_FPS: error = %v", err)
+	}
+}
+
+func TestValidateCameraAndScreenSettings(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr string
+	}{
+		{name: "defaults", mutate: func(*Config) {}},
+		{name: "default camera quality equal to the maximum", mutate: func(c *Config) {
+			c.MaxCameraQuality, c.DefaultCameraQuality = "240p", "240p"
+		}},
+		{name: "unknown maximum camera quality", mutate: func(c *Config) { c.MaxCameraQuality = "4k" },
+			wantErr: "MAX_CAMERA_QUALITY must be one of 240p, 360p, 480p, 720p, 1080p"},
+		{name: "empty maximum camera quality", mutate: func(c *Config) { c.MaxCameraQuality = "" },
+			wantErr: "MAX_CAMERA_QUALITY must be one of"},
+		{name: "unknown default camera quality", mutate: func(c *Config) { c.DefaultCameraQuality = "low" },
+			wantErr: "DEFAULT_CAMERA_QUALITY must be one of"},
+		{name: "default camera quality above the maximum", mutate: func(c *Config) {
+			c.MaxCameraQuality, c.DefaultCameraQuality = "360p", "480p"
+		}, wantErr: "DEFAULT_CAMERA_QUALITY must not exceed MAX_CAMERA_QUALITY"},
+
+		{name: "default video bitrate at the maximum", mutate: func(c *Config) { c.DefaultVideoBitrate = 500000 }},
+		{name: "smallest default video bitrate", mutate: func(c *Config) { c.DefaultVideoBitrate = 1 }},
+		{name: "default video bitrate above the maximum", mutate: func(c *Config) { c.DefaultVideoBitrate = 500001 },
+			wantErr: "DEFAULT_VIDEO_BITRATE must be 0 (automatic) or between 1 and MAX_VIDEO_BITRATE"},
+		{name: "negative default video bitrate", mutate: func(c *Config) { c.DefaultVideoBitrate = -1 },
+			wantErr: "DEFAULT_VIDEO_BITRATE"},
+
+		{name: "screen FPS bounds", mutate: func(c *Config) { c.MaxScreenFPS, c.DefaultScreenFPS = 60, 60 }},
+		{name: "lowest screen FPS", mutate: func(c *Config) { c.MaxScreenFPS, c.DefaultScreenFPS = 1, 1 }},
+		{name: "zero maximum screen FPS", mutate: func(c *Config) { c.MaxScreenFPS = 0 },
+			wantErr: "MAX_SCREEN_FPS must be between 1 and 60"},
+		{name: "maximum screen FPS above 60", mutate: func(c *Config) { c.MaxScreenFPS = 61 },
+			wantErr: "MAX_SCREEN_FPS must be between 1 and 60"},
+		{name: "default screen FPS above the maximum", mutate: func(c *Config) { c.DefaultScreenFPS = 31 },
+			wantErr: "DEFAULT_SCREEN_FPS must be 0 (automatic) or between 1 and MAX_SCREEN_FPS"},
+		{name: "negative default screen FPS", mutate: func(c *Config) { c.DefaultScreenFPS = -1 },
+			wantErr: "DEFAULT_SCREEN_FPS"},
+
+		{name: "screen bitrate bounds", mutate: func(c *Config) {
+			c.MaxScreenBitrate, c.DefaultScreenBitrate = 8000000, 8000000
+		}},
+		{name: "lowest screen bitrate", mutate: func(c *Config) {
+			c.MaxScreenBitrate, c.DefaultScreenBitrate = 100000, 100000
+		}},
+		{name: "maximum screen bitrate below 100 kbps", mutate: func(c *Config) { c.MaxScreenBitrate = 99999 },
+			wantErr: "MAX_SCREEN_BITRATE must be between 100000 and 8000000 bps"},
+		{name: "maximum screen bitrate above 8 Mbps", mutate: func(c *Config) { c.MaxScreenBitrate = 8000001 },
+			wantErr: "MAX_SCREEN_BITRATE must be between 100000 and 8000000 bps"},
+		{name: "default screen bitrate below 100 kbps", mutate: func(c *Config) { c.DefaultScreenBitrate = 99999 },
+			wantErr: "DEFAULT_SCREEN_BITRATE must be 0 (automatic) or between 100000 bps and MAX_SCREEN_BITRATE"},
+		{name: "default screen bitrate above the maximum", mutate: func(c *Config) { c.DefaultScreenBitrate = 3000001 },
+			wantErr: "DEFAULT_SCREEN_BITRATE"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := Config{
+				HTTPAddr: ":8080", MaxParticipants: 5, DefaultVideoQuality: "low",
+				DefaultVideoFPS: 15, MaxVideoFPS: 30,
+				DefaultAudioBitrate: 32000, MaxVideoBitrate: 500000, MaxAudioBitrate: 64000,
+				MaxCameraQuality: "1080p", DefaultCameraQuality: "360p",
+				MaxScreenFPS: 30, MaxScreenBitrate: 3000000,
+			}
+			test.mutate(&cfg)
+			err := cfg.Validate()
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("Validate() error = %v, want it to contain %q", err, test.wantErr)
 			}
 		})
 	}

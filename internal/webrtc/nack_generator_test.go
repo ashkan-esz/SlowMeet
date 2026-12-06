@@ -1,9 +1,13 @@
 package webrtc
 
 import (
+	"fmt"
 	"io"
+	"math/rand"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
@@ -11,6 +15,23 @@ import (
 )
 
 const nackTestSSRC = 0x1234
+
+// nackTestClock gives every look of a test its own time, one retry time
+// after the look before it, so a packet asked for at one look is due again
+// at the next.
+var nackTestClock = &nackLookClock{now: time.Unix(1_700_000_000, 0)}
+
+type nackLookClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *nackLookClock) next() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(nackRetry)
+	return c.now
+}
 
 // nackTestStream binds a stream that takes NACKs to the generator and
 // returns a function that delivers packets with the given sequence numbers
@@ -47,7 +68,7 @@ func nackTestStream(t *testing.T, generator *nackGenerator, ssrc uint32) func(se
 // stream's publisher for.
 func asked(generator *nackGenerator, ssrc uint32) []uint16 {
 	var sequences []uint16
-	for _, request := range generator.requests(1, make([]uint16, nackLogSize)) {
+	for _, request := range generator.requests(1, make([]uint16, nackLogSize), nackTestClock.next()) {
 		if request.MediaSSRC != ssrc {
 			continue
 		}
@@ -126,6 +147,89 @@ func TestNackGeneratorIgnoresMarksItDoesNotExpect(t *testing.T) {
 	deliver(1003)
 	if got := asked(generator, nackTestSSRC); !slices.Equal(got, []uint16{1001}) {
 		t.Fatalf("asked for %v after the stream went on; want 1001 alone", got)
+	}
+}
+
+// The generator looks more often than it asks again: a packet is asked for
+// at the first look after it went missing, and then left for the retry
+// time, in which its resend can come back. Looking often without that
+// asked for the same packet again before the resend could be there (two
+// to three times the resends at a look every 20 ms).
+func TestNackGeneratorLeavesAPacketItAskedForUntilTheRetryTime(t *testing.T) {
+	t.Parallel()
+	generator := newNackGenerator(3)
+	deliver := nackTestStream(t, generator, nackTestSSRC)
+	deliver(10, 12)
+	scratch := make([]uint16, nackLogSize)
+	start := time.Unix(1_800_000_000, 0)
+	requested := func(after time.Duration) int {
+		return len(generator.requests(1, scratch, start.Add(after)))
+	}
+
+	if requested(0) != 1 {
+		t.Fatal("the first look after a packet went missing did not ask for it")
+	}
+	for _, after := range []time.Duration{20, 40, 60, 80} {
+		if requested(after*time.Millisecond) != 0 {
+			t.Fatalf("asked again %d ms after the first request, before the retry time", after)
+		}
+	}
+	if requested(100*time.Millisecond) != 1 {
+		t.Fatal("did not ask again once the retry time had passed")
+	}
+	// A packet lost in the meantime is asked for at once, alone.
+	deliver(14)
+	requests := generator.requests(1, scratch, start.Add(120*time.Millisecond))
+	if len(requests) != 1 || len(requests[0].Nacks) != 1 || requests[0].Nacks[0].PacketID != 13 {
+		t.Fatalf("a look 20 ms after a retry asked for %+v; want the newly lost packet 13 alone", requests)
+	}
+}
+
+// A look can come a little early. That must not cost the packet a whole
+// look more: half a look of slack is allowed on the retry time.
+func TestNackGeneratorAsksAgainAtALookThatComesSlightlyEarly(t *testing.T) {
+	t.Parallel()
+	generator := newNackGenerator(3)
+	deliver := nackTestStream(t, generator, nackTestSSRC)
+	deliver(10, 12)
+	scratch := make([]uint16, nackLogSize)
+	start := time.Unix(1_800_000_000, 0)
+	if len(generator.requests(1, scratch, start)) != 1 {
+		t.Fatal("the first look did not ask")
+	}
+	if len(generator.requests(1, scratch, start.Add(nackRetry-3*time.Millisecond))) != 1 {
+		t.Fatal("a look 3 ms before the retry time did not ask again")
+	}
+}
+
+// A participant with its camera off has no stream to ask for anything, and
+// the generator does not look until one is bound; then it does.
+func TestNackGeneratorStartsLookingWhenAStreamIsBound(t *testing.T) {
+	t.Parallel()
+	generator := newNackGenerator(1)
+	generator.interval = time.Millisecond
+	written := make(chan *rtcp.TransportLayerNack, 4)
+	generator.BindRTCPWriter(interceptor.RTCPWriterFunc(func(packets []rtcp.Packet, _ interceptor.Attributes) (int, error) {
+		for _, packet := range packets {
+			if nack, ok := packet.(*rtcp.TransportLayerNack); ok {
+				written <- nack
+			}
+		}
+		return 0, nil
+	}))
+	t.Cleanup(func() { _ = generator.Close() })
+	// Long enough for many looks, had the loop been looking.
+	time.Sleep(20 * time.Millisecond)
+
+	deliver := nackTestStream(t, generator, nackTestSSRC)
+	deliver(10, 12)
+	select {
+	case request := <-written:
+		if request.MediaSSRC != nackTestSSRC || request.Nacks[0].PacketID != 11 {
+			t.Fatalf("wrote %+v; want a request for 11", request)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no request for a packet lost on a stream bound after the generator started")
 	}
 }
 
@@ -208,5 +312,358 @@ func TestNackGeneratorWritesRequestsUntilClosed(t *testing.T) {
 	}
 	if len(written) != 0 {
 		t.Fatalf("%d more requests for a packet asked for once already, with a limit of one", len(written))
+	}
+}
+
+// nackTimedTest drives one stream of a generator on a clock of its own:
+// packets are lost, asked for at looks, and resent after a time the test
+// chooses.
+type nackTimedTest struct {
+	t         *testing.T
+	generator *nackGenerator
+	deliver   func(sequences ...uint16)
+	now       time.Time
+	next      uint16
+	scratch   []uint16
+}
+
+func newNackTimedTest(t *testing.T) *nackTimedTest {
+	t.Helper()
+	test := &nackTimedTest{
+		t: t, generator: newNackGenerator(5), now: time.Unix(1_800_000_000, 0),
+		next: 100, scratch: make([]uint16, nackLogSize),
+	}
+	test.generator.now = func() time.Time { return test.now }
+	test.deliver = nackTestStream(t, test.generator, nackTestSSRC)
+	test.deliver(test.next)
+	test.next++
+	return test
+}
+
+// lose lets the stream go on by two packets, the first of which is lost.
+func (n *nackTimedTest) lose() uint16 {
+	lost := n.next
+	n.deliver(lost + 1)
+	n.next += 2
+	return lost
+}
+
+// look returns what one look of the generator asks for now.
+func (n *nackTimedTest) look() []uint16 {
+	var sequences []uint16
+	for _, request := range n.generator.requests(1, n.scratch, n.now) {
+		for _, pair := range request.Nacks {
+			sequences = append(sequences, pair.PacketList()...)
+		}
+	}
+	return sequences
+}
+
+// loseAndAsk loses a packet and has the generator ask for it.
+func (n *nackTimedTest) loseAndAsk() uint16 {
+	n.t.Helper()
+	lost := n.lose()
+	if got := n.look(); !slices.Equal(got, []uint16{lost}) {
+		n.t.Fatalf("asked for %v; want the lost packet %d", got, lost)
+	}
+	return lost
+}
+
+// resend loses a packet, has it asked for, and brings its resend after took.
+func (n *nackTimedTest) resend(took time.Duration) {
+	n.t.Helper()
+	lost := n.loseAndAsk()
+	n.now = n.now.Add(took)
+	n.generator.markArrived(nackTestSSRC, lost)
+	n.now = n.now.Add(time.Second)
+}
+
+// requestTimes loses a packet whose resends never come and returns how long
+// after the first request each later one is made, with a look every
+// nackInterval for half a second.
+func (n *nackTimedTest) requestTimes() []time.Duration {
+	n.t.Helper()
+	n.loseAndAsk()
+	asked := n.now
+	var times []time.Duration
+	for after := nackInterval; after <= 500*time.Millisecond; after += nackInterval {
+		n.now = asked.Add(after)
+		if len(n.look()) > 0 {
+			times = append(times, after)
+		}
+	}
+	return times
+}
+
+// B35: one resend in ten is lost itself on 10 % upload loss, and its packet
+// waited the whole retry time for the second request. While the resends of
+// a stream are quick, the second request comes after the early retry time.
+// Only the second: every later one waits the retry time, so the requests
+// are not all spent at once (B32).
+func TestNackGeneratorAsksASecondTimeSoonerWhileResendsAreQuick(t *testing.T) {
+	t.Parallel()
+	test := newNackTimedTest(t)
+	test.resend(30 * time.Millisecond)
+
+	want := []time.Duration{nackEarlyRetry, nackEarlyRetry + nackRetry, nackEarlyRetry + 2*nackRetry, nackEarlyRetry + 3*nackRetry}
+	if got := test.requestTimes(); !slices.Equal(got, want) {
+		t.Fatalf("asked again %v after the first request; want %v", got, want)
+	}
+}
+
+// The early second request is for a link on which a resend is back within
+// that time. Resends are quick while at least half of the stream's latest
+// sixteen came within the early retry time, counted from the first request
+// for each: a few that came at once by chance on a slow link (seen on a
+// round trip of 160 ms) do not make it quick, and a stream that has had no
+// resend yet is not quick.
+func TestNackGeneratorAsksEarlyOnlyWhileHalfTheLatestResendsWereQuick(t *testing.T) {
+	t.Parallel()
+	const quick, slow = 30 * time.Millisecond, 150 * time.Millisecond
+	type resends struct {
+		count int
+		took  time.Duration
+	}
+	for _, test := range []struct {
+		name    string
+		resends []resends
+		want    time.Duration
+	}{
+		{"no resend yet", nil, nackRetry},
+		{"quick resends", []resends{{3, quick}}, nackEarlyRetry},
+		{"slow resends", []resends{{3, slow}}, nackRetry},
+		{"resends that took the early retry time itself", []resends{{3, nackEarlyRetry}}, nackRetry},
+		{"seven quick among the latest sixteen", []resends{{16, slow}, {7, quick}}, nackRetry},
+		{"eight quick among the latest sixteen", []resends{{16, slow}, {8, quick}}, nackEarlyRetry},
+		{"a quick link that turned slow", []resends{{16, quick}, {9, slow}}, nackRetry},
+		{"a slow link that turned quick", []resends{{40, slow}, {16, quick}}, nackEarlyRetry},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			timed := newNackTimedTest(t)
+			for _, step := range test.resends {
+				for range step.count {
+					timed.resend(step.took)
+				}
+			}
+			if got := timed.requestTimes(); len(got) == 0 || got[0] != test.want {
+				t.Fatalf("asked again %v after the first request; want the second request after %v", got, test.want)
+			}
+		})
+	}
+}
+
+// Only a resend the generator asked for says how quick the link is: a
+// packet that came before it was asked for, or that came on the stream
+// itself after all, took no request to come.
+func TestNackGeneratorTimesOnlyResendsItAskedFor(t *testing.T) {
+	t.Parallel()
+	test := newNackTimedTest(t)
+	for range 4 {
+		// Came as a resend before any look had asked for it.
+		test.generator.markArrived(nackTestSSRC, test.lose())
+		test.now = test.now.Add(time.Second)
+		// Asked for, then came late on the stream itself, and is reported
+		// again as a resend.
+		lost := test.loseAndAsk()
+		test.deliver(lost)
+		test.generator.markArrived(nackTestSSRC, lost)
+		test.now = test.now.Add(time.Second)
+	}
+	if got := test.requestTimes(); len(got) == 0 || got[0] != nackRetry {
+		t.Fatalf("asked again %v after the first request; want %v, with no resend timed", got, nackRetry)
+	}
+}
+
+// A packet that comes on the stream after the log has moved a whole log
+// size past it (a duplicate, or one held up on the way) has the place in
+// the log of a number one log size newer. Entered there, it made that
+// number count as arrived, and a packet that was lost was never asked for.
+func TestNackGeneratorAsksForAPacketAfterOneFromBehindTheLogCame(t *testing.T) {
+	t.Parallel()
+	generator := newNackGenerator(3)
+	deliver := nackTestStream(t, generator, nackTestSSRC)
+	const lost = 1600
+	for sequence := uint16(1000); sequence <= 1700; sequence++ {
+		if sequence != lost {
+			deliver(sequence)
+		}
+	}
+	deliver(lost - nackLogSize) // again, 612 behind the newest
+
+	if got := asked(generator, nackTestSSRC); !slices.Equal(got, []uint16{lost}) {
+		t.Fatalf("asked for %v after a packet from behind the log came; want %d alone", got, lost)
+	}
+}
+
+// nackLogNewests are the newest numbers the log tests run at: one far from
+// the wrap, two whose log reaches back over it, and the two beside it.
+var nackLogNewests = []uint16{5000, 600, 300, 0, 65535}
+
+// nackLogWithNewest returns a log that has reached the given number with
+// every other number it covers missing: the stream began 700 numbers
+// earlier and nothing came in between.
+func nackLogWithNewest(t *testing.T, newest uint16) *nackReceiveLog {
+	t.Helper()
+	log := &nackReceiveLog{}
+	log.add(newest - 700)
+	log.add(newest)
+	oldest := newest - (nackLogSize - 1)
+	if got := log.missing(make([]uint16, nackLogSize)); len(got) != nackLogSize-1 || got[0] != oldest {
+		t.Fatalf("the log under test misses %d numbers, the first after %d; want the %d from %d",
+			len(got), log.lastConsecutive, nackLogSize-1, oldest)
+	}
+	return log
+}
+
+// The log covers the newest number and the nackLogSize-1 before it. A
+// number further behind is not in it and must leave it as it is. 65536 is a
+// multiple of the log size, so a number keeps its place across the wrap.
+func TestNackReceiveLogIgnoresANumberBehindWhatItCovers(t *testing.T) {
+	t.Parallel()
+	for _, newest := range nackLogNewests {
+		for _, behind := range []uint16{
+			// A whole number of log sizes behind is the place of the newest
+			// number itself, which has arrived: nothing to hide there, but
+			// the log must not move either.
+			nackLogSize, 2 * nackLogSize, sequenceHalf,
+			nackLogSize + 1, 700, 2*nackLogSize - 1, sequenceHalf - 1,
+		} {
+			t.Run(fmt.Sprintf("newest %d, %d behind", newest, behind), func(t *testing.T) {
+				t.Parallel()
+				log := nackLogWithNewest(t, newest)
+				before := *log
+				scratch := make([]uint16, nackLogSize)
+				want := slices.Clone(log.missing(scratch))
+
+				log.add(newest - behind)
+
+				got := log.missing(scratch)
+				if shared := newest - behind%nackLogSize; shared != newest && !slices.Contains(got, shared) {
+					t.Fatalf("%d, which is %d behind the newest, was entered in the place of %d: that one is no longer missing",
+						newest-behind, behind, shared)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("%d numbers are missing after a number %d behind the newest; want the same %d", len(got), behind, len(want))
+				}
+				if *log != before {
+					t.Fatalf("a number %d behind the newest changed the log", behind)
+				}
+			})
+		}
+	}
+}
+
+// The oldest number the log covers is nackLogSize-1 behind the newest and
+// is entered like any other. It is also the furthest behind the first gap
+// can be.
+func TestNackReceiveLogEntersTheOldestNumberItCovers(t *testing.T) {
+	t.Parallel()
+	for _, newest := range nackLogNewests {
+		t.Run(fmt.Sprintf("newest %d", newest), func(t *testing.T) {
+			t.Parallel()
+			log := nackLogWithNewest(t, newest)
+			oldest := newest - (nackLogSize - 1)
+
+			log.add(oldest)
+
+			got := log.missing(make([]uint16, nackLogSize))
+			if slices.Contains(got, oldest) {
+				t.Fatalf("%d, the oldest number the log covers, is still missing after it came", oldest)
+			}
+			if len(got) != nackLogSize-2 || log.lastConsecutive != oldest {
+				t.Fatalf("the log misses %d numbers, the first after %d; want %d, the first after %d",
+					len(got), log.lastConsecutive, nackLogSize-2, oldest)
+			}
+		})
+	}
+}
+
+// Whatever comes in whatever order, the log misses exactly the numbers it
+// covers that did not come while it covered them, and its first gap stays
+// within what it covers. The second is what lets the log ignore every
+// number behind that: the packet that closes the first gap is never one of
+// them. If the first gap could fall further behind, it would stay open
+// here and the missing numbers would differ.
+func TestNackReceiveLogMissesWhatDidNotComeWhileItCoveredIt(t *testing.T) {
+	t.Parallel()
+	for _, first := range []int{1000, 65000, 0} {
+		t.Run(fmt.Sprintf("from %d", first), func(t *testing.T) {
+			t.Parallel()
+			random := rand.New(rand.NewSource(int64(first) + 1)) // #nosec G404 -- a test's fixed sequence
+			var log nackReceiveLog
+			log.add(uint16(first))
+			// The numbers are counted here without the wrap.
+			arrived := map[int]bool{first: true}
+			newest := first
+			oldestCovered := func() int { return max(first, newest-nackLogSize) + 1 }
+			scratch := make([]uint16, nackLogSize)
+
+			for step := range 6000 {
+				var number int
+				switch choice := random.Intn(100); {
+				case choice < 40:
+					number = newest + 1
+				case choice < 60:
+					number = newest + 1 + random.Intn(8)
+				case choice < 64:
+					number = newest + 1 + random.Intn(2*nackLogSize)
+				case choice < 65:
+					number = newest + 1 + random.Intn(sequenceHalf-1)
+				case choice < 80:
+					// Late, on either side of the far end of the log.
+					number = newest - random.Intn(nackLogSize+3)
+				case choice < 90:
+					// From behind the log, as far as a number still counts
+					// as behind.
+					number = newest - nackLogSize - random.Intn(sequenceHalf-nackLogSize+1)
+				default:
+					// The packet that closes the first gap, if there is one.
+					number = oldestCovered()
+					for number < newest && arrived[number] {
+						number++
+					}
+				}
+
+				log.add(uint16(number))
+				behind := newest - number
+				switch {
+				case number > newest:
+					arrived[number] = true
+					newest = number
+				case behind < nackLogSize:
+					arrived[number] = true
+				}
+
+				if log.end != uint16(newest) {
+					t.Fatalf("step %d: after %d the newest number is %d; want %d", step, uint16(number), log.end, uint16(newest))
+				}
+				if gap := log.end - log.lastConsecutive; gap > nackLogSize {
+					t.Fatalf("step %d: after %d the first gap begins %d behind the newest number, further than the log covers",
+						step, uint16(number), gap-1)
+				}
+				var want []uint16
+				for missing := oldestCovered(); missing < newest; missing++ {
+					if !arrived[missing] {
+						want = append(want, uint16(missing))
+					}
+				}
+				if got := log.missing(scratch); !slices.Equal(got, want) {
+					var hidden, added []uint16
+					for _, sequence := range want {
+						if !slices.Contains(got, sequence) {
+							hidden = append(hidden, sequence)
+						}
+					}
+					for _, sequence := range got {
+						if !slices.Contains(want, sequence) {
+							added = append(added, sequence)
+						}
+					}
+					t.Fatalf("step %d: after %d, which is %d behind the newest %d, the log no longer misses %v and newly misses %v",
+						step, uint16(number), behind, uint16(newest), hidden, added)
+				}
+			}
+		})
 	}
 }

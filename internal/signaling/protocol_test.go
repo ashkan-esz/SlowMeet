@@ -492,3 +492,30 @@ func TestValidateICERestartReason(t *testing.T) {
 		t.Error("unknown ice_restart reason was accepted")
 	}
 }
+
+func TestAutomaticDefaultsAreEncodedOnlyWhenSet(t *testing.T) {
+	t.Parallel()
+	chat, err := json.Marshal(Message{Version: ProtocolVersion, Type: TypeChat, ChatText: "hello"})
+	if err != nil {
+		t.Fatalf("marshal chat: %v", err)
+	}
+	for _, key := range []string{"default_video_bitrate", "default_screen_fps", "default_screen_bitrate",
+		"max_camera_quality", "max_screen_fps"} {
+		if strings.Contains(string(chat), key) {
+			t.Errorf("chat message carries %s: %s", key, chat)
+		}
+	}
+	zero := 0
+	update, err := json.Marshal(Message{
+		Version: ProtocolVersion, Type: TypeConfigUpdate,
+		DefaultVideoBitrate: &zero, DefaultScreenFPS: &zero, DefaultScreenBitrate: &zero,
+	})
+	if err != nil {
+		t.Fatalf("marshal config_update: %v", err)
+	}
+	for _, field := range []string{`"default_video_bitrate":0`, `"default_screen_fps":0`, `"default_screen_bitrate":0`} {
+		if !strings.Contains(string(update), field) {
+			t.Errorf("config_update lacks %s: %s", field, update)
+		}
+	}
+}

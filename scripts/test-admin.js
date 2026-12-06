@@ -154,6 +154,94 @@ assert.match(appSource, /option\.disabled = !method\?\.enabled/);
 assert.match(appSource, /connectionMethodSwitchRequested = true/);
 assert.match(appMarkup, /id="join-connection-method"/);
 assert.match(appMarkup, /id="settings-connection-method"/);
+// Camera resolution, screen share and default settings follow the server's rules.
+const mediaSettings = {
+  ...codecSettings,
+  default_video_fps: 15, default_audio_bitrate: 32000,
+  max_camera_quality: "1080p", default_camera_quality: "360p", default_video_bitrate: 0,
+  max_screen_fps: 30, default_screen_fps: 0,
+  max_screen_bitrate: 3000000, default_screen_bitrate: 0
+};
+assert.deepEqual(validateSettings(mediaSettings), {}, "the server defaults are valid, with 0 meaning Automatic");
+assert.deepEqual(validateSettings({
+  ...mediaSettings,
+  max_camera_quality: "720p", default_camera_quality: "720p", default_video_bitrate: 1000000,
+  default_video_fps: 30, default_audio_bitrate: 64000,
+  max_screen_fps: 60, default_screen_fps: 60, max_screen_bitrate: 8000000, default_screen_bitrate: 8000000
+}), {}, "a default may equal its maximum");
+assert.deepEqual(validateSettings({
+  ...mediaSettings, max_screen_fps: 1, default_screen_fps: 1, max_screen_bitrate: 100000, default_screen_bitrate: 100000
+}), {}, "the lowest screen share limits are accepted");
+const mediaErrors = (overrides) => validateSettings({...mediaSettings, ...overrides});
+assert.deepEqual(mediaErrors({max_camera_quality: "4k"}),
+  {max_camera_quality: "Choose a supported maximum camera resolution."});
+assert.deepEqual(mediaErrors({default_camera_quality: "low"}),
+  {default_camera_quality: "Choose a supported default camera resolution."});
+assert.deepEqual(mediaErrors({max_camera_quality: "360p", default_camera_quality: "480p"}),
+  {default_camera_quality: "Default camera resolution cannot exceed the maximum camera resolution."});
+assert.deepEqual(mediaErrors({default_video_bitrate: 1000001}),
+  {default_video_bitrate: "Default video bitrate cannot exceed the maximum video bitrate."});
+assert.deepEqual(mediaErrors({default_video_bitrate: -1}),
+  {default_video_bitrate: "Default video bitrate must be 0 (Automatic) or positive."});
+assert.deepEqual(mediaErrors({default_video_bitrate: NaN}),
+  {default_video_bitrate: "Default video bitrate must be 0 (Automatic) or positive."});
+assert.deepEqual(mediaErrors({default_video_fps: 0}),
+  {default_video_fps: "Default video FPS must be a whole number from 1 to 60."});
+assert.deepEqual(mediaErrors({default_video_fps: 31}),
+  {max_video_fps: "Maximum video FPS cannot be below the default of 31 FPS."},
+  "the default FPS edited in the form is the one the maximum is checked against");
+assert.deepEqual(mediaErrors({default_audio_bitrate: 0}),
+  {default_audio_bitrate: "Default audio bitrate must be positive."});
+assert.deepEqual(mediaErrors({default_audio_bitrate: 64001}),
+  {max_audio_bitrate: "Maximum audio bitrate cannot be below the default audio bitrate."});
+assert.deepEqual(mediaErrors({max_screen_fps: 0}),
+  {max_screen_fps: "Maximum screen share FPS must be a whole number from 1 to 60."});
+assert.deepEqual(mediaErrors({max_screen_fps: 61}),
+  {max_screen_fps: "Maximum screen share FPS must be a whole number from 1 to 60."});
+assert.deepEqual(mediaErrors({default_screen_fps: 31}),
+  {default_screen_fps: "Default screen share FPS cannot exceed the maximum screen share FPS."});
+assert.deepEqual(mediaErrors({default_screen_fps: 2.5}),
+  {default_screen_fps: "Default screen share FPS must be 0 (Automatic) or a whole number of at least 1."});
+assert.deepEqual(mediaErrors({max_screen_bitrate: 99999}),
+  {max_screen_bitrate: "Maximum screen share bitrate must be from 100 to 8000 kbps."});
+assert.deepEqual(mediaErrors({max_screen_bitrate: 8000001}),
+  {max_screen_bitrate: "Maximum screen share bitrate must be from 100 to 8000 kbps."});
+assert.deepEqual(mediaErrors({default_screen_bitrate: 99999}),
+  {default_screen_bitrate: "Default screen share bitrate must be 0 (Automatic) or at least 100 kbps."});
+assert.deepEqual(mediaErrors({default_screen_bitrate: 3000001}),
+  {default_screen_bitrate: "Default screen share bitrate cannot exceed the maximum screen share bitrate."});
+// Every setting the form sends has an input, is read on save and is filled on load.
+const mediaFieldIds = {
+  default_video_fps: "default-video-fps", default_audio_bitrate: "default-audio-bitrate",
+  max_camera_quality: "max-camera-quality", default_camera_quality: "default-camera-quality",
+  default_video_bitrate: "default-video-bitrate",
+  max_screen_fps: "max-screen-fps", default_screen_fps: "default-screen-fps",
+  max_screen_bitrate: "max-screen-bitrate", default_screen_bitrate: "default-screen-bitrate"
+};
+Object.entries(mediaFieldIds).forEach(([key, id]) => {
+  assert.ok(adminMarkup.includes(`id="${id}"`), `${key} has an input`);
+  assert.ok(adminMarkup.includes(`<label for="${id}">`), `${key} has a label`);
+  assert.ok(adminSource.includes(`${key}: document.querySelector("#${id}")`), `${key} is in the fields map`);
+  assert.match(adminSource, new RegExp(`\\n    ${key}: (Number|bitrateFromField)?\\(?fields\\.${key}\\.value`),
+    `${key} is read on save`);
+  assert.match(adminSource, new RegExp(`if \\(values\\.${key}( != null)?\\) fields\\.${key}\\.value = `),
+    `${key} is filled on load`);
+});
+["default_video_bitrate", "default_screen_fps", "default_screen_bitrate"].forEach((key) => {
+  assert.ok(adminSource.includes(`if (values.${key} != null) fields.${key}.value = `),
+    `${key} of 0 (Automatic) still fills its field`);
+  assert.match(adminMarkup, new RegExp(`id="${mediaFieldIds[key]}"[^>]+min="0"`), `${key} accepts 0`);
+});
+assert.equal(bitrateFromField("0", 0), 0, "an Automatic bitrate is sent as 0");
+assert.equal(bitrateFromField("", undefined), 0, "an empty default bitrate is sent as 0");
+assert.equal((adminMarkup.match(/0 means Automatic/g) || []).length, 3);
+const mediaDiagnostics = JSON.parse(buildDiagnostics({capturedAt: "2026-12-07T00:00:00Z", settings: mediaSettings}));
+Object.keys(mediaFieldIds).forEach((key) => {
+  assert.equal(mediaDiagnostics.policy[key], mediaSettings[key], `${key} is in the diagnostics`);
+});
+// The default codec select offers only the codecs that are switched on.
+assert.match(adminSource, /option\.disabled = !videoCodecFields\[option\.value\]\?\.checked;/);
+assert.match(adminSource, /addEventListener\("change", syncDefaultCodecOptions\)/);
 assert.match(adminMarkup, /removed 30 minutes after the room becomes empty/);
 assert.ok(!adminMarkup.includes('Authenticate to view'));
 console.log('Admin dashboard tests passed');

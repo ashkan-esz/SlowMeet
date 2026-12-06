@@ -66,7 +66,8 @@ func TestStoreSnapshotIsolatesConfigSlices(t *testing.T) {
 func TestStoreUpdateValidatesAndHidesAdminPassword(t *testing.T) {
 	cfg := Config{AdminPassword: "admin", MaxParticipants: 5, DefaultVideoFPS: 15, MaxVideoFPS: 30,
 		DefaultAudioBitrate: 32000, MaxAudioBitrate: 64000, MaxVideoBitrate: 500000,
-		DefaultVideoQuality: "low", HTTPAddr: ":8080"}
+		DefaultVideoQuality: "low", HTTPAddr: ":8080",
+		MaxCameraQuality: "1080p", DefaultCameraQuality: "360p", MaxScreenFPS: 30, MaxScreenBitrate: 3000000}
 	store := NewStore(cfg)
 	if store.CheckAdminPassword("wrong") || !store.CheckAdminPassword("admin") {
 		t.Fatal("admin password validation failed")
@@ -104,7 +105,8 @@ func TestStorePersistsAdminUpdate(t *testing.T) {
 		AdminPassword:   "admin-secret",
 		MaxParticipants: 5, DefaultVideoFPS: 15, MaxVideoFPS: 30,
 		DefaultAudioBitrate: 32000, MaxAudioBitrate: 64000, MaxVideoBitrate: 500000,
-		DefaultVideoQuality: "low", HTTPAddr: ":8080"}
+		DefaultVideoQuality: "low", HTTPAddr: ":8080",
+		MaxCameraQuality: "1080p", DefaultCameraQuality: "360p", MaxScreenFPS: 30, MaxScreenBitrate: 3000000}
 	store, err := LoadStore(cfg, nil)
 	if err != nil {
 		t.Fatalf("LoadStore() error = %v", err)
@@ -152,7 +154,8 @@ func TestLoadStoreToleratesUnknownKeysWithWarning(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	cfg := Config{ConfigFile: path, HTTPAddr: ":8080", MaxParticipants: 5, DefaultVideoFPS: 15,
 		MaxVideoFPS: 30, DefaultAudioBitrate: 32000, MaxAudioBitrate: 64000, MaxVideoBitrate: 500000,
-		DefaultVideoQuality: "low"}
+		DefaultVideoQuality: "low",
+		MaxCameraQuality:    "1080p", DefaultCameraQuality: "360p", MaxScreenFPS: 30, MaxScreenBitrate: 3000000}
 	if err := os.WriteFile(path, []byte(`{"max_paticipants":3,"max_participants":4}`), 0600); err != nil {
 		t.Fatalf("write config fixture: %v", err)
 	}
@@ -171,7 +174,8 @@ func TestLoadStoreToleratesUnknownKeysWithWarning(t *testing.T) {
 func TestEnabledConnectionMethodsDefaultAndPersist(t *testing.T) {
 	cfg := Config{HTTPAddr: ":8080", MaxParticipants: 5, DefaultVideoFPS: 15, MaxVideoFPS: 30,
 		DefaultAudioBitrate: 32000, MaxAudioBitrate: 64000, MaxVideoBitrate: 500000,
-		DefaultVideoQuality: "low"}
+		DefaultVideoQuality: "low",
+		MaxCameraQuality:    "1080p", DefaultCameraQuality: "360p", MaxScreenFPS: 30, MaxScreenBitrate: 3000000}
 	if got := cfg.EffectiveEnabledConnectionMethods(); strings.Join(got, ",") != "direct,turn-udp,turn-tcp,turn-tls,turn-tcp-rotate,turn-tls-rotate" {
 		t.Fatalf("default enabled methods = %v", got)
 	}
@@ -227,6 +231,11 @@ func TestStoreUpdateDoesNotMutateWhenPersistenceFails(t *testing.T) {
 		DefaultAudioBitrate: 32000,
 		MaxVideoBitrate:     500000,
 		MaxAudioBitrate:     64000,
+		MaxCameraQuality:    "1080p", DefaultCameraQuality: "360p",
+		MaxScreenFPS: 30, MaxScreenBitrate: 3000000,
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("baseline configuration rejected: %v", err)
 	}
 	store := NewStore(cfg)
 	max := 2
@@ -264,7 +273,8 @@ func TestLoadStoreMigratesConnectionMethodsToRotatingVariants(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := Config{HTTPAddr: ":8080", MaxParticipants: 5, DefaultVideoFPS: 15, MaxVideoFPS: 30,
 				DefaultAudioBitrate: 32000, MaxAudioBitrate: 64000, MaxVideoBitrate: 500000,
-				DefaultVideoQuality: "low"}
+				DefaultVideoQuality: "low",
+				MaxCameraQuality:    "1080p", DefaultCameraQuality: "360p", MaxScreenFPS: 30, MaxScreenBitrate: 3000000}
 			cfg.ConfigFile = filepath.Join(t.TempDir(), "config.json")
 			if err := os.WriteFile(cfg.ConfigFile, []byte(tt.file), 0600); err != nil {
 				t.Fatalf("write config: %v", err)
@@ -284,6 +294,119 @@ func TestLoadStoreMigratesConnectionMethodsToRotatingVariants(t *testing.T) {
 			data, err := os.ReadFile(cfg.ConfigFile)
 			if err != nil || !strings.Contains(string(data), `"connection_methods_version": 2`) {
 				t.Fatalf("persisted file lacks the version stamp: %s (err %v)", data, err)
+			}
+		})
+	}
+}
+
+func TestStorePersistsCameraScreenAndDefaultSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := Config{ConfigFile: path, HTTPAddr: ":8080", MaxParticipants: 5, DefaultVideoFPS: 15,
+		MaxVideoFPS: 30, DefaultAudioBitrate: 32000, MaxAudioBitrate: 64000, MaxVideoBitrate: 500000,
+		DefaultVideoQuality: "low",
+		MaxCameraQuality:    "1080p", DefaultCameraQuality: "360p", MaxScreenFPS: 30, MaxScreenBitrate: 3000000}
+	store, err := LoadStore(cfg, nil)
+	if err != nil {
+		t.Fatalf("LoadStore() error = %v", err)
+	}
+	maxCamera, defaultCamera := "720p", "480p"
+	defaultVideoBitrate, defaultVideoFPS, defaultAudioBitrate := 300000, 24, 48000
+	maxScreenFPS, defaultScreenFPS := 20, 10
+	maxScreenBitrate, defaultScreenBitrate := 2000000, 900000
+	if err := store.Update(AdminUpdate{
+		MaxCameraQuality: &maxCamera, DefaultCameraQuality: &defaultCamera,
+		DefaultVideoBitrate: &defaultVideoBitrate, DefaultVideoFPS: &defaultVideoFPS,
+		DefaultAudioBitrate: &defaultAudioBitrate,
+		MaxScreenFPS:        &maxScreenFPS, DefaultScreenFPS: &defaultScreenFPS,
+		MaxScreenBitrate: &maxScreenBitrate, DefaultScreenBitrate: &defaultScreenBitrate,
+	}); err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	reloaded, err := LoadStore(cfg, nil)
+	if err != nil {
+		t.Fatalf("reload error = %v", err)
+	}
+	got := reloaded.Snapshot()
+	if got.MaxCameraQuality != "720p" || got.DefaultCameraQuality != "480p" ||
+		got.DefaultVideoBitrate != 300000 || got.DefaultVideoFPS != 24 || got.DefaultAudioBitrate != 48000 ||
+		got.MaxScreenFPS != 20 || got.DefaultScreenFPS != 10 ||
+		got.MaxScreenBitrate != 2000000 || got.DefaultScreenBitrate != 900000 {
+		t.Fatalf("reloaded settings = %+v", got)
+	}
+	fields := strings.Join(persistedFieldsOverridingEnv(cfg, got), ",")
+	if fields != "default_video_fps,default_audio_bitrate,max_camera_quality,default_camera_quality,"+
+		"default_video_bitrate,max_screen_fps,default_screen_fps,max_screen_bitrate,default_screen_bitrate" {
+		t.Fatalf("fields overriding the environment = %s", fields)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if keys := unknownJSONKeys(data); len(keys) != 0 {
+		t.Fatalf("persisted file has keys the loader does not know: %v", keys)
+	}
+
+	// Zero is a real value for the automatic defaults, so it has to survive
+	// the round trip instead of reading as "not set".
+	zero := 0
+	if err := reloaded.Update(AdminUpdate{
+		DefaultVideoBitrate: &zero, DefaultScreenFPS: &zero, DefaultScreenBitrate: &zero,
+	}); err != nil {
+		t.Fatalf("Update() to automatic error = %v", err)
+	}
+	automatic, err := LoadStore(cfg, nil)
+	if err != nil {
+		t.Fatalf("reload automatic error = %v", err)
+	}
+	if got := automatic.Snapshot(); got.DefaultVideoBitrate != 0 || got.DefaultScreenFPS != 0 ||
+		got.DefaultScreenBitrate != 0 {
+		t.Fatalf("automatic defaults after reload = %+v", got)
+	}
+}
+
+func TestStoreUpdateRejectsDefaultsAboveTheirCeilings(t *testing.T) {
+	cfg := Config{HTTPAddr: ":8080", MaxParticipants: 5, DefaultVideoFPS: 15, MaxVideoFPS: 30,
+		DefaultAudioBitrate: 32000, MaxAudioBitrate: 64000, MaxVideoBitrate: 500000,
+		DefaultVideoQuality: "low",
+		MaxCameraQuality:    "1080p", DefaultCameraQuality: "360p", MaxScreenFPS: 30, MaxScreenBitrate: 3000000}
+	number := func(value int) *int { return &value }
+	text := func(value string) *string { return &value }
+	tests := []struct {
+		name    string
+		update  AdminUpdate
+		wantErr string
+	}{
+		{name: "maximum camera quality below the default", update: AdminUpdate{MaxCameraQuality: text("240p")},
+			wantErr: "DEFAULT_CAMERA_QUALITY must not exceed MAX_CAMERA_QUALITY"},
+		{name: "unknown camera quality", update: AdminUpdate{DefaultCameraQuality: text("ultra")},
+			wantErr: "DEFAULT_CAMERA_QUALITY must be one of"},
+		{name: "default video bitrate above the maximum", update: AdminUpdate{DefaultVideoBitrate: number(600000)},
+			wantErr: "DEFAULT_VIDEO_BITRATE"},
+		{name: "maximum video bitrate below the default",
+			update:  AdminUpdate{DefaultVideoBitrate: number(400000), MaxVideoBitrate: number(300000)},
+			wantErr: "DEFAULT_VIDEO_BITRATE"},
+		{name: "default video FPS above the maximum", update: AdminUpdate{DefaultVideoFPS: number(31)},
+			wantErr: "MAX_VIDEO_FPS must be between DEFAULT_VIDEO_FPS and 60"},
+		{name: "default audio bitrate above the maximum", update: AdminUpdate{DefaultAudioBitrate: number(64001)},
+			wantErr: "audio bitrates"},
+		{name: "default screen FPS above the maximum", update: AdminUpdate{DefaultScreenFPS: number(31)},
+			wantErr: "DEFAULT_SCREEN_FPS"},
+		{name: "maximum screen FPS of zero", update: AdminUpdate{MaxScreenFPS: number(0)},
+			wantErr: "MAX_SCREEN_FPS must be between 1 and 60"},
+		{name: "default screen bitrate above the maximum", update: AdminUpdate{DefaultScreenBitrate: number(3000001)},
+			wantErr: "DEFAULT_SCREEN_BITRATE"},
+		{name: "maximum screen bitrate above 8 Mbps", update: AdminUpdate{MaxScreenBitrate: number(8000001)},
+			wantErr: "MAX_SCREEN_BITRATE must be between 100000 and 8000000 bps"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := NewStore(cfg)
+			err := store.Update(test.update)
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("Update() error = %v, want it to contain %q", err, test.wantErr)
+			}
+			if got := store.Snapshot(); !reflect.DeepEqual(got, cfg) {
+				t.Fatalf("rejected update changed the settings: %+v", got)
 			}
 		})
 	}

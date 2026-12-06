@@ -194,6 +194,171 @@ func TestDownlinkMeterReportsTheWorseOfEachMeasure(t *testing.T) {
 	}
 }
 
+// downlinkBatch sends 20 packets from first, 5 ms apart, the last of them
+// 30 ms before at, and feeds the meter at at (both counted from the meter's
+// start) the transport-cc feedback recorder builds for those that arrive.
+// arrive is as for downlinkRun, over the batch's own 20 packets. Where
+// downlinkRun keeps one rhythm from the meter's start, this puts each
+// feedback at a time the test chooses. The recorder reports every sequence
+// number since its last feedback, so one recorder must be given consecutive
+// batches. It returns the meter's clock at the feedback.
+func downlinkBatch(t *testing.T, meter *downlinkMeter, recorder *twcc.Recorder, first uint16, at time.Duration, arrive func(index int) (time.Duration, bool)) time.Time {
+	t.Helper()
+	const count, spacing = 20, 5 * time.Millisecond
+	for index := 0; index < count; index++ {
+		sequence := first + uint16(index)
+		sentAt := meter.start.Add(at - 30*time.Millisecond - time.Duration(count-1-index)*spacing)
+		meter.recordSent(sequence, sentAt)
+		if delay, ok := arrive(index); ok {
+			recorder.Record(2, sequence, sentAt.Add(delay).Sub(meter.start).Microseconds()+1_000_000)
+		}
+	}
+	packets := recorder.BuildFeedbackPacket()
+	if len(packets) == 0 {
+		t.Fatalf("no feedback built for the batch at %v", at)
+	}
+	now := meter.start.Add(at)
+	for _, packet := range packets {
+		meter.onFeedback(packet.(*rtcp.TransportLayerCC), now)
+	}
+	return now
+}
+
+// downlinkOpenWindow reads the window in progress: its number, when it began
+// and what it has counted.
+func downlinkOpenWindow(meter *downlinkMeter) (window uint32, start time.Time, lost, received int) {
+	meter.mu.Lock()
+	defer meter.mu.Unlock()
+	return meter.window, meter.windowStart, meter.windowLost, meter.windowReceived
+}
+
+// A window is closed by the next feedback, however late that comes. After
+// two windows without feedback quality has already stopped reporting, so the
+// feedback that ends such a gap must not bring the window from before it back
+// as the latest result: the participant's browser was told of a loss that was
+// ten seconds old. That feedback opens the next window and is counted in it,
+// and neither the old counts nor the old jitter reach it. A gap just short of
+// the limit still closes its window as any late feedback does.
+func TestDownlinkMeterDropsTheWindowFromBeforeAFeedbackGap(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		gap       time.Duration
+		published bool
+	}{
+		{name: "just under two windows", gap: 2*downlinkWindow - time.Millisecond, published: true},
+		{name: "two windows", gap: 2 * downlinkWindow},
+		{name: "ten seconds", gap: 10 * time.Second},
+	}
+	// 4 of every 20 packets lost, none at the edge of a batch, and 10 ms of
+	// alternating queueing: 20 % and a jitter no clean link shows.
+	lossy := func(index int) (time.Duration, bool) {
+		return 20*time.Millisecond + time.Duration(index%2)*10*time.Millisecond, index%5 != 2
+	}
+	clean := func(int) (time.Duration, bool) { return 20 * time.Millisecond, true }
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			meter := newDownlinkMeter()
+			recorder := twcc.NewRecorder(1)
+			first := uint16(0)
+			batch := func(at time.Duration, arrive func(int) (time.Duration, bool)) time.Time {
+				now := downlinkBatch(t, meter, recorder, first, at, arrive)
+				first += 20
+				return now
+			}
+			// Nine feedbacks, the last 925 ms in: one window, not yet closed.
+			const lastBefore = 925 * time.Millisecond
+			var now time.Time
+			for at := 125 * time.Millisecond; at <= lastBefore; at += 100 * time.Millisecond {
+				now = batch(at, lossy)
+			}
+			loss10, jitterMs, packets, ok := meter.quality(now)
+			if !ok || loss10 != 200 || jitterMs < 5 || packets < 100 {
+				t.Fatalf("before the gap: %d tenths, %d ms, %d packets, ok %v; want 200 tenths and a jitter over 180 packets",
+					loss10, jitterMs, packets, ok)
+			}
+
+			resume := lastBefore + test.gap
+			now = batch(resume, clean)
+			window, start, lost, received := downlinkOpenWindow(meter)
+			if window != 1 || !start.Equal(now) || lost != 0 || received != 20 {
+				t.Fatalf("the feedback that ends the gap: window %d from %v with %d lost, %d received; want window 1 from %v with 0 and 20",
+					window, start.Sub(meter.start), lost, received, resume)
+			}
+			loss10, _, packets, ok = meter.quality(now)
+			if test.published {
+				if !ok || loss10 != 200 || packets != 180 {
+					t.Fatalf("after %v without feedback: %d tenths over %d packets, ok %v; want the closed window's 200 over 180",
+						test.gap, loss10, packets, ok)
+				}
+				return
+			}
+			if ok {
+				t.Fatalf("after %v without feedback the window from before it is reported: %d tenths over %d packets",
+					test.gap, loss10, packets)
+			}
+			// 300 ms on the new window is published, and holds only what
+			// arrived since the gap.
+			for step := 1; step <= 3; step++ {
+				now = batch(resume+time.Duration(step)*100*time.Millisecond, clean)
+			}
+			loss10, jitterMs, packets, ok = meter.quality(now)
+			if !ok || loss10 != 0 || jitterMs != 0 || packets != 80 {
+				t.Fatalf("300 ms after the gap: %d tenths, %d ms, %d packets, ok %v; want 0, 0, 80, true",
+					loss10, jitterMs, packets, ok)
+			}
+		})
+	}
+}
+
+// With feedback every 100 ms the first feedback a second or more after a
+// window opened closes it, publishes its counts and is itself counted in the
+// next one.
+func TestDownlinkMeterClosesAWindowEverySecondOfSteadyFeedback(t *testing.T) {
+	t.Parallel()
+	meter := newDownlinkMeter()
+	recorder := twcc.NewRecorder(1)
+	type closed struct {
+		at              time.Duration
+		loss10, packets int
+	}
+	var got []closed
+	var window uint32
+	for index := 0; index < 30; index++ {
+		at := 125*time.Millisecond + time.Duration(index)*100*time.Millisecond
+		// 2 of every 20 packets lost: 10 %.
+		downlinkBatch(t, meter, recorder, uint16(index*20), at, func(index int) (time.Duration, bool) {
+			return 20 * time.Millisecond, index%10 != 5
+		})
+		current, start, lost, received := downlinkOpenWindow(meter)
+		if current == window {
+			continue
+		}
+		if current != window+1 || !start.Equal(meter.start.Add(at)) || lost != 2 || received != 18 {
+			t.Fatalf("at %v: window %d after %d, from %v with %d lost, %d received; want the next one, from this feedback, with 2 and 18",
+				at, current, window, start.Sub(meter.start), lost, received)
+		}
+		window = current
+		loss10, _, packets := unpackDownlink(meter.result.Load())
+		got = append(got, closed{at, loss10, packets})
+	}
+	// The first window opened with the meter, 125 ms before its first
+	// feedback, so it holds nine feedbacks; the others hold ten.
+	want := []closed{
+		{1025 * time.Millisecond, 100, 180},
+		{2025 * time.Millisecond, 100, 200},
+		{3025 * time.Millisecond, 100, 200},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("closed windows %+v, want %+v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("closed windows %+v, want %+v", got, want)
+		}
+	}
+}
+
 // Every forwarding goroutine records its own packets at once while the hub
 // reads the result; run with -race.
 func TestDownlinkMeterRecordsConcurrently(t *testing.T) {
@@ -222,4 +387,32 @@ func TestDownlinkMeterRecordsConcurrently(t *testing.T) {
 		}
 	}()
 	wait.Wait()
+}
+
+// The last complete window goes with the open one: it is older still. Left
+// in place, it was the figure reported until the new window had its own.
+func TestDownlinkMeterDropsTheClosedWindowFromBeforeAFeedbackGap(t *testing.T) {
+	t.Parallel()
+	meter := newDownlinkMeter()
+	recorder := twcc.NewRecorder(1)
+	lossy := func(index int) (time.Duration, bool) {
+		return 20*time.Millisecond + time.Duration(index%2)*10*time.Millisecond, index%5 != 2
+	}
+	clean := func(int) (time.Duration, bool) { return 20 * time.Millisecond, true }
+	first := uint16(0)
+	// Feedback until 1325 ms: one window has closed, at 20 % loss.
+	const lastBefore = 1325 * time.Millisecond
+	var now time.Time
+	for at := 125 * time.Millisecond; at <= lastBefore; at += 100 * time.Millisecond {
+		now = downlinkBatch(t, meter, recorder, first, at, lossy)
+		first += 20
+	}
+	if loss10, _, _, ok := meter.quality(now); !ok || loss10 != 200 {
+		t.Fatalf("before the gap: %d tenths, ok %v; want the closed window's 200", loss10, ok)
+	}
+	now = downlinkBatch(t, meter, recorder, first, lastBefore+10*time.Second, clean)
+	if loss10, _, packets, ok := meter.quality(now); ok {
+		t.Fatalf("after ten seconds without feedback the window closed before them is reported: %d tenths over %d packets",
+			loss10, packets)
+	}
 }

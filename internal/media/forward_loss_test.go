@@ -52,6 +52,200 @@ func TestForwardLossMeasuresUnforwardedSequences(t *testing.T) {
 	}
 }
 
+// edgeGapStream forwards 50 packets 20 ms apart, numbered from base, leaves
+// gap sequence numbers out and forwards the next one silence after the last.
+// That packet is the first at least one window after the stream began, so the
+// gap lies on the edge between two windows.
+type edgeGapStream struct {
+	loss   forwardLoss
+	start  time.Time
+	base   uint16
+	resume time.Time // when the packet that ends the gap is forwarded
+	next   uint16    // its sequence number
+}
+
+const (
+	edgeGapPackets = 50
+	edgeGapSpacing = 20 * time.Millisecond
+)
+
+func newEdgeGapStream(base, gap uint16, silence time.Duration) *edgeGapStream {
+	stream := &edgeGapStream{start: time.Unix(1_800_000_000, 0), base: base}
+	last := stream.start
+	for index := 0; index < edgeGapPackets; index++ {
+		last = stream.start.Add(time.Duration(index) * edgeGapSpacing)
+		stream.loss.observe(base+uint16(index), last)
+	}
+	stream.resume = last.Add(silence)
+	stream.next = base + edgeGapPackets + gap
+	return stream
+}
+
+// skipGap notes every sequence number of the gap as one the publication was
+// not asked to forward.
+func (stream *edgeGapStream) skipGap() {
+	for sequence := stream.base + edgeGapPackets; sequence != stream.next; sequence++ {
+		stream.loss.skip(sequence)
+	}
+}
+
+// forward sends the in-order packets from the first one after the gap on,
+// 20 ms apart, until one is due at or after until.
+func (stream *edgeGapStream) forward(until time.Duration) {
+	for stream.resume.Sub(stream.start) < until {
+		stream.loss.observe(stream.next, stream.resume)
+		stream.next++
+		stream.resume = stream.resume.Add(edgeGapSpacing)
+	}
+}
+
+// A burst of unforwarded packets that falls on the edge between two windows
+// belongs to the window it opens. The closed window's span ended at its last
+// packet and the new one's began at the packet after the burst, so neither
+// expected the sequence numbers in between: 15 of 115 packets were never
+// forwarded and both windows read 0 %, and the receivers charged the burst to
+// their own links.
+func TestForwardLossCountsGapOnWindowEdge(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		base    uint16
+		gap     uint16
+		silence time.Duration // between the packets on either side of the gap
+		skipped bool          // the gap was not to be forwarded
+		want    int           // loss10 of the window the gap opens
+	}{
+		{name: "clean stream", base: 1000, gap: 0, silence: edgeGapSpacing, want: 0},
+		// 15 unforwarded and 50 forwarded: 15/65.
+		{name: "burst across the edge", base: 1000, gap: 15, silence: 300 * time.Millisecond, want: 230},
+		// The same burst with sequence 65535 and 0 inside it.
+		{name: "burst across the edge and the sequence wrap", base: 65479, gap: 15, silence: 300 * time.Millisecond, want: 230},
+		// 48/98.
+		{name: "silence just short of a window", base: 1000, gap: 48, silence: forwardLossWindow - edgeGapSpacing, want: 489},
+		// An outage is loss however long it lasts: 49/99 and 250/300.
+		{name: "outage of a whole window", base: 1000, gap: 49, silence: forwardLossWindow, want: 494},
+		{name: "outage of five seconds", base: 1000, gap: 250, silence: 5 * time.Second, want: 833},
+		// What nobody was to be sent nobody lost.
+		{name: "a moment without a receiver", base: 1000, gap: 15, silence: 300 * time.Millisecond, skipped: true, want: 0},
+		{name: "five seconds without a receiver", base: 1000, gap: 250, silence: 5 * time.Second, skipped: true, want: 0},
+		{name: "without a receiver across the sequence wrap", base: 65479, gap: 250, silence: 5 * time.Second, skipped: true, want: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stream := newEdgeGapStream(test.base, test.gap, test.silence)
+			if test.skipped {
+				stream.skipGap()
+			}
+			opened := stream.resume.Sub(stream.start)
+			stream.forward(opened + edgeGapSpacing) // the packet that ends the gap
+			loss10, packets, ok := stream.loss.lossTenths()
+			switch {
+			case test.silence >= forwardStaleAfter && test.skipped:
+				// The window before a silence of forwardStaleAfter says
+				// nothing of the stream that is back, and one packet does not
+				// either.
+				if ok {
+					t.Fatalf("at the edge after %v without a receiver = loss10 %d over %d packets, want no measurement",
+						test.silence, loss10, packets)
+				}
+			case test.silence >= forwardStaleAfter:
+				// The outage is reported with the packet that ends it: the
+				// receivers count it with that packet too.
+				if want := int(test.gap) * 1000 / (int(test.gap) + 1); !ok || loss10 != want {
+					t.Fatalf("at the edge after an outage of %v = loss10 %d (ok %t), want %d at once",
+						test.silence, loss10, ok, want)
+				}
+			default:
+				// One packet says nothing yet about the window it opens: with
+				// the gap before it, it alone would read 15/16.
+				if !ok || loss10 != 0 || packets != edgeGapPackets {
+					t.Fatalf("at the edge = loss10 %d over %d packets (ok %t), want the clean closed window's 0 over %d",
+						loss10, packets, ok, edgeGapPackets)
+				}
+			}
+			// The window in progress shows the gap within forwardPartialInterval.
+			stream.forward(opened + forwardPartialInterval + edgeGapSpacing)
+			if loss10, _, _ := stream.loss.lossTenths(); loss10 < test.want || (test.want == 0 && loss10 != 0) {
+				t.Fatalf("window in progress = loss10 %d, want at least the whole window's %d", loss10, test.want)
+			}
+			stream.forward(opened + forwardLossWindow + edgeGapSpacing) // closes the window the gap opened
+			if loss10, packets, ok := stream.loss.lossTenths(); !ok || loss10 != test.want || packets != edgeGapPackets {
+				t.Fatalf("window after the gap = loss10 %d over %d packets (ok %t), want %d over %d",
+					loss10, packets, ok, test.want, edgeGapPackets)
+			}
+		})
+	}
+}
+
+// Late packets around a gap on a window edge: a resend of a packet from the
+// gap that is forwarded in the new window was forwarded, and counts there;
+// one from before the gap belongs to the window already closed.
+func TestForwardLossLatePacketsAroundEdgeGap(t *testing.T) {
+	t.Parallel()
+	gapPackets := func(times int) []uint16 {
+		var sequences []uint16
+		for repeat := 0; repeat < times; repeat++ {
+			for sequence := uint16(1050); sequence < 1065; sequence++ {
+				sequences = append(sequences, sequence)
+			}
+		}
+		return sequences
+	}
+	tests := []struct {
+		name    string
+		gap     uint16
+		silence time.Duration
+		skipped bool // the gap was not to be forwarded
+		// lateBefore are forwarded 100 ms before the packet that ends the gap,
+		// lateAfter 10 ms after it.
+		lateBefore  []uint16
+		lateAfter   []uint16
+		want        int
+		wantPackets int64
+	}{
+		// 14 of 65 still missing.
+		{name: "one packet of the gap resent", gap: 15, silence: 300 * time.Millisecond,
+			lateAfter: []uint16{1055}, want: 215, wantPackets: 51},
+		{name: "the whole gap resent", gap: 15, silence: 300 * time.Millisecond,
+			lateAfter: gapPackets(1), want: 0, wantPackets: 65},
+		// More forwarded than the span holds must not read as negative loss.
+		{name: "the whole gap resent twice", gap: 15, silence: 300 * time.Millisecond,
+			lateAfter: gapPackets(2), want: 0, wantPackets: 80},
+		{name: "a packet from before the gap", gap: 15, silence: 300 * time.Millisecond,
+			lateAfter: []uint16{1010}, want: 230, wantPackets: 50},
+		// A late packet is the first one after the window's second has passed:
+		// it must not open the window, and the gap is still counted.
+		{name: "a late packet before the gap ends", gap: 15, silence: 300 * time.Millisecond,
+			lateBefore: []uint16{1010}, want: 230, wantPackets: 50},
+		// A late packet forwarded when the receivers are back does not use up
+		// the note that the gap was not to be forwarded: the first packet
+		// newer than the gap does.
+		{name: "a late packet after five seconds without a receiver", gap: 250, silence: 5 * time.Second, skipped: true,
+			lateBefore: []uint16{1010}, want: 0, wantPackets: 50},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stream := newEdgeGapStream(1000, test.gap, test.silence)
+			if test.skipped {
+				stream.skipGap()
+			}
+			opened := stream.resume.Sub(stream.start)
+			for _, sequence := range test.lateBefore {
+				stream.loss.observe(sequence, stream.resume.Add(-100*time.Millisecond))
+			}
+			stream.forward(opened + edgeGapSpacing)
+			for _, sequence := range test.lateAfter {
+				stream.loss.observe(sequence, stream.start.Add(opened+10*time.Millisecond))
+			}
+			stream.forward(opened + forwardLossWindow + edgeGapSpacing)
+			if loss10, packets, ok := stream.loss.lossTenths(); !ok || loss10 != test.want || packets != test.wantPackets {
+				t.Fatalf("window after the gap = loss10 %d over %d packets (ok %t), want %d over %d",
+					loss10, packets, ok, test.want, test.wantPackets)
+			}
+		})
+	}
+}
+
 func TestRouterForwardLossPicksAudioAndBusiestCameraLayer(t *testing.T) {
 	t.Parallel()
 	router := NewRouter()
