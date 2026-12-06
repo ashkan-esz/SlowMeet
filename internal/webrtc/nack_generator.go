@@ -398,6 +398,13 @@ func (l *nackReceiveLog) add(sequence uint16) {
 			l.lastConsecutive = sequence - nackLogSize
 			l.advanceLastConsecutive()
 		}
+	case l.end-sequence >= nackLogSize:
+		// Behind everything the log covers: its slot is that of a number
+		// one or more log sizes newer, which would count as arrived in its
+		// place and never be asked for. The branch above keeps the first
+		// gap within the log, so the packet that closes it is never this
+		// far behind.
+		return
 	case l.lastConsecutive+1 == sequence:
 		// The first gap closes.
 		l.lastConsecutive = sequence

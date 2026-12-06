@@ -1,7 +1,9 @@
 package webrtc
 
 import (
+	"fmt"
 	"io"
+	"math/rand"
 	"slices"
 	"sync"
 	"testing"
@@ -470,5 +472,198 @@ func TestNackGeneratorTimesOnlyResendsItAskedFor(t *testing.T) {
 	}
 	if got := test.requestTimes(); len(got) == 0 || got[0] != nackRetry {
 		t.Fatalf("asked again %v after the first request; want %v, with no resend timed", got, nackRetry)
+	}
+}
+
+// A packet that comes on the stream after the log has moved a whole log
+// size past it (a duplicate, or one held up on the way) has the place in
+// the log of a number one log size newer. Entered there, it made that
+// number count as arrived, and a packet that was lost was never asked for.
+func TestNackGeneratorAsksForAPacketAfterOneFromBehindTheLogCame(t *testing.T) {
+	t.Parallel()
+	generator := newNackGenerator(3)
+	deliver := nackTestStream(t, generator, nackTestSSRC)
+	const lost = 1600
+	for sequence := uint16(1000); sequence <= 1700; sequence++ {
+		if sequence != lost {
+			deliver(sequence)
+		}
+	}
+	deliver(lost - nackLogSize) // again, 612 behind the newest
+
+	if got := asked(generator, nackTestSSRC); !slices.Equal(got, []uint16{lost}) {
+		t.Fatalf("asked for %v after a packet from behind the log came; want %d alone", got, lost)
+	}
+}
+
+// nackLogNewests are the newest numbers the log tests run at: one far from
+// the wrap, two whose log reaches back over it, and the two beside it.
+var nackLogNewests = []uint16{5000, 600, 300, 0, 65535}
+
+// nackLogWithNewest returns a log that has reached the given number with
+// every other number it covers missing: the stream began 700 numbers
+// earlier and nothing came in between.
+func nackLogWithNewest(t *testing.T, newest uint16) *nackReceiveLog {
+	t.Helper()
+	log := &nackReceiveLog{}
+	log.add(newest - 700)
+	log.add(newest)
+	oldest := newest - (nackLogSize - 1)
+	if got := log.missing(make([]uint16, nackLogSize)); len(got) != nackLogSize-1 || got[0] != oldest {
+		t.Fatalf("the log under test misses %d numbers, the first after %d; want the %d from %d",
+			len(got), log.lastConsecutive, nackLogSize-1, oldest)
+	}
+	return log
+}
+
+// The log covers the newest number and the nackLogSize-1 before it. A
+// number further behind is not in it and must leave it as it is. 65536 is a
+// multiple of the log size, so a number keeps its place across the wrap.
+func TestNackReceiveLogIgnoresANumberBehindWhatItCovers(t *testing.T) {
+	t.Parallel()
+	for _, newest := range nackLogNewests {
+		for _, behind := range []uint16{
+			// A whole number of log sizes behind is the place of the newest
+			// number itself, which has arrived: nothing to hide there, but
+			// the log must not move either.
+			nackLogSize, 2 * nackLogSize, sequenceHalf,
+			nackLogSize + 1, 700, 2*nackLogSize - 1, sequenceHalf - 1,
+		} {
+			t.Run(fmt.Sprintf("newest %d, %d behind", newest, behind), func(t *testing.T) {
+				t.Parallel()
+				log := nackLogWithNewest(t, newest)
+				before := *log
+				scratch := make([]uint16, nackLogSize)
+				want := slices.Clone(log.missing(scratch))
+
+				log.add(newest - behind)
+
+				got := log.missing(scratch)
+				if shared := newest - behind%nackLogSize; shared != newest && !slices.Contains(got, shared) {
+					t.Fatalf("%d, which is %d behind the newest, was entered in the place of %d: that one is no longer missing",
+						newest-behind, behind, shared)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("%d numbers are missing after a number %d behind the newest; want the same %d", len(got), behind, len(want))
+				}
+				if *log != before {
+					t.Fatalf("a number %d behind the newest changed the log", behind)
+				}
+			})
+		}
+	}
+}
+
+// The oldest number the log covers is nackLogSize-1 behind the newest and
+// is entered like any other. It is also the furthest behind the first gap
+// can be.
+func TestNackReceiveLogEntersTheOldestNumberItCovers(t *testing.T) {
+	t.Parallel()
+	for _, newest := range nackLogNewests {
+		t.Run(fmt.Sprintf("newest %d", newest), func(t *testing.T) {
+			t.Parallel()
+			log := nackLogWithNewest(t, newest)
+			oldest := newest - (nackLogSize - 1)
+
+			log.add(oldest)
+
+			got := log.missing(make([]uint16, nackLogSize))
+			if slices.Contains(got, oldest) {
+				t.Fatalf("%d, the oldest number the log covers, is still missing after it came", oldest)
+			}
+			if len(got) != nackLogSize-2 || log.lastConsecutive != oldest {
+				t.Fatalf("the log misses %d numbers, the first after %d; want %d, the first after %d",
+					len(got), log.lastConsecutive, nackLogSize-2, oldest)
+			}
+		})
+	}
+}
+
+// Whatever comes in whatever order, the log misses exactly the numbers it
+// covers that did not come while it covered them, and its first gap stays
+// within what it covers. The second is what lets the log ignore every
+// number behind that: the packet that closes the first gap is never one of
+// them. If the first gap could fall further behind, it would stay open
+// here and the missing numbers would differ.
+func TestNackReceiveLogMissesWhatDidNotComeWhileItCoveredIt(t *testing.T) {
+	t.Parallel()
+	for _, first := range []int{1000, 65000, 0} {
+		t.Run(fmt.Sprintf("from %d", first), func(t *testing.T) {
+			t.Parallel()
+			random := rand.New(rand.NewSource(int64(first) + 1)) // #nosec G404 -- a test's fixed sequence
+			var log nackReceiveLog
+			log.add(uint16(first))
+			// The numbers are counted here without the wrap.
+			arrived := map[int]bool{first: true}
+			newest := first
+			oldestCovered := func() int { return max(first, newest-nackLogSize) + 1 }
+			scratch := make([]uint16, nackLogSize)
+
+			for step := range 6000 {
+				var number int
+				switch choice := random.Intn(100); {
+				case choice < 40:
+					number = newest + 1
+				case choice < 60:
+					number = newest + 1 + random.Intn(8)
+				case choice < 64:
+					number = newest + 1 + random.Intn(2*nackLogSize)
+				case choice < 65:
+					number = newest + 1 + random.Intn(sequenceHalf-1)
+				case choice < 80:
+					// Late, on either side of the far end of the log.
+					number = newest - random.Intn(nackLogSize+3)
+				case choice < 90:
+					// From behind the log, as far as a number still counts
+					// as behind.
+					number = newest - nackLogSize - random.Intn(sequenceHalf-nackLogSize+1)
+				default:
+					// The packet that closes the first gap, if there is one.
+					number = oldestCovered()
+					for number < newest && arrived[number] {
+						number++
+					}
+				}
+
+				log.add(uint16(number))
+				behind := newest - number
+				switch {
+				case number > newest:
+					arrived[number] = true
+					newest = number
+				case behind < nackLogSize:
+					arrived[number] = true
+				}
+
+				if log.end != uint16(newest) {
+					t.Fatalf("step %d: after %d the newest number is %d; want %d", step, uint16(number), log.end, uint16(newest))
+				}
+				if gap := log.end - log.lastConsecutive; gap > nackLogSize {
+					t.Fatalf("step %d: after %d the first gap begins %d behind the newest number, further than the log covers",
+						step, uint16(number), gap-1)
+				}
+				var want []uint16
+				for missing := oldestCovered(); missing < newest; missing++ {
+					if !arrived[missing] {
+						want = append(want, uint16(missing))
+					}
+				}
+				if got := log.missing(scratch); !slices.Equal(got, want) {
+					var hidden, added []uint16
+					for _, sequence := range want {
+						if !slices.Contains(got, sequence) {
+							hidden = append(hidden, sequence)
+						}
+					}
+					for _, sequence := range got {
+						if !slices.Contains(want, sequence) {
+							added = append(added, sequence)
+						}
+					}
+					t.Fatalf("step %d: after %d, which is %d behind the newest %d, the log no longer misses %v and newly misses %v",
+						step, uint16(number), behind, uint16(newest), hidden, added)
+				}
+			}
+		})
 	}
 }
