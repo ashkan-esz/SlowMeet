@@ -516,9 +516,18 @@ what should change. Fixing an issue means flipping that assertion.
   target, and at 1280x720 (173 KB) 2.5 s; the rule's shrink at 6 s is what
   ends the round of keyframes, and it is right to. The same shows on the
   180 kbps profile, where VP9 at 1920x1080 made nothing but keyframes, one
-  every 5 s, until it was shrunk. A share started in H.264 did reach full
-  size after about 10 s with two keyframes and no third; why no further
-  request reached its sender is not looked into.
+  every 5 s, until it was shrunk: the viewer asked for each 3 s after the
+  one before had arrived (frames at 0.5, 5 and 10.5 s, requests at 3.5, 8
+  and 13.5 s).
+  A share started in H.264 reaches full size after about 10 s with two
+  keyframes and no third, and it is a near thing (logged from its first
+  second, two runs alike): the viewer shows the first keyframe at 2 s and
+  asks at 5 s, the sender having made nothing for 4.7 s; the second
+  keyframe is made at 5 s and shown at 7.5 s, and the sender's next frame
+  comes at 9 s, 4 s after it made the keyframe and 1.5 s after the viewer
+  got it, inside the 3 s. A keyframe takes 1.5 to 2.5 s to leave and
+  arrive, so the viewer's 3 s end 4.5 to 5.5 s after the keyframe is made,
+  about when the sender is done paying for it.
   What is left that would shorten the stall, neither tried: the first
   keyframe not being wasted (above), and a share's bitrate cap that is not
   this far under what the link carries.
