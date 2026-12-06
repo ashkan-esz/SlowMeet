@@ -1249,8 +1249,129 @@ wait_for_updated_service() {
     fi
 }
 
+# SLOWMEET_REF pins an install or update to one commit: its full 40-character
+# SHA-1, as `git rev-parse HEAD` prints it. Branch and tag names and short SHAs
+# are refused, because they can name different code from one run to the next.
+validate_slowmeet_ref() {
+    SLOWMEET_REF=${SLOWMEET_REF:-}
+    SLOWMEET_REF=${SLOWMEET_REF,,}
+    [[ -z "$SLOWMEET_REF" || "$SLOWMEET_REF" =~ ^[0-9a-f]{40}$ ]] \
+        || fail 'SLOWMEET_REF must be a full 40-character commit SHA (as git rev-parse HEAD prints it), not a branch, tag, or short SHA.'
+}
+
+# Fetches SLOWMEET_REF into FETCH_HEAD when it is set, otherwise the tip of
+# master. GitHub serves any commit of the repository by its full SHA.
+fetch_slowmeet_source() {
+    if [[ -n "${SLOWMEET_REF:-}" ]]; then
+        log "Fetching SlowMeet commit $SLOWMEET_REF (SLOWMEET_REF)."
+        git -C "$INSTALL_DIR" fetch --depth=1 origin "$SLOWMEET_REF"
+        [[ "$(git -C "$INSTALL_DIR" rev-parse FETCH_HEAD)" == "$SLOWMEET_REF" ]] \
+            || fail "Fetching $SLOWMEET_REF returned a different commit."
+    else
+        git -C "$INSTALL_DIR" fetch --depth=1 origin master
+    fi
+}
+
+# Prints how many participants the running SlowMeet has in calls, as its
+# /metrics reports slowmeet_active_participants. It asks inside the container
+# first (the port there follows HTTP_ADDR), then on the published loopback
+# port. It prints nothing when it cannot tell: no container is running, or the
+# app does not answer.
+active_participant_count() {
+    local metrics count
+    # shellcheck disable=SC2016
+    metrics=$(compose exec -T slowmeet sh -c 'h="${HTTP_ADDR%:*}"; case "$h" in ""|0.0.0.0) h=127.0.0.1;; esac; wget -T 5 -qO- "http://$h:${HTTP_ADDR##*:}/metrics"' 2>/dev/null) \
+        || metrics=$(curl -fsS --max-time 5 "http://127.0.0.1:${app_port}/metrics" 2>/dev/null) \
+        || return 0
+    count=$(awk '$1 == "slowmeet_active_participants" { print $2; exit }' <<<"$metrics")
+    [[ "$count" =~ ^[0-9]+$ ]] && printf '%s\n' "$count"
+    return 0
+}
+
+# An update must not slow down or end calls in progress unless the operator
+# says so. This returns once nobody is in a call, waiting up to
+# SLOWMEET_UPDATE_WAIT_SECONDS (default 0) for the calls to end, and returns 1
+# when they have not. SLOWMEET_UPDATE_DURING_CALLS=yes skips the wait. $1 says
+# what the update is about to do, and $2 what that does to a call.
+wait_for_no_active_participants() {
+    local step=$1 effect=$2 count waited=0 poll=15
+    local limit=${SLOWMEET_UPDATE_WAIT_SECONDS:-0}
+    [[ "$limit" =~ ^[0-9]+$ ]] || fail 'SLOWMEET_UPDATE_WAIT_SECONDS must be a whole number of seconds.'
+    while true; do
+        count=$(active_participant_count)
+        if [[ -z "$count" ]]; then
+            log "Could not read the number of participants in calls from SlowMeet; continuing with $step."
+            return 0
+        fi
+        ((count > 0)) || return 0
+        if [[ "${SLOWMEET_UPDATE_DURING_CALLS:-no}" == yes ]]; then
+            log "SLOWMEET_UPDATE_DURING_CALLS=yes: $step with $count participant(s) in calls; $effect."
+            return 0
+        fi
+        if ((waited >= limit)); then
+            printf '[slowmeet] %s participant(s) are in a call, and %s now would disturb it: %s.\n' "$count" "$step" "$effect" >&2
+            printf '[slowmeet] Run the update again once the call ends, set SLOWMEET_UPDATE_WAIT_SECONDS=1800 to wait up to 30 minutes for it to end, or set SLOWMEET_UPDATE_DURING_CALLS=yes to update anyway.\n' >&2
+            return 1
+        fi
+        log "$count participant(s) in calls; waiting for them to end before $step (${waited}s of ${limit}s)."
+        sleep "$poll"
+        waited=$((waited + poll))
+    done
+}
+
+# Tags the image the running SlowMeet container was created from as
+# slowmeet:rollback-<$1>, so that an update that goes wrong can return to it
+# without a build, and prints the tag and the image name Compose runs it under,
+# separated by a space. It prints nothing when no SlowMeet container exists.
+tag_rollback_image() {
+    local old_ref=$1 container image_id image_name tag
+    container=$(compose ps -q slowmeet 2>/dev/null | head -n 1) || return 0
+    [[ -n "$container" ]] || return 0
+    image_id=$("$container_engine" inspect --format '{{.Image}}' "$container" 2>/dev/null) || return 0
+    image_name=$("$container_engine" inspect --format '{{.Config.Image}}' "$container" 2>/dev/null) || return 0
+    [[ -n "$image_id" && -n "$image_name" ]] || return 0
+    tag="slowmeet:rollback-$old_ref"
+    "$container_engine" tag "$image_id" "$tag" >/dev/null 2>&1 || return 0
+    printf '%s %s\n' "$tag" "$image_name"
+}
+
+# Prints the command that puts back the checkout at $1 and the image tagged
+# $2, under the name $3 that Compose starts the container from.
+rollback_command() {
+    local old_ref=$1 tag=$2 image_name=$3 files
+    case "$container_engine" in
+        docker)
+            printf 'cd %s && git checkout -B master %s && docker tag %s %s && docker compose up -d\n' \
+                "$INSTALL_DIR" "$old_ref" "$tag" "$image_name"
+            ;;
+        podman)
+            files='-f podman-compose.yml'
+            if [[ -f "$INSTALL_DIR/.turn-enabled" ]]; then
+                files+=' -f deploy/podman-compose.turn.yml'
+            fi
+            printf 'cd %s && git checkout -B master %s && podman tag %s %s && podman-compose %s down && podman-compose %s up -d\n' \
+                "$INSTALL_DIR" "$old_ref" "$tag" "$image_name" "$files" "$files"
+            ;;
+    esac
+}
+
+# Lowers the calling (sub)shell to the lowest CPU and disk priority the host
+# offers, nice 19 and the idle I/O class, where renice and ionice exist. The
+# commands it starts afterwards inherit that, so a build on the host leaves a
+# call the CPU it needs. Under Docker the build steps run in the Docker daemon
+# rather than under this shell, so only the Compose client is lowered there;
+# the participant check before the build is what keeps it away from calls.
+lower_own_priority() {
+    if command -v renice >/dev/null; then
+        renice -n 19 -p "$BASHPID" >/dev/null 2>&1 || true
+    fi
+    if command -v ionice >/dev/null; then
+        ionice -c3 -p "$BASHPID" >/dev/null 2>&1 || true
+    fi
+}
+
 update_existing_install() {
-    local existing_ice admin_password meeting_password turn_urls previous_tls_mode
+    local existing_ice turn_urls previous_tls_mode old_ref rollback='' rollback_tag='' rollback_image=''
 
     command -v git >/dev/null || fail 'Git is required to update this existing installation.'
     case "$container_engine" in
@@ -1282,6 +1403,23 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
         fail 'Could not discover this VPS public IPv4 address, and ICE_PUBLIC_IP is not configured.'
     fi
 
+    # Building on the host takes CPU and disk from the calls in progress, so
+    # it waits for them like the restart does. Nothing has changed yet.
+    wait_for_no_active_participants 'building the new image' 'the build competes with calls for CPU and disk' \
+        || fail 'The update stopped before changing anything.'
+
+    # Keep the image the running container was created from, so that the
+    # update can be undone without a build.
+    old_ref=$(git -C "$INSTALL_DIR" rev-parse HEAD)
+    rollback=$(tag_rollback_image "$old_ref")
+    if [[ -n "$rollback" ]]; then
+        rollback_tag=${rollback%% *}
+        rollback_image=${rollback#* }
+        log "Kept the running image as $rollback_tag. To return to it: $(rollback_command "$old_ref" "$rollback_tag" "$rollback_image")"
+    else
+        log 'No running SlowMeet container to keep as a rollback image.'
+    fi
+
     write_install_state incomplete
     log "Updating the existing SlowMeet checkout behind $proxy_mode; preserving its environment, app port, certificates, data volume, and TURN configuration."
     if [[ "$proxy_mode" == caddy ]]; then
@@ -1295,7 +1433,7 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     if [[ "$proxy_mode" == nginx ]]; then
         ensure_nginx_ipv6_listeners
     fi
-    git -C "$INSTALL_DIR" fetch --depth=1 origin master
+    fetch_slowmeet_source
     git -C "$INSTALL_DIR" checkout -B master FETCH_HEAD
 
     # Build first: the old containers still serve meanwhile, and nothing below
@@ -1305,8 +1443,20 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     # the settings written below. Under Podman it does not need the relay's
     # override file either, which compose() passes only once the .turn-enabled
     # marker exists: that file says how the container runs, not how the image
-    # is built.
-    compose build
+    # is built. The subshell keeps the lowered priority to the build.
+    (
+        lower_own_priority
+        compose build
+    )
+
+    # A call may have started during the build. The swap below ends every
+    # call, so check again here, before any setting changes: a refusal then
+    # leaves the old containers serving with the configuration they run with,
+    # and the checkout where it was.
+    if ! wait_for_no_active_participants 'restarting SlowMeet' 'the restart ends every call'; then
+        git -C "$INSTALL_DIR" checkout -B master "$old_ref" >/dev/null 2>&1 || true
+        fail "The update stopped before restarting SlowMeet; the calls were not touched. Run the installer again to finish it."
+    fi
 
     set_env_if_empty HTTP_PUBLISH_ADDRESS 127.0.0.1
     set_env_if_empty HTTP_PUBLISH_PORT "$app_port"
@@ -1355,8 +1505,6 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     fi
     wait_for_updated_service
 
-    admin_password=$(read_env_value ADMIN_PASSWORD)
-    meeting_password=$(read_env_value MEETING_PASSWORD)
     turn_urls=$(read_env_value TURN_URLS)
     if [[ "$https_required" == no ]]; then
         printf '\nSlowMeet is updated and ready at http://%s/ (HTTPS disabled by choice).\n' "$domain"
@@ -1365,18 +1513,19 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     else
         printf '\nSlowMeet is updated and ready at https://%s/\nAdmin: https://%s/admin\n' "$domain" "$domain"
     fi
-    if [[ -n "$admin_password" ]]; then
-        printf 'Admin password: %s\n' "$admin_password"
-    else
+    # An update prints no passwords: they did not change, and its output often
+    # ends up in a shared terminal or log. They stay in the environment file.
+    if [[ -z "$(read_env_value ADMIN_PASSWORD)" ]]; then
         printf 'Admin access is disabled because ADMIN_PASSWORD is empty.\n'
-    fi
-    if [[ -n "$meeting_password" ]]; then
-        printf 'Meeting password: %s\n' "$meeting_password"
     fi
     if [[ "$enable_turn" == yes && -n "$turn_urls" ]]; then
         printf 'TURN URLs: %s\n' "$turn_urls"
     fi
-    printf '\nExisting credentials and application data were preserved.\n'
+    printf '\nExisting credentials and application data were preserved; the admin and meeting passwords are in %s.\n' "$ENV_FILE"
+    if [[ -n "$rollback_tag" ]]; then
+        printf 'The previous version is kept as image %s. To return to it:\n  %s\n' \
+            "$rollback_tag" "$(rollback_command "$old_ref" "$rollback_tag" "$rollback_image")"
+    fi
     if [[ "$proxy_mode" == caddy ]]; then
         log "Caddy installation method remains: $caddy_install_method."
     fi
@@ -1913,6 +2062,7 @@ choose_existing_install_action() {
 }
 
 [[ "$(id -u)" -eq 0 ]] || fail 'Run this installer as root, for example through the README one-line command.'
+validate_slowmeet_ref
 [[ -e /dev/tty ]] || fail 'This installer needs an interactive terminal.'
 
 exec 3<>/dev/tty || fail 'Could not open the interactive terminal.'
@@ -2876,10 +3026,14 @@ fi
 if [[ -d "$INSTALL_DIR" && ! -d "$INSTALL_DIR/.git" ]]; then
     fail "$INSTALL_DIR exists and is not a SlowMeet checkout; move it before installing."
 elif [[ -d "$INSTALL_DIR/.git" ]]; then
-    git -C "$INSTALL_DIR" fetch --depth=1 origin master
+    fetch_slowmeet_source
     git -C "$INSTALL_DIR" checkout -B master FETCH_HEAD
 else
     git clone --depth=1 --branch master "$REPOSITORY" "$INSTALL_DIR"
+    if [[ -n "$SLOWMEET_REF" ]]; then
+        fetch_slowmeet_source
+        git -C "$INSTALL_DIR" checkout -B master FETCH_HEAD
+    fi
 fi
 check_app_port_available
 
