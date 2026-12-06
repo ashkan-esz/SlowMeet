@@ -286,8 +286,14 @@ func (c Config) Validate() error {
 		return fmt.Errorf("ICE_PUBLIC_IP must be a valid IP address")
 	}
 	for _, cidr := range c.TrustedProxyCIDRs {
-		if _, _, err := net.ParseCIDR(strings.TrimSpace(cidr)); err != nil {
+		_, network, err := net.ParseCIDR(strings.TrimSpace(cidr))
+		if err != nil {
 			return fmt.Errorf("TRUSTED_PROXY_CIDRS entry %q must be a valid CIDR", cidr)
+		}
+		// A /0 trusts every peer's X-Forwarded-For, so any client could
+		// pick its own rate-limit key and never run out of attempts.
+		if ones, _ := network.Mask.Size(); ones == 0 {
+			return fmt.Errorf("TRUSTED_PROXY_CIDRS entry %q would trust every client; name the proxy's address instead", cidr)
 		}
 	}
 	if c.ICETransportPolicy != "" && c.ICETransportPolicy != "all" && c.ICETransportPolicy != "relay" {

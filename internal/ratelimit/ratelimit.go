@@ -195,6 +195,22 @@ func ClientIPWithTrustedProxyCIDRs(r *http.Request, trustedProxyCIDRs []string) 
 	return limitKey(client)
 }
 
+// UntrustedForwarder reports whether r looks like it came through a reverse
+// proxy that trustedProxyCIDRs does not name: it carries X-Forwarded-For and
+// its socket peer is a loopback or private address that is not trusted. Every
+// client behind such a proxy shares the proxy's address as its rate-limit
+// key, so a few wrong passwords from anyone lock everyone out.
+func UntrustedForwarder(r *http.Request, trustedProxyCIDRs []string) bool {
+	if len(r.Header.Values("X-Forwarded-For")) == 0 {
+		return false
+	}
+	peer := socketPeerIP(r.RemoteAddr)
+	if peer == nil || !(peer.IsLoopback() || peer.IsPrivate()) {
+		return false
+	}
+	return !isTrusted(peer, parseTrustedProxyCIDRs(trustedProxyCIDRs))
+}
+
 // limitKey maps a client address to the key its rate-limit budget is charged
 // to. One IPv6 host usually owns a whole /64, so per-address keys would let it
 // multiply its budget by rotating within that prefix. IPv4-mapped IPv6

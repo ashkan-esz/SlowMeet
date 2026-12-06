@@ -35,7 +35,17 @@ long-lived connections. To apply password-attempt limits per visitor, set
 `X-Forwarded-For` unless the socket peer matches one of these ranges, then
 walks the chain from the nearest proxy toward the client. Configure the proxy
 to replace or append that header correctly; an empty setting keeps direct
-socket-address limiting. Configure DNS and certificates for the actual
+socket-address limiting. Behind a proxy that setting is wrong: every visitor
+then shares the proxy's address and one budget, so a few wrong admin
+passwords from anyone lock the operator out. SlowMeet logs
+`trusted_proxy_not_configured` once, with the proxy's address as it sees it,
+and `/metrics` shows `slowmeet_trusted_proxy_misconfigured 1`, the first time
+a request with `X-Forwarded-For` arrives from an untrusted loopback or
+private address. A `/0` entry is refused, because it would trust every
+client's header. With a TLS router in front of the proxy (for example
+haproxy on 443 passing SNI `turn.<domain>` to the TURN relay and the rest to
+Caddy with the PROXY protocol), the app's peer is still Caddy on loopback,
+so `127.0.0.1/32,::1/128` is still the right value. Configure DNS and certificates for the actual
 hostname. The `deploy/systemd/slowmeet.service` file is a least-privilege
 service template for non-container installs.
 

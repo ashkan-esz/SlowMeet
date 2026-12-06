@@ -1,5 +1,6 @@
 slowmeet_active_participants 0
 slowmeet_peer_connections 0
+slowmeet_trusted_proxy_misconfigured 0
 slowmeet_turn_allocations 7
 slowmeet_turn_stream_connections{transport="tcp"} 3
 slowmeet_turn_stream_connections{transport="tls"} 1
