@@ -312,3 +312,163 @@ func TestNackGeneratorWritesRequestsUntilClosed(t *testing.T) {
 		t.Fatalf("%d more requests for a packet asked for once already, with a limit of one", len(written))
 	}
 }
+
+// nackTimedTest drives one stream of a generator on a clock of its own:
+// packets are lost, asked for at looks, and resent after a time the test
+// chooses.
+type nackTimedTest struct {
+	t         *testing.T
+	generator *nackGenerator
+	deliver   func(sequences ...uint16)
+	now       time.Time
+	next      uint16
+	scratch   []uint16
+}
+
+func newNackTimedTest(t *testing.T) *nackTimedTest {
+	t.Helper()
+	test := &nackTimedTest{
+		t: t, generator: newNackGenerator(5), now: time.Unix(1_800_000_000, 0),
+		next: 100, scratch: make([]uint16, nackLogSize),
+	}
+	test.generator.now = func() time.Time { return test.now }
+	test.deliver = nackTestStream(t, test.generator, nackTestSSRC)
+	test.deliver(test.next)
+	test.next++
+	return test
+}
+
+// lose lets the stream go on by two packets, the first of which is lost.
+func (n *nackTimedTest) lose() uint16 {
+	lost := n.next
+	n.deliver(lost + 1)
+	n.next += 2
+	return lost
+}
+
+// look returns what one look of the generator asks for now.
+func (n *nackTimedTest) look() []uint16 {
+	var sequences []uint16
+	for _, request := range n.generator.requests(1, n.scratch, n.now) {
+		for _, pair := range request.Nacks {
+			sequences = append(sequences, pair.PacketList()...)
+		}
+	}
+	return sequences
+}
+
+// loseAndAsk loses a packet and has the generator ask for it.
+func (n *nackTimedTest) loseAndAsk() uint16 {
+	n.t.Helper()
+	lost := n.lose()
+	if got := n.look(); !slices.Equal(got, []uint16{lost}) {
+		n.t.Fatalf("asked for %v; want the lost packet %d", got, lost)
+	}
+	return lost
+}
+
+// resend loses a packet, has it asked for, and brings its resend after took.
+func (n *nackTimedTest) resend(took time.Duration) {
+	n.t.Helper()
+	lost := n.loseAndAsk()
+	n.now = n.now.Add(took)
+	n.generator.markArrived(nackTestSSRC, lost)
+	n.now = n.now.Add(time.Second)
+}
+
+// requestTimes loses a packet whose resends never come and returns how long
+// after the first request each later one is made, with a look every
+// nackInterval for half a second.
+func (n *nackTimedTest) requestTimes() []time.Duration {
+	n.t.Helper()
+	n.loseAndAsk()
+	asked := n.now
+	var times []time.Duration
+	for after := nackInterval; after <= 500*time.Millisecond; after += nackInterval {
+		n.now = asked.Add(after)
+		if len(n.look()) > 0 {
+			times = append(times, after)
+		}
+	}
+	return times
+}
+
+// B35: one resend in ten is lost itself on 10 % upload loss, and its packet
+// waited the whole retry time for the second request. While the resends of
+// a stream are quick, the second request comes after the early retry time.
+// Only the second: every later one waits the retry time, so the requests
+// are not all spent at once (B32).
+func TestNackGeneratorAsksASecondTimeSoonerWhileResendsAreQuick(t *testing.T) {
+	t.Parallel()
+	test := newNackTimedTest(t)
+	test.resend(30 * time.Millisecond)
+
+	want := []time.Duration{nackEarlyRetry, nackEarlyRetry + nackRetry, nackEarlyRetry + 2*nackRetry, nackEarlyRetry + 3*nackRetry}
+	if got := test.requestTimes(); !slices.Equal(got, want) {
+		t.Fatalf("asked again %v after the first request; want %v", got, want)
+	}
+}
+
+// The early second request is for a link on which a resend is back within
+// that time. Resends are quick while at least half of the stream's latest
+// sixteen came within the early retry time, counted from the first request
+// for each: a few that came at once by chance on a slow link (seen on a
+// round trip of 160 ms) do not make it quick, and a stream that has had no
+// resend yet is not quick.
+func TestNackGeneratorAsksEarlyOnlyWhileHalfTheLatestResendsWereQuick(t *testing.T) {
+	t.Parallel()
+	const quick, slow = 30 * time.Millisecond, 150 * time.Millisecond
+	type resends struct {
+		count int
+		took  time.Duration
+	}
+	for _, test := range []struct {
+		name    string
+		resends []resends
+		want    time.Duration
+	}{
+		{"no resend yet", nil, nackRetry},
+		{"quick resends", []resends{{3, quick}}, nackEarlyRetry},
+		{"slow resends", []resends{{3, slow}}, nackRetry},
+		{"resends that took the early retry time itself", []resends{{3, nackEarlyRetry}}, nackRetry},
+		{"seven quick among the latest sixteen", []resends{{16, slow}, {7, quick}}, nackRetry},
+		{"eight quick among the latest sixteen", []resends{{16, slow}, {8, quick}}, nackEarlyRetry},
+		{"a quick link that turned slow", []resends{{16, quick}, {9, slow}}, nackRetry},
+		{"a slow link that turned quick", []resends{{40, slow}, {16, quick}}, nackEarlyRetry},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			timed := newNackTimedTest(t)
+			for _, step := range test.resends {
+				for range step.count {
+					timed.resend(step.took)
+				}
+			}
+			if got := timed.requestTimes(); len(got) == 0 || got[0] != test.want {
+				t.Fatalf("asked again %v after the first request; want the second request after %v", got, test.want)
+			}
+		})
+	}
+}
+
+// Only a resend the generator asked for says how quick the link is: a
+// packet that came before it was asked for, or that came on the stream
+// itself after all, took no request to come.
+func TestNackGeneratorTimesOnlyResendsItAskedFor(t *testing.T) {
+	t.Parallel()
+	test := newNackTimedTest(t)
+	for range 4 {
+		// Came as a resend before any look had asked for it.
+		test.generator.markArrived(nackTestSSRC, test.lose())
+		test.now = test.now.Add(time.Second)
+		// Asked for, then came late on the stream itself, and is reported
+		// again as a resend.
+		lost := test.loseAndAsk()
+		test.deliver(lost)
+		test.generator.markArrived(nackTestSSRC, lost)
+		test.now = test.now.Add(time.Second)
+	}
+	if got := test.requestTimes(); len(got) == 0 || got[0] != nackRetry {
+		t.Fatalf("asked again %v after the first request; want %v, with no resend timed", got, nackRetry)
+	}
+}

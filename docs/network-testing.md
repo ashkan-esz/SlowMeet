@@ -386,7 +386,8 @@ what should change. Fixing an issue means flipping that assertion.
 
 - **Measured: how often the server asks for a lost packet went from twice
   to three and then five times, and how soon from within 100 ms to within
-  20** (B25, B29, B30, B32). The table is from before B29, with two requests
+  20** (B25, B29, B30, B32; since B35 the second request comes after 60 ms
+  instead of 100 where resends are quick). The table is from before B29, with two requests
   as the setting and the library's generator. With the busy camera of B28,
   three senders on 10 % upload loss held at "high", two runs each, what the
   viewer got of 45 frames a second:
@@ -440,7 +441,7 @@ what should change. Fixing an issue means flipping that assertion.
   `writeVideoKeyFrame`); the request still came and the second keyframe
   with it. Where that request comes from is not found.
 
-- **Fixed: B1–B9 and B11–B34.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B35.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -1158,7 +1159,8 @@ what should change. Fixing an issue means flipping that assertion.
     The first request sooner is worth a third to two thirds of the stops
     at 10 % and nothing clear at 20 %. Most of the stops that are left are
     the second try: one resend in ten is lost itself and waits the 100 ms.
-    Asking again sooner removes them and was not kept. At every look it
+    Asking again sooner removes them and was not kept (B35 has since made
+    the second request alone sooner, where resends are quick). At every look it
     draws two to three resends a lost packet. Timed to how long resends
     take, smoothed, every resend that answered a second request pushed the
     time up and it ended longer than 100 ms. Timed to the quickest of the
@@ -1235,6 +1237,68 @@ what should change. Fixing an issue means flipping that assertion.
     Headless Chrome with software encoders on one machine; a generated
     screen in which a small counter changes.
     `TestScreenKeyFrameRequestsAreRepeatedMoreSlowly`.
+  - B35, a packet whose first resend was lost waiting 100 ms for the
+    second request: what B32 left on a lossy upload. The second request
+    for a packet now goes out after 60 ms instead of 100 while the
+    stream's resends are quick: while at least half of its latest sixteen
+    came within 60 ms, each counted from the first request for its packet
+    (`nackEarlyRetry`, `resendsAreQuick` in
+    `internal/webrtc/nack_generator.go`). The third to fifth request wait
+    100 ms as before, so the five are not spent at once (what B32 saw at
+    20 %). Busy camera of B28, three senders held at "high", 30 s, one run
+    at a time, the code before and after turn about on 6 December; the
+    viewer at 45 of 45 frames a second at 10 %:
+
+    | upload loss | second request after | stops | frozen, summed | resent per sender | a frame waits in the viewer's buffer |
+    | --- | --- | --- | --- | --- | --- |
+    | 10 % | 100 ms (before), five runs | 21, 19, 13, 18, 22 | 5.7, 5.1, 3.7, 4.6, 6.2 s | 67–86 kbps, mean 74 | 41–47 ms |
+    | 10 % | 60 ms where resends are quick (now), five runs | 11, 7, 11, 13, 10 | 3.1, 1.9, 2.9, 3.5, 2.7 s | 71–94 kbps, mean 83 | 37–41 ms |
+    | 20 % | 100 ms (before), 21 runs | 28–51, mean 41 | 9.6–17.5 s, mean 13.7 | 16–90 kbps, mean 46 | 44–65 ms |
+    | 20 % | 60 ms where resends are quick (now), 14 runs | 19–46, mean 34 | 8.2–14.6 s, mean 11.5 | 16–82 kbps, mean 49 | 41–51 ms |
+
+    At 20 % the viewer got 35.8 to 44.8 frames a second before (mean
+    41.1, 0 to 5 keyframes a run, mean 1.6) and 37.6 to 44.0 now (mean
+    41.3, 0 to 2 keyframes, mean 1.1): no difference that these runs can
+    show. That is not the 45 and no keyframe of B32's two runs at 20 %;
+    twelve runs of the code before, untouched, read 38.1 to 44.8 with 0
+    to 3 keyframes on this day, and why is not looked into. Runs at 20 %
+    differ by up to 9 frames a second among themselves with the same
+    code: in a first round (five runs and six) the new code was 2.2
+    behind, in a second (four each) 1.4 ahead. Three runs at once at
+    10 %: 16, 22, 21 and 13 stops before, 3 and 8 now. "Before" takes in
+    the untouched code and builds with the early request switched off,
+    "now" the final code and a measuring build with the same rule.
+
+    What it costs: about 9 kbps a sender at 10 %. On this link (a round
+    trip of 20 ms) a resend is back within 40 ms of its request for about
+    16 % of the lost packets, within 60 ms for about 68 %, and takes
+    longer than 100 ms for about 14 %; every one that takes longer than
+    60 ms is now asked for twice, about 30 % of the lost packets against
+    about 14 % before.
+
+    Where resends are not quick nothing changes, counted in a build that
+    counts its requests: on a round trip of 160 ms
+    (`MEDIA_E2E_RESEND_DELAY=150ms`) no second request went early in two
+    runs (103 and 112 stops against 113, 114 and 127 before; the round
+    trip is the wait there), and on `thin-uplink` (300 kbit and 8 %,
+    shared, Automatic) none in three runs. The listener there lost 8 to
+    14.8 % of each sender's audio in seven runs with the new rule (mean
+    11.3) and 8 to 18.8 % in nine runs before (mean 10.9).
+
+    Tried first and dropped, the same day: taking a link for quick when
+    the quickest of the latest sixteen resends came within 40 ms. With
+    the second request after 40 ms, 60 % of the lost packets were asked
+    for twice: 10, 10 and 7 stops for 77 to 116 kbps resent a sender
+    (mean 98). With it after 60 ms the stops at 10 % were as now, but on
+    the round trip of 160 ms a few resends come within 40 ms of a request
+    by chance, and 1 to 18 second requests a sender went early there.
+    Half of sixteen does not open on those.
+    How long a round trip still counts as quick was not measured: only
+    20 ms and 160 ms were. Random loss on an emulated link and a noisy
+    picture; the logs are in `soak-artifacts/round18-early-repeat/`.
+    `TestNackGeneratorAsksASecondTimeSoonerWhileResendsAreQuick`,
+    `TestNackGeneratorAsksEarlyOnlyWhileHalfTheLatestResendsWereQuick`,
+    `TestNackGeneratorTimesOnlyResendsItAskedFor`.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the

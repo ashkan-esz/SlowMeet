@@ -33,6 +33,17 @@ const (
 	// resends had been taking was tried twice and was worse at 20 % loss
 	// and on a link that is full (docs/network-testing.md).
 	nackRetry = 100 * time.Millisecond
+	// nackEarlyRetry is how long a packet that was asked for once is left
+	// instead, while the stream's resends are quick: while at least half of
+	// its latest nackResendTimes resends came within this time, each
+	// counted from the first request for its packet. One resend in ten is
+	// lost itself on 10 % upload loss, and its packet waited the whole
+	// retry time. Only the second request is early; every later one waits
+	// nackRetry, so the requests are not spent at once on a link that
+	// loses more. On a slow round trip or a full link no resend is that
+	// quick and nothing changes (B35).
+	nackEarlyRetry  = 60 * time.Millisecond
+	nackResendTimes = 16
 )
 
 // nackGenerator asks a publisher again for the packets of a stream that did
@@ -54,6 +65,11 @@ type nackGenerator struct {
 	// is how long it leaves a packet it has asked for before asking again.
 	interval time.Duration
 	retry    time.Duration
+	// earlyRetry is how long it leaves a packet it has asked for once
+	// while the stream's resends are quick.
+	earlyRetry time.Duration
+	// now is the clock a resend's arrival is read from.
+	now func() time.Time
 
 	mu      sync.Mutex
 	streams map[uint32]*nackStream
@@ -72,10 +88,18 @@ type nackStream struct {
 	// asked holds, for each packet still missing, how often it has been
 	// asked for and when last.
 	asked map[uint16]nackAsk
+	// resendTimes holds how long the stream's latest resends took to come,
+	// each from the first request for its packet; resendCount is how many
+	// of them are held and resendNext where the next one goes.
+	resendTimes [nackResendTimes]time.Duration
+	resendCount int
+	resendNext  int
 }
 
 type nackAsk struct {
 	count uint16
+	// first and at are when the packet was asked for first and last.
+	first time.Time
 	at    time.Time
 }
 
@@ -84,10 +108,34 @@ func newNackGenerator(maxRequests uint16) *nackGenerator {
 		maxRequests: maxRequests,
 		interval:    nackInterval,
 		retry:       nackRetry,
+		earlyRetry:  nackEarlyRetry,
+		now:         time.Now,
 		streams:     map[uint32]*nackStream{},
 		done:        make(chan struct{}),
 		bound:       make(chan struct{}, 1),
 	}
+}
+
+// noteResend records how long a resend took to come.
+func (s *nackStream) noteResend(took time.Duration) {
+	s.resendTimes[s.resendNext] = took
+	s.resendNext = (s.resendNext + 1) % nackResendTimes
+	if s.resendCount < nackResendTimes {
+		s.resendCount++
+	}
+}
+
+// resendsAreQuick reports whether at least half of the stream's latest
+// resends came within the given time. A stream that has had no resend yet
+// is not quick.
+func (s *nackStream) resendsAreQuick(within time.Duration) bool {
+	quick := 0
+	for _, took := range s.resendTimes[:s.resendCount] {
+		if took < within {
+			quick++
+		}
+	}
+	return quick > 0 && 2*quick >= s.resendCount
 }
 
 func (g *nackGenerator) NewInterceptor(string) (interceptor.Interceptor, error) {
@@ -146,7 +194,8 @@ func (g *nackGenerator) UnbindRemoteStream(info *interceptor.StreamInfo) {
 
 // markArrived enters a packet of a stream as arrived although it did not
 // come on the stream: its resend did. Only a packet the log already expects
-// is entered; anything else is left to the stream's own reader.
+// is entered; anything else is left to the stream's own reader. If the
+// packet had been asked for, how long its resend took is recorded.
 func (g *nackGenerator) markArrived(ssrc uint32, sequence uint16) {
 	if g == nil {
 		return
@@ -157,8 +206,13 @@ func (g *nackGenerator) markArrived(ssrc uint32, sequence uint16) {
 	if stream == nil {
 		return
 	}
+	now := g.now()
 	stream.mu.Lock()
-	stream.log.addLate(sequence)
+	if stream.log.addLate(sequence) {
+		if ask, ok := stream.asked[sequence]; ok {
+			stream.noteResend(now.Sub(ask.first))
+		}
+	}
 	stream.mu.Unlock()
 }
 
@@ -225,8 +279,9 @@ func (g *nackGenerator) hasStreams() bool {
 
 // requests returns one NACK for every stream with packets still missing
 // that are due: not asked for yet, or asked for less than maxRequests times
-// and not within the retry time. It counts the requests. scratch must hold
-// nackLogSize sequence numbers.
+// and not within the retry time (the early retry time for a packet asked
+// for once on a stream whose resends are quick). It counts the requests.
+// scratch must hold nackLogSize sequence numbers.
 func (g *nackGenerator) requests(senderSSRC uint32, scratch []uint16, now time.Time) []*rtcp.TransportLayerNack {
 	var requests []*rtcp.TransportLayerNack
 	g.mu.Lock()
@@ -234,18 +289,27 @@ func (g *nackGenerator) requests(senderSSRC uint32, scratch []uint16, now time.T
 	// A look can come a little early; half a look of slack keeps a packet
 	// from waiting a whole look longer for that.
 	notBefore := now.Add(-(g.retry - g.interval/2))
+	earlyNotBefore := now.Add(-(g.earlyRetry - g.interval/2))
 	for ssrc, stream := range g.streams {
-		if request := stream.request(senderSSRC, ssrc, g.maxRequests, scratch, now, notBefore); request != nil {
+		request := stream.request(senderSSRC, ssrc, g.maxRequests, scratch, now, notBefore, earlyNotBefore, g.earlyRetry)
+		if request != nil {
 			requests = append(requests, request)
 		}
 	}
 	return requests
 }
 
-func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratch []uint16, now, notBefore time.Time,
+func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratch []uint16,
+	now, notBefore, earlyNotBefore time.Time, earlyRetry time.Duration,
 ) *rtcp.TransportLayerNack {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Only the second request for a packet may come early, and only while
+	// the stream's resends come back within that time.
+	secondNotBefore := notBefore
+	if earlyNotBefore.After(notBefore) && s.resendsAreQuick(earlyRetry) {
+		secondNotBefore = earlyNotBefore
+	}
 	missing := s.log.missing(scratch)
 	// A packet that is no longer missing (it came, or the log moved past
 	// it) is forgotten, so the count cannot grow without end.
@@ -260,10 +324,19 @@ func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratc
 		if maxRequests > 0 && ask.count >= maxRequests {
 			continue
 		}
-		if ask.count > 0 && ask.at.After(notBefore) {
-			continue
+		switch ask.count {
+		case 0:
+			ask.first = now
+		case 1:
+			if ask.at.After(secondNotBefore) {
+				continue
+			}
+		default:
+			if ask.at.After(notBefore) {
+				continue
+			}
 		}
-		s.asked[sequence] = nackAsk{count: ask.count + 1, at: now}
+		s.asked[sequence] = nackAsk{count: ask.count + 1, first: ask.first, at: now}
 		// Reuse the front of the scratch for what will be asked: count
 		// never runs ahead of the position being read.
 		missing[count] = sequence
@@ -334,15 +407,18 @@ func (l *nackReceiveLog) add(sequence uint16) {
 }
 
 // addLate enters a number that lies behind the newest one seen and inside
-// the log; any other is ignored.
-func (l *nackReceiveLog) addLate(sequence uint16) {
+// the log; any other is ignored. It reports whether the number was missing
+// until now.
+func (l *nackReceiveLog) addLate(sequence uint16) bool {
 	if !l.started {
-		return
+		return false
 	}
 	if behind := l.end - sequence; behind == 0 || behind >= nackLogSize {
-		return
+		return false
 	}
+	missing := !l.has(sequence)
 	l.add(sequence)
+	return missing
 }
 
 // missing writes the numbers between the first gap and the newest number
