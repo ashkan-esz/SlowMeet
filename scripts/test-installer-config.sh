@@ -32,7 +32,10 @@ for command_name in caddy chown chmod nginx systemctl; do
 #!/usr/bin/env bash
 case "${0##*/}" in
     caddy) [[ "${FAIL_CADDY_VALIDATE:-no}" != yes ]] || exit 1 ;;
-    chown) [[ "${FAIL_CHOWN:-no}" != yes ]] || exit 1 ;;
+    chown)
+        [[ "${FAIL_CHOWN:-no}" != yes ]] || exit 1
+        [[ -z "${CHOWN_LOG:-}" ]] || printf '%s\n' "$*" >> "$CHOWN_LOG"
+        ;;
     chmod)
         [[ "${FAIL_CHMOD:-no}" != yes ]] || exit 1
         exec /bin/chmod "$@"
@@ -581,6 +584,54 @@ grep -qx 'SIMULCAST_ENABLED=false' .env.example \
     || fail '.env.example must ship SIMULCAST_ENABLED=false'
 grep -qx 'set_env SIMULCAST_ENABLED false' "$INSTALLER" \
     || fail 'a fresh install must write SIMULCAST_ENABLED=false'
+
+# An install made while 443 was busy wrote root-only certificate copies for an
+# HTTP-only Caddy. An update that turns HTTPS on must let Caddy read them, or
+# Caddy fails to start on "permission denied" and the site goes down.
+# shellcheck disable=SC1090
+source <(sed -n '/^ensure_caddy_cert_access() {/,/^}/p' "$INSTALLER")
+cert_parent="$TEMP_DIR/etc-slowmeet"
+cert_copy_dir="$cert_parent/certs"
+mkdir -p "$cert_copy_dir"
+printf 'chain\n' > "$cert_copy_dir/fullchain.pem"
+printf 'key\n' > "$cert_copy_dir/privkey.pem"
+/bin/chmod 0750 "$cert_parent" "$cert_copy_dir"
+/bin/chmod 0600 "$cert_copy_dir/fullchain.pem" "$cert_copy_dir/privkey.pem"
+export CHOWN_LOG="$TEMP_DIR/chown.log"
+proxy_mode=caddy
+
+caddy_tls_mode=http-only
+: > "$CHOWN_LOG"
+ensure_caddy_cert_access "$cert_copy_dir"
+[[ ! -s "$CHOWN_LOG" && $(stat -c '%a' "$cert_copy_dir/privkey.pem") == 600 ]] \
+    || fail 'an HTTP-only Caddy update changed the certificate copies'
+
+caddy_tls_mode=direct
+ensure_caddy_cert_access "$cert_copy_dir"
+for path in "$cert_parent" "$cert_copy_dir" "$cert_copy_dir/fullchain.pem" "$cert_copy_dir/privkey.pem"; do
+    grep -Fqx "root:caddy $path" "$CHOWN_LOG" || fail "a direct-TLS update did not give $path to the caddy group"
+done
+[[ $(stat -c '%a' "$cert_parent") == 710 && $(stat -c '%a' "$cert_copy_dir") == 750 \
+    && $(stat -c '%a' "$cert_copy_dir/fullchain.pem") == 640 \
+    && $(stat -c '%a' "$cert_copy_dir/privkey.pem") == 640 ]] \
+    || fail 'a direct-TLS update left the certificate copies unreadable by the caddy group'
+[[ $(cat "$cert_copy_dir/privkey.pem") == key ]] || fail 'a direct-TLS update changed the certificate contents'
+
+proxy_mode=nginx
+: > "$CHOWN_LOG"
+ensure_caddy_cert_access "$cert_copy_dir"
+[[ ! -s "$CHOWN_LOG" ]] || fail 'an Nginx update gave the certificate copies to the caddy group'
+
+ln -s "$cert_copy_dir" "$TEMP_DIR/linked-certs"
+proxy_mode=caddy
+if (ensure_caddy_cert_access "$TEMP_DIR/linked-certs") 2>/dev/null; then
+    fail 'a symlinked certificate directory was accepted'
+fi
+unset CHOWN_LOG
+
+sed -n '/^update_existing_install() {/,/^}/p' "$INSTALLER" | grep -A1 -x '        ensure_caddy_cert_access' \
+    | grep -qx '        activate_caddy_site final' \
+    || fail 'an update must let Caddy read its certificates right before activating the final site'
 
 printf 'Installer configuration checks passed.\n'
 

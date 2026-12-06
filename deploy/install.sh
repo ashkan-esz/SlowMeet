@@ -1047,6 +1047,33 @@ write_domain_file() {
     chmod 0644 "$DOMAIN_FILE"
 }
 
+# Lets Caddy read the proxy's certificate copies before it is pointed at them.
+# An installation made while TCP port 443 was busy runs Caddy over HTTP only,
+# so its copies were written readable by root alone. When a later update finds
+# the port free it turns HTTPS on, and Caddy would then fail to start on
+# "permission denied" for those files. The files themselves are left as they
+# are; only their group and modes change, to what a direct-TLS install writes.
+ensure_caddy_cert_access() {
+    local cert_dir=${1:-$CERT_DIR} parent name
+    [[ "$proxy_mode" == caddy && "$caddy_tls_mode" == direct ]] || return 0
+    [[ -d "$cert_dir" ]] || return 0
+    [[ ! -L "$cert_dir" ]] \
+        || fail "Certificate directory $cert_dir is a symlink; refusing to change its ownership."
+    parent=${cert_dir%/*}
+    # Caddy must traverse the parent; directory listing stays disabled for it.
+    chown root:caddy "$parent" || fail "Could not let Caddy traverse $parent."
+    chmod 0710 "$parent" || fail "Could not set the mode of $parent."
+    chown root:caddy "$cert_dir" || fail "Could not let Caddy read $cert_dir."
+    chmod 0750 "$cert_dir" || fail "Could not set the mode of $cert_dir."
+    for name in fullchain.pem privkey.pem; do
+        [[ -e "$cert_dir/$name" ]] || continue
+        [[ -f "$cert_dir/$name" && ! -L "$cert_dir/$name" ]] \
+            || fail "$cert_dir/$name is not a regular file; refusing to change its ownership."
+        chown root:caddy "$cert_dir/$name" || fail "Could not let Caddy read $cert_dir/$name."
+        chmod 0640 "$cert_dir/$name" || fail "Could not set the mode of $cert_dir/$name."
+    done
+}
+
 # Installs the certbot deploy hook that refreshes the proxy's and the built-in
 # TURN relay's certificate copies after every renewal. certbot runs deploy hooks
 # for every certificate it renews, so the hook ignores other lineages.
@@ -1258,6 +1285,7 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     write_install_state incomplete
     log "Updating the existing SlowMeet checkout behind $proxy_mode; preserving its environment, app port, certificates, data volume, and TURN configuration."
     if [[ "$proxy_mode" == caddy ]]; then
+        ensure_caddy_cert_access
         activate_caddy_site final
     elif [[ "$previous_tls_mode" == http-only || "$caddy_tls_mode" == http-only ]]; then
         activate_nginx_site
