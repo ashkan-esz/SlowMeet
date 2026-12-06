@@ -83,6 +83,11 @@ const (
 	downlinkPartialMinPackets = 10
 	// downlinkMinPackets is the fewest reported packets a measurement needs.
 	downlinkMinPackets = 20
+	// downlinkStaleAfter is how long without feedback leaves the meter with
+	// nothing to report (the participant stopped sending it, or nothing was
+	// sent to it). The feedback that ends such a silence starts the
+	// measurement again: what was counted before it is not published.
+	downlinkStaleAfter = 2 * downlinkWindow
 	// downlinkMaxTransitStepUs ends the jitter chain on a jump no queue
 	// explains (a reference-time wrap, a gap of seconds): it restarts.
 	downlinkMaxTransitStepUs = 2_000_000
@@ -190,8 +195,15 @@ func (m *downlinkMeter) onFeedback(feedback *rtcp.TransportLayerCC, now time.Tim
 		return
 	}
 	m.seenFeedback, m.lastFbCount, m.lastFbBase = true, feedback.FbPktCount, feedback.BaseSequenceNumber
+	previous := m.lastFeedback
 	m.lastFeedback = now
-	if now.Sub(m.windowStart) >= downlinkWindow {
+	switch {
+	case !previous.IsZero() && now.Sub(previous) >= downlinkStaleAfter:
+		// Everything the open window counted is older than quality reports:
+		// publishing it now, with lastFeedback just renewed, would hand it
+		// out as current.
+		m.dropWindowLocked(now)
+	case now.Sub(m.windowStart) >= downlinkWindow:
 		m.closeWindowLocked(now)
 	}
 
@@ -292,6 +304,24 @@ func (m *downlinkMeter) noteReceivedLocked(sequence uint16, arrivalUs int64) {
 
 func (m *downlinkMeter) closeWindowLocked(now time.Time) {
 	m.result.Store(packDownlink(m.windowLost, m.windowReceived, m.windowJitterUs))
+	m.startWindowLocked(now)
+}
+
+// dropWindowLocked opens a window at now and publishes nothing of the one
+// before it, for the feedback that ends a silence of downlinkStaleAfter. The
+// last complete window goes too, being older still: there is no measurement
+// until the new window has one, which is not the same as a measured zero.
+// The jitter chain restarts as it does on a transit step no queue explains:
+// the running value would seed the new window with the queueing of before
+// the silence, and the first packet after it has no neighbour to be compared
+// with.
+func (m *downlinkMeter) dropWindowLocked(now time.Time) {
+	m.result.Store(0)
+	m.jitterStarted, m.jitterUs = false, 0
+	m.startWindowLocked(now)
+}
+
+func (m *downlinkMeter) startWindowLocked(now time.Time) {
 	m.partial.Store(0)
 	m.window++
 	m.windowStart, m.partialAt = now, now
@@ -333,7 +363,7 @@ func unpackDownlink(value uint64) (loss10, jitterMs, packets int) {
 // nothing was sent to it).
 func (m *downlinkMeter) quality(now time.Time) (loss10, jitterMs, packets int, ok bool) {
 	m.mu.Lock()
-	stale := m.lastFeedback.IsZero() || now.Sub(m.lastFeedback) >= 2*downlinkWindow
+	stale := m.lastFeedback.IsZero() || now.Sub(m.lastFeedback) >= downlinkStaleAfter
 	m.mu.Unlock()
 	if stale {
 		return 0, 0, 0, false
