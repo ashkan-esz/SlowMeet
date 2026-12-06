@@ -469,6 +469,38 @@ what should change. Fixing an issue means flipping that assertion.
   latest keyframe for a receiver that connects just after it, or holding
   the new stream back until its receivers are ready; neither is tried.
 
+  Where the seconds go was then measured in bytes, half second by half
+  second (same page, 10 frames a second offered, the share's cap 650 kbps
+  and the encoder's target 542 kbps after a change, a send estimate of 1500
+  to 1900 kbps; two runs of each change, alike to the half second). The
+  sender makes no frame until its keyframes are paid for at the share's
+  bitrate, and a keyframe of this page is large:
+
+  | the share | keyframes | their size | the sender's next frame | at the size |
+  | --- | --- | --- | --- | --- |
+  | AV1 changed to VP9 | 2 | 2.45 Mbit (153 KB each) | between 4 and 4.5 s | 1920x1080 |
+  | AV1 changed to H.264 | 3 | 5.49 Mbit (266, 247 and 173 KB) | single frames from 9 s, steady from about 10.5 s | 1280x720 |
+  | started in H.264 | 2 | 3.95 Mbit with the one frame after them | at about 10 s (3 frames in the first 10 s) | 1920x1080 |
+  | started in VP9 | 1 | not split from the frames after it | 56 of 100 frames in the first 10 s | 1920x1080 |
+  | started in AV1 | 1 | not split from the frames after it | 91 to 93 of 100 frames in the first 10 s | 1920x1080 |
+
+  2.45 Mbit at 542 kbps is 4.5 s and 5.49 Mbit is 10.1 s: the stall is the
+  keyframes' size over the target, in both codecs. In the change to VP9 the
+  second keyframe follows the first inside half a second, on the server's
+  own request, and the viewer shows it at 2 s; the first one's bytes reach
+  the viewer and make no frame. In the change to H.264 the two keyframes
+  alone would have been paid for at 7.6 s. At 6 s the page's starvation
+  rule (`screen-share-adaptation.js`: two samples of 2 s under two frames a
+  second) reads the wait as an encoder that cannot carry the picture and
+  shrinks it, which costs the third keyframe and leaves the share at
+  1280x720 for the three minutes the rule holds a size. H.264 does carry
+  this picture at full size: the share started in H.264 ran at 1920x1080
+  and 5 frames a second on under 20 kbps once its keyframes were paid for.
+  So three things would shorten it and none is tried: the starvation rule
+  not judging while a keyframe is being paid for, the first keyframe not
+  being wasted (above), and a share's bitrate cap that is not this far
+  under what the link carries.
+
 - **Fixed: B1–B9 and B11–B35.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
