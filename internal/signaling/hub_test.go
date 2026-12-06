@@ -91,6 +91,10 @@ func TestHubJoinLeaveLifecycle(t *testing.T) {
 		MaxVideoFPS:       10,
 		MaxAudioBitrate:   32000,
 		EnableScreenShare: false,
+
+		DefaultVideoFPS: 8, DefaultAudioBitrate: 24000,
+		MaxCameraQuality: "720p", DefaultCameraQuality: "240p",
+		MaxScreenFPS: 15, MaxScreenBitrate: 1500000, DefaultScreenBitrate: 600000,
 	})
 	for _, conn := range []*websocket.Conn{first, second} {
 		var update Message
@@ -99,6 +103,17 @@ func TestHubJoinLeaveLifecycle(t *testing.T) {
 			update.MaxVideoFPS != 10 || update.MaxAudioBitrate != 32000 ||
 			update.ScreenShareEnabled == nil || *update.ScreenShareEnabled {
 			t.Fatalf("configuration update = %+v", update)
+		}
+		if update.DefaultVideoFPS != 8 || update.DefaultAudioBitrate != 24000 ||
+			update.MaxCameraQuality != "720p" || update.DefaultCameraQuality != "240p" ||
+			update.MaxScreenFPS != 15 || update.MaxScreenBitrate != 1500000 ||
+			update.DefaultScreenBitrate == nil || *update.DefaultScreenBitrate != 600000 {
+			t.Fatalf("camera and screen settings in configuration update = %+v", update)
+		}
+		// An automatic default is zero, and the update must still carry it.
+		if update.DefaultVideoBitrate == nil || *update.DefaultVideoBitrate != 0 ||
+			update.DefaultScreenFPS == nil || *update.DefaultScreenFPS != 0 {
+			t.Fatalf("automatic defaults missing from configuration update = %+v", update)
 		}
 	}
 	writeTestMessage(t, first, Message{
@@ -378,6 +393,8 @@ func TestDisablingChatHistoryClearsExistingMessages(t *testing.T) {
 		DefaultAudioBitrate: 32000,
 		MaxVideoBitrate:     500000,
 		MaxAudioBitrate:     64000,
+		MaxCameraQuality:    "1080p", DefaultCameraQuality: "360p",
+		MaxScreenFPS: 30, MaxScreenBitrate: 3000000,
 	})
 	hub := NewHub(meeting.New(2), store, slog.Default())
 	t.Cleanup(hub.Close)

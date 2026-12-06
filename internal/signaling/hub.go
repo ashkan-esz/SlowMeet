@@ -381,6 +381,11 @@ func (h *Hub) Close() {
 func (h *Hub) BroadcastConfig(cfg config.Config) {
 	screenShareEnabled := cfg.EnableScreenShare
 	retainChatHistory := cfg.RetainChatHistory
+	// Zero means automatic for these three, so they are sent by pointer to
+	// keep the zero in the message.
+	defaultVideoBitrate := cfg.DefaultVideoBitrate
+	defaultScreenFPS := cfg.DefaultScreenFPS
+	defaultScreenBitrate := cfg.DefaultScreenBitrate
 	videoCodecs := cfg.EffectiveVideoCodecs()
 	releasedScreenShare := false
 	releasedScreenSharerID := ""
@@ -413,6 +418,12 @@ func (h *Hub) BroadcastConfig(cfg config.Config) {
 		RetainChatHistory:  &retainChatHistory,
 		VideoCodecs:        videoCodecs,
 		DefaultVideoCodec:  cfg.EffectiveDefaultVideoCodec(),
+
+		DefaultVideoFPS: cfg.DefaultVideoFPS, DefaultAudioBitrate: cfg.DefaultAudioBitrate,
+		MaxCameraQuality: cfg.MaxCameraQuality, DefaultCameraQuality: cfg.DefaultCameraQuality,
+		DefaultVideoBitrate: &defaultVideoBitrate,
+		MaxScreenFPS:        cfg.MaxScreenFPS, DefaultScreenFPS: &defaultScreenFPS,
+		MaxScreenBitrate: cfg.MaxScreenBitrate, DefaultScreenBitrate: &defaultScreenBitrate,
 	})
 	if !cfg.RetainChatHistory {
 		h.clearChatHistory()

@@ -95,6 +95,15 @@ func persistedFieldsOverridingEnv(env, persisted Config) []string {
 	check("max_video_bitrate", env.MaxVideoBitrate != persisted.MaxVideoBitrate)
 	check("max_video_fps", env.MaxVideoFPS != persisted.MaxVideoFPS)
 	check("max_audio_bitrate", env.MaxAudioBitrate != persisted.MaxAudioBitrate)
+	check("default_video_fps", env.DefaultVideoFPS != persisted.DefaultVideoFPS)
+	check("default_audio_bitrate", env.DefaultAudioBitrate != persisted.DefaultAudioBitrate)
+	check("max_camera_quality", env.MaxCameraQuality != persisted.MaxCameraQuality)
+	check("default_camera_quality", env.DefaultCameraQuality != persisted.DefaultCameraQuality)
+	check("default_video_bitrate", env.DefaultVideoBitrate != persisted.DefaultVideoBitrate)
+	check("max_screen_fps", env.MaxScreenFPS != persisted.MaxScreenFPS)
+	check("default_screen_fps", env.DefaultScreenFPS != persisted.DefaultScreenFPS)
+	check("max_screen_bitrate", env.MaxScreenBitrate != persisted.MaxScreenBitrate)
+	check("default_screen_bitrate", env.DefaultScreenBitrate != persisted.DefaultScreenBitrate)
 	check("screen_share_enabled", env.EnableScreenShare != persisted.EnableScreenShare)
 	check("retain_chat_history", env.RetainChatHistory != persisted.RetainChatHistory)
 	check("enabled_connection_methods",
@@ -118,6 +127,15 @@ func unknownJSONKeys(data []byte) []string {
 		"max_video_bitrate":          {},
 		"max_video_fps":              {},
 		"max_audio_bitrate":          {},
+		"default_video_fps":          {},
+		"default_audio_bitrate":      {},
+		"max_camera_quality":         {},
+		"default_camera_quality":     {},
+		"default_video_bitrate":      {},
+		"max_screen_fps":             {},
+		"default_screen_fps":         {},
+		"max_screen_bitrate":         {},
+		"default_screen_bitrate":     {},
 		"screen_share_enabled":       {},
 		"retain_chat_history":        {},
 		"enabled_connection_methods": {},
@@ -173,6 +191,15 @@ type AdminUpdate struct {
 	MaxVideoBitrate          *int      `json:"max_video_bitrate"`
 	MaxVideoFPS              *int      `json:"max_video_fps"`
 	MaxAudioBitrate          *int      `json:"max_audio_bitrate"`
+	DefaultVideoFPS          *int      `json:"default_video_fps"`
+	DefaultAudioBitrate      *int      `json:"default_audio_bitrate"`
+	MaxCameraQuality         *string   `json:"max_camera_quality"`
+	DefaultCameraQuality     *string   `json:"default_camera_quality"`
+	DefaultVideoBitrate      *int      `json:"default_video_bitrate"`
+	MaxScreenFPS             *int      `json:"max_screen_fps"`
+	DefaultScreenFPS         *int      `json:"default_screen_fps"`
+	MaxScreenBitrate         *int      `json:"max_screen_bitrate"`
+	DefaultScreenBitrate     *int      `json:"default_screen_bitrate"`
 	ScreenShare              *bool     `json:"screen_share_enabled"`
 	RetainChatHistory        *bool     `json:"retain_chat_history"`
 	EnabledConnectionMethods *[]string `json:"enabled_connection_methods"`
@@ -250,6 +277,33 @@ func updatedConfig(current Config, update AdminUpdate) (Config, error) {
 	if update.MaxAudioBitrate != nil {
 		next.MaxAudioBitrate = *update.MaxAudioBitrate
 	}
+	if update.DefaultVideoFPS != nil {
+		next.DefaultVideoFPS = *update.DefaultVideoFPS
+	}
+	if update.DefaultAudioBitrate != nil {
+		next.DefaultAudioBitrate = *update.DefaultAudioBitrate
+	}
+	if update.MaxCameraQuality != nil {
+		next.MaxCameraQuality = *update.MaxCameraQuality
+	}
+	if update.DefaultCameraQuality != nil {
+		next.DefaultCameraQuality = *update.DefaultCameraQuality
+	}
+	if update.DefaultVideoBitrate != nil {
+		next.DefaultVideoBitrate = *update.DefaultVideoBitrate
+	}
+	if update.MaxScreenFPS != nil {
+		next.MaxScreenFPS = *update.MaxScreenFPS
+	}
+	if update.DefaultScreenFPS != nil {
+		next.DefaultScreenFPS = *update.DefaultScreenFPS
+	}
+	if update.MaxScreenBitrate != nil {
+		next.MaxScreenBitrate = *update.MaxScreenBitrate
+	}
+	if update.DefaultScreenBitrate != nil {
+		next.DefaultScreenBitrate = *update.DefaultScreenBitrate
+	}
 	if update.ScreenShare != nil {
 		next.EnableScreenShare = *update.ScreenShare
 	}
@@ -284,6 +338,15 @@ func persist(cfg Config, path string) error {
 		MaxVideoBitrate:          intPointer(cfg.MaxVideoBitrate),
 		MaxVideoFPS:              intPointer(cfg.MaxVideoFPS),
 		MaxAudioBitrate:          intPointer(cfg.MaxAudioBitrate),
+		DefaultVideoFPS:          intPointer(cfg.DefaultVideoFPS),
+		DefaultAudioBitrate:      intPointer(cfg.DefaultAudioBitrate),
+		MaxCameraQuality:         stringPointer(cfg.MaxCameraQuality),
+		DefaultCameraQuality:     stringPointer(cfg.DefaultCameraQuality),
+		DefaultVideoBitrate:      intPointer(cfg.DefaultVideoBitrate),
+		MaxScreenFPS:             intPointer(cfg.MaxScreenFPS),
+		DefaultScreenFPS:         intPointer(cfg.DefaultScreenFPS),
+		MaxScreenBitrate:         intPointer(cfg.MaxScreenBitrate),
+		DefaultScreenBitrate:     intPointer(cfg.DefaultScreenBitrate),
 		ScreenShare:              boolPointer(cfg.EnableScreenShare),
 		RetainChatHistory:        boolPointer(cfg.RetainChatHistory),
 		EnabledConnectionMethods: stringSlicePointer(cfg.EffectiveEnabledConnectionMethods()),

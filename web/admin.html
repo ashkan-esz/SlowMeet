@@ -105,11 +105,6 @@
                     <input id="participants" type="number" min="1" max="100" value="5">
                     <span class="field-help">1–100 people.</span>
                   </div>
-                  <div class="form-field">
-                    <label for="audio-bitrate">Maximum audio bitrate</label>
-                    <div class="input-with-unit"><input id="audio-bitrate" type="number" min="1" step="1" inputmode="numeric" value="96"><span aria-hidden="true">kbps</span></div>
-                    <span class="field-help">Audio is preserved first; at least the default audio bitrate.</span>
-                  </div>
                 </div>
               </div>
             </fieldset>
@@ -140,14 +135,90 @@
                     <span class="field-help">Hard ceiling for participant profiles.</span>
                   </div>
                   <div class="form-field">
+                    <label for="default-camera-quality">Default camera resolution</label>
+                    <select id="default-camera-quality">
+                      <option value="240p">240p</option>
+                      <option value="360p" selected>360p</option>
+                      <option value="480p">480p</option>
+                      <option value="720p">720p</option>
+                      <option value="1080p">1080p</option>
+                    </select>
+                    <span class="field-help">The camera resolution a participant starts with; at most the maximum.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="max-camera-quality">Maximum camera resolution</label>
+                    <select id="max-camera-quality">
+                      <option value="240p">240p</option>
+                      <option value="360p">360p</option>
+                      <option value="480p">480p</option>
+                      <option value="720p">720p</option>
+                      <option value="1080p" selected>1080p</option>
+                    </select>
+                    <span class="field-help">Highest camera resolution a participant can pick.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="default-video-bitrate">Default video bitrate</label>
+                    <div class="input-with-unit"><input id="default-video-bitrate" type="number" min="0" step="0.1" value="0"><span aria-hidden="true">kbps</span></div>
+                    <span class="field-help">0 means Automatic; otherwise at most the maximum video bitrate.</span>
+                  </div>
+                  <div class="form-field">
                     <label for="video-bitrate">Maximum video bitrate</label>
                     <div class="input-with-unit"><input id="video-bitrate" type="number" min="1" step="0.1" value="500"><span aria-hidden="true">kbps</span></div>
                     <span class="field-help">Sent to the server in bits per second.</span>
                   </div>
                   <div class="form-field">
+                    <label for="default-video-fps">Default video FPS</label>
+                    <div class="input-with-unit"><input id="default-video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="15"><span aria-hidden="true">fps</span></div>
+                    <span class="field-help">1–60; at most the maximum video FPS.</span>
+                  </div>
+                  <div class="form-field">
                     <label for="video-fps">Maximum video FPS</label>
                     <div class="input-with-unit"><input id="video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30"><span aria-hidden="true">fps</span></div>
-                    <span class="field-help">1–60; at least the default profile.</span>
+                    <span class="field-help">1–60; at least the default video FPS.</span>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Screen sharing</legend>
+              <div class="fieldset-body">
+                <div class="field-grid">
+                  <div class="form-field">
+                    <label for="default-screen-fps">Default screen share FPS</label>
+                    <div class="input-with-unit"><input id="default-screen-fps" type="number" min="0" max="60" step="1" inputmode="numeric" value="0"><span aria-hidden="true">fps</span></div>
+                    <span class="field-help">0 means Automatic; otherwise 1 up to the maximum.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="max-screen-fps">Maximum screen share FPS</label>
+                    <div class="input-with-unit"><input id="max-screen-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30"><span aria-hidden="true">fps</span></div>
+                    <span class="field-help">1–60. Highest frame rate a participant can pick for a shared screen.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="default-screen-bitrate">Default screen share bitrate</label>
+                    <div class="input-with-unit"><input id="default-screen-bitrate" type="number" min="0" max="8000" step="0.1" value="0"><span aria-hidden="true">kbps</span></div>
+                    <span class="field-help">0 means Automatic; otherwise 100 kbps up to the maximum.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="max-screen-bitrate">Maximum screen share bitrate</label>
+                    <div class="input-with-unit"><input id="max-screen-bitrate" type="number" min="100" max="8000" step="0.1" value="3000"><span aria-hidden="true">kbps</span></div>
+                    <span class="field-help">100–8000 kbps. The maximum video bitrate and FPS above still apply to a shared screen.</span>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Audio</legend>
+              <div class="fieldset-body">
+                <div class="field-grid">
+                  <div class="form-field">
+                    <label for="default-audio-bitrate">Default audio bitrate</label>
+                    <div class="input-with-unit"><input id="default-audio-bitrate" type="number" min="1" step="1" inputmode="numeric" value="32"><span aria-hidden="true">kbps</span></div>
+                    <span class="field-help">Audio bitrate browsers use by default; at most the maximum.</span>
+                  </div>
+                  <div class="form-field">
+                    <label for="audio-bitrate">Maximum audio bitrate</label>
+                    <div class="input-with-unit"><input id="audio-bitrate" type="number" min="1" step="1" inputmode="numeric" value="96"><span aria-hidden="true">kbps</span></div>
+                    <span class="field-help">Audio is preserved first; at least the default audio bitrate.</span>
                   </div>
                 </div>
               </div>
