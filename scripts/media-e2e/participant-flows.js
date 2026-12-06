@@ -433,6 +433,75 @@ const scenarios = [
     }
   },
   {
+    // The sidebar shows chips and expanding lists in place of its selects.
+    // Each select stays as the source of truth, so the two must move together
+    // in both directions, and the keys a picker uses must stay with it.
+    name: "settings pickers mirror their selects",
+    async run(fixture) {
+      await joinPair(fixture);
+      const page = pageFor(fixture, "A");
+      await fixture.openSidebar("A", "#more");
+      const checkedChip = () => page.evaluate(() =>
+        document.querySelector('#camera-quality + .picker [aria-checked="true"]')?.textContent);
+
+      const qualityChips = page.locator('#camera-quality + .picker [role="radio"]');
+      assert.equal(await qualityChips.count(), cameraQualities.length, "every camera quality should have a chip");
+      await qualityChips.filter({ hasText: /^720p$/ }).click();
+      assert.equal(await page.locator("#camera-quality").inputValue(), "720p", "a chip click should set the select");
+      assert.equal(await page.evaluate(() => localStorage.getItem("meeting.cameraQuality")), "720p",
+        "a chip click should reach the app's change handler");
+      await page.locator("#camera-quality").selectOption("480p");
+      await page.waitForFunction(() =>
+        document.querySelector('#camera-quality + .picker [aria-checked="true"]')?.textContent === "480p",
+      null, { timeout: 5000 });
+      await qualityChips.filter({ hasText: /^480p$/ }).focus();
+      await page.keyboard.press("ArrowRight");
+      assert.equal(await page.locator("#camera-quality").inputValue(), "360p", "an arrow key should move to the next chip");
+      assert.equal(await checkedChip(), "360p");
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent), "360p",
+        "focus should follow the chosen chip");
+
+      const profileButton = page.locator('#profile + .picker [role="combobox"]');
+      const profileValue = page.locator("#profile + .picker .picker__value");
+      const sidebarOpen = () => page.evaluate(() =>
+        document.querySelector("#meeting-sidebar")?.getAttribute("aria-hidden") === "false");
+      await page.locator("#profile").selectOption("slow");
+      await page.waitForFunction(() =>
+        document.querySelector("#profile + .picker .picker__value")?.textContent === "Slow", null, { timeout: 5000 });
+
+      await profileButton.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await profileButton.getAttribute("aria-expanded"), "true", "Enter should open the list");
+      await page.keyboard.press("Escape");
+      assert.equal(await profileButton.getAttribute("aria-expanded"), "false", "Escape should close the list");
+      assert.equal(await sidebarOpen(), true, "Escape in an open list must not close the sidebar");
+
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await profileButton.getAttribute("aria-expanded"), "true", "ArrowDown should open the list");
+      // "c" opens chat as a page shortcut; inside an open list it is type-ahead.
+      await page.keyboard.press("c");
+      assert.equal(await page.evaluate(() =>
+        document.querySelector("#profile + .picker .picker__option.is-active")?.textContent), "Custom (my limits)",
+      "a letter should move to the option that starts with it");
+      assert.equal(await sidebarOpen(), true, "type-ahead must not trigger the page's chat shortcut");
+      await page.keyboard.press("Home");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      assert.equal(await page.locator("#profile").inputValue(), "normal", "Enter should choose the active option");
+      assert.equal(await profileValue.textContent(), "Normal");
+      assert.equal(await profileButton.getAttribute("aria-expanded"), "false", "choosing should close the list");
+      assert.equal(await page.evaluate(() => localStorage.getItem("meeting.bandwidthProfile")), "normal",
+        "a list choice should reach the app's change handler");
+
+      await profileButton.click();
+      await page.locator("#profile + .picker .picker__option", { hasText: /^Automatic$/ }).click();
+      assert.equal(await page.locator("#profile").inputValue(), "auto", "an option click should set the select");
+      await fixture.assertPeersConnected("settings pickers");
+    }
+  },
+  {
     name: "audio upload quality caps the audio sender alone and stays local",
     async run(fixture) {
       await joinPair(fixture);
@@ -506,11 +575,11 @@ const scenarios = [
       await sidebar.waitFor({ state: "visible" });
       const focusOrder = await sidebar.evaluate((element) => [...element.querySelectorAll(
         "button, select, input, summary, textarea, [tabindex]"
-      )].filter((item) => !item.disabled && item.offsetParent !== null && item.checkVisibility()).length);
+      )].filter((item) => !item.disabled && item.tabIndex >= 0 && item.offsetParent !== null && item.checkVisibility()).length);
       assert.ok(focusOrder > 1, "settings sidebar should expose multiple focus targets");
       await sidebar.evaluate((element) => {
         const focusable = [...element.querySelectorAll("button, select, input, summary, textarea, [tabindex]")]
-          .filter((item) => !item.disabled && item.offsetParent !== null && item.checkVisibility());
+          .filter((item) => !item.disabled && item.tabIndex >= 0 && item.offsetParent !== null && item.checkVisibility());
         focusable.at(-1).focus();
       });
       await page.keyboard.press("Tab");
@@ -518,7 +587,7 @@ const scenarios = [
       await page.keyboard.press("Shift+Tab");
       assert.equal(await sidebar.evaluate((element) => {
         const focusable = [...element.querySelectorAll("button, select, input, summary, textarea, [tabindex]")]
-          .filter((item) => !item.disabled && item.offsetParent !== null && item.checkVisibility());
+          .filter((item) => !item.disabled && item.tabIndex >= 0 && item.offsetParent !== null && item.checkVisibility());
         return document.activeElement === focusable.at(-1);
       }), true);
       await page.keyboard.press("Escape");

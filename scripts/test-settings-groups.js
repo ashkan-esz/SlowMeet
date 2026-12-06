@@ -47,6 +47,19 @@ assert.deepEqual(markedGroups.map((match) => match[2]), groups,
 for (const match of markedGroups) {
   assert.ok(!/\bopen\b/.test(match[1] + match[3]), `settings group ${match[2]} must start collapsed`);
 }
+// The Bandwidth group is laid out in sub-sections. Rearranging it must never
+// drop a control: every one of these has to sit inside that group.
+const bandwidthAt = indexSource.indexOf('data-settings-group="bandwidth"');
+const bandwidthMarkup = indexSource.slice(bandwidthAt, indexSource.indexOf('data-settings-group="devices"'));
+for (const id of [
+  "profile", "camera-quality", "video-codec", "audio-upload-quality",
+  "video-fps-cap", "video-bitrate-cap", "screen-fps-cap", "screen-bitrate-cap", "receive-quality",
+  "audio-only", "opus-dtx", "self-view",
+  "effective-sending", "effective-profile", "video-codec-note", "advanced-video",
+  "bandwidth-video-title", "bandwidth-audio-title", "bandwidth-display-title"
+]) {
+  assert.ok(bandwidthMarkup.includes(`id="${id}"`), `the Bandwidth group must contain #${id}`);
+}
 const moduleScriptAt = indexSource.indexOf('<script defer src="/js/settings-groups.js"></script>');
 const appScriptAt = indexSource.indexOf('<script defer src="/js/app.js"></script>');
 assert.ok(moduleScriptAt !== -1, "index.html must load settings-groups.js");

@@ -72,7 +72,6 @@ const peopleCount = document.querySelector("#people-count");
 const selfView = document.querySelector("#self-view");
 const connectionSummary = document.querySelector("#connection-summary");
 const connectionSummaryTitle = document.querySelector("#connection-summary-title");
-const connectionSummaryCopy = document.querySelector("#connection-summary-copy");
 const connectionPreference = document.querySelector("#connection-preference");
 const connectionActivePath = document.querySelector("#connection-active-path");
 const joinConnectionMethod = document.querySelector("#join-connection-method");
@@ -1947,7 +1946,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Tab" && meeting.classList.contains("sidebar-open")) {
-    const focusable = [...meetingSidebar.querySelectorAll("button, select, input, summary, textarea, [tabindex]")].filter((element) => !element.disabled && element.offsetParent !== null && !hiddenByClosedDetails(element));
+    const focusable = [...meetingSidebar.querySelectorAll("button, select, input, summary, textarea, [tabindex]")].filter((element) => !element.disabled && element.tabIndex >= 0 && element.offsetParent !== null && !hiddenByClosedDetails(element));
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
@@ -2829,12 +2828,13 @@ function refreshConnectionMethodSelectors({ authoritative = true } = {}) {
     else connectionMethodSetAside = true;
   }
   const reason = connectionMethodOptions.get(connectionMethod)?.reason;
-  const help = reason || "Choose a network path for this meeting.";
   if (joinConnectionMethodHelp) {
     joinConnectionMethodHelp.textContent = reason ||
       "Automatic suits most networks. Choose a relay type if calls keep reconnecting.";
   }
-  if (settingsConnectionMethodHelp) settingsConnectionMethodHelp.textContent = help;
+  // The sidebar line speaks only when the chosen method has something to
+  // say (why it is unavailable); the label already names the control.
+  if (settingsConnectionMethodHelp) settingsConnectionMethodHelp.textContent = reason || "";
   updateConnectionMethodSummary();
   syncLoginURL();
 }
@@ -5403,17 +5403,6 @@ function setConnectionPopoverOpen(open, trigger = null, restoreFocus = true) {
 
 function updateConnectionSummary(level, label) {
   setTextIfChanged(connectionSummaryTitle, label);
-  if (connectionSummaryCopy) {
-    const audioAvailable = Boolean(localStream?.getAudioTracks().length);
-    const mediaConnected = isPeerConnectionConnected(peer);
-    const audioText = !audioAvailable
-      ? "Audio is not available yet."
-      : mediaConnected ? "Audio is connected." : "Audio is ready on this device.";
-    const videoText = receiveVideoEnabled
-      ? "Incoming video is on for this device."
-      : "Incoming video is off for this device.";
-    setTextIfChanged(connectionSummaryCopy, `${audioText} ${videoText}`);
-  }
   if (connectionPreference) {
     updateConnectionMethodSummary();
   }
