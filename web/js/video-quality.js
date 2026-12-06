@@ -112,7 +112,32 @@
     return cameraLayerRank[layer] > cameraLayerRank[cap] ? cap : layer;
   }
 
+  // A bitrate as the settings rows write it: "650 kbps", "1.8 Mbps".
+  function formatBitrate(bitsPerSecond) {
+    const kbps = Math.round(bitsPerSecond / 1000);
+    return kbps >= 1000 ? `${Number((kbps / 1000).toFixed(1))} Mbps` : `${kbps} kbps`;
+  }
+
+  // What the Bandwidth rows show while upload quality is Automatic. The
+  // ladder, not the rows' own stored choices, decides what is sent then, so
+  // each row names Automatic and the value in force right now. applied is
+  // null under any other upload quality, and every label is then empty: the
+  // rows show their own choice. A camera that is off keeps its row at "Off".
+  function automaticRowLabels(applied) {
+    const labels = { profile: "", cameraQuality: "", videoFps: "", videoBitrate: "" };
+    if (!applied) return labels;
+    const prefix = "Automatic · ";
+    if (applied.profileLabel) labels.profile = prefix + applied.profileLabel;
+    if (!applied.cameraOff && applied.width > 0 && applied.height > 0) {
+      labels.cameraQuality = `${prefix}${Math.round(applied.width)}×${Math.round(applied.height)}`;
+    }
+    if (applied.fps > 0) labels.videoFps = `${prefix}${Math.round(applied.fps)} FPS`;
+    if (applied.bitrate > 0) labels.videoBitrate = prefix + formatBitrate(applied.bitrate);
+    return labels;
+  }
+
   const utilities = Object.freeze({
+    automaticRowLabels,
     capOptions,
     normalizeCap,
     capNumber,

@@ -445,6 +445,27 @@ const scenarios = [
       const noteShown = (id) => page.evaluate((noteID) =>
         document.getElementById(noteID).getBoundingClientRect().height > 2, id);
 
+      const rowValue = (id) => page.evaluate((selectID) =>
+        document.querySelector(`#${selectID} + .picker .picker__value`)?.textContent, id);
+
+      // Under Automatic the ladder decides what is sent, so the quality row
+      // and the three camera rows it drives name Automatic and the value in
+      // force. A fixed quality hands each row back to its own choice.
+      await page.locator("#profile").selectOption("auto");
+      await page.waitForFunction(() =>
+        /^Automatic · \S/.test(document.querySelector("#profile + .picker .picker__value")?.textContent || ""),
+      null, { timeout: 5000 });
+      assert.match(await rowValue("camera-quality"), /^Automatic · \d+×\d+$/, "Resolution should show the applied size");
+      assert.match(await rowValue("video-fps-cap"), /^Automatic · \d+ FPS$/, "Frame rate should show the applied rate");
+      assert.match(await rowValue("video-bitrate-cap"), /^Automatic · [\d.]+ (kbps|Mbps)$/,
+        "Max bitrate should show the applied budget");
+      await page.locator("#profile").selectOption("high");
+      await page.waitForFunction(() =>
+        document.querySelector("#profile + .picker .picker__value")?.textContent === "High", null, { timeout: 5000 });
+      assert.equal(await rowValue("video-fps-cap"), "24 FPS", "a fixed quality should show its own frame rate");
+      assert.equal(await rowValue("video-bitrate-cap"), "650 kbps", "a fixed quality should show its own bitrate");
+      assert.doesNotMatch(await rowValue("camera-quality"), /^Automatic/, "a fixed quality should show the chosen resolution");
+
       const qualityButton = page.locator('#camera-quality + .picker [role="combobox"]');
       const qualityOptions = page.locator("#camera-quality + .picker .picker__option");
       await page.locator('label[for="camera-quality"]').click();

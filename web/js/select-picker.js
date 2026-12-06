@@ -157,7 +157,10 @@
         if (active >= options.length) active = select.selectedIndex;
       }
       const selected = select.selectedIndex;
-      value.textContent = options[selected]?.label || "";
+      // The app may say what the closed row shows in place of the chosen
+      // option (data-picker-display), for a row whose choice is not what is
+      // in force just now. The list still checks the chosen option.
+      value.textContent = select.dataset.pickerDisplay || options[selected]?.label || "";
       button.disabled = select.disabled;
       [...list.children].forEach((item, index) => {
         item.setAttribute("aria-selected", String(index === selected));
@@ -313,7 +316,7 @@
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["disabled", "title", "label", "selected"]
+      attributeFilter: ["disabled", "title", "label", "selected", "data-picker-display"]
     });
     picker.render();
     return picker;

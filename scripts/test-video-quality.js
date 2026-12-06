@@ -184,4 +184,29 @@ assert.match(app, /adaptationLevel = Math\.min\(adaptationLevel, ladder\.length 
 assert.match(app, /serverDefaultProfile && name !== "auto" && name !== "custom"/,
   "server default fps must not override Custom");
 
+// Under Automatic the Bandwidth rows name Automatic and the value in force.
+const { automaticRowLabels } = require("../web/js/video-quality.js");
+assert.deepEqual(
+  automaticRowLabels({ profileLabel: "High", width: 854, height: 480, fps: 24, bitrate: 650000 }),
+  { profile: "Automatic · High", cameraQuality: "Automatic · 854×480", videoFps: "Automatic · 24 FPS", videoBitrate: "Automatic · 650 kbps" },
+  "each row names Automatic and the applied value");
+assert.deepEqual(
+  automaticRowLabels({ profileLabel: "Normal", width: 640.4, height: 359.6, fps: 15, bitrate: 1800000 }),
+  { profile: "Automatic · Normal", cameraQuality: "Automatic · 640×360", videoFps: "Automatic · 15 FPS", videoBitrate: "Automatic · 1.8 Mbps" },
+  "sizes are rounded and a megabit budget is written in Mbps");
+assert.equal(automaticRowLabels({ profileLabel: "Ultra", width: 1920, height: 1080, fps: 30, bitrate: 3000000 }).videoBitrate,
+  "Automatic · 3 Mbps", "a whole megabit has no decimal");
+assert.equal(automaticRowLabels({ profileLabel: "Slow", width: 360, height: 240, fps: 15, bitrate: 180000, cameraOff: true }).cameraQuality,
+  "", "a camera that is off keeps its own row text");
+assert.deepEqual(automaticRowLabels(null),
+  { profile: "", cameraQuality: "", videoFps: "", videoBitrate: "" },
+  "outside Automatic every row shows its own choice");
+assert.deepEqual(automaticRowLabels({}),
+  { profile: "", cameraQuality: "", videoFps: "", videoBitrate: "" },
+  "missing values leave the rows alone");
+assert.match(app, /videoQuality\.automaticRowLabels\(/, "app.js must label the rows through the module");
+assert.match(app, /profile\.value === "auto" \? resolveVideoProfile\("auto"/,
+  "the applied values are shown only while upload quality is Automatic");
+assert.match(app, /dataset\.pickerDisplay/, "the rows take their Automatic text through data-picker-display");
+
 console.log("video-quality tests passed");

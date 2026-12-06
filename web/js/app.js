@@ -1766,7 +1766,7 @@ function setOpenPanel(panel, trigger = null) {
   document.querySelectorAll("#meeting-sidebar > .settings-section").forEach((section) => {
     section.hidden = section.id === "people-section" ? nextPanel !== "people" : nextPanel !== "settings";
   });
-  syncBandwidthGroupHint();
+  syncBandwidthRows();
   if (nextPanel === "people") renderPeopleList();
 }
 
@@ -3680,6 +3680,41 @@ function syncBandwidthGroupHint() {
   setTextIfChanged(bandwidthGroupHint, labels.join(" · "));
 }
 
+// Under Automatic the ladder decides what is sent, not the choices kept in
+// the Resolution, Frame rate and Max bitrate rows. Those rows and the Upload
+// quality row then read "Automatic" with the value in force now ("Automatic ·
+// High", "Automatic · 15 FPS"); under any other upload quality they show
+// their own choice again. Only called once the page has loaded: resolving a
+// profile reads state that is declared further down this file.
+function syncAutomaticRowValues() {
+  // The camera may not be captured yet. Any target other than the shared
+  // screen resolves the camera's values.
+  const camera = profile.value === "auto" ? resolveVideoProfile("auto", localStream || {}) : null;
+  const labels = videoQuality.automaticRowLabels(camera && {
+    profileLabel: [...profile.options].find((option) => option.value === camera.requested.name)?.textContent.trim(),
+    width: camera.width,
+    height: camera.height,
+    fps: camera.fps,
+    bitrate: camera.bitrate,
+    cameraOff: selectedCameraQuality === "off"
+  });
+  for (const [select, label] of [
+    [profile, labels.profile],
+    [cameraQuality, labels.cameraQuality],
+    [videoFpsCapSelect, labels.videoFps],
+    [videoBitrateCapSelect, labels.videoBitrate]
+  ]) {
+    if (!select) continue;
+    if (!label) delete select.dataset.pickerDisplay;
+    else if (select.dataset.pickerDisplay !== label) select.dataset.pickerDisplay = label;
+  }
+}
+
+function syncBandwidthRows() {
+  syncBandwidthGroupHint();
+  syncAutomaticRowValues();
+}
+
 const rememberedSettingsGroups = window.SlowMeetSettingsGroups.parseOpenGroups(
   readStoredValue(settingsGroupsStorageKey),
   settingsGroupDetails.map((details) => details.dataset.settingsGroup));
@@ -3688,10 +3723,10 @@ for (const details of settingsGroupDetails) {
   details.addEventListener("toggle", () => {
     writeStoredValue(settingsGroupsStorageKey, window.SlowMeetSettingsGroups.serializeOpenGroups(
       settingsGroupDetails.filter((group) => group.open).map((group) => group.dataset.settingsGroup)));
-    syncBandwidthGroupHint();
+    syncBandwidthRows();
   });
 }
-meetingSidebar.addEventListener("change", syncBandwidthGroupHint);
+meetingSidebar.addEventListener("change", syncBandwidthRows);
 syncBandwidthGroupHint();
 
 function setLocalVideoMirror(enabled) {
@@ -7104,6 +7139,9 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
       `${fps} FPS / ${Math.round(bitrate / 1000)} kbps video / ` +
       `${Math.round(audioBitrate / 1000)} kbps audio (${selectedAudioUploadQuality})`;
   }
+  // Every profile pass, the ladder's steps included, refreshes what the
+  // Bandwidth rows show under Automatic.
+  syncAutomaticRowValues();
   // An audio-only pass (the audio upload quality picker) rewrites the audio
   // senders alone: it must not reconfigure the live camera capture or touch
   // the camera, simulcast or screen-share encodings.
