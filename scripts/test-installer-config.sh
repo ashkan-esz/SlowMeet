@@ -635,6 +635,298 @@ sed -n '/^update_existing_install() {/,/^}/p' "$INSTALLER" | grep -A1 -x '      
     | grep -qx '        activate_caddy_site final' \
     || fail 'an update must let Caddy read its certificates right before activating the final site'
 
+# --- Updates while calls are in progress --------------------------------------
+#
+# The update runs against fake git, docker, curl, renice, ionice, and sleep
+# commands that record every call in one log, with the installer's other steps
+# (proxy, TLS, state file) stubbed out. The fake docker answers /metrics with
+# the next count from a queue, so a test decides how many participants each
+# check sees.
+
+update_root="$TEMP_DIR/update"
+mkdir -p "$update_root/bin"
+export UPDATE_CALLS="$update_root/calls" UPDATE_PARTICIPANTS="$update_root/participants"
+readonly OLD_REF=1111111111111111111111111111111111111111
+readonly NEW_REF=2222222222222222222222222222222222222222
+export OLD_REF NEW_REF
+
+cat > "$update_root/bin/docker" <<'DOCKER'
+#!/usr/bin/env bash
+printf 'docker %s\n' "$*" >> "$UPDATE_CALLS"
+case " $* " in
+    *' compose version '*) ;;
+    *' exec -T slowmeet '*)
+        # One count per /metrics read; the last one stays. "down" means the
+        # app does not answer.
+        count=$(head -n 1 "$UPDATE_PARTICIPANTS")
+        if (($(wc -l < "$UPDATE_PARTICIPANTS") > 1)); then
+            sed -i 1d "$UPDATE_PARTICIPANTS"
+        fi
+        [[ -n "$count" && "$count" != down ]] || exit 1
+        printf '# TYPE slowmeet_active_participants gauge\nslowmeet_active_participants %s\nslowmeet_peer_connections 9\n' "$count"
+        ;;
+    *' ps -q slowmeet '*) [[ "${FAKE_NO_CONTAINER:-no}" == yes ]] || printf 'c0ffee\n' ;;
+    *' inspect --format {{.Image}} c0ffee '*) printf 'sha256:0123abcd\n' ;;
+    *' inspect --format {{.Config.Image}} c0ffee '*) printf 'slowmeet-slowmeet\n' ;;
+esac
+exit 0
+DOCKER
+cat > "$update_root/bin/git" <<'GIT'
+#!/usr/bin/env bash
+printf 'git %s\n' "$*" >> "$UPDATE_CALLS"
+case "$*" in
+    *' rev-parse HEAD') printf '%s\n' "$OLD_REF" ;;
+    *' rev-parse FETCH_HEAD') printf '%s\n' "${FAKE_FETCH_HEAD:-$NEW_REF}" ;;
+esac
+exit 0
+GIT
+cat > "$update_root/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >> "$UPDATE_CALLS"
+[[ -n "${FAKE_CURL_METRICS:-}" ]] || exit 7
+printf '%s\n' "$FAKE_CURL_METRICS"
+CURL
+for command_name in renice ionice sleep; do
+    printf '#!/usr/bin/env bash\nprintf '\''%%s %%s\\n'\'' "${0##*/}" "$*" >> "$UPDATE_CALLS"\n' \
+        > "$update_root/bin/$command_name"
+done
+chmod +x "$update_root/bin/"*
+
+# shellcheck disable=SC1090
+source <(sed -n '/^validate_slowmeet_ref() {/,/^write_expected_caddyfile() {/p' "$INSTALLER" | sed '$d')
+declare -F validate_slowmeet_ref fetch_slowmeet_source active_participant_count wait_for_no_active_participants \
+    tag_rollback_image rollback_command lower_own_priority update_existing_install >/dev/null \
+    || fail 'the installer no longer defines the update safety functions'
+
+update_install="$update_root/install"
+reset_update_install() {
+    # $1: the ADMIN_PASSWORD line of .env
+    rm -rf "$update_install"
+    mkdir -p "$update_install"
+    printf '%s\n' "${1-ADMIN_PASSWORD='admin-secret-4821'}" MEETING_PASSWORD=meeting-secret-7354 \
+        ICE_PUBLIC_IP=203.0.113.7 TURN_URLS=turn:meet.example.com:3478 > "$update_install/.env"
+}
+
+# run_update QUEUE [ADMIN_PASSWORD line]: runs update_existing_install with the
+# participant counts QUEUE (one per /metrics read) and the environment the
+# caller exports; its output goes to $update_out and every command it ran to
+# $UPDATE_CALLS.
+update_out="$update_root/out"
+run_update() {
+    reset_update_install "${2-ADMIN_PASSWORD='admin-secret-4821'}"
+    : > "$UPDATE_CALLS"
+    tr ' ' '\n' <<<"$1" > "$UPDATE_PARTICIPANTS"
+    (
+        # Stubs for steps covered elsewhere, and the installer's own fail().
+        # shellcheck disable=SC2317
+        {
+            fail() { printf '[slowmeet] ERROR: %s\n' "$*" >&2; exit 1; }
+            log() { printf '[slowmeet] %s\n' "$*"; }
+            detect_caddy_tls_mode() { :; }
+            write_install_state() { printf 'state %s\n' "$1" >> "$UPDATE_CALLS"; }
+            ensure_caddy_cert_access() { :; }
+            activate_caddy_site() { :; }
+            activate_nginx_site() { :; }
+            enable_container_engine() { :; }
+            systemctl() { :; }
+            ensure_nginx_ipv6_listeners() { :; }
+            enable_host_network_if_supported() { :; }
+            migrate_coturn_relay() { :; }
+            enable_relay_compose_override() { :; }
+            write_podman_service() { :; }
+            remove_coturn_container() { :; }
+            wait_for_updated_service() { printf 'ready\n' >> "$UPDATE_CALLS"; }
+            print_https_warning() { :; }
+        }
+        PATH="$update_root/bin:$PATH"
+        INSTALL_DIR=$update_install
+        ENV_FILE="$update_install/.env"
+        CERT_HOOK="$update_root/absent-hook"
+        container_engine=docker
+        proxy_mode=caddy
+        https_required=yes
+        caddy_tls_mode=direct
+        caddy_install_method=apt
+        domain=meet.example.com
+        app_port=8080
+        public_ipv4=203.0.113.7
+        enable_turn=no
+        validate_slowmeet_ref
+        update_existing_install
+    ) > "$update_out" 2>&1
+}
+
+line_in_calls() {
+    # $1: fixed text; prints the number of the first recorded call holding it
+    { grep -nF -- "$1" "$UPDATE_CALLS" || true; } | head -n 1 | cut -d: -f1
+}
+assert_called_before() {
+    local first second
+    first=$(line_in_calls "$1")
+    second=$(line_in_calls "$2")
+    [[ -n "$first" && -n "$second" ]] && ((first < second)) \
+        || fail "expected '$1' before '$2' in the update's calls: $(cat "$UPDATE_CALLS")"
+}
+assert_not_called() {
+    if grep -Fq -- "$1" "$UPDATE_CALLS"; then
+        fail "the update must not run '$1': $(cat "$UPDATE_CALLS")"
+    fi
+}
+metrics_reads() { grep -c '/metrics' "$UPDATE_CALLS" || true; }
+compose_build="compose -f $update_install/docker-compose.yml build"
+compose_up="compose -f $update_install/docker-compose.yml up -d"
+
+# Nobody in a call: the update checks before the build and again before the
+# restart, keeps the old image, builds at low priority, and prints no password.
+run_update '0' || fail "an update with nobody in a call failed: $(cat "$update_out")"
+[[ "$(metrics_reads)" -eq 2 ]] || fail "an update must read the participant count twice: $(cat "$UPDATE_CALLS")"
+assert_called_before '/metrics' "docker tag sha256:0123abcd slowmeet:rollback-$OLD_REF"
+assert_called_before "docker tag sha256:0123abcd slowmeet:rollback-$OLD_REF" 'fetch --depth=1 origin master'
+assert_called_before "docker tag sha256:0123abcd slowmeet:rollback-$OLD_REF" 'state incomplete'
+assert_called_before 'fetch --depth=1 origin master' 'checkout -B master FETCH_HEAD'
+assert_called_before 'renice -n 19 -p' "$compose_build"
+assert_called_before 'ionice -c3 -p' "$compose_build"
+build_line=$(line_in_calls "$compose_build")
+second_read=$({ grep -n '/metrics' "$UPDATE_CALLS" || true; } | sed -n 2p | cut -d: -f1)
+up_line=$(line_in_calls "$compose_up")
+[[ -n "$build_line" && -n "$second_read" && -n "$up_line" ]] && ((build_line < second_read && second_read < up_line)) \
+    || fail "the participant check must run between the build and the restart: $(cat "$UPDATE_CALLS")"
+assert_not_contains "$update_out" 'admin-secret-4821'
+assert_not_contains "$update_out" 'meeting-secret-7354'
+assert_not_contains "$update_out" 'Admin password:'
+assert_not_contains "$update_out" 'Meeting password:'
+assert_not_contains "$update_out" 'Admin access is disabled'
+assert_contains "$update_out" "the admin and meeting passwords are in $update_install/.env"
+assert_contains "$update_out" "The previous version is kept as image slowmeet:rollback-$OLD_REF."
+assert_contains "$update_out" "cd $update_install && git checkout -B master $OLD_REF && docker tag slowmeet:rollback-$OLD_REF slowmeet-slowmeet && docker compose up -d"
+# The rollback command is printed before anything changes, too, in case the
+# update fails part way.
+[[ "$(grep -Fc "docker tag slowmeet:rollback-$OLD_REF slowmeet-slowmeet" "$update_out")" -eq 2 ]] \
+    || fail "the rollback command must be printed when the image is kept and at the end: $(cat "$update_out")"
+
+# With ADMIN_PASSWORD empty the update still says admin access is off.
+run_update '0' 'ADMIN_PASSWORD=' || fail "an update without an admin password failed: $(cat "$update_out")"
+assert_contains "$update_out" 'Admin access is disabled because ADMIN_PASSWORD is empty.'
+
+# People in a call before the build: nothing runs, nothing changes.
+if run_update '2'; then
+    fail 'an update went ahead with two participants in a call'
+fi
+assert_contains "$update_out" '2 participant(s) are in a call, and building the new image now would disturb it'
+assert_contains "$update_out" 'SLOWMEET_UPDATE_WAIT_SECONDS=1800'
+assert_contains "$update_out" 'SLOWMEET_UPDATE_DURING_CALLS=yes'
+assert_contains "$update_out" 'The update stopped before changing anything.'
+for step in 'state incomplete' 'docker tag' 'fetch' 'build' 'up -d' 'sleep'; do
+    assert_not_called "$step"
+done
+
+# A call that starts during the build stops the update before the restart and
+# before any setting changes; the checkout goes back to where it was.
+if run_update '0 1'; then
+    fail 'an update restarted SlowMeet with a participant in a call'
+fi
+assert_contains "$update_out" '1 participant(s) are in a call, and restarting SlowMeet now would disturb it: the restart ends every call.'
+assert_contains "$update_out" 'The update stopped before restarting SlowMeet'
+assert_called_before "$compose_build" "checkout -B master $OLD_REF"
+assert_not_called 'up -d'
+assert_not_contains "$update_install/.env" 'HTTP_PUBLISH_ADDRESS'
+
+# SLOWMEET_UPDATE_WAIT_SECONDS waits for the call to end, 15 s at a time ...
+if ! SLOWMEET_UPDATE_WAIT_SECONDS=30 run_update '1 1 0'; then
+    fail "an update did not go ahead once the call ended: $(cat "$update_out")"
+fi
+[[ "$(grep -c '^sleep 15$' "$UPDATE_CALLS")" -eq 2 ]] || fail "expected two 15 s waits: $(cat "$UPDATE_CALLS")"
+assert_called_before 'sleep 15' "$compose_build"
+assert_contains "$update_out" 'waiting for them to end before building the new image (0s of 30s)'
+assert_called_before "$compose_up" 'ready'
+# ... and gives up when it does not.
+if SLOWMEET_UPDATE_WAIT_SECONDS=15 run_update '3'; then
+    fail 'an update went ahead after its wait ran out'
+fi
+[[ "$(grep -c '^sleep 15$' "$UPDATE_CALLS")" -eq 1 ]] || fail "expected one 15 s wait: $(cat "$UPDATE_CALLS")"
+assert_not_called 'build'
+if SLOWMEET_UPDATE_WAIT_SECONDS=soon run_update '3'; then
+    fail 'a malformed SLOWMEET_UPDATE_WAIT_SECONDS was accepted'
+fi
+assert_contains "$update_out" 'SLOWMEET_UPDATE_WAIT_SECONDS must be a whole number of seconds.'
+
+# SLOWMEET_UPDATE_DURING_CALLS=yes updates anyway, and says so.
+SLOWMEET_UPDATE_DURING_CALLS=yes run_update '4' \
+    || fail "SLOWMEET_UPDATE_DURING_CALLS=yes did not update: $(cat "$update_out")"
+assert_contains "$update_out" 'SLOWMEET_UPDATE_DURING_CALLS=yes: restarting SlowMeet with 4 participant(s) in calls; the restart ends every call.'
+assert_called_before "$compose_build" "$compose_up"
+assert_not_called 'sleep'
+
+# Without an answer from inside the container the count comes from the
+# published loopback port ...
+if FAKE_CURL_METRICS='slowmeet_active_participants 5' run_update 'down'; then
+    fail 'an update ignored the count on the published port'
+fi
+assert_contains "$UPDATE_CALLS" 'curl -fsS --max-time 5 http://127.0.0.1:8080/metrics'
+assert_contains "$update_out" '5 participant(s) are in a call'
+# ... and with no answer at all (no container, or the app is down) nobody can
+# be in a call on it: the update goes ahead without a rollback image.
+FAKE_NO_CONTAINER=yes run_update 'down' || fail "an update without a running app failed: $(cat "$update_out")"
+assert_contains "$update_out" 'Could not read the number of participants in calls from SlowMeet; continuing with building the new image.'
+assert_contains "$update_out" 'No running SlowMeet container to keep as a rollback image.'
+assert_not_contains "$update_out" 'The previous version is kept'
+assert_not_called 'docker tag'
+assert_called_before "$compose_build" "$compose_up"
+
+# SLOWMEET_REF pins the update to one commit, given as its full SHA.
+SLOWMEET_REF=$NEW_REF run_update '0' || fail "an update pinned with SLOWMEET_REF failed: $(cat "$update_out")"
+assert_contains "$UPDATE_CALLS" "fetch --depth=1 origin $NEW_REF"
+assert_not_called 'origin master'
+assert_called_before "fetch --depth=1 origin $NEW_REF" 'checkout -B master FETCH_HEAD'
+SLOWMEET_REF=${NEW_REF^^} run_update '0' || fail 'an upper-case SLOWMEET_REF was refused'
+assert_contains "$UPDATE_CALLS" "fetch --depth=1 origin $NEW_REF"
+if FAKE_FETCH_HEAD=$OLD_REF SLOWMEET_REF=$NEW_REF run_update '0'; then
+    fail 'an update went ahead although the fetched commit was not SLOWMEET_REF'
+fi
+assert_contains "$update_out" "Fetching $NEW_REF returned a different commit."
+assert_not_called 'checkout -B master FETCH_HEAD'
+for bad_ref in master v1.2.0 2222222 "${NEW_REF}2" "${NEW_REF:1}g" " $NEW_REF"; do
+    if SLOWMEET_REF=$bad_ref run_update '0'; then
+        fail "SLOWMEET_REF '$bad_ref' was accepted"
+    fi
+    assert_contains "$update_out" 'SLOWMEET_REF must be a full 40-character commit SHA'
+    [[ ! -s "$UPDATE_CALLS" ]] || fail "an invalid SLOWMEET_REF still ran: $(cat "$UPDATE_CALLS")"
+done
+# The fresh install honors it too, for an existing checkout and a new clone,
+# and checks it before asking anything.
+fresh_fetch=$(sed -n '/is not a SlowMeet checkout; move it before installing/,/^check_app_port_available$/p' "$INSTALLER")
+[[ "$(grep -c '^ *fetch_slowmeet_source$' <<<"$fresh_fetch")" -eq 2 ]] \
+    || fail 'a fresh install must fetch SLOWMEET_REF for both an existing checkout and a new clone'
+grep -qx 'validate_slowmeet_ref' "$INSTALLER" || fail 'the installer must validate SLOWMEET_REF before it starts'
+
+# Without renice and ionice the build still runs, at normal priority.
+mkdir -p "$update_root/plain-bin"
+for command_name in bash grep; do
+    ln -sf "$(command -v "$command_name")" "$update_root/plain-bin/$command_name"
+done
+ln -sf "$update_root/bin/docker" "$update_root/plain-bin/docker"
+: > "$UPDATE_CALLS"
+(
+    PATH="$update_root/plain-bin"
+    INSTALL_DIR=$update_install
+    container_engine=docker
+    lower_own_priority
+    compose build
+) || fail 'the build must not depend on renice or ionice'
+assert_contains "$UPDATE_CALLS" "$compose_build"
+assert_not_called 'renice'
+
+# Podman's rollback starts the containers from the kept image the way the
+# update does: down first, with the relay override when TURN is on.
+podman_rollback=$(
+    INSTALL_DIR=$update_install
+    container_engine=podman
+    touch "$update_install/.turn-enabled"
+    rollback_command "$OLD_REF" "slowmeet:rollback-$OLD_REF" localhost/slowmeet_slowmeet:latest
+)
+[[ "$podman_rollback" == "cd $update_install && git checkout -B master $OLD_REF && podman tag slowmeet:rollback-$OLD_REF localhost/slowmeet_slowmeet:latest && podman-compose -f podman-compose.yml -f deploy/podman-compose.turn.yml down && podman-compose -f podman-compose.yml -f deploy/podman-compose.turn.yml up -d" ]] \
+    || fail "the Podman rollback command is wrong: $podman_rollback"
+
 printf 'Installer configuration checks passed.\n'
 
 # An Xray-mode managed block has two site headers: the HTTP redirect on the

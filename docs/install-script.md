@@ -146,7 +146,55 @@ data volume, and then starts them from the new image. It preserves the
 environment and credentials, application data volume, container engine, proxy
 choice, certificates, and TURN configuration. Existing Nginx or Caddy
 configuration is validated before activation so an update does not silently
-replace unrelated proxy configuration.
+replace unrelated proxy configuration. An update does not print the admin or
+meeting password: they are unchanged and stay in `/opt/slowmeet/.env`.
+
+### Calls in progress, pinning, and rollback
+
+An update leaves calls alone. Before the build, which competes with calls for
+CPU and disk, and again right before the container swap, which ends every
+call, it reads `slowmeet_active_participants` from the running app's
+`/metrics` (inside the container, or on the published loopback port). If
+anyone is in a call it stops and says how many. Before the build nothing has
+changed yet; at the second check the settings are not touched and the
+checkout goes back to the commit it was on, so the old container keeps
+serving as it was. When the app does not answer, no container runs or the
+app is down, and the update goes ahead. Two variables, set for the installer
+run, change this:
+
+- `SLOWMEET_UPDATE_WAIT_SECONDS=1800` waits up to that many seconds for the
+  calls to end, checking every 15 seconds, before it gives up.
+- `SLOWMEET_UPDATE_DURING_CALLS=yes` updates anyway and logs the count.
+
+The build itself runs at the lowest CPU and disk priority (`renice -n 19`,
+`ionice -c3`) where those tools exist. With Podman that covers the whole
+build. With Docker the build runs in the Docker daemon, so only the client is
+lowered; there the participant check is what keeps a build away from calls.
+
+`SLOWMEET_REF=<commit>` pins an install or update to one commit instead of the
+tip of `master`. It must be the full 40-character SHA, as `git rev-parse HEAD`
+prints it; branch names, tags, and short SHAs are refused, and the update
+stops if the fetched commit is not the one asked for.
+
+Before it fetches anything, an update tags the image the running container
+was created from as `slowmeet:rollback-<commit>`, the commit the checkout was
+on, and prints the command that returns to it without a build. It prints that
+command again at the end. For Docker it looks like:
+
+```sh
+cd /opt/slowmeet && git checkout -B master <commit> && docker tag slowmeet:rollback-<commit> slowmeet-slowmeet && docker compose up -d
+```
+
+Running it ends the calls in progress, like any restart. The tags are not
+removed automatically; `docker image rm slowmeet:rollback-<commit>` (or
+`podman image rm`) frees the space once you no longer need one.
+
+For example, to update to one commit and wait up to half an hour for calls to
+end:
+
+```sh
+sudo env SLOWMEET_REF=<commit> SLOWMEET_UPDATE_WAIT_SECONDS=1800 bash -c 'curl -fsSL https://raw.githubusercontent.com/ashkan-esz/SlowMeet/master/deploy/install.sh | bash'
+```
 
 With Caddy, the update reads the SlowMeet domain from the installer's managed
 block in `/etc/caddy/Caddyfile` (between the `BEGIN` and `END SlowMeet
