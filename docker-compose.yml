@@ -3,6 +3,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # Set SLOWMEET_VCS_REF=$(git rev-parse HEAD) when building so the
+        # running commit shows in the startup log and on /metrics.
+        VCS_REF: ${SLOWMEET_VCS_REF:-unknown}
     restart: unless-stopped
     init: true
     read_only: true

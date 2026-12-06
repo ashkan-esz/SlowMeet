@@ -45,6 +45,24 @@ type Server struct {
 	// untrustedProxy is set once a request arrives through a local reverse
 	// proxy that TRUSTED_PROXY_CIDRS does not name; see watchProxyTrust.
 	untrustedProxy atomic.Bool
+	// revision is the commit the binary was built from, for
+	// slowmeet_build_info; empty omits the line.
+	revision string
+}
+
+// SetRevision makes /metrics report the commit the binary was built from as
+// slowmeet_build_info{revision="..."} 1. Characters outside letters, digits,
+// '.', '_' and '-' are dropped, and at most 64 kept. Call it before the
+// server starts serving.
+func (s *Server) SetRevision(revision string) {
+	clean := make([]byte, 0, min(len(revision), 64))
+	for i := 0; i < len(revision) && len(clean) < 64; i++ {
+		c := revision[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-' {
+			clean = append(clean, c)
+		}
+	}
+	s.revision = string(clean)
 }
 
 // TURNStats is what the built-in TURN relay holds open at one moment.
@@ -248,6 +266,11 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		bufferPtr := metricsBufferPool.Get().(*[]byte)
 		buf := (*bufferPtr)[:0]
+		if app.revision != "" {
+			buf = append(buf, `slowmeet_build_info{revision="`...)
+			buf = append(buf, app.revision...)
+			buf = append(buf, "\"} 1\n"...)
+		}
 		buf = appendMetric(buf, "slowmeet_active_participants", meetingState.Count())
 		buf = appendMetric(buf, "slowmeet_peer_connections", snapshot.PeerConnections)
 		// 1 once a request has come through a local proxy that

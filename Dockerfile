@@ -8,8 +8,12 @@ COPY go.mod go.sum ./
 COPY third_party ./third_party
 RUN go mod download
 COPY . .
+# .git is not in the build context, so the commit comes in as VCS_REF and is
+# stamped into the binary for runtime_info and slowmeet_build_info.
+ARG VCS_REF=unknown
 RUN build_arch="${TARGETARCH:-$(go env GOARCH)}" \
-  && CGO_ENABLED=0 GOOS=linux GOARCH="$build_arch" go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/slowmeet .
+  && CGO_ENABLED=0 GOOS=linux GOARCH="$build_arch" go build -trimpath -buildvcs=false \
+    -ldflags="-s -w -X main.revision=${VCS_REF}" -o /out/slowmeet .
 
 FROM alpine:3.20
 ARG VERSION=dev

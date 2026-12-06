@@ -44,3 +44,26 @@ func TestUntrustedLocalProxyIsReportedOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildInfoReportsACleanRevision(t *testing.T) {
+	for _, test := range []struct{ revision, want string }{
+		{"", ""},
+		{"7282399abc", `slowmeet_build_info{revision="7282399abc"} 1` + "\n"},
+		{`bad"}\n x`, `slowmeet_build_info{revision="badnx"} 1` + "\n"},
+	} {
+		app := New(testConfig(t), NewLogger("error"))
+		app.SetRevision(test.revision)
+		response := httptest.NewRecorder()
+		app.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		body := response.Body.String()
+		if test.want == "" {
+			if strings.Contains(body, "slowmeet_build_info") {
+				t.Errorf("revision %q: build info shown without a revision", test.revision)
+			}
+			continue
+		}
+		if !strings.HasPrefix(body, test.want) {
+			t.Errorf("revision %q: /metrics starts %q, want %q", test.revision, body[:min(len(body), 60)], test.want)
+		}
+	}
+}

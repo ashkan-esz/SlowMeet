@@ -479,6 +479,12 @@ timer fired. If it grows while the rate limit does not explain the wait, the
 host's CPU is contended, for example by another service sharing a single
 vCPU or by a container CPU quota.
 
+`slowmeet_build_info{revision="..."} 1` names the commit the running binary
+was built from, which the startup `runtime_info` log line also records. The
+image gets it from the `VCS_REF` build argument: build with
+`SLOWMEET_VCS_REF=$(git rev-parse HEAD) docker compose build`, otherwise it
+reads `unknown`.
+
 `MAX_VIDEO_BITRATE` holds for a sender's average. A frame that has waited
 100 ms for the pacer is sent at up to one and a half times that rate, and
 one that has waited a second at up to twice, until the backlog is gone:
