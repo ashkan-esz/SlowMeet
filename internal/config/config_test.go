@@ -154,6 +154,12 @@ func TestLoadFromEnvRejectsInvalidTrustedProxyCIDRs(t *testing.T) {
 	if _, err := LoadFromEnv(); err == nil {
 		t.Fatal("expected malformed trusted proxy CIDR to fail")
 	}
+	for _, everyone := range []string{"0.0.0.0/0", "::/0", "127.0.0.1/32,0.0.0.0/0"} {
+		t.Setenv("TRUSTED_PROXY_CIDRS", everyone)
+		if _, err := LoadFromEnv(); err == nil {
+			t.Fatalf("TRUSTED_PROXY_CIDRS=%s trusts every client and should fail", everyone)
+		}
+	}
 }
 
 func TestLoadFromEnvRequiresTURNForRelayPolicy(t *testing.T) {

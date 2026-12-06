@@ -467,8 +467,26 @@ means a sender stayed above `MAX_VIDEO_BITRATE`.
 each costs many ordinary frames, so a count that climbs by several a minute
 explains a picture that crawls.
 
+The same delay is also exported as Prometheus histograms in milliseconds,
+with buckets at 1, 5, 20, 50, 100, 250, 500, 1000 and 2000 ms, so you can
+see how often a delay happened and not only the worst case:
+`slowmeet_video_pacer_wait_ms{kind="delta"|"key"}` is how long a frame
+waited in the queue, and `slowmeet_video_pacer_send_ms{kind=...}` how long
+the pacer then took to send all of it (for a keyframe this is most of its
+delay, and every frame behind it waits as long).
+`slowmeet_video_pacer_wake_late_ms` is how much later than asked the pacer's
+timer fired. If it grows while the rate limit does not explain the wait, the
+host's CPU is contended, for example by another service sharing a single
+vCPU or by a container CPU quota.
+
+`slowmeet_build_info{revision="..."} 1` names the commit the running binary
+was built from, which the startup `runtime_info` log line also records. The
+image gets it from the `VCS_REF` build argument: build with
+`SLOWMEET_VCS_REF=$(git rev-parse HEAD) docker compose build`, otherwise it
+reads `unknown`.
+
 `MAX_VIDEO_BITRATE` holds for a sender's average. A frame that has waited
-250 ms for the pacer is sent at up to one and a half times that rate, and
+100 ms for the pacer is sent at up to one and a half times that rate, and
 one that has waited a second at up to twice, until the backlog is gone:
 otherwise a sender encoding at exactly the limit, or the backlog behind a
 large keyframe, leaves every viewer seconds behind.

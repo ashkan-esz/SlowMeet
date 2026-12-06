@@ -120,3 +120,32 @@ func TestClientKeyByAddressFamily(t *testing.T) {
 		})
 	}
 }
+
+func TestUntrustedForwarderFlagsALocalProxyThatIsNotTrusted(t *testing.T) {
+	loopback := []string{"127.0.0.1/32", "::1/128"}
+	tests := []struct {
+		name    string
+		remote  string
+		forward string
+		trusted []string
+		want    bool
+	}{
+		{"loopback proxy, nothing trusted", "127.0.0.1:41000", "198.51.100.7", nil, true},
+		{"IPv6 loopback proxy, nothing trusted", "[::1]:41000", "198.51.100.7", nil, true},
+		{"docker bridge proxy, nothing trusted", "172.17.0.1:41000", "198.51.100.7", nil, true},
+		{"loopback proxy, trusted", "127.0.0.1:41000", "198.51.100.7", loopback, false},
+		{"loopback without a forwarded header", "127.0.0.1:41000", "", nil, false},
+		{"public client sending its own header", "203.0.113.9:41000", "198.51.100.7", nil, false},
+		{"unparseable peer", "not-an-address", "198.51.100.7", nil, false},
+	}
+	for _, test := range tests {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = test.remote
+		if test.forward != "" {
+			r.Header.Set("X-Forwarded-For", test.forward)
+		}
+		if got := UntrustedForwarder(r, test.trusted); got != test.want {
+			t.Errorf("%s: UntrustedForwarder = %v, want %v", test.name, got, test.want)
+		}
+	}
+}

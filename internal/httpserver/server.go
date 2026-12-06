@@ -22,6 +22,7 @@ import (
 
 	"SlowMeet/internal/config"
 	"SlowMeet/internal/meeting"
+	"SlowMeet/internal/metrics"
 	"SlowMeet/internal/ratelimit"
 	"SlowMeet/internal/signaling"
 	webassets "SlowMeet/web"
@@ -41,6 +42,27 @@ type Server struct {
 	// turnStats reports what the built-in TURN relay holds open, for
 	// /metrics; nil when the relay is not running.
 	turnStats func() TURNStats
+	// untrustedProxy is set once a request arrives through a local reverse
+	// proxy that TRUSTED_PROXY_CIDRS does not name; see watchProxyTrust.
+	untrustedProxy atomic.Bool
+	// revision is the commit the binary was built from, for
+	// slowmeet_build_info; empty omits the line.
+	revision string
+}
+
+// SetRevision makes /metrics report the commit the binary was built from as
+// slowmeet_build_info{revision="..."} 1. Characters outside letters, digits,
+// '.', '_' and '-' are dropped, and at most 64 kept. Call it before the
+// server starts serving.
+func (s *Server) SetRevision(revision string) {
+	clean := make([]byte, 0, min(len(revision), 64))
+	for i := 0; i < len(revision) && len(clean) < 64; i++ {
+		c := revision[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-' {
+			clean = append(clean, c)
+		}
+	}
+	s.revision = string(clean)
 }
 
 // TURNStats is what the built-in TURN relay holds open at one moment.
@@ -244,8 +266,16 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		bufferPtr := metricsBufferPool.Get().(*[]byte)
 		buf := (*bufferPtr)[:0]
+		if app.revision != "" {
+			buf = append(buf, `slowmeet_build_info{revision="`...)
+			buf = append(buf, app.revision...)
+			buf = append(buf, "\"} 1\n"...)
+		}
 		buf = appendMetric(buf, "slowmeet_active_participants", meetingState.Count())
 		buf = appendMetric(buf, "slowmeet_peer_connections", snapshot.PeerConnections)
+		// 1 once a request has come through a local proxy that
+		// TRUSTED_PROXY_CIDRS does not trust.
+		buf = appendMetric(buf, "slowmeet_trusted_proxy_misconfigured", boolMetric(app.untrustedProxy.Load()))
 		if app.turnStats != nil {
 			stats := app.turnStats()
 			// One per relay candidate a browser (or a relay-only SFU peer)
@@ -287,6 +317,15 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		buf = appendMetric(buf, "slowmeet_video_keyframes_total", videoDrops.KeyFrames)
 		buf = appendMetric(buf, "slowmeet_video_frame_queue_peak_frames", videoDrops.FrameQueuePeak)
 		buf = appendMetric(buf, "slowmeet_video_frame_wait_max_ms", videoDrops.FrameWaitMax.Milliseconds())
+		// The pacer's delay as histograms: time a frame waited in the queue,
+		// time it then took to send, by frame kind; and the pacer timer's
+		// lateness, which grows when the host's CPU is contended.
+		videoLatency := hub.VideoLatency()
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_wait_ms", `kind="delta",`, videoLatency.FrameWaitDelta)
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_wait_ms", `kind="key",`, videoLatency.FrameWaitKey)
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_send_ms", `kind="delta",`, videoLatency.FrameSendDelta)
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_send_ms", `kind="key",`, videoLatency.FrameSendKey)
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_wake_late_ms", "", videoLatency.PacerWakeLate)
 		relayed := hub.RTCPRelay()
 		buf = appendMetric(buf, "slowmeet_rtcp_relayed_batches_total", relayed.Batches)
 		buf = appendMetric(buf, "slowmeet_rtcp_forwarded_batches_total", relayed.ForwardedBatches)
@@ -429,9 +468,27 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	mux.Handle("/ws", hub)
 	mux.Handle("/admin", http.RedirectHandler("/admin.html", http.StatusFound))
 	mux.Handle("/", newStaticFileHandler(cfg.AppName))
-	app.handler = withSecurityHeaders(withGzip(mux))
+	app.handler = withSecurityHeaders(withGzip(app.watchProxyTrust(mux, store, logger)))
 	app.ready.Store(true)
 	return app
+}
+
+// watchProxyTrust logs once, and flags on /metrics, a request that came
+// through a local reverse proxy TRUSTED_PROXY_CIDRS does not name. Behind such
+// a proxy every client's rate-limit key is the proxy's address, so a handful
+// of wrong admin passwords from anyone locks the operator out, and nothing
+// else says why. The forwarded header itself is never logged.
+func (s *Server) watchProxyTrust(next http.Handler, store *config.Store, logger *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.untrustedProxy.Load() && ratelimit.UntrustedForwarder(r, store.Current().TrustedProxyCIDRs) &&
+			s.untrustedProxy.CompareAndSwap(false, true) {
+			logger.Warn("trusted_proxy_not_configured",
+				"peer", ratelimit.ClientIP(r),
+				"effect", "every client behind this proxy shares one rate-limit budget",
+				"fix", "set TRUSTED_PROXY_CIDRS to the proxy's address as peer shows it, such as 127.0.0.1/32,::1/128")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // staticAssets is the per-app-name view of the embedded web files: branded
@@ -922,6 +979,46 @@ func appendMetric[T metricInteger](buf []byte, name string, v T) []byte {
 	buf = append(buf, ' ')
 	buf = appendMetricInteger(buf, v)
 	return append(buf, '\n')
+}
+
+// appendLatencyHistogram appends a Prometheus histogram in milliseconds:
+// cumulative _bucket lines, then _sum and _count. labels is empty or ends in a
+// comma, ready for le to follow.
+func appendLatencyHistogram(buf []byte, name, labels string, h metrics.LatencyHistogramSnapshot) []byte {
+	for i, bound := range metrics.LatencyBucketsMs {
+		buf = append(buf, name...)
+		buf = append(buf, "_bucket{"...)
+		buf = append(buf, labels...)
+		buf = append(buf, `le="`...)
+		buf = strconv.AppendInt(buf, bound, 10)
+		buf = append(buf, `"} `...)
+		buf = strconv.AppendUint(buf, h.Buckets[i], 10)
+		buf = append(buf, '\n')
+	}
+	buf = append(buf, name...)
+	buf = append(buf, "_bucket{"...)
+	buf = append(buf, labels...)
+	buf = append(buf, `le="+Inf"} `...)
+	buf = strconv.AppendUint(buf, h.Count, 10)
+	buf = append(buf, '\n')
+	plain := strings.TrimSuffix(labels, ",")
+	for _, part := range []string{"_sum", "_count"} {
+		buf = append(buf, name...)
+		buf = append(buf, part...)
+		if plain != "" {
+			buf = append(buf, '{')
+			buf = append(buf, plain...)
+			buf = append(buf, '}')
+		}
+		buf = append(buf, ' ')
+		if part == "_sum" {
+			buf = strconv.AppendFloat(buf, float64(h.Sum.Microseconds())/1000, 'f', 3, 64)
+		} else {
+			buf = strconv.AppendUint(buf, h.Count, 10)
+		}
+		buf = append(buf, '\n')
+	}
+	return buf
 }
 
 func withSecurityHeaders(next http.Handler) http.Handler {

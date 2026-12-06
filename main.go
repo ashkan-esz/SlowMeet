@@ -19,6 +19,10 @@ import (
 	"SlowMeet/internal/webrtc"
 )
 
+// revision is the commit the binary was built from, set with
+// -ldflags "-X main.revision=..." (the Dockerfile passes VCS_REF).
+var revision = "unknown"
+
 func main() {
 	if err := run(); err != nil {
 		slog.Error("server_failed", "error", err)
@@ -40,6 +44,7 @@ func run() error {
 		return fmt.Errorf("start TURN relay: %w", err)
 	}
 	app := httpserver.New(cfg, logger)
+	app.SetRevision(revision)
 	if cfg.TURNServerEnabled {
 		// The two packages do not know each other; their stats types have the
 		// same fields, and the conversion stops compiling if they drift apart.
@@ -67,7 +72,9 @@ func run() error {
 		"max_procs", runtime.GOMAXPROCS(0),
 		"num_cpu", runtime.NumCPU(),
 		"mem_limit_bytes", debug.SetMemoryLimit(-1),
-		"aes_hw", webrtc.HardwareAES())
+		"aes_hw", webrtc.HardwareAES(),
+		"revision", revision,
+		"trusted_proxies", len(cfg.TrustedProxyCIDRs))
 	if !webrtc.HardwareAES() {
 		// Common on VPS plans that hide CPU flags from guests. The SFU then
 		// prefers AES-CTR + HMAC-SHA1, the cheapest profile in software.
