@@ -250,9 +250,10 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		repair, hasRepair := newVideoRepairFrame(packets)
 		frameTimestamp := packets[0].Timestamp
 		if !enqueueVideoFrame(frames, videoFrame{
-			packets:  packets,
-			keyFrame: pub.keyFrameTimestamp.Load() == keyFrameStamp(packets[0].Timestamp),
-			recycle:  true,
+			packets:       packets,
+			keyFrame:      pub.keyFrameTimestamp.Load() == keyFrameStamp(packets[0].Timestamp),
+			keyFrameStart: pub.lastKeyFrameStart.Load(),
+			recycle:       true,
 		}) {
 			history.throwAway(frameTimestamp)
 			frame.packetPool.put(packets)
@@ -295,9 +296,10 @@ func forwardFrameWithoutEnd(pub *publication, frame *videoFrameBuffer, history *
 	now := time.Now()
 	repair := newVideoRepairFrameWithoutEnd(packets, timestamp, next)
 	if !enqueueVideoFrame(frames, videoFrame{
-		packets:  packets,
-		keyFrame: pub.keyFrameTimestamp.Load() == keyFrameStamp(timestamp),
-		recycle:  true,
+		packets:       packets,
+		keyFrame:      pub.keyFrameTimestamp.Load() == keyFrameStamp(timestamp),
+		keyFrameStart: pub.lastKeyFrameStart.Load(),
+		recycle:       true,
 	}) {
 		history.throwAway(timestamp)
 		frame.packetPool.put(packets)
@@ -379,6 +381,25 @@ func (pub *publication) keyFrameInTransit(now time.Time) bool {
 		return now.UnixNano()-started < int64(keyFrameArrivalLimit)
 	}
 	return sent != 0 && now.UnixNano()-sent < int64(keyFrameSettle)
+}
+
+// keyFrameWentToNobody records that the pacer took the keyframe that started
+// to arrive at started and found no receiver to pass it on to: the publication
+// has none, is paused, or has every one of them on another simulcast layer.
+// That keyframe is gone, and whoever subscribes next must be able to have one
+// asked for.
+// Left as it was, the keyframe counted as on its way until
+// keyFrameArrivalLimit ran out, and a receiver that subscribed just after it
+// showed nothing for up to five seconds: the first request for it was not
+// sent, the repeats ended as answered, and its own request was refused.
+//
+// The arrival is forgotten rather than marked as forwarded and sent: nothing
+// went out, and keyFrameComing would tell a request made before this moment
+// that its keyframe had. The read loop may be recording the next keyframe's
+// arrival at the same time, so the stamp is cleared only while it is still
+// this keyframe's.
+func (pub *publication) keyFrameWentToNobody(started int64) {
+	pub.lastKeyFrameStart.CompareAndSwap(started, 0)
 }
 
 // keyFrameAfterDropInterval bounds the keyframes a publisher is asked for

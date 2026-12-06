@@ -92,7 +92,9 @@ type publication struct {
 	keyFrameAfterDrop       atomic.Bool
 	lastDropKeyFrameRequest atomic.Int64
 	// lastKeyFrameStart is when the first packet of this publication's latest
-	// keyframe arrived (startsVideoKeyFrame), in Unix nanoseconds.
+	// keyframe arrived (startsVideoKeyFrame), in Unix nanoseconds. It is 0
+	// again once the pacer found no receiver to pass that keyframe on to
+	// (keyFrameWentToNobody).
 	lastKeyFrameStart atomic.Int64
 	// keyFrameTimestamp is that keyframe's RTP timestamp (keyFrameStamp).
 	keyFrameTimestamp atomic.Uint64
@@ -1285,6 +1287,14 @@ func (r *Router) retryVideoKeyFrame(key videoKeyFrameRequestKey, request *videoK
 	if key.receiverID == "" {
 		hasSubscriber = hasVideoKeyFrameSubscriber(request.publication)
 	}
+	if hasSubscriber && request.publication.layer != "" {
+		// Every subscriber of a simulcast camera has a sender on each of its
+		// layers. A layer nobody is selected on any more has nobody to show
+		// the keyframe to: the one that arrives is thrown away
+		// (keyFrameWentToNobody), which is no answer, and the repeats asked
+		// the publisher for two more to throw away.
+		hasSubscriber = r.hasSelectedCameraLayerSubscriberLocked(request.publication, time.Now())
+	}
 	// The repeats cover a request lost on the way. Once a keyframe has started
 	// to arrive, the request was answered, and every further one makes the
 	// encoder produce another: measured with a shared screen at a 300 kbps
@@ -2182,6 +2192,18 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				targets = eligible
 			}
 			if len(targets) == 0 {
+				if frame.repairTargets == nil {
+					// Nobody was to get this frame, so nobody lost it. A repair
+					// with no receiver left to want it is a second copy and
+					// says nothing about the stream. The packets are read
+					// before they go back to the pool below.
+					for _, packet := range packets {
+						pub.forwardLoss.skip(packet.SequenceNumber)
+					}
+					if frame.keyFrame {
+						pub.keyFrameWentToNobody(frame.keyFrameStart)
+					}
+				}
 				if frame.recycle {
 					pub.framePackets.put(frame.packets)
 				}
@@ -2299,6 +2321,7 @@ func (r *Router) forwardAudioSized(pub *publication, packet *rtp.Packet, packetB
 	r.mu.RLock()
 	if pub.paused.Load() || len(pub.tracks) == 0 {
 		r.mu.RUnlock()
+		pub.forwardLoss.skip(packet.SequenceNumber)
 		return
 	}
 	targets := pub.targetScratch[:0]
@@ -2661,6 +2684,10 @@ type videoFrame struct {
 	queuedAt time.Time
 	// keyFrame marks a frame whose first packet starts a keyframe.
 	keyFrame bool
+	// keyFrameStart is the publication's lastKeyFrameStart as the read loop
+	// queued the frame: for a keyframe, when this one started to arrive. It
+	// tells the pacer which keyframe it holds (keyFrameWentToNobody).
+	keyFrameStart int64
 	// recycle marks packets as a slice from the frame buffer's pool, which the
 	// pacer returns once the frame has been forwarded.
 	recycle bool
