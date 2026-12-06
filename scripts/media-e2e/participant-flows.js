@@ -459,9 +459,26 @@ const scenarios = [
       assert.match(await rowValue("video-fps-cap"), /^Automatic · \d+ FPS$/, "Frame rate should show the applied rate");
       assert.match(await rowValue("video-bitrate-cap"), /^Automatic · [\d.]+ (kbps|Mbps)$/,
         "Max bitrate should show the applied budget");
+      // The open list agrees with the closed row: Automatic is the checked
+      // entry in each, the group's header shows the applied step and size,
+      // and choosing the checked entry changes nothing.
+      const checkedEntry = (id) => page.evaluate((selectID) =>
+        document.querySelector(`#${selectID} + .picker .picker__option[aria-selected="true"] .picker__option-label`)?.textContent, id);
+      for (const id of ["camera-quality", "video-fps-cap", "video-bitrate-cap"]) {
+        assert.equal(await checkedEntry(id), "Automatic", `#${id} should check Automatic under Automatic`);
+      }
+      assert.match(await page.locator("#bandwidth-group-hint").textContent(), /^Automatic · \S.* · \d+×\d+$/,
+        "the Bandwidth header should show the applied step and size");
+      const fpsBefore = await page.locator("#video-fps-cap").inputValue();
+      await page.locator('#video-fps-cap + .picker [role="combobox"]').click();
+      await page.locator('#video-fps-cap + .picker .picker__option[aria-selected="true"]').click();
+      assert.equal(await page.locator("#video-fps-cap").inputValue(), fpsBefore, "choosing the checked Automatic must change nothing");
+      assert.equal(await page.locator("#profile").inputValue(), "auto", "choosing the checked Automatic must stay on Automatic");
+
       await page.locator("#profile").selectOption("high");
       await page.waitForFunction(() =>
         document.querySelector("#profile + .picker .picker__value")?.textContent === "High", null, { timeout: 5000 });
+      assert.equal(await checkedEntry("video-fps-cap"), "24 FPS", "a fixed quality should check its own frame rate");
       assert.equal(await rowValue("video-fps-cap"), "24 FPS", "a fixed quality should show its own frame rate");
       assert.equal(await rowValue("video-bitrate-cap"), "650 kbps", "a fixed quality should show its own bitrate");
       assert.doesNotMatch(await rowValue("camera-quality"), /^Automatic/, "a fixed quality should show the chosen resolution");

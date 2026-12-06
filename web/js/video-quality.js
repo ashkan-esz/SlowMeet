@@ -39,7 +39,14 @@
     const number = capNumber(kind, value);
     if (number === null) return true;
     const limit = bitrateKinds.has(kind) ? Number(hostLimits?.maxVideoBitrate) : Number(hostLimits?.maxVideoFPS);
-    return !(limit > 0) || number <= limit;
+    if (limit > 0 && number > limit) return false;
+    // Screen share has ceilings of its own when the server sets them; they
+    // apply on top of the video ceilings above.
+    if (kind === "screenFps" || kind === "screenBitrate") {
+      const screenLimit = Number(kind === "screenBitrate" ? hostLimits?.maxScreenBitrate : hostLimits?.maxScreenFPS);
+      if (screenLimit > 0 && number > screenLimit) return false;
+    }
+    return true;
   }
 
   // The numeric option nearest to a value in the option's unit (fps, or
@@ -124,13 +131,15 @@
   // null under any other upload quality, and every label is then empty: the
   // rows show their own choice. A camera that is off keeps its row at "Off".
   function automaticRowLabels(applied) {
-    const labels = { profile: "", cameraQuality: "", videoFps: "", videoBitrate: "" };
+    const labels = { header: "", profile: "", cameraQuality: "", videoFps: "", videoBitrate: "" };
     if (!applied) return labels;
     const prefix = "Automatic · ";
     if (applied.profileLabel) labels.profile = prefix + applied.profileLabel;
-    if (!applied.cameraOff && applied.width > 0 && applied.height > 0) {
-      labels.cameraQuality = `${prefix}${Math.round(applied.width)}×${Math.round(applied.height)}`;
-    }
+    const size = applied.width > 0 && applied.height > 0 ? `${Math.round(applied.width)}×${Math.round(applied.height)}` : "";
+    if (!applied.cameraOff && size) labels.cameraQuality = prefix + size;
+    // The group's header sums the same thing up: the step and the picture
+    // size being sent, or that the camera is off.
+    if (labels.profile) labels.header = [labels.profile, applied.cameraOff ? "Off" : size].filter(Boolean).join(" · ");
     if (applied.fps > 0) labels.videoFps = `${prefix}${Math.round(applied.fps)} FPS`;
     if (applied.bitrate > 0) labels.videoBitrate = prefix + formatBitrate(applied.bitrate);
     return labels;

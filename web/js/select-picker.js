@@ -61,6 +61,39 @@
     });
   }
 
+  // The list as the row shows it. Normally that is the select's options with
+  // the chosen one checked. The app may say another entry is in force just
+  // now (data-picker-checked names its value; "auto" while upload quality is
+  // Automatic): that entry is checked instead and choosing it changes
+  // nothing. A select with no such option gets a stand-in entry on top. The
+  // option really chosen can carry a note saying what it still does.
+  function shownOptions(select) {
+    const chosen = select.selectedIndex;
+    const options = readOptions(select).map((option) => ({...option, checked: option.index === chosen, inert: false}));
+    const standValue = select.dataset.pickerChecked;
+    if (!select.dataset.pickerDisplay || standValue === undefined) return options;
+    const note = select.dataset.pickerChosenNote || "";
+    let found = false;
+    for (const option of options) {
+      const stands = select.options[option.index].value === standValue;
+      if (option.checked && !stands && note && !option.detail) option.detail = note;
+      option.inert = stands && !option.checked;
+      option.checked = stands;
+      found = found || stands;
+    }
+    if (!found) {
+      options.unshift({
+        index: -1,
+        label: select.dataset.pickerCheckedLabel || "Automatic",
+        detail: "",
+        disabled: false,
+        checked: true,
+        inert: true
+      });
+    }
+    return options;
+  }
+
   // Choosing in the new control does what choosing in the select did: the
   // value changes and input and change events bubble from the select.
   function choose(select, index) {
@@ -124,8 +157,8 @@
     let typedAt = 0;
 
     function rebuild() {
-      list.replaceChildren(...options.map((option) => {
-        const item = element("li", "picker__option", {role: "option", id: `${id}-option-${option.index}`, "data-index": String(option.index)});
+      list.replaceChildren(...options.map((option, position) => {
+        const item = element("li", "picker__option", {role: "option", id: `${id}-option-${position}`, "data-index": String(position)});
         const label = element("span", "picker__option-label");
         label.textContent = option.label;
         item.append(label);
@@ -149,21 +182,21 @@
     }
 
     function render() {
-      options = readOptions(select);
+      options = shownOptions(select);
       const nextSignature = JSON.stringify(options);
       if (nextSignature !== signature) {
         signature = nextSignature;
         rebuild();
-        if (active >= options.length) active = select.selectedIndex;
+        if (active >= options.length) active = options.findIndex((option) => option.checked);
       }
-      const selected = select.selectedIndex;
       // The app may say what the closed row shows in place of the chosen
       // option (data-picker-display), for a row whose choice is not what is
-      // in force just now. The list still checks the chosen option.
-      value.textContent = select.dataset.pickerDisplay || options[selected]?.label || "";
+      // in force just now.
+      const chosen = options.find((option) => option.index === select.selectedIndex);
+      value.textContent = select.dataset.pickerDisplay || chosen?.label || "";
       button.disabled = select.disabled;
       [...list.children].forEach((item, index) => {
-        item.setAttribute("aria-selected", String(index === selected));
+        item.setAttribute("aria-selected", String(options[index].checked));
         if (options[index].disabled) item.setAttribute("aria-disabled", "true");
         else item.removeAttribute("aria-disabled");
       });
@@ -180,15 +213,17 @@
       button.setAttribute("aria-expanded", String(open));
       list.hidden = !open;
       if (open) {
-        const selected = select.selectedIndex;
-        active = options[selected] && !options[selected].disabled ? selected : nextEnabledIndex(options, -1, 1);
+        const checked = options.findIndex((option) => option.checked);
+        active = options[checked] && !options[checked].disabled ? checked : nextEnabledIndex(options, -1, 1);
       }
       showActive();
     }
 
-    function pick(index) {
-      if (options[index]?.disabled) return;
-      choose(select, index);
+    function pick(position) {
+      const option = options[position];
+      if (!option || option.disabled) return;
+      // The entry that stands for what is in force now changes nothing.
+      if (!option.inert) choose(select, option.index);
       setOpen(false);
       render();
     }
@@ -316,7 +351,8 @@
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["disabled", "title", "label", "selected", "data-picker-display"]
+      attributeFilter: ["disabled", "title", "label", "selected", "data-picker-display", "data-picker-checked",
+        "data-picker-checked-label", "data-picker-chosen-note"]
     });
     picker.render();
     return picker;

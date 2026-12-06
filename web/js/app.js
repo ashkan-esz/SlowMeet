@@ -2334,11 +2334,23 @@ let hostLimits = {
   maxVideoBitrate: 500000,
   maxVideoFPS: 30,
   maxAudioBitrate: 96000,
-  maxVideoQuality: "high"
+  maxVideoQuality: "high",
+  // The tallest camera resolution the server allows, and screen share's own
+  // ceilings. A screen ceiling of 0 means the server set none: screen share
+  // is then bounded by the video ceilings alone.
+  maxCameraQuality: "1080p",
+  maxScreenFPS: 0,
+  maxScreenBitrate: 0
 };
 const hostDefaults = {
   videoFPS: 15,
-  audioBitrate: 32000
+  audioBitrate: 32000,
+  // Starting values for a participant who has never chosen. An empty
+  // resolution and a 0 limit mean the server leaves the choice at Automatic.
+  cameraQuality: "",
+  videoBitrate: 0,
+  screenFPS: 0,
+  screenBitrate: 0
 };
 let iceServers = [];
 let iceTransportPolicy = "all";
@@ -3014,14 +3026,14 @@ function joinProfileSelection() {
     storedProfile: readStoredValue("meeting.bandwidthProfile"),
     defaultVideoQuality: serverDefaultVideoQuality,
     profileNames: profiles.map((item) => item.name),
-    otherProfiles: ["custom"],
+    otherProfiles: ["custom", "custom-fixed"],
     automaticProfileCount
   });
 }
 // fpsOverride replaces the preset's bundled frame rate (the Custom profile's
 // frame-rate ceiling), so a fresh capture already runs at it.
 function cameraConstraintsForQuality(quality, fpsOverride = null) {
-  const preset = cameraQualityPresets[quality] || cameraQualityPresets["360p"];
+  const preset = limitedCameraPreset(quality) || cameraQualityPresets["360p"];
   const fps = fpsOverride > 0 ? fpsOverride : preset.fps;
   return {
     width: { ideal: preset.width, max: preset.width },
@@ -3707,7 +3719,21 @@ function syncAutomaticRowValues() {
     if (!select) continue;
     if (!label) delete select.dataset.pickerDisplay;
     else if (select.dataset.pickerDisplay !== label) select.dataset.pickerDisplay = label;
+    // The open list agrees with the closed row: Automatic is the checked
+    // entry, and the choice kept in the row says what it is still for. The
+    // quality row needs none of this; Automatic is its chosen option.
+    if (select === profile) continue;
+    if (!label) {
+      delete select.dataset.pickerChecked;
+      delete select.dataset.pickerChosenNote;
+    } else {
+      select.dataset.pickerChecked = "auto";
+      select.dataset.pickerChosenNote = select === cameraQuality ? "your maximum" : "your limit in Custom";
+    }
   }
+  // The group's header follows suit; outside Automatic it names the choices.
+  if (labels.header) setTextIfChanged(bandwidthGroupHint, labels.header);
+  else syncBandwidthGroupHint();
 }
 
 function syncBandwidthRows() {
@@ -4389,6 +4415,7 @@ fetch("/config").then((response) => response.json()).then((config) => {
   hostLimits.maxVideoFPS = config.max_video_fps || hostLimits.maxVideoFPS;
   hostLimits.maxAudioBitrate = config.max_audio_bitrate || hostLimits.maxAudioBitrate;
   if (config.max_video_quality) hostLimits.maxVideoQuality = config.max_video_quality;
+  noteServerMediaSettings(config);
   if (Number.isFinite(config.default_video_fps) && config.default_video_fps > 0) {
     hostDefaults.videoFPS = config.default_video_fps;
   }
@@ -4409,6 +4436,7 @@ fetch("/config").then((response) => response.json()).then((config) => {
     serverDefaultProfile = selection.serverDefaultProfile;
     if (!peer) adaptationLevel = selection.adaptationLevel;
   }
+  applyServerDefaultChoices();
   videoLimitsChanged({ toTop: true });
   syncBandwidthGroupHint();
   if (peer) applyProfile(profile.value, peer, screenStream || localStream);
@@ -4419,7 +4447,7 @@ if (storedProfile && [...profile.options].some((option) => option.value === stor
 if (cameraQuality) cameraQuality.value = selectedCameraQuality;
 syncBandwidthGroupHint();
 if (audioUploadQuality) audioUploadQuality.value = selectedAudioUploadQuality;
-if (profile.value === "custom") adaptationLevel = activeLadder().length - 1;
+if (usesCustomLimits(profile.value)) adaptationLevel = activeLadder().length - 1;
 refreshCameraConstraints();
 refreshVideoCapSelects();
 
@@ -4730,6 +4758,8 @@ function connectSocket(name, password) {
         hostLimits.maxAudioBitrate = message.max_audio_bitrate;
       }
       if (message.max_video_quality) hostLimits.maxVideoQuality = message.max_video_quality;
+      noteServerMediaSettings(message);
+      applyServerDefaultChoices();
       noteServerVideoCodecs(message.video_codecs, message.default_video_codec);
       if (message.screen_share_enabled === false) {
         screenShareEnabled = false;
@@ -7020,7 +7050,7 @@ function hostMaxProfileIndex() {
 function customTopProfile() {
   return videoQuality.customTopLevel({
     profiles,
-    preset: cameraQualityPresets[selectedCameraQuality] || cameraQualityPresets[lastCameraQuality],
+    preset: limitedCameraPreset(selectedCameraQuality) || limitedCameraPreset(lastCameraQuality),
     fpsCap: videoQuality.capNumber("videoFps", userVideoCaps.videoFps),
     bitrateCap: videoQuality.capNumber("videoBitrate", userVideoCaps.videoBitrate),
     hostLimits,
@@ -7032,19 +7062,32 @@ function customTopProfile() {
 // The steps the adaptation ladder moves through: Automatic's built-in steps,
 // or the Custom ladder (built-in steps below the participant's top, then it).
 function activeLadder() {
+  // Custom fixed holds the participant's limits: its ladder is that one step.
+  if (profile.value === "custom-fixed") {
+    const top = customTopProfile();
+    return top ? [top] : [];
+  }
   if (profile.value === "custom") return videoQuality.customLadder(profiles, customTopProfile());
   return profiles.slice(0, automaticProfileCount);
 }
 
-// Automatic and Custom adapt to the network; the fixed profiles do not.
+// Automatic and Custom adapt to the network; the fixed profiles and Custom
+// fixed do not.
 function isAdaptiveProfile() {
   return profile.value === "auto" || profile.value === "custom";
+}
+
+// Two upload qualities are built from the participant's own limits (camera
+// resolution, frame rate, max bitrate): Custom adapts below them, Custom
+// fixed holds them whatever the network does.
+function usesCustomLimits(value) {
+  return value === "custom" || value === "custom-fixed";
 }
 
 // The capture frame rate the Custom profile asks of the camera, or null to
 // keep the camera quality's own rate.
 function customCaptureFps() {
-  return profile.value === "custom" ? customTopProfile()?.fps ?? null : null;
+  return usesCustomLimits(profile.value) ? customTopProfile()?.fps ?? null : null;
 }
 
 function refreshCameraConstraints() {
@@ -7054,7 +7097,7 @@ function refreshCameraConstraints() {
 function resolveVideoProfile(name, targetStream = localStream) {
   const forScreen = targetStream === screenStream;
   let selected;
-  if (name === "custom") {
+  if (usesCustomLimits(name)) {
     // The ladder shrinks when a ceiling, the camera quality or a server limit
     // drops; the level is pulled into it here so no caller can index past it.
     const ladder = activeLadder();
@@ -7073,11 +7116,11 @@ function resolveVideoProfile(name, targetStream = localStream) {
   const selectedIndex = selected ? profiles.findIndex((item) => item.name === selected.name) : -1;
   const maximumIndex = hostMaxProfileIndex();
   const capped = maximumIndex >= 0 && selectedIndex > maximumIndex ? profiles[maximumIndex] : selected;
-  const requested = applyServerDefaults(capped, hostDefaults, serverDefaultProfile && name !== "auto" && name !== "custom");
+  const requested = applyServerDefaults(capped, hostDefaults, serverDefaultProfile && name !== "auto" && name !== "custom" && name !== "custom-fixed");
   if (!requested) return null;
-  const cameraPreset = forScreen ? undefined : cameraQualityPresets[selectedCameraQuality];
+  const cameraPreset = forScreen ? undefined : limitedCameraPreset(selectedCameraQuality);
   // In Custom the frame-rate ceiling replaces the camera quality's bundled rate.
-  const capturePreset = cameraPreset && name === "custom" ? { ...cameraPreset, fps: customCaptureFps() || cameraPreset.fps } : cameraPreset;
+  const capturePreset = cameraPreset && usesCustomLimits(name) ?{ ...cameraPreset, fps: customCaptureFps() || cameraPreset.fps } : cameraPreset;
   let bitrate = Math.min(requested.bitrate, hostLimits.maxVideoBitrate);
   let fps = Math.min(requested.fps, hostLimits.maxVideoFPS, capturePreset?.fps || requested.fps);
   if (forScreen) {
@@ -7085,6 +7128,9 @@ function resolveVideoProfile(name, targetStream = localStream) {
       bitrate: videoQuality.capNumber("screenBitrate", userVideoCaps.screenBitrate),
       fps: videoQuality.capNumber("screenFps", userVideoCaps.screenFps)
     }));
+    // The server's screen share ceilings, when it sets any, bound the result.
+    if (hostLimits.maxScreenBitrate > 0) bitrate = Math.min(bitrate, hostLimits.maxScreenBitrate);
+    if (hostLimits.maxScreenFPS > 0) fps = Math.min(fps, hostLimits.maxScreenFPS);
   }
   const width = capturePreset ? Math.min(requested.width, capturePreset.width) : requested.width;
   const height = capturePreset ? Math.min(requested.height, capturePreset.height) : requested.height;
@@ -7130,8 +7176,8 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
   // not be overwritten by the one current at that time.
   const audioBitrate = resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate);
   if (effectiveProfile) {
-    const requestedLabel = name === "custom"
-      ? `custom (step: ${selected?.name === "custom" ? "top" : selected?.name || "unknown"})`
+    const requestedLabel = usesCustomLimits(name)
+      ? `${name} (step: ${selected?.name === "custom" ? "top" : selected?.name || "unknown"})`
       : selected?.name || "unknown";
     effectiveProfile.textContent =
       `Requested: ${requestedLabel}; effective: ${requested.name} ` +
@@ -7268,7 +7314,7 @@ profile.addEventListener("change", async () => {
     adaptationLevel = Math.min(adaptationLevel, automaticProfileCount - 1);
     poorSamples = 0;
     goodSamples = 0;
-  } else if (profile.value === "custom") {
+  } else if (usesCustomLimits(profile.value)) {
     adaptationLevel = activeLadder().length - 1;
     poorSamples = 0;
     goodSamples = 0;
@@ -7286,8 +7332,11 @@ profile.addEventListener("change", async () => {
 // select does (setting the select's value from code fires no change event):
 // stored, no server-default frame rate, fresh streaks, at the top step.
 function enterCustomProfile() {
-  profile.value = "custom";
-  writeStoredValue("meeting.bandwidthProfile", "custom");
+  // A limit changed under Custom fixed stays Custom fixed; from anywhere
+  // else it leads to Custom.
+  const next = profile.value === "custom-fixed" ? "custom-fixed" : "custom";
+  profile.value = next;
+  writeStoredValue("meeting.bandwidthProfile", next);
   serverDefaultProfile = false;
   climbBackoff.reset();
   poorSamples = 0;
@@ -7319,6 +7368,95 @@ function refreshVideoCapSelects() {
     select.value = userVideoCaps[kind];
   }
   if (receiveQualitySelect) receiveQualitySelect.value = receiveQualityCap;
+  refreshQualityOptionLimits();
+}
+
+// The camera preset in force for a quality: the chosen one, or the server's
+// maximum resolution when the choice is above it. Undefined for "off".
+function limitedCameraPreset(quality) {
+  const preset = cameraQualityPresets[quality];
+  const limit = cameraQualityPresets[hostLimits.maxCameraQuality];
+  return preset && limit && preset.height > limit.height ? limit : preset;
+}
+
+// The server's resolution and screen share limits and its starting values,
+// from /config and from a config_update. A key the server does not send (an
+// older server) leaves the setting as it was.
+function noteServerMediaSettings(source) {
+  if (cameraQualityPresets[source.max_camera_quality]) hostLimits.maxCameraQuality = source.max_camera_quality;
+  if (Number.isFinite(source.max_screen_fps) && source.max_screen_fps > 0) hostLimits.maxScreenFPS = source.max_screen_fps;
+  if (Number.isFinite(source.max_screen_bitrate) && source.max_screen_bitrate > 0) {
+    hostLimits.maxScreenBitrate = source.max_screen_bitrate;
+  }
+  if (cameraQualityPresets[source.default_camera_quality]) hostDefaults.cameraQuality = source.default_camera_quality;
+  // The default frame rate and audio bitrate can change from the admin page
+  // while a meeting runs, so a config_update carries them too.
+  if (Number.isFinite(source.default_video_fps) && source.default_video_fps > 0) hostDefaults.videoFPS = source.default_video_fps;
+  if (Number.isFinite(source.default_audio_bitrate) && source.default_audio_bitrate > 0) {
+    hostDefaults.audioBitrate = source.default_audio_bitrate;
+  }
+  for (const [key, name] of [
+    ["default_video_bitrate", "videoBitrate"],
+    ["default_screen_fps", "screenFPS"],
+    ["default_screen_bitrate", "screenBitrate"]
+  ]) {
+    if (Number.isFinite(source[key]) && source[key] >= 0) hostDefaults[name] = source[key];
+  }
+}
+
+// A starting value from the server applies only where the participant has
+// never chosen: a saved choice always wins, and so does a camera turned off.
+function applyServerDefaultChoices() {
+  if (hostDefaults.cameraQuality && selectedCameraQuality !== "off" && readStoredValue("meeting.cameraQuality") === null) {
+    selectedCameraQuality = hostDefaults.cameraQuality;
+    lastCameraQuality = selectedCameraQuality;
+    if (cameraQuality) cameraQuality.value = selectedCameraQuality;
+  }
+  for (const [kind, value] of [
+    ["videoBitrate", hostDefaults.videoBitrate],
+    ["screenFps", hostDefaults.screenFPS],
+    ["screenBitrate", hostDefaults.screenBitrate]
+  ]) {
+    if (readStoredValue(videoCapStorageKeys[kind]) !== null) continue;
+    userVideoCaps[kind] = value > 0 ? videoQuality.nearestCapOption(kind, value) : "auto";
+  }
+}
+
+// A choice the server's limits rule out stays listed, but disabled and
+// marked, so the row shows why it cannot be picked.
+function markServerLimit(option, allowed) {
+  option.disabled = !allowed;
+  option.textContent = option.textContent.replace(/ \(server limit\)$/, "") + (allowed ? "" : " (server limit)");
+}
+
+// The tallest camera picture the server allows: its maximum video quality's
+// height, and its maximum camera resolution when it sets one.
+function maxCameraHeight() {
+  const limitProfile = profiles[hostMaxProfileIndex()];
+  const qualityHeight = limitProfile ? limitProfile.height : Infinity;
+  const resolutionHeight = cameraQualityPresets[hostLimits.maxCameraQuality]?.height ?? Infinity;
+  return Math.min(qualityHeight, resolutionHeight);
+}
+
+// Upload quality, resolution and audio upload quality follow the server's
+// limits the way the frame-rate and bitrate rows do. Automatic, Custom and
+// Off are never limited: they resolve under the limits by themselves.
+function refreshQualityOptionLimits() {
+  const maxIndex = hostMaxProfileIndex();
+  for (const option of profile.options) {
+    const index = profiles.findIndex((item) => item.name === option.value);
+    markServerLimit(option, !hostLimitsKnown || index < 0 || maxIndex < 0 || index <= maxIndex);
+  }
+  const maxHeight = maxCameraHeight();
+  for (const option of cameraQuality?.options || []) {
+    const preset = cameraQualityPresets[option.value];
+    markServerLimit(option, !hostLimitsKnown || !preset || preset.height <= maxHeight);
+  }
+  const maxAudio = Number(hostLimits.maxAudioBitrate);
+  for (const option of audioUploadQuality?.options || []) {
+    const bitrate = audioUploadQualityBitrates[option.value];
+    markServerLimit(option, !hostLimitsKnown || !(bitrate > 0) || !(maxAudio > 0) || bitrate <= maxAudio);
+  }
 }
 
 // The server's limits arrived or changed: the Custom ladder and the select
@@ -7328,7 +7466,7 @@ function refreshVideoCapSelects() {
 // real top. A later config_update only keeps the level inside the ladder.
 function videoLimitsChanged({ toTop = false } = {}) {
   hostLimitsKnown = true;
-  if (profile.value === "custom") {
+  if (usesCustomLimits(profile.value)) {
     const top = activeLadder().length - 1;
     adaptationLevel = toTop ? top : Math.min(adaptationLevel, top);
   }
@@ -7373,7 +7511,7 @@ cameraQuality?.addEventListener("change", async () => {
   const value = cameraQualityOptions.includes(cameraQuality.value) ? cameraQuality.value : "360p";
   selectedCameraQuality = value;
   if (value !== "off") lastCameraQuality = value;
-  if (profile.value === "custom") adaptationLevel = activeLadder().length - 1;
+  if (usesCustomLimits(profile.value)) adaptationLevel = activeLadder().length - 1;
   refreshCameraConstraints();
   writeStoredValue("meeting.cameraQuality", value);
   if (value === "off") {
@@ -8327,7 +8465,7 @@ leave.addEventListener("click", () => {
   participantPage = 0;
   focusedParticipantID = undefined;
   profile.value = nextSelection.value;
-  if (profile.value === "custom") adaptationLevel = activeLadder().length - 1;
+  if (usesCustomLimits(profile.value)) adaptationLevel = activeLadder().length - 1;
   cameraQuality.value = selectedCameraQuality;
   syncBandwidthGroupHint();
   audioOnly.checked = audioOnlyPreference;
