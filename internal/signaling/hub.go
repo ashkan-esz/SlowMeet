@@ -334,6 +334,11 @@ func (h *Hub) VideoDrops() metrics.VideoDropSnapshot {
 	return h.router.VideoDrops()
 }
 
+// VideoLatency reports the delay the media router's video pacer added.
+func (h *Hub) VideoLatency() metrics.VideoLatencySnapshot {
+	return h.router.VideoLatency()
+}
+
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closed = true

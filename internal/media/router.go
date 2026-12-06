@@ -659,6 +659,11 @@ func (r *Router) VideoDrops() metrics.VideoDropSnapshot {
 	return r.videoDrops.Snapshot()
 }
 
+// VideoLatency reports the delay the video pacer added, as histograms.
+func (r *Router) VideoLatency() metrics.VideoLatencySnapshot {
+	return r.videoDrops.Latency()
+}
+
 func (r *Router) newTarget(track *pion.TrackLocalStaticRTP, pub *publication) *publicationTarget {
 	target := newPublicationTarget(track, targetQueueDepth(pub.remote))
 	if pub.remote != nil && pub.remote.Kind() == pion.RTPCodecTypeAudio {
@@ -2152,13 +2157,17 @@ func (r *Router) reportPublicationReadStop(pub *publication, err error) {
 }
 
 func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, stop <-chan struct{}) {
+	pub.limiter.wakeLate = pub.videoDrops.PacerWakeLate()
 	for {
 		select {
 		case <-stop:
 			return
 		case frame := <-frames:
+			dequeuedAt := time.Now()
 			if frame.repairTargets == nil && !frame.queuedAt.IsZero() {
-				pub.videoDrops.ObserveFrameQueue(len(frames)+1, time.Since(frame.queuedAt))
+				waited := dequeuedAt.Sub(frame.queuedAt)
+				pub.videoDrops.ObserveFrameQueue(len(frames)+1, waited)
+				pub.videoDrops.ObserveFrameWait(frame.keyFrame, waited)
 			}
 			// The camera-layer selection can only change per frame, not per
 			// packet; resolve the target list and any layer transitions once.
@@ -2231,8 +2240,14 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 			if frame.recycle {
 				pub.framePackets.put(frame.packets)
 			}
-			if frame.keyFrame && frame.repairTargets == nil {
-				pub.lastKeyFrameSent.Store(time.Now().UnixNano())
+			if frame.repairTargets == nil {
+				sentAt := time.Now()
+				if !frame.queuedAt.IsZero() {
+					pub.videoDrops.ObserveFrameSend(frame.keyFrame, sentAt.Sub(dequeuedAt))
+				}
+				if frame.keyFrame {
+					pub.lastKeyFrameSent.Store(sentAt.UnixNano())
+				}
 			}
 			// A receiver just started receiving this publication's layer
 			// mid-GOP; ask its publisher for a keyframe so the tile recovers
@@ -2255,8 +2270,14 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 // frame reached the viewers 12 s late (B22 in docs/network-testing.md). The
 // limit still holds for a sender's average; only a backlog, such as the one a
 // keyframe leaves behind, is sent above it, and never above twice.
+//
+// The catch-up starts at 100 ms. At 250 ms, a sender a few percent over the
+// limit settled at a steady quarter of a second behind, and every frame queued
+// behind a large keyframe waited that long before its own catch-up began:
+// production showed waits of 358 ms on a host shared with other traffic. The
+// 2x ceiling, not this threshold, is what bounds the bursts.
 const (
-	videoCatchUpAfter     = 250 * time.Millisecond
+	videoCatchUpAfter     = 100 * time.Millisecond
 	videoCatchUpFastAfter = time.Second
 )
 
@@ -2835,8 +2856,11 @@ type bitrateLimiter struct {
 	// pacerTimer is owned by the publication's single pacer goroutine and
 	// reused across waitForBytes calls instead of allocating one per packet.
 	pacerTimer *time.Timer
-	maxFPS     int
-	haveFrame  bool
+	// wakeLate, when set, records how much later than asked pacerTimer
+	// fired. Like pacerTimer it belongs to the pacer goroutine, which sets it.
+	wakeLate  *metrics.LatencyHistogram
+	maxFPS    int
+	haveFrame bool
 	// nextFrameDue is the RTP timestamp at which the FPS gate's schedule
 	// expects the next frame; see allowFrame.
 	nextFrameDue        uint32
@@ -2937,6 +2961,10 @@ func (l *bitrateLimiter) waitForBytes(bytes int, stop <-chan struct{}) bool {
 		}
 		l.mu.Unlock()
 
+		var armed time.Time
+		if l.wakeLate != nil {
+			armed = time.Now()
+		}
 		if l.pacerTimer == nil {
 			l.pacerTimer = time.NewTimer(wait)
 		} else {
@@ -2952,6 +2980,9 @@ func (l *bitrateLimiter) waitForBytes(bytes int, stop <-chan struct{}) bool {
 			}
 			return false
 		case <-l.pacerTimer.C:
+		}
+		if l.wakeLate != nil {
+			l.wakeLate.Observe(time.Since(armed) - wait)
 		}
 		if oversizedPacket {
 			l.mu.Lock()

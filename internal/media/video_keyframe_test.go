@@ -251,15 +251,52 @@ func TestASenderALittleOverTheRateDoesNotFallBehind(t *testing.T) {
 	// it once headers are counted; this one is 30% over, for three seconds.
 	// At the plain rate the queue would be 0.7 s behind by the end and keep
 	// falling; the pacer must catch up instead.
+	drops := sendOverThePacedRate(t, 130, 3*time.Second)
+	got := drops.Snapshot()
+	if got.FrameWaitMax > 600*time.Millisecond || got.FramesQueueFull != 0 {
+		t.Fatalf("after three seconds 30%% over the rate: longest wait %v, %d frames dropped; want under 600ms and none",
+			got.FrameWaitMax, got.FramesQueueFull)
+	}
+	if got.FrameQueuePeak == 0 {
+		t.Fatal("the frame queue's peak was not recorded")
+	}
+	latency := drops.Latency()
+	if latency.FrameWaitDelta.Count == 0 || latency.FrameSendDelta.Count == 0 {
+		t.Fatalf("frame wait and send histograms were not fed: wait %d, send %d observations",
+			latency.FrameWaitDelta.Count, latency.FrameSendDelta.Count)
+	}
+	if latency.PacerWakeLate.Count == 0 {
+		t.Fatal("the pacer's timer lateness was not recorded")
+	}
+}
+
+// A sender 10% over the limit for four seconds would be 0.4 s behind at the
+// plain rate. With the catch-up at 250 ms it settled a quarter of a second
+// behind; the catch-up now starts at 100 ms, so the wait stays near that.
+func TestASenderSlightlyOverTheRateStaysCloseToLive(t *testing.T) {
+	t.Parallel()
+	drops := sendOverThePacedRate(t, 110, 4*time.Second)
+	t.Logf("longest wait %v", drops.Snapshot().FrameWaitMax)
+	if got := drops.Snapshot(); got.FrameWaitMax > 200*time.Millisecond || got.FramesQueueFull != 0 {
+		t.Fatalf("four seconds 10%% over the rate: longest wait %v, %d frames dropped; want under 200ms and none",
+			got.FrameWaitMax, got.FramesQueueFull)
+	}
+}
+
+// sendOverThePacedRate runs a 60 fps sender at percent of a 3 Mbps pacer's
+// rate for the given time through forwardVideoFrames, and returns what the
+// pacer recorded.
+func sendOverThePacedRate(t *testing.T, percent int, duration time.Duration) *metrics.VideoDrops {
+	t.Helper()
 	const rate = 3_000_000 / 8
 	const fps = 60
-	var drops metrics.VideoDrops
+	drops := new(metrics.VideoDrops)
 	router := NewRouter()
 	target := newPublicationTarget(nil, targetVideoQueueDepth)
 	pub := &publication{
 		tracks:     map[string]*publicationTarget{"receiver": target},
 		limiter:    newBitrateLimiterAt(rate, time.Now),
-		videoDrops: &drops,
+		videoDrops: drops,
 	}
 	frames := make(chan videoFrame, maxQueuedVideoFrames)
 	stop, finished := make(chan struct{}), make(chan struct{})
@@ -281,11 +318,11 @@ func TestASenderALittleOverTheRateDoesNotFallBehind(t *testing.T) {
 	var frame videoFrameBuffer
 	var history videoFrameHistory
 	const packetsPerFrame = 7
-	payload := rate*13/10/fps/packetsPerFrame - 12
+	payload := rate*percent/100/fps/packetsPerFrame - 12
 	sequence := uint16(1)
 	ticker := time.NewTicker(time.Second / fps)
 	defer ticker.Stop()
-	for index := 0; index < 3*fps; index++ {
+	for index := 0; index < int(duration.Seconds()*fps); index++ {
 		<-ticker.C
 		for part := 0; part < packetsPerFrame; part++ {
 			queueVideoPacket(pub, &frame, &history, frames, &rtp.Packet{
@@ -296,14 +333,7 @@ func TestASenderALittleOverTheRateDoesNotFallBehind(t *testing.T) {
 			sequence++
 		}
 	}
-	got := drops.Snapshot()
-	if got.FrameWaitMax > 600*time.Millisecond || got.FramesQueueFull != 0 {
-		t.Fatalf("after three seconds 30%% over the rate: longest wait %v, %d frames dropped; want under 600ms and none",
-			got.FrameWaitMax, got.FramesQueueFull)
-	}
-	if got.FrameQueuePeak == 0 {
-		t.Fatal("the frame queue's peak was not recorded")
-	}
+	return drops
 }
 
 // keyFrameRetryDelayOfRole is the repeat delay of a publication of the given

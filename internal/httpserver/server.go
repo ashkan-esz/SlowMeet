@@ -22,6 +22,7 @@ import (
 
 	"SlowMeet/internal/config"
 	"SlowMeet/internal/meeting"
+	"SlowMeet/internal/metrics"
 	"SlowMeet/internal/ratelimit"
 	"SlowMeet/internal/signaling"
 	webassets "SlowMeet/web"
@@ -287,6 +288,15 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		buf = appendMetric(buf, "slowmeet_video_keyframes_total", videoDrops.KeyFrames)
 		buf = appendMetric(buf, "slowmeet_video_frame_queue_peak_frames", videoDrops.FrameQueuePeak)
 		buf = appendMetric(buf, "slowmeet_video_frame_wait_max_ms", videoDrops.FrameWaitMax.Milliseconds())
+		// The pacer's delay as histograms: time a frame waited in the queue,
+		// time it then took to send, by frame kind; and the pacer timer's
+		// lateness, which grows when the host's CPU is contended.
+		videoLatency := hub.VideoLatency()
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_wait_ms", `kind="delta",`, videoLatency.FrameWaitDelta)
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_wait_ms", `kind="key",`, videoLatency.FrameWaitKey)
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_send_ms", `kind="delta",`, videoLatency.FrameSendDelta)
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_send_ms", `kind="key",`, videoLatency.FrameSendKey)
+		buf = appendLatencyHistogram(buf, "slowmeet_video_pacer_wake_late_ms", "", videoLatency.PacerWakeLate)
 		relayed := hub.RTCPRelay()
 		buf = appendMetric(buf, "slowmeet_rtcp_relayed_batches_total", relayed.Batches)
 		buf = appendMetric(buf, "slowmeet_rtcp_forwarded_batches_total", relayed.ForwardedBatches)
@@ -922,6 +932,46 @@ func appendMetric[T metricInteger](buf []byte, name string, v T) []byte {
 	buf = append(buf, ' ')
 	buf = appendMetricInteger(buf, v)
 	return append(buf, '\n')
+}
+
+// appendLatencyHistogram appends a Prometheus histogram in milliseconds:
+// cumulative _bucket lines, then _sum and _count. labels is empty or ends in a
+// comma, ready for le to follow.
+func appendLatencyHistogram(buf []byte, name, labels string, h metrics.LatencyHistogramSnapshot) []byte {
+	for i, bound := range metrics.LatencyBucketsMs {
+		buf = append(buf, name...)
+		buf = append(buf, "_bucket{"...)
+		buf = append(buf, labels...)
+		buf = append(buf, `le="`...)
+		buf = strconv.AppendInt(buf, bound, 10)
+		buf = append(buf, `"} `...)
+		buf = strconv.AppendUint(buf, h.Buckets[i], 10)
+		buf = append(buf, '\n')
+	}
+	buf = append(buf, name...)
+	buf = append(buf, "_bucket{"...)
+	buf = append(buf, labels...)
+	buf = append(buf, `le="+Inf"} `...)
+	buf = strconv.AppendUint(buf, h.Count, 10)
+	buf = append(buf, '\n')
+	plain := strings.TrimSuffix(labels, ",")
+	for _, part := range []string{"_sum", "_count"} {
+		buf = append(buf, name...)
+		buf = append(buf, part...)
+		if plain != "" {
+			buf = append(buf, '{')
+			buf = append(buf, plain...)
+			buf = append(buf, '}')
+		}
+		buf = append(buf, ' ')
+		if part == "_sum" {
+			buf = strconv.AppendFloat(buf, float64(h.Sum.Microseconds())/1000, 'f', 3, 64)
+		} else {
+			buf = strconv.AppendUint(buf, h.Count, 10)
+		}
+		buf = append(buf, '\n')
+	}
+	return buf
 }
 
 func withSecurityHeaders(next http.Handler) http.Handler {

@@ -19,6 +19,72 @@ type VideoDrops struct {
 	queuePeak   atomic.Int64
 	waitMax     atomic.Int64
 	keyFrames   atomic.Uint64
+
+	// Indexed by frameKind: how long frames waited for the pacer, how long
+	// the pacer then took to hand all of a frame's packets to the receivers,
+	// and how late the pacer's own timer woke.
+	frameWait     [2]LatencyHistogram
+	frameSend     [2]LatencyHistogram
+	pacerWakeLate LatencyHistogram
+}
+
+func frameKind(keyFrame bool) int {
+	if keyFrame {
+		return 1
+	}
+	return 0
+}
+
+// VideoLatencySnapshot is the delay the SFU's video pacer added, by frame
+// kind, as histograms. It is kept apart from VideoDropSnapshot so a test that
+// compares drop counts is not disturbed by frames that were forwarded.
+type VideoLatencySnapshot struct {
+	FrameWaitDelta LatencyHistogramSnapshot
+	FrameWaitKey   LatencyHistogramSnapshot
+	FrameSendDelta LatencyHistogramSnapshot
+	FrameSendKey   LatencyHistogramSnapshot
+	// PacerWakeLate is how much later than asked the pacer's timer fired. On
+	// a host whose CPU is contended it grows while the rate limit does not
+	// explain the delay.
+	PacerWakeLate LatencyHistogramSnapshot
+}
+
+// ObserveFrameWait records how long a frame waited in the pacing queue.
+func (m *VideoDrops) ObserveFrameWait(keyFrame bool, waited time.Duration) {
+	if m != nil {
+		m.frameWait[frameKind(keyFrame)].Observe(waited)
+	}
+}
+
+// ObserveFrameSend records how long the pacer took to send a whole frame once
+// it left the queue. For a keyframe this is most of its delay, and it holds
+// every frame behind it.
+func (m *VideoDrops) ObserveFrameSend(keyFrame bool, took time.Duration) {
+	if m != nil {
+		m.frameSend[frameKind(keyFrame)].Observe(took)
+	}
+}
+
+// PacerWakeLate is the histogram a video pacer records its timer lateness in.
+// Nil when m is nil.
+func (m *VideoDrops) PacerWakeLate() *LatencyHistogram {
+	if m == nil {
+		return nil
+	}
+	return &m.pacerWakeLate
+}
+
+func (m *VideoDrops) Latency() VideoLatencySnapshot {
+	if m == nil {
+		return VideoLatencySnapshot{}
+	}
+	return VideoLatencySnapshot{
+		FrameWaitDelta: m.frameWait[0].Snapshot(),
+		FrameWaitKey:   m.frameWait[1].Snapshot(),
+		FrameSendDelta: m.frameSend[0].Snapshot(),
+		FrameSendKey:   m.frameSend[1].Snapshot(),
+		PacerWakeLate:  m.pacerWakeLate.Snapshot(),
+	}
 }
 
 type VideoDropSnapshot struct {
