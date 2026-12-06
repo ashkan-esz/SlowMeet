@@ -157,6 +157,29 @@
     return (tallEnough || allowed[allowed.length - 1])[0];
   }
 
+  // What an upload quality costs at most, video and audio together. Automatic
+  // and Custom adapt below the figure; the others send up to it.
+  function uploadEstimateLabel(bitsPerSecond, adaptive) {
+    if (!(bitsPerSecond > 0)) return "";
+    return `${adaptive ? "adapts, up to" : "up to"} ${formatBitrate(bitsPerSecond)}`;
+  }
+
+  // How much less data a codec needs than H.264 for the same picture, in
+  // percent. These are rule-of-thumb figures from published codec
+  // comparisons, not measurements of this app, and a real-time encoder
+  // reaches less of the gain; the text says "about" for that reason. The
+  // upload budget does not change with the codec: a better codec gives a
+  // better picture inside the same budget.
+  const codecDataSaving = Object.freeze({ av1: 40, vp9: 30, vp8: 0, h264: 0 });
+
+  function codecEfficiencyLabel(codec) {
+    const key = String(codec || "").toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(codecDataSaving, key)) return "";
+    if (key === "h264") return "the baseline the others are compared with";
+    const saving = codecDataSaving[key];
+    return saving > 0 ? `about ${saving}% less data than H.264 for the same picture` : "about the same data as H.264";
+  }
+
   // Screen share and audio keep an Automatic of their own. A row left on it
   // names Automatic and what that comes to now. A value that is not
   // Automatic is passed as null and leaves the row showing its own choice.
@@ -173,6 +196,8 @@
     automaticChoiceLabels,
     automaticRowLabels,
     cameraQualityForHeight,
+    codecEfficiencyLabel,
+    uploadEstimateLabel,
     capOptions,
     normalizeCap,
     capNumber,

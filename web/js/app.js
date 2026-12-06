@@ -2566,6 +2566,9 @@ function refreshVideoCodecUI() {
         option.value = codec;
         option.textContent = supported ? codecLabel(codec) : `${codecLabel(codec)} (not supported on this device)`;
         option.disabled = !supported;
+        // A codec the device can use says how it compares; the row shows an
+        // option's title under its name.
+        if (supported) option.title = videoQuality.codecEfficiencyLabel(codec);
         return option;
       }));
     }
@@ -3763,6 +3766,9 @@ function syncAutomaticRowValues() {
       select.dataset.pickerChosenNote = select === cameraQuality ? "your maximum" : "your limit in Custom";
     }
   }
+  // The estimates in the quality list move with the limits and the audio
+  // choice, so they are refreshed on the same occasions.
+  refreshUploadEstimates();
   // Screen share and audio have an Automatic of their own, whatever the
   // upload quality. A row left on it shows what that comes to now.
   const screen = resolveVideoProfile(profile.value, screenStream);
@@ -7517,6 +7523,36 @@ function refreshQualityOptionLimits() {
   for (const option of audioUploadQuality?.options || []) {
     const bitrate = audioUploadQualityBitrates[option.value];
     markServerLimit(option, !hostLimitsKnown || !(bitrate > 0) || !(maxAudio > 0) || bitrate <= maxAudio);
+  }
+  refreshUploadEstimates();
+}
+
+// What an upload quality sends at most, video and audio together, under the
+// server's limits. Automatic and Custom adapt below it.
+function uploadEstimate(value) {
+  const total = (step) => Math.min(step.bitrate, hostLimits.maxVideoBitrate) +
+    resolveAudioUploadBitrate(selectedAudioUploadQuality, step.audioBitrate, hostLimits.maxAudioBitrate);
+  if (value === "auto") {
+    const maxIndex = hostMaxProfileIndex();
+    const top = profiles[Math.min(automaticProfileCount - 1, maxIndex >= 0 ? maxIndex : automaticProfileCount - 1)];
+    return top ? { bitrate: total(top), adaptive: true } : null;
+  }
+  if (usesCustomLimits(value)) {
+    const top = customTopProfile();
+    return top ? { bitrate: total(top), adaptive: value === "custom" } : null;
+  }
+  const step = profiles.find((item) => item.name === value);
+  return step ? { bitrate: total(step), adaptive: false } : null;
+}
+
+// Each upload quality carries that figure as its option title, which the row
+// shows under the option's name. A choice the server rules out keeps its
+// "server limit" mark in that place.
+function refreshUploadEstimates() {
+  for (const option of profile.options) {
+    const estimate = option.disabled ? null : uploadEstimate(option.value);
+    const title = estimate ? videoQuality.uploadEstimateLabel(estimate.bitrate, estimate.adaptive) : "";
+    if (option.title !== title) option.title = title;
   }
 }
 

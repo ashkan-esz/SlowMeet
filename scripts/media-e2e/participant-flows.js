@@ -546,7 +546,7 @@ const scenarios = [
       // "c" opens chat as a page shortcut; inside an open list it is type-ahead.
       await page.keyboard.press("c");
       assert.equal(await page.evaluate(() =>
-        document.querySelector("#profile + .picker .picker__option.is-active")?.textContent), "Custom (my limits)",
+        document.querySelector("#profile + .picker .picker__option.is-active .picker__option-label")?.textContent), "Custom (my limits)",
       "a letter should move to the option that starts with it");
       assert.equal(await sidebarOpen(), true, "type-ahead must not trigger the page's chat shortcut");
       await page.keyboard.press("Home");
@@ -561,7 +561,19 @@ const scenarios = [
         "a list choice should reach the app's change handler");
 
       await profileButton.click();
-      await page.locator("#profile + .picker .picker__option", { hasText: /^Automatic$/ }).click();
+      // Each quality says what it sends at most, and each codec how it
+      // compares; both sit under the option's name.
+      const optionDetail = (id, label) => page.evaluate(([selectID, name]) =>
+        [...document.querySelectorAll(`#${selectID} + .picker .picker__option`)]
+          .find((item) => item.querySelector(".picker__option-label")?.textContent === name)
+          ?.querySelector(".picker__option-detail")?.textContent, [id, label]);
+      assert.match(await optionDetail("profile", "High"), /^up to [\d.]+ (kbps|Mbps)$/, "a fixed quality should show its upload");
+      assert.match(await optionDetail("profile", "Automatic"), /^adapts, up to [\d.]+ (kbps|Mbps)$/,
+        "Automatic should show the most it sends");
+      const codecDetails = await page.evaluate(() =>
+        [...document.querySelectorAll("#video-codec + .picker .picker__option-detail")].map((item) => item.textContent));
+      assert.ok(codecDetails.some((text) => /H\.264/.test(text)), "codec options should say how they compare");
+      await page.locator("#profile + .picker .picker__option-label", { hasText: /^Automatic$/ }).click();
       assert.equal(await page.locator("#profile").inputValue(), "auto", "an option click should set the select");
       await fixture.assertPeersConnected("settings pickers");
     }

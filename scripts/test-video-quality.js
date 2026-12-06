@@ -261,6 +261,27 @@ assert.match(app, /videoQuality\.cameraQualityForHeight\(cameraQualityPresets, s
 assert.match(app, /if \(quality && selectedCameraQuality !== "off" && quality !== selectedCameraQuality\) \{/,
   "a camera that is off must stay off when the quality changes");
 
+// Each upload quality says what it sends at most; each codec says how it
+// compares with H.264. Both are shown under the option's name.
+const { uploadEstimateLabel, codecEfficiencyLabel } = require("../web/js/video-quality.js");
+assert.equal(uploadEstimateLabel(746000, false), "up to 746 kbps", "a fixed quality sends up to its budget");
+assert.equal(uploadEstimateLabel(746000, true), "adapts, up to 746 kbps", "an adaptive quality says that it adapts");
+assert.equal(uploadEstimateLabel(3096000, false), "up to 3.1 Mbps", "a large budget is written in Mbps");
+assert.equal(uploadEstimateLabel(0, false), "", "no budget, no label");
+assert.equal(uploadEstimateLabel(undefined, true), "");
+assert.match(codecEfficiencyLabel("av1"), /^about \d+% less data than H\.264/, "AV1 is compared with H.264");
+assert.match(codecEfficiencyLabel("VP9"), /^about \d+% less data than H\.264/, "the codec name's case does not matter");
+assert.equal(codecEfficiencyLabel("vp8"), "about the same data as H.264");
+assert.equal(codecEfficiencyLabel("h264"), "the baseline the others are compared with");
+assert.equal(codecEfficiencyLabel("hevc"), "", "an unknown codec gets no figure");
+assert.equal(codecEfficiencyLabel(null), "");
+assert.ok(Number(/\d+/.exec(codecEfficiencyLabel("av1"))[0]) > Number(/\d+/.exec(codecEfficiencyLabel("vp9"))[0]),
+  "AV1 must be shown as saving more than VP9");
+assert.match(app, /if \(supported\) option\.title = videoQuality\.codecEfficiencyLabel\(codec\);/,
+  "a usable codec must carry its comparison");
+assert.match(app, /const estimate = option\.disabled \? null : uploadEstimate\(option\.value\);/,
+  "a quality the server rules out must keep its server-limit mark, not an estimate");
+
 // Screen share and audio keep an Automatic of their own: a row left on it
 // shows what that comes to, and a row with a chosen value is left alone.
 const { automaticChoiceLabels } = require("../web/js/video-quality.js");
