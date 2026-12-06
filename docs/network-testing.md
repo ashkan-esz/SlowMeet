@@ -348,15 +348,36 @@ what should change. Fixing an issue means flipping that assertion.
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
-- **Open, seen twice: the fast participant of `one-fast-three-bad-uplinks`
-  steps down once as the three bad links begin.** In the first two seconds
-  it reads about 10 % and then 6 % loss on its own link, two poor samples,
-  goes from level 3 to 2 and is back after five seconds; the check wants no
-  step ("stepped its ladder down 1 times with three bad uplinks (B1)").
-  Once in 8 strict runs with two requests for a lost packet (and a third
-  run with one such sample, 9.4 %), once in 9 runs with three, 8 of them
-  the scenario alone. The senders' own loss reaches the reader a moment
-  after the loss itself, it seems; not looked into further.
+- **Closed, a fault of the test: the fast participant of
+  `one-fast-three-bad-uplinks` stepped down once as the three bad links
+  began.** In the first two seconds it read about 10 % and then 6 % loss on
+  its own link, went from level 3 to 2 and was back after five seconds; the
+  check wants no step ("stepped its ladder down 1 times with three bad
+  uplinks (B1)"). Twice in the 35 runs of this scenario whose logs were
+  kept. The scenario put the three bad participants on their tiers by
+  deleting the root qdisc and building it again, the fast participant's
+  class with it, which drops what that participant has queued and takes
+  its 10 ms of delay away and back (measured before for `two-fast-two-bad`,
+  see `overrideFilterCommands` in `scripts/netem-tiers.js`). In the 35 runs
+  the fast participant read loss on its own link at second 1 or 2 in 32:
+  0.5 to 3.8 % in 27, 5 to 10.6 % in 5, the two that stepped down among
+  them (10.4 then 5.7 %, 10.6 then 5.7 %: one burst, read first in the
+  server's window in progress and then in the complete one). At no later
+  second in any run, with the three senders bad for all 40 s. The scenario
+  now adds only the three bad participants' filters and leaves the fast
+  one's alone: 9 of 9 runs of the scenario alone passed, 0 % at every
+  sample, the top level in 39 of 39. In the one run that kept its samples
+  all 52 took the loss from the server's measurement of that participant's
+  download (`downlink_quality`), which has nothing of any sender in it; the
+  loss of the earlier runs was on the fast participant's own link.
+  What is true of the earlier guess, that a sender's loss reaches the
+  reader a moment after the loss itself: second 1 is still marked critical
+  in 9 of 9. That mark is the pause condition, judged on the page's own
+  estimate from its streams, not the ladder's. In the kept run the three
+  audio streams read 24, 46 and 46 % loss in that second while the relayed
+  sender reports said 19, 3.5 and 0 %. It is one sample (one run had a
+  second, at second 38), a pause needs three in a row, and the fast
+  participant paused in none of the runs. Left as it is.
 
 - **Closed, a fault of the test: `fluctuating-link` timed out in its room
   setup once** ("page.waitForFunction: Timeout 15000ms exceeded" in

@@ -4386,6 +4386,7 @@ async function scenarioOneFastThreeBadUplinks() {
   const badRoles = ["P2", "P3", "P4"];
   const p1 = pages.get("P1");
   let armer;
+  let badArmer;
   let sampler;
   let b1Evidence = null;
   installRoomQdisc();
@@ -4397,10 +4398,13 @@ async function scenarioOneFastThreeBadUplinks() {
     await restartAutomaticLadders();
     await waitForTopAutomaticLevel("P1", 45000, "on the fast tier before the three uplinks turned bad");
 
-    armer.stopped = true;
-    clearRoomProfiles();
-    installRoomQdisc();
-    armer = armParticipantTiers(tierByRole);
+    // Only the three bad participants are moved; P1's class and filters stay
+    // as they are. Deleting the root qdisc and building it again drops what
+    // P1 has queued and takes its delay away and back (overrideFilterCommands
+    // in netem-tiers.js), and P1 read that as loss on its own link in the
+    // first two seconds: in 32 of 35 runs, 0.5 to 10.6 %, never later in the
+    // window, and twice enough for the step down this scenario forbids.
+    badArmer = armParticipantTiers(Object.fromEntries(badRoles.map((role) => [role, tierByRole[role]])));
     const impairedAt = Date.now();
     sampler = startAdaptationSampler(roles);
     await delay(15000);
@@ -4449,6 +4453,7 @@ async function scenarioOneFastThreeBadUplinks() {
     console.log(`[${tag}] P3 left alone: P1 kept its peer connection, its audio, and both remaining streams`);
   } finally {
     if (armer) armer.stopped = true;
+    if (badArmer) badArmer.stopped = true;
     clearRoomProfiles();
     if (sampler) {
       const sampled = await sampler.stop();
