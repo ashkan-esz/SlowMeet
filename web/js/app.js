@@ -1356,6 +1356,40 @@ function showToast(message, variant) {
   setTimeout(() => toast.remove(), 4000);
 }
 
+// The muted-speech warning is one toast with an Unmute action, not a stack of
+// plain lines: a repeat warning restarts its timer, and unmuting (here or from
+// the control bar) dismisses it.
+const mutedSpeechToastLifetimeMs = 6000;
+let mutedSpeechToast = null;
+let mutedSpeechToastTimer = 0;
+
+function dismissMutedSpeechToast() {
+  if (!mutedSpeechToast) return;
+  clearTimeout(mutedSpeechToastTimer);
+  mutedSpeechToast.remove();
+  mutedSpeechToast = null;
+}
+
+function showMutedSpeechToast() {
+  if (!toastRegion) return;
+  if (!mutedSpeechToast) {
+    const toast = document.createElement("div");
+    toast.className = "toast toast--muted-speech";
+    toast.innerHTML = `
+      <span class="toast__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 9.3V7a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5 2.2M5 11a7 7 0 0 0 11.5 5.4M19 11a7 7 0 0 1-.7 3M12 18v3M9 21h6M4 4l16 16"/></svg></span>
+      <span class="toast__body"><strong class="toast__title">You're muted</strong><span class="toast__text">Others can't hear you.</span></span>
+      <button type="button" class="toast__action">Unmute</button>`;
+    toast.querySelector(".toast__action").addEventListener("click", () => {
+      dismissMutedSpeechToast();
+      if (mic.getAttribute("aria-pressed") !== "true") mic.click();
+    });
+    mutedSpeechToast = toast;
+    toastRegion.append(toast);
+  }
+  clearTimeout(mutedSpeechToastTimer);
+  mutedSpeechToastTimer = setTimeout(dismissMutedSpeechToast, mutedSpeechToastLifetimeMs);
+}
+
 const fullscreenControls = [fullscreenToggle, mobileFullscreenToggle].filter(Boolean);
 const supportsMeetingFullscreen = Boolean(
   meeting &&
@@ -4177,7 +4211,8 @@ function runSpeakerDetection(timestamp) {
         speakerDeactivationHoldMs,
         mutedSpeechWarningRepeatIntervalMs
       );
-      if (shouldWarn) showToast("You're speaking, but your microphone is muted.", "warning");
+      if (shouldWarn) showMutedSpeechToast();
+      else if (!muted) dismissMutedSpeechToast();
     }
     if (aboveThreshold && !muted) {
       entry.quietSince = 0;
