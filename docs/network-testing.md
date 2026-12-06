@@ -378,6 +378,13 @@ what should change. Fixing an issue means flipping that assertion.
   sender reports said 19, 3.5 and 0 %. It is one sample (one run had a
   second, at second 38), a pause needs three in a row, and the fast
   participant paused in none of the runs. Left as it is.
+  B36 was expected to end it and did not: with the forwarded loss counted
+  across window edges, second 1 is marked critical in 4 of 5 runs (the
+  strict suite's and three of four runs of the scenario alone), with the
+  audio streams at 31 to 61 % and the relayed reports at 60, 33 and 8 %,
+  42, 0 and 38 %, 14, 48 and 27 % in the three kept samples. The reports
+  are no longer far under the streams as a whole, but one of the three is
+  still behind in each sample. Not looked into further.
 
 - **Closed, a fault of the test: `fluctuating-link` timed out in its room
   setup once** ("page.waitForFunction: Timeout 15000ms exceeded" in
@@ -532,7 +539,7 @@ what should change. Fixing an issue means flipping that assertion.
   keyframe not being wasted (above), and a share's bitrate cap that is not
   this far under what the link carries.
 
-- **Fixed: B1–B9 and B11–B35.** Their tests now enforce the fix without a gate.
+- **Fixed: B1–B9 and B11–B39.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -1390,6 +1397,119 @@ what should change. Fixing an issue means flipping that assertion.
     `TestNackGeneratorAsksASecondTimeSoonerWhileResendsAreQuick`,
     `TestNackGeneratorAsksEarlyOnlyWhileHalfTheLatestResendsWereQuick`,
     `TestNackGeneratorTimesOnlyResendsItAskedFor`.
+  - B36, the forwarded-loss meter missing what fell on the edge of its
+    window (B1's measurement, `internal/media/forward_loss.go`). Found by
+    reading, in a review of the video and measurement code on 7 December;
+    B37 to B39 come from the same review. A window was closed by the first
+    packet a second after it began and the next window began at that
+    packet, so the sequence numbers skipped between the two were expected
+    by neither. 50 packets 20 ms apart, 15 skipped with 300 ms of silence
+    across the one-second mark, 50 more: 0.0 % in both windows, where 15 of
+    115 were never forwarded. An outage of more than a second was never
+    counted at all. The receivers then charged that loss to their own
+    links, which is what the meter is there to prevent. The next window now
+    expects from the number after the last one the window before it
+    expected: 23.0 % for that case.
+    Counting a silence brought three things with it, each found by a
+    reviewer's probe and fixed with it:
+    - A publication is not forwarded while nobody is subscribed to it or
+      every receiver is on another simulcast layer, and its numbers run on.
+      Counted, the receiver that came back found the layer reported as
+      losing nearly everything, and every receiver caps a sender's camera
+      at low on such a report. The router now tells the meter which
+      packets it was not asked to forward (`forwardLoss.skip`, from
+      `forwardAudioSized` and the pacer), and the count carries on behind
+      the last of them. The note holds the sequence number, not only that
+      there was a stretch: a resend of a packet from inside the stretch,
+      forwarded first when the receiver was back, used a plain mark up
+      and left 16 of 23 counted as lost.
+    - The meter standing still, which it did before this change as well:
+      a stretch of more than half the sequence space reads as backwards,
+      every packet after it was taken for a late one, and the figure of
+      before the stretch was reported as current until the numbers came
+      round (25 537 packets, eight and a half minutes at 50 a second, in
+      the probe). A participant alone in a room for eleven minutes is such
+      a stretch for its audio. Gone with the note above.
+    - A window left open when the last receiver went away being handed to
+      the one that came back, minutes later, as the last complete window.
+      An in-order packet that comes two seconds or more after the one
+      before it now publishes nothing of the windows before it
+      (`forwardStaleAfter`); an outage it ends is said at once, since the
+      receivers count it with that packet.
+
+    A randomized probe by a reviewer, 3000 runs of packets, gaps, late
+    packets, stretches nobody was sent and silences against what a
+    receiver would count, the code before against the code now: the meter
+    standing still in 1193 runs before (35 s at worst) and none now; a
+    figure of 5 % or more with nothing lost in the last three seconds in
+    923 and 141; a second with 30 % or more really lost of which less than
+    half was reported in 1494 and 15.
+    What a call sees that it did not: after an outage of a sender's upload
+    of a second or more, that sender is reported at a high figure for two
+    seconds (91 % falling to 75 % after three seconds without a packet, in
+    the probe). Receivers no longer take the outage for their own link. In a
+    simulcast room they also cap that sender's camera at low for about
+    five seconds after it is back (read from the client code, not run in
+    a browser). With Opus DTX, one lost packet of a silent microphone
+    reads 25 to 33 % audio loss for about a second wherever it falls;
+    before, only where it fell inside a window.
+    Left: a resend from a stretch nobody was sent that is forwarded after
+    the first new packet can be counted in the window in progress (one
+    window, as before); a paused screen share's packets are not noted, a
+    screen's loss not being reported.
+    Unit tests and the reviewers' probes only; the strict four-person
+    suite passed 18 of 18 with it. It did not end the critical mark at
+    second 1 of `one-fast-three-bad-uplinks` (see the closed note above).
+    `TestForwardLossCountsGapOnWindowEdge`,
+    `TestForwardLossLatePacketsAroundEdgeGap`,
+    `TestForwardLossResendFromASkippedStretchDoesNotEndIt`,
+    `TestForwardLossGoesOnAfterAStretchOfHalfTheSequenceSpace`,
+    `TestForwardLossDropsWhatItHeldBeforeALongSilence`,
+    `TestAudioNobodyWasSentIsNotForwardedLoss`,
+    `TestVideoNobodyWasSentIsNotForwardedLoss`.
+  - B37, a keyframe that passed while nobody received it holding back the
+    next viewer's keyframe for up to five seconds. The arrival of a
+    keyframe's first packet was recorded, the pacer threw the frame away
+    for want of a receiver before recording that it went out, and so the
+    keyframe counted as on its way until `keyFrameArrivalLimit` ran out:
+    for a viewer who subscribed just after it the server's first request
+    was not sent, the repeats ended as answered and the viewer's own
+    request was refused (B23's rules, applied to a keyframe that was
+    gone). The pacer now forgets the arrival of a keyframe it finds no
+    receiver for (`keyFrameWentToNobody`), by the arrival time the frame
+    carries, so a newer keyframe that has begun to arrive meanwhile is
+    left alone. With that, a keyframe thrown away no longer ends a request
+    series, and the repeats for a simulcast layer whose receiver had
+    already moved off it asked for two more keyframes nobody would get
+    (three requests where there was one); the repeats now end when nobody
+    is selected on the layer. Read from the code and shown in unit tests,
+    not seen in a call.
+    `TestKeyFrameNobodyReceivedDoesNotHoldBackANewReceiver`,
+    `TestKeyFrameOfAnUnselectedLayerDoesNotHoldBackTheSwitchToIt`,
+    `TestKeyFrameNotYetTakenByThePacerStillHoldsRequestsBack`,
+    `TestKeyFrameArrivingBehindADiscardedOneIsStillComing`,
+    `TestKeyFrameWithoutItsEndThatNobodyReceivedIsNotComing`,
+    `TestKeyFrameRepeatsEndWhenNobodyIsLeftOnTheLayer`.
+  - B38, the download meter reporting an old window as fresh
+    (`internal/webrtc/downlink_meter.go`). The first transport-cc feedback
+    after a pause closed the window that was open before the pause and
+    published it, and with the time of the last feedback just renewed the
+    figure passed for current: 20 % loss from ten seconds ago, for about a
+    second, to a participant whose page acts on it (`downlink_quality`).
+    The feedback that ends two windows or more without any now starts the
+    measurement again and publishes neither the open window nor the last
+    complete one (`downlinkStaleAfter`, the age at which `quality` already
+    reported nothing). Unit tests only.
+    `TestDownlinkMeterDropsTheWindowFromBeforeAFeedbackGap`,
+    `TestDownlinkMeterDropsTheClosedWindowFromBeforeAFeedbackGap`.
+  - B39, the server's record of received packets marking the wrong one
+    (`nackReceiveLog.add` in `internal/webrtc/nack_generator.go`). A packet
+    512 or more behind the newest took the slot of a newer number that
+    shares its place in the log; if that newer packet was missing it was
+    never asked for. Such a packet is now ignored, as `addLate` already
+    did. Rare: it takes a packet more than 512 late, or a duplicate of
+    one. Unit tests only.
+    `TestNackGeneratorAsksForAPacketAfterOneFromBehindTheLogCame`.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
