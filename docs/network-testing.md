@@ -539,7 +539,20 @@ what should change. Fixing an issue means flipping that assertion.
   keyframe not being wasted (above), and a share's bitrate cap that is not
   this far under what the link carries.
 
-- **Fixed: B1–B9 and B11–B39.** Their tests now enforce the fix without a gate.
+- **Open, a participant can use up the server's memory: packets on
+  stream ids that were never negotiated.** Found on 7 December beside B40
+  to B42, shown between pion peers on one machine and not fixed. For RTP
+  or RTCP on an SSRC it does not know, the library opens a read stream,
+  and for RTP a goroutine that waits for a second packet. 4999 RTP
+  packets, each on a new SSRC, took the heap to 109 MB and the goroutines
+  from 62 to 5061, and neither came down in five idle seconds (about
+  14 KB and one goroutine a packet); 11 484 SSRCs named in RTCP kept
+  about 2.7 KB each. A browser does not do this; a participant with its
+  own client can, at a thousand datagrams a second. It is in pion's
+  handling of undeclared SSRCs, not in this repository's code: what the
+  library offers to bound it has not been looked at.
+
+- **Fixed: B1–B9 and B11–B44.** Their tests now enforce the fix without a gate.
   - B1, a participant on a good link blaming its own link: its own-link
     estimate is the minimum loss across inbound streams, and with every
     remote sender on a bad uplink there is no clean stream. In
@@ -1510,6 +1523,123 @@ what should change. Fixing an issue means flipping that assertion.
     did. Rare: it takes a packet more than 512 late, or a duplicate of
     one. Unit tests only.
     `TestNackGeneratorAsksForAPacketAfterOneFromBehindTheLogCame`.
+  - B40, a participant drawing hundreds of megabits of resends. Found in
+    a second pass over the review of 7 December, in which every finding
+    had to be shown by a probe on the running code and was then run again
+    by someone told to refute it; B41 to B44 come from the same pass.
+    The library's NACK responder answers every request a receiver sends
+    with whatever its buffer of the last 1024 packets still holds, as
+    often as it is asked, and nothing limited it: the router's limit on
+    what a participant is sent does not see resends. One RTCP datagram of
+    1400 bytes names 5848 packets. A participant receiving one stream
+    that sent 49 such datagrams in 5.3 s, all for the stream's newest
+    packets, drew 352 MB: about 537 Mbit/s out of the server for about
+    14 KB/s in, 5138 bytes for each byte, and a core spent on encrypting
+    them (two pion peers on one machine through the application's own
+    interceptors).
+    Each packet of a stream that goes out now earns the stream one
+    resend, up to the 1024 of the responder's buffer, which is also what
+    a stream starts with; each resend spends one, and one with nothing
+    left to spend is not sent (`resendLimiter` in
+    `internal/webrtc/resend_limit.go`). It sits where the responder
+    writes, so the requests themselves reach the responder and the
+    router's relay to the publisher as before, and a refused resend is
+    dropped, not held. The same flood through the peer's interceptor
+    chain, 1500 packets sent and 292 400 resends asked for: 2346 resent,
+    1.56 for each packet sent, against 268 204 with the limiter left out,
+    178.8 for each. A receiver losing 30 % of everything, resends
+    included, and asking again after every round trip up to ten times,
+    asks for 0.42 resends for each packet sent (1249 for 3000) and was
+    refused none; it would take a loss of more than half, kept up, to
+    meet the limit.
+    Not measured again between real peers with the limit in place. Not
+    limited: the responder still looks up every packet it is asked for,
+    which costs processor time and no bandwidth. The count of refused
+    resends is kept per peer and shown nowhere yet.
+    `TestResendFloodDrawsNoMoreThanWasSent`,
+    `TestResendFloodWithoutTheLimiter`,
+    `TestResendLimiterRefusesNothingAtThirtyPercentLoss`,
+    `TestResendLimiterBudget`.
+  - B41, a feedback packet of 40 bytes walked as 65 535 packets. A
+    transport-cc feedback says how many packets it reports on, and a
+    run of 8191 of them takes two bytes; the download meter walked every
+    one under its lock (`onFeedback` in
+    `internal/webrtc/downlink_meter.go`). 126 µs for such a packet, 35 of
+    them in a datagram: about 2.5 Mbit/s of feedback from one participant
+    held a core. The meter remembers what it sent in a ring of 8192, so
+    only the last 8192 of a feedback can be about a packet it still
+    knows; the ones before them are now stepped over, a run at a time.
+    16.5 µs for the same packet, what an honest feedback of 8192 costs.
+    Walking the first 8192 instead, the obvious bound, was tried and
+    taken out: after an outage a browser reports up to 32 766 packets
+    missing ahead of the first one that arrived, and the feedback that
+    ends the outage was then counted as 6359 lost and none received where
+    it was 8167 and 20.
+    `TestDownlinkMeterWalksNoMoreThanARingOfStatuses`,
+    `TestDownlinkMeterAccountsALongFeedbackAsItsLastRingOfStatuses`,
+    `TestDownlinkMeterAccountsTheFeedbackThatEndsALongOutage`.
+  - B42, a jump of the sequence number clearing the server's record of
+    received packets slot by slot (`nackReceiveLog.add`): up to 32 766
+    steps for one packet, for a record of 512 slots, under the stream's
+    lock. A jump of more than the record's size now clears it at once,
+    which is what the loop came to: 2.4 ns where it took 18 µs. The
+    library's own receiver report has a loop of the same kind and is left
+    as it is.
+    `TestNackReceiveLogJumpsAheadAsTheSlotBySlotLoopDid`,
+    `TestNackReceiveLogAFarJumpCostsNoMoreThanTheLogSize`.
+  - B43, a keyframe whose first packet came late holding back every
+    keyframe request for five seconds. The first packet of a keyframe,
+    lost on the publisher's upload and resent, reaches the server after
+    the rest of the frame has gone out (a frame is passed on at its last
+    packet, not held for a missing one). Its arrival was recorded as a
+    keyframe starting; the frame had gone out unmarked and so did the late
+    packet, so nothing ever recorded that the keyframe had gone out, and
+    it counted as on its way until `keyFrameArrivalLimit` ran out. A
+    viewer who joined, a receiver that switched to the layer, a receiver
+    that had lost part of the keyframe on its own download: none could get
+    one. Between real peers with a real resend, the request for a viewer
+    who joined 450 ms after such a keyframe reached the publisher 4.6 s
+    later, and at once with the packets in order. How often: the first
+    packet of a camera keyframe is lost as often as any packet of the
+    upload, one keyframe in ten at 10 %; not counted in a call.
+    The late first packet now goes out marked as the keyframe, which the
+    pacer records as it does one that goes out whole (`passOnLatePacket`,
+    `keyFrameForwarded` in `internal/media/video_repair.go`), and the
+    keyframe counts from when its first piece went out: a request made
+    between the pieces is still repeated, since that receiver has only
+    the one packet. A late first packet that is not passed on leaves no
+    record, and one that belongs to a keyframe older than the latest does
+    not move the latest's. Same test between real peers: 0 s.
+    Left, the same five seconds for a keyframe that arrives in order and
+    is then thrown away by the server itself (the frame-rate limit, a
+    full queue, a frame larger than the buffer): the server asks for
+    another at once in the first two cases, but a receiver's own request
+    is refused meanwhile.
+    `TestRouterAsksForAKeyFrameForAViewerJoiningAfterOneWhoseFirstPacketWasResent`,
+    `TestKeyFrameWhoseFirstPacketCameLateHasGoneOut`,
+    `TestKeyFrameLostWholeAndResentHasGoneOut`,
+    `TestKeyFrameLateFirstPacketNotPassedOnIsNotComing`,
+    `TestKeyFrameFirstPacketOfAnOlderOneLeavesTheNewerAlone`.
+  - B44, a shared screen shrinking itself while it was paused. While the
+    pause that protects audio has a share switched off, Chromium goes on
+    counting the frames of the screen and encodes none, which is exactly
+    what a starving encoder looks like to the share's sampler
+    (`web/js/screen-share-adaptation.js`): in Chromium 153, with a moving
+    screen, the size went to 1.5 after 10 s of pause, 2 after 20 s and 3
+    after 30 s, and a 1920x1080 share that had been paused for 35 s came
+    back at 640x360 and was at full size again about six minutes later.
+    The same samples, with nothing sent, read as a budget with room to
+    spare and raised the frame rate. Firefox counts about one frame a
+    second while paused and a screen that does not move offers none, so
+    neither shrank.
+    The sampler now passes no verdict on a sender that is switched off
+    (its track disabled, or every encoding inactive, which is all a share
+    started during a pause has), forgets what it had counted, and takes
+    the first sample after the resume as a baseline only. A sample that
+    throws no longer leaves the sampler silent for the rest of the share,
+    which a failed read of the sender's parameters did.
+    Shown with a faked sender; the fix has not been run in a browser.
+    `scripts/test-screen-share-adaptation.js`.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
