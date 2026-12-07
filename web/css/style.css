@@ -1533,7 +1533,9 @@ html:has(.meeting-shell:not([hidden])) #root {
 }
 .meeting-sidebar {
   display: none;
-  padding: 20px;
+  /* The cards inside carry their own 12px inset, so the panel keeps its
+     sides narrow and gives the width to the rows. */
+  padding: 20px 12px;
   overflow-y: auto;
   transform: none;
 }
@@ -1967,7 +1969,7 @@ button.control-button:disabled { color: var(--lm-text-subtle); background: trans
   .stage-status { inset-block-start: 10px; inset-inline-end: 10px; }
   .stage-action { width: 36px; min-height: 36px; padding: 0; justify-content: center; }
   .stage-action span { display: none; }
-  .meeting-sidebar { width: 100%; padding: 16px; }
+  .meeting-sidebar { width: 100%; padding: 16px 12px; }
   .connection-popover { inset-inline: 10px; width: auto; }
 }
 
