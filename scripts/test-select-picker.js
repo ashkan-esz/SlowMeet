@@ -19,7 +19,7 @@ assert.deepEqual(
   optionParts("TURN over TCP (rotating) (Not configured on this server)", "Not configured on this server", true),
   {label: "TURN over TCP (rotating)", detail: "Not configured on this server"},
   "only the reason is split off a name that has brackets of its own");
-assert.deepEqual(optionParts("3 Mbps (server limit)", "", true), {label: "3 Mbps", detail: "server limit"},
+assert.deepEqual(optionParts("375 kB/s (server limit)", "", true), {label: "375 kB/s", detail: "server limit"},
   "a disabled option's trailing brackets are its reason");
 assert.deepEqual(optionParts("Direct", "Blocked by the host", true), {label: "Direct", detail: "Blocked by the host"},
   "a title is the reason even when the text does not repeat it");

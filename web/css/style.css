@@ -1693,6 +1693,8 @@ html:has(.meeting-shell:not([hidden])) #root {
 .picker__option.is-active { background: var(--lm-surface-active); }
 .picker__option-label { grid-column: 2; min-width: 0; overflow-wrap: anywhere; }
 .picker__option-detail { grid-column: 2; color: var(--lm-text-muted); font-size: 11px; font-weight: 400; }
+.picker__list--inline-detail .picker__option { grid-template-columns: 14px minmax(0, 1fr) auto; }
+.picker__list--inline-detail .picker__option-detail { grid-column: 3; text-align: end; white-space: nowrap; }
 .picker__option[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 @media (prefers-reduced-motion: reduce) {
   .picker__button, .picker__button::after { transition: none; }

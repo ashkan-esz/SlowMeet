@@ -292,6 +292,11 @@ function formatMetric(value, suffix = "") {
   return Number.isFinite(value) && value >= 0 ? `${value}${suffix}` : "No sample";
 }
 
+// The server reports the latest media rates in kilobits per second.
+function formatRateMetric(kilobits) {
+  return Number.isFinite(kilobits) && kilobits >= 0 ? formatBitrate(kilobits * 1000) : "No sample";
+}
+
 function formatCount(value, suffix = "") {
   return Number.isFinite(value) && value >= 0 ? `${value.toLocaleString()}${suffix}` : "No data";
 }
@@ -316,6 +321,8 @@ function loadPublicPolicy() {
   return publicPolicyRequest;
 }
 
+// The rate fields hold kB/s; bitrateFromField turns them into the bits per
+// second the server expects.
 function collectSettings() {
   return {
     max_participants: Number(fields.max_participants.value),
@@ -372,18 +379,18 @@ function applySettingsToForm(values) {
       field.checked = codec === "vp8" || values.video_codecs.includes(codec);
     });
   }
-  if (values.max_video_bitrate != null) fields.max_video_bitrate.value = displayKbps(values.max_video_bitrate);
+  if (values.max_video_bitrate != null) fields.max_video_bitrate.value = displayByteRate(values.max_video_bitrate);
   if (values.max_video_fps != null) fields.max_video_fps.value = values.max_video_fps;
-  if (values.max_audio_bitrate != null) fields.max_audio_bitrate.value = displayKbps(values.max_audio_bitrate);
+  if (values.max_audio_bitrate != null) fields.max_audio_bitrate.value = displayByteRate(values.max_audio_bitrate);
   if (values.default_video_fps != null) fields.default_video_fps.value = values.default_video_fps;
-  if (values.default_audio_bitrate != null) fields.default_audio_bitrate.value = displayKbps(values.default_audio_bitrate);
+  if (values.default_audio_bitrate != null) fields.default_audio_bitrate.value = displayByteRate(values.default_audio_bitrate);
   if (values.max_camera_quality) fields.max_camera_quality.value = values.max_camera_quality;
   if (values.default_camera_quality) fields.default_camera_quality.value = values.default_camera_quality;
-  if (values.default_video_bitrate != null) fields.default_video_bitrate.value = displayKbps(values.default_video_bitrate);
+  if (values.default_video_bitrate != null) fields.default_video_bitrate.value = displayByteRate(values.default_video_bitrate);
   if (values.max_screen_fps != null) fields.max_screen_fps.value = values.max_screen_fps;
   if (values.default_screen_fps != null) fields.default_screen_fps.value = values.default_screen_fps;
-  if (values.max_screen_bitrate != null) fields.max_screen_bitrate.value = displayKbps(values.max_screen_bitrate);
-  if (values.default_screen_bitrate != null) fields.default_screen_bitrate.value = displayKbps(values.default_screen_bitrate);
+  if (values.max_screen_bitrate != null) fields.max_screen_bitrate.value = displayByteRate(values.max_screen_bitrate);
+  if (values.default_screen_bitrate != null) fields.default_screen_bitrate.value = displayByteRate(values.default_screen_bitrate);
   if (values.screen_share_enabled != null) fields.screen_share_enabled.checked = values.screen_share_enabled;
   if (values.retain_chat_history != null) fields.retain_chat_history.checked = values.retain_chat_history;
   if (Array.isArray(values.enabled_connection_methods)) {
@@ -446,8 +453,8 @@ function renderMetrics(values) {
   metricFields.latestPacketLoss.textContent = packetLoss;
   metricFields.packetLoss.textContent = packetLoss;
   metricFields.jitter.textContent = hasSamples ? formatMetric(values.last_jitter_ms, " ms") : "No sample";
-  metricFields.video.textContent = hasSamples ? formatMetric(values.last_video_kbps, " kbps") : "No sample";
-  metricFields.audio.textContent = hasSamples ? formatMetric(values.last_audio_kbps, " kbps") : "No sample";
+  metricFields.video.textContent = hasSamples ? formatRateMetric(values.last_video_kbps) : "No sample";
+  metricFields.audio.textContent = hasSamples ? formatRateMetric(values.last_audio_kbps) : "No sample";
   metricFields.samples.textContent = formatCount(values.network_samples_total);
   metricFields.failures.textContent = formatCount(values.connection_failures_total);
   markEmptyValues([metricFields.active, metricFields.peers, metricFields.averageRtt, metricFields.latestRtt,

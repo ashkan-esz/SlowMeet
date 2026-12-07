@@ -457,7 +457,7 @@ const scenarios = [
       null, { timeout: 5000 });
       assert.match(await rowValue("camera-quality"), /^Automatic · \d+×\d+$/, "Resolution should show the applied size");
       assert.match(await rowValue("video-fps-cap"), /^Automatic · \d+ FPS$/, "Frame rate should show the applied rate");
-      assert.match(await rowValue("video-bitrate-cap"), /^Automatic · [\d.]+ (kbps|Mbps)$/,
+      assert.match(await rowValue("video-bitrate-cap"), /^Automatic · [\d.]+ (kB\/s|MB\/s)$/,
         "Max bitrate should show the applied budget");
       // The open list agrees with the closed row: Automatic is the checked
       // entry in each, the group's header shows the applied step and size,
@@ -472,12 +472,12 @@ const scenarios = [
       // Screen share and audio keep an Automatic of their own, and show what
       // it comes to in the same way.
       assert.match(await rowValue("screen-fps-cap"), /^Automatic · \d+ FPS$/, "Screen share frame rate should show its applied rate");
-      assert.match(await rowValue("screen-bitrate-cap"), /^Automatic · [\d.]+ (kbps|Mbps)$/,
+      assert.match(await rowValue("screen-bitrate-cap"), /^Automatic · [\d.]+ (kB\/s|MB\/s)$/,
         "Screen share max bitrate should show its applied budget");
-      assert.match(await rowValue("audio-upload-quality"), /^Automatic · \d+ kbps$/, "Audio upload quality should show its applied bitrate");
+      assert.match(await rowValue("audio-upload-quality"), /^Automatic · [\d.]+ kB\/s$/, "Audio upload quality should show its applied bitrate");
       await page.locator("#audio-upload-quality").selectOption("low");
       await page.waitForFunction(() =>
-        document.querySelector("#audio-upload-quality + .picker .picker__value")?.textContent === "Low · 24 kbps",
+        document.querySelector("#audio-upload-quality + .picker .picker__value")?.textContent === "Low · 3 kB/s",
       null, { timeout: 5000 });
       await page.locator("#audio-upload-quality").selectOption("auto");
       const fpsBefore = await page.locator("#video-fps-cap").inputValue();
@@ -491,7 +491,7 @@ const scenarios = [
         document.querySelector("#profile + .picker .picker__value")?.textContent === "High", null, { timeout: 5000 });
       assert.equal(await checkedEntry("video-fps-cap"), "24 FPS", "a fixed quality should check its own frame rate");
       assert.equal(await rowValue("video-fps-cap"), "24 FPS", "a fixed quality should show its own frame rate");
-      assert.equal(await rowValue("video-bitrate-cap"), "650 kbps", "a fixed quality should show its own bitrate");
+      assert.equal(await rowValue("video-bitrate-cap"), "81 kB/s", "a fixed quality should show its own bitrate");
       assert.equal(await rowValue("camera-quality"), "480p", "a fixed quality should set the resolution to its own size");
       assert.equal(await page.locator("#camera-quality").inputValue(), "480p");
       await page.locator("#profile").selectOption("normal");
@@ -561,15 +561,26 @@ const scenarios = [
         "a list choice should reach the app's change handler");
 
       await profileButton.click();
-      // Each quality says what it sends at most, and each codec how it
-      // compares; both sit under the option's name.
+      // Each quality says what it sends at most, on the option's own line;
+      // each codec says how it compares, under the option's name.
       const optionDetail = (id, label) => page.evaluate(([selectID, name]) =>
         [...document.querySelectorAll(`#${selectID} + .picker .picker__option`)]
           .find((item) => item.querySelector(".picker__option-label")?.textContent === name)
           ?.querySelector(".picker__option-detail")?.textContent, [id, label]);
-      assert.match(await optionDetail("profile", "High"), /^up to [\d.]+ (kbps|Mbps)$/, "a fixed quality should show its upload");
-      assert.match(await optionDetail("profile", "Automatic"), /^adapts, up to [\d.]+ (kbps|Mbps)$/,
+      assert.match(await optionDetail("profile", "High"), /^up to [\d.]+ (kB\/s|MB\/s)$/, "a fixed quality should show its upload");
+      assert.match(await optionDetail("profile", "Automatic"), /^adapts, up to [\d.]+ (kB\/s|MB\/s)$/,
         "Automatic should show the most it sends");
+      const detailOffsets = (id) => page.evaluate((selectID) =>
+        [...document.querySelectorAll(`#${selectID} + .picker .picker__option`)]
+          .filter((item) => item.querySelector(".picker__option-detail"))
+          .map((item) => {
+            const label = item.querySelector(".picker__option-label").getBoundingClientRect();
+            const detail = item.querySelector(".picker__option-detail").getBoundingClientRect();
+            return { below: detail.top >= label.bottom - 1, beside: detail.left >= label.right - 1 && detail.top < label.bottom - 1 };
+          }), id);
+      const profileOffsets = await detailOffsets("profile");
+      assert.ok(profileOffsets.length > 0 && profileOffsets.every((item) => item.beside),
+        `each upload figure should sit beside its quality's name: ${JSON.stringify(profileOffsets)}`);
       const codecDetails = await page.evaluate(() =>
         [...document.querySelectorAll("#video-codec + .picker .picker__option-detail")].map((item) => item.textContent));
       assert.ok(codecDetails.some((text) => /H\.264/.test(text)), "codec options should say how they compare");

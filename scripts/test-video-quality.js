@@ -227,14 +227,14 @@ assert.match(app, /function refreshQualityOptionLimits\(\)/, "limited choices mu
 const { automaticRowLabels } = require("../web/js/video-quality.js");
 assert.deepEqual(
   automaticRowLabels({ profileLabel: "High", width: 854, height: 480, fps: 24, bitrate: 650000 }),
-  { header: "Automatic · High", profile: "Automatic · High", cameraQuality: "Automatic · 854×480", videoFps: "Automatic · 24 FPS", videoBitrate: "Automatic · 650 kbps" },
+  { header: "Automatic · High", profile: "Automatic · High", cameraQuality: "Automatic · 854×480", videoFps: "Automatic · 24 FPS", videoBitrate: "Automatic · 81 kB/s" },
   "each row names Automatic and the applied value");
 assert.deepEqual(
   automaticRowLabels({ profileLabel: "Normal", width: 640.4, height: 359.6, fps: 15, bitrate: 1800000 }),
-  { header: "Automatic · Normal", profile: "Automatic · Normal", cameraQuality: "Automatic · 640×360", videoFps: "Automatic · 15 FPS", videoBitrate: "Automatic · 1.8 Mbps" },
-  "sizes are rounded and a megabit budget is written in Mbps");
+  { header: "Automatic · Normal", profile: "Automatic · Normal", cameraQuality: "Automatic · 640×360", videoFps: "Automatic · 15 FPS", videoBitrate: "Automatic · 225 kB/s" },
+  "sizes are rounded and the budget is written in bytes per second");
 assert.equal(automaticRowLabels({ profileLabel: "Ultra", width: 1920, height: 1080, fps: 30, bitrate: 3000000 }).videoBitrate,
-  "Automatic · 3 Mbps", "a whole megabit has no decimal");
+  "Automatic · 375 kB/s", "a whole number of kilobytes has no decimal");
 assert.equal(automaticRowLabels({ profileLabel: "Slow", width: 360, height: 240, fps: 15, bitrate: 180000, cameraOff: true }).cameraQuality,
   "", "a camera that is off keeps its own row text");
 assert.deepEqual(automaticRowLabels(null),
@@ -264,9 +264,11 @@ assert.match(app, /if \(quality && selectedCameraQuality !== "off" && quality !=
 // Each upload quality says what it sends at most; each codec says how it
 // compares with H.264. Both are shown under the option's name.
 const { uploadEstimateLabel, codecEfficiencyLabel } = require("../web/js/video-quality.js");
-assert.equal(uploadEstimateLabel(746000, false), "up to 746 kbps", "a fixed quality sends up to its budget");
-assert.equal(uploadEstimateLabel(746000, true), "adapts, up to 746 kbps", "an adaptive quality says that it adapts");
-assert.equal(uploadEstimateLabel(3096000, false), "up to 3.1 Mbps", "a large budget is written in Mbps");
+assert.equal(uploadEstimateLabel(746000, false), "up to 93 kB/s", "a fixed quality sends up to its budget");
+assert.equal(uploadEstimateLabel(746000, true), "adapts, up to 93 kB/s", "an adaptive quality says that it adapts");
+assert.equal(uploadEstimateLabel(3096000, false), "up to 387 kB/s", "the budget is written in bytes per second");
+assert.equal(uploadEstimateLabel(12000000, false), "up to 1.5 MB/s", "a large budget is written in MB/s");
+assert.equal(uploadEstimateLabel(8000000, false), "up to 1 MB/s", "a whole megabyte has no decimal");
 assert.equal(uploadEstimateLabel(0, false), "", "no budget, no label");
 assert.equal(uploadEstimateLabel(undefined, true), "");
 assert.match(codecEfficiencyLabel("av1"), /^about \d+% less data than H\.264/, "AV1 is compared with H.264");
@@ -286,10 +288,10 @@ assert.match(app, /const estimate = option\.disabled \? null : uploadEstimate\(o
 // shows what that comes to, and a row with a chosen value is left alone.
 const { automaticChoiceLabels } = require("../web/js/video-quality.js");
 assert.deepEqual(automaticChoiceLabels({ screenFps: 24, screenBitrate: 650000, audioBitrate: 48000 }),
-  { screenFps: "Automatic · 24 FPS", screenBitrate: "Automatic · 650 kbps", audio: "Automatic · 48 kbps" },
+  { screenFps: "Automatic · 24 FPS", screenBitrate: "Automatic · 81 kB/s", audio: "Automatic · 6 kB/s" },
   "each automatic row names Automatic and its present value");
 assert.deepEqual(automaticChoiceLabels({ screenFps: null, screenBitrate: 1500000, audioBitrate: null }),
-  { screenFps: "", screenBitrate: "Automatic · 1.5 Mbps", audio: "" },
+  { screenFps: "", screenBitrate: "Automatic · 188 kB/s", audio: "" },
   "a row with a chosen value keeps its own text");
 assert.deepEqual(automaticChoiceLabels(), { screenFps: "", screenBitrate: "", audio: "" }, "no values, no labels");
 assert.match(app, /videoQuality\.automaticChoiceLabels\(/, "app.js must label the screen share and audio rows");

@@ -204,8 +204,8 @@ function renderConnectionHistory() {
     sampleBody.replaceChildren(...snapshot.samples.map((sample) => {
       const row = document.createElement("tr");
       const values = [sample.at, sample.rttMs, sample.jitterMs, sample.packetLossPct,
-        `${sample.inboundVideoKbps ?? "—"} / ${sample.outboundVideoKbps ?? "—"} kbps`,
-        `${sample.inboundAudioKbps ?? "—"} / ${sample.outboundAudioKbps ?? "—"} kbps`];
+        `${kilobytes(sample.inboundVideoKbps, "—")} / ${kilobytes(sample.outboundVideoKbps, "—")} kB/s`,
+        `${kilobytes(sample.inboundAudioKbps, "—")} / ${kilobytes(sample.outboundAudioKbps, "—")} kB/s`];
       values.forEach((value, index) => {
         const cell = document.createElement("td");
         cell.textContent = index === 0 ? formatHistoryTime(value) :
@@ -5474,11 +5474,11 @@ function syncConnectionPopoverStats() {
   renderMetric("ice", connectionMetrics.iceState && connectionMetrics.iceState !== "new"
     ? connectionMetrics.iceState : null);
   renderMetric("video", connectionMetrics.incomingVideoKbps == null && connectionMetrics.outgoingVideoKbps == null
-    ? null : `${connectionMetrics.incomingVideoKbps ?? "-"} / ${connectionMetrics.outgoingVideoKbps ?? "-"} kbps`);
+    ? null : `${kilobytes(connectionMetrics.incomingVideoKbps, "-")} / ${kilobytes(connectionMetrics.outgoingVideoKbps, "-")} kB/s`);
   renderMetric("audio", connectionMetrics.incomingAudioKbps == null && connectionMetrics.outgoingAudioKbps == null
-    ? null : `${connectionMetrics.incomingAudioKbps ?? "-"} / ${connectionMetrics.outgoingAudioKbps ?? "-"} kbps`);
+    ? null : `${kilobytes(connectionMetrics.incomingAudioKbps, "-")} / ${kilobytes(connectionMetrics.outgoingAudioKbps, "-")} kB/s`);
   renderMetric("available", connectionMetrics.availableOutgoingKbps == null
-    ? null : `${connectionMetrics.availableOutgoingKbps} kbps`);
+    ? null : `${kilobytes(connectionMetrics.availableOutgoingKbps, "-")} kB/s`);
   if (connectionPopoverEmpty) connectionPopoverEmpty.hidden = available;
 }
 
@@ -6252,6 +6252,15 @@ function metricElement(id) {
 
 // Skips identical text writes so a steady one-second stats tick does not
 // re-dirty the DOM for labels that did not change.
+// Rates are measured in kilobits per second and shown in kilobytes per
+// second: divided by 8, with one decimal under 10 so small audio rates do not
+// all read the same. missing is shown when there is no sample.
+function kilobytes(kbps, missing) {
+  if (kbps == null || !Number.isFinite(Number(kbps))) return missing;
+  const value = Number(kbps) / 8;
+  return String(Number(value.toFixed(value < 10 ? 1 : 0)));
+}
+
 function setTextIfChanged(node, text) {
   if (node && node.textContent !== text) node.textContent = text;
 }
@@ -6298,9 +6307,9 @@ function updateConnectionMetrics(values) {
     : `${connectionMetrics.jitterMs == null ? "Unavailable" : `${connectionMetrics.jitterMs} ms`} / ` +
       `${connectionMetrics.packetLossPct == null ? "Unavailable" : `${connectionMetrics.packetLossPct}%`}`);
   text("metric-video-bitrate", connectionMetrics.incomingVideoKbps == null && connectionMetrics.outgoingVideoKbps == null
-    ? "No sample" : `${connectionMetrics.incomingVideoKbps ?? "Unavailable"} / ${connectionMetrics.outgoingVideoKbps ?? "Unavailable"} kbps`);
+    ? "No sample" : `${kilobytes(connectionMetrics.incomingVideoKbps, "Unavailable")} / ${kilobytes(connectionMetrics.outgoingVideoKbps, "Unavailable")} kB/s`);
   text("metric-audio-bitrate", connectionMetrics.incomingAudioKbps == null && connectionMetrics.outgoingAudioKbps == null
-    ? "No sample" : `${connectionMetrics.incomingAudioKbps ?? "Unavailable"} / ${connectionMetrics.outgoingAudioKbps ?? "Unavailable"} kbps`);
+    ? "No sample" : `${kilobytes(connectionMetrics.incomingAudioKbps, "Unavailable")} / ${kilobytes(connectionMetrics.outgoingAudioKbps, "Unavailable")} kB/s`);
   text("metric-camera-format", connectionMetrics.incomingCameraResolution
     ? `${connectionMetrics.incomingCameraResolution} / ${connectionMetrics.incomingCameraFps ?? "Unavailable"} FPS` : "Not active");
   text("metric-screen-format", connectionMetrics.incomingScreenResolution
@@ -6825,7 +6834,7 @@ async function runDiagnosticsUpdate() {
   setStatValue(statLoss, values.packetLoss == null ? null : `${values.packetLoss.toFixed(1)}%`);
   setStatValue(statBitrate, values.inboundKbps == null && values.outboundKbps == null
     ? null
-    : `${values.inboundKbps == null ? "-" : values.inboundKbps} / ${values.outboundKbps == null ? "-" : values.outboundKbps} kbps`);
+    : `${kilobytes(values.inboundKbps, "-")} / ${kilobytes(values.outboundKbps, "-")} kB/s`);
   setStatValue(statResolution, values.resolution || null);
   connectionMetrics.incomingCameraResolution = values.cameraResolution || connectionMetrics.incomingCameraResolution;
   connectionMetrics.incomingCameraFps = values.cameraFps ?? connectionMetrics.incomingCameraFps;
@@ -7239,8 +7248,8 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
     effectiveProfile.textContent =
       `Requested: ${requestedLabel}; effective: ${requested.name} ` +
       `${Math.round(width)}x${Math.round(height)} / ` +
-      `${fps} FPS / ${Math.round(bitrate / 1000)} kbps video / ` +
-      `${Math.round(audioBitrate / 1000)} kbps audio (${selectedAudioUploadQuality})`;
+      `${fps} FPS / ${videoQuality.formatDataRate(bitrate)} video / ` +
+      `${videoQuality.formatDataRate(audioBitrate)} audio (${selectedAudioUploadQuality})`;
   }
   // Every profile pass, the ladder's steps included, refreshes what the
   // Bandwidth rows show under Automatic.
@@ -7546,7 +7555,7 @@ function uploadEstimate(value) {
 }
 
 // Each upload quality carries that figure as its option title, which the row
-// shows under the option's name. A choice the server rules out keeps its
+// shows beside the option's name. A choice the server rules out keeps its
 // "server limit" mark in that place.
 function refreshUploadEstimates() {
   for (const option of profile.options) {

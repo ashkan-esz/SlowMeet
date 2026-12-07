@@ -5,7 +5,7 @@
 // selects simply show.
 (function exposeSelectPicker(root) {
   // A disabled option carries its reason at the end of its text, as in
-  // "TURN over UDP (Not configured on this server)" or "3 Mbps (server
+  // "TURN over UDP (Not configured on this server)" or "375 kB/s (server
   // limit)". An enabled option's brackets are part of its name ("Custom (my
   // limits)"), so only a known reason or a disabled option is split.
   function optionParts(text, title, disabled) {
@@ -146,6 +146,9 @@
     button.append(value);
     const list = element("ul", "picker__list", {role: "listbox", id: listId});
     if (labelId) list.setAttribute("aria-labelledby", labelId);
+    // A select whose option details are short figures asks for them beside
+    // the option's name (data-picker-detail="inline") instead of under it.
+    if (select.dataset.pickerDetail === "inline") list.classList.add("picker__list--inline-detail");
     list.hidden = true;
     wrapper.append(button, list);
 

@@ -119,10 +119,14 @@
     return cameraLayerRank[layer] > cameraLayerRank[cap] ? cap : layer;
   }
 
-  // A bitrate as the settings rows write it: "650 kbps", "1.8 Mbps".
+  // A data rate as people read it here, in bytes per second: "81 kB/s",
+  // "1.5 MB/s". The values themselves stay in bits per second, as WebRTC
+  // and the server's settings have them; only the text is converted. Under
+  // 10 kB/s one decimal is kept, so small audio budgets stay distinct.
   function formatBitrate(bitsPerSecond) {
-    const kbps = Math.round(bitsPerSecond / 1000);
-    return kbps >= 1000 ? `${Number((kbps / 1000).toFixed(1))} Mbps` : `${kbps} kbps`;
+    const kilobytes = bitsPerSecond / 8000;
+    if (kilobytes >= 1000) return `${Number((kilobytes / 1000).toFixed(1))} MB/s`;
+    return `${Number(kilobytes.toFixed(kilobytes < 10 ? 1 : 0))} kB/s`;
   }
 
   // What the Bandwidth rows show while upload quality is Automatic. The
@@ -197,6 +201,7 @@
     automaticRowLabels,
     cameraQualityForHeight,
     codecEfficiencyLabel,
+    formatDataRate: formatBitrate,
     uploadEstimateLabel,
     capOptions,
     normalizeCap,

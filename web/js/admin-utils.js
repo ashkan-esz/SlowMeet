@@ -22,11 +22,21 @@
     return {fraction, label: countLabel, ariaLabel: `${countLabel}; capacity available`};
   }
 
+  // The server, its API and its config file use bits per second. The page shows
+  // and accepts kilobytes per second: 1 kB/s is 8000 bits per second.
+  const bitsPerKilobyte = 8000;
+
+  // At most one decimal, and none when the rounded value is whole.
+  function oneDecimal(value) {
+    return String(Math.round(value * 10) / 10);
+  }
+
+  // Text for a rate given in bits per second: kB/s, and MB/s from 1000 kB/s up.
   function formatBitrate(value) {
     if (!Number.isFinite(value) || value < 0) return 'No data';
-    const kbps = value / 1000;
-    if (kbps >= 1000) return `${(kbps / 1000).toFixed(kbps % 1000 === 0 ? 0 : 1)} Mbps`;
-    return `${Number.isInteger(kbps) ? kbps : kbps.toFixed(1)} kbps`;
+    const kilobytes = Math.round(value / bitsPerKilobyte * 10) / 10;
+    if (kilobytes >= 1000) return `${oneDecimal(kilobytes / 1000)} MB/s`;
+    return `${kilobytes} kB/s`;
   }
 
   function formatSampleAge(sampleAt, now = new Date()) {
@@ -60,27 +70,33 @@
     return {level: 'success', label: 'Good', detail: 'Audio is prioritized'};
   }
 
-  function displayKbps(value) {
+  // The kB/s text an input shows for a stored value in bits per second.
+  function displayByteRate(value) {
     if (!Number.isFinite(value) || value < 0) return '';
-    const kbps = value / 1000;
-    return Number.isInteger(kbps) ? String(kbps) : kbps.toFixed(1);
+    return oneDecimal(value / bitsPerKilobyte);
   }
 
-  function bitrateFromKbps(value) {
-    const kbps = Number(value);
-    return Number.isFinite(kbps) && kbps > 0 ? Math.round(kbps * 1000) : kbps;
+  // The bits per second to send for kB/s typed into an input, to the nearest
+  // whole bit. Zero, empty and invalid text pass through for validation.
+  function bitrateFromByteRate(value) {
+    const kilobytes = Number(value);
+    return Number.isFinite(kilobytes) && kilobytes > 0 ? Math.round(kilobytes * bitsPerKilobyte) : kilobytes;
   }
 
-  // Keep the stored bps while the field still shows its display text, so saving
-  // an untouched field cannot round a bitrate that kbps text cannot express.
+  // Keep the stored value while the field still shows its display text, so
+  // saving an untouched field cannot round a rate that one decimal of kB/s
+  // cannot express.
   function bitrateFromField(text, stored) {
-    if (Number.isInteger(stored) && text === displayKbps(stored)) return stored;
-    return bitrateFromKbps(text);
+    if (Number.isInteger(stored) && text === displayByteRate(stored)) return stored;
+    return bitrateFromByteRate(text);
   }
 
-  // Camera resolutions, smallest first, and the screen share bitrate bounds in
-  // bits per second. They mirror the server's validation.
+  // Camera resolutions, smallest first, and the bitrate bounds in bits per
+  // second. They mirror the server's validation, so the page can name a limit
+  // in kB/s before the server rejects it.
   const cameraQualityOrder = ['240p', '360p', '480p', '720p', '1080p'];
+  const maxVideoBitrate = 20000000;
+  const maxAudioBitrate = 512000;
   const minScreenBitrate = 100000;
   const maxScreenBitrate = 8000000;
 
@@ -101,6 +117,8 @@
     }
     if (!Number.isInteger(values.max_video_bitrate) || values.max_video_bitrate < 1) {
       errors.max_video_bitrate = 'Maximum video bitrate must be positive.';
+    } else if (values.max_video_bitrate > maxVideoBitrate) {
+      errors.max_video_bitrate = `Maximum video bitrate cannot exceed ${displayByteRate(maxVideoBitrate)} kB/s.`;
     }
     // The defaults are edited in the same form; a caller that does not send
     // them is checked against the values the server last reported.
@@ -123,6 +141,8 @@
       errors.max_audio_bitrate = 'Maximum audio bitrate must be positive.';
     } else if (Number.isFinite(defaultAudioBitrate) && values.max_audio_bitrate < defaultAudioBitrate) {
       errors.max_audio_bitrate = 'Maximum audio bitrate cannot be below the default audio bitrate.';
+    } else if (values.max_audio_bitrate > maxAudioBitrate) {
+      errors.max_audio_bitrate = `Maximum audio bitrate cannot exceed ${displayByteRate(maxAudioBitrate)} kB/s.`;
     }
     if (values.default_video_bitrate !== undefined) {
       // Zero means Automatic, so it is valid under any maximum.
@@ -154,10 +174,12 @@
     if (values.max_screen_bitrate !== undefined || values.default_screen_bitrate !== undefined) {
       const maxValid = Number.isInteger(values.max_screen_bitrate) &&
         values.max_screen_bitrate >= minScreenBitrate && values.max_screen_bitrate <= maxScreenBitrate;
-      if (!maxValid) errors.max_screen_bitrate = 'Maximum screen share bitrate must be from 100 to 8000 kbps.';
+      const lowest = displayByteRate(minScreenBitrate);
+      const highest = displayByteRate(maxScreenBitrate);
+      if (!maxValid) errors.max_screen_bitrate = `Maximum screen share bitrate must be from ${lowest} to ${highest} kB/s.`;
       if (!Number.isInteger(values.default_screen_bitrate) ||
         (values.default_screen_bitrate !== 0 && values.default_screen_bitrate < minScreenBitrate)) {
-        errors.default_screen_bitrate = 'Default screen share bitrate must be 0 (Automatic) or at least 100 kbps.';
+        errors.default_screen_bitrate = `Default screen share bitrate must be 0 (Automatic) or at least ${lowest} kB/s.`;
       } else if (maxValid && values.default_screen_bitrate > values.max_screen_bitrate) {
         errors.default_screen_bitrate = 'Default screen share bitrate cannot exceed the maximum screen share bitrate.';
       }
@@ -222,8 +244,8 @@
   global.formatBitrate = formatBitrate;
   global.formatSampleAge = formatSampleAge;
   global.classifyNetworkHealth = classifyNetworkHealth;
-  global.displayKbps = displayKbps;
-  global.bitrateFromKbps = bitrateFromKbps;
+  global.displayByteRate = displayByteRate;
+  global.bitrateFromByteRate = bitrateFromByteRate;
   global.bitrateFromField = bitrateFromField;
   global.validateSettings = validateSettings;
   global.buildDiagnostics = buildDiagnostics;
@@ -234,8 +256,8 @@
       formatBitrate,
       formatSampleAge,
       classifyNetworkHealth,
-      displayKbps,
-      bitrateFromKbps,
+      displayByteRate,
+      bitrateFromByteRate,
       bitrateFromField,
       validateSettings,
       buildDiagnostics
