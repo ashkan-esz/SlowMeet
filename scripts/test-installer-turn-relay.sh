@@ -595,4 +595,49 @@ for expected in '"$INSTALL_DIR/.turn-enabled"' '$(read_env_value TURN_SERVER_ENA
     [[ -n "$(line_of "$legacy_detection" "$expected")" ]] || fail "TURN detection must check: $expected"
 done
 
+# An update reads its domain and port from the installer-managed Caddy site
+# only, so a site block the operator added for another host (here the TURN
+# hostname kept for ACME) does not make the installation ambiguous.
+legacy_caddyfile="$TEMP_DIR/legacy-Caddyfile"
+cat > "$legacy_caddyfile" <<'CADDY'
+{
+    email admin@example.com
+}
+
+# BEGIN SlowMeet installer managed site
+http://meet.example.com {
+    redir https://{host}{uri} permanent
+}
+
+https://meet.example.com {
+    reverse_proxy 127.0.0.1:8181
+}
+# END SlowMeet installer managed site
+
+http://turn.example.com {
+    respond 404
+}
+
+https://other.example.com {
+    reverse_proxy 127.0.0.1:9000
+}
+CADDY
+legacy_result=$(
+    # shellcheck disable=SC2034
+    CADDY_BEGIN_MARKER='# BEGIN SlowMeet installer managed site'
+    # shellcheck disable=SC2034
+    CADDY_END_MARKER='# END SlowMeet installer managed site'
+    # shellcheck disable=SC2034
+    NGINX_SITE="$TEMP_DIR/no-nginx-site"
+    # shellcheck disable=SC2034
+    INSTALL_DIR="$TEMP_DIR/no-install"
+    read_env_value() { :; }
+    # shellcheck disable=SC1090
+    source <(printf '%s\n' "$legacy_detection" | sed "s|/etc/caddy/Caddyfile|$legacy_caddyfile|g")
+    load_legacy_install_settings
+    printf '%s %s %s' "$proxy_mode" "$domain" "$app_port"
+)
+[[ "$legacy_result" == 'caddy meet.example.com 8181' ]] \
+    || fail "an update must read only the managed Caddy site, got: $legacy_result"
+
 printf 'Installer TURN relay checks passed.\n'
