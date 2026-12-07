@@ -94,12 +94,15 @@ type publication struct {
 	// lastKeyFrameStart is when the first packet of this publication's latest
 	// keyframe arrived (startsVideoKeyFrame), in Unix nanoseconds. It is 0
 	// again once the pacer found no receiver to pass that keyframe on to
-	// (keyFrameWentToNobody).
+	// (keyFrameWentToNobody). For a keyframe whose first packet came late
+	// it is when the first piece of the keyframe was queued
+	// (passOnLatePacket).
 	lastKeyFrameStart atomic.Int64
 	// keyFrameTimestamp is that keyframe's RTP timestamp (keyFrameStamp).
 	keyFrameTimestamp atomic.Uint64
 	// lastKeyFrameForward is when the pacer last took a keyframe to pass on
-	// to this publication's receivers, in Unix nanoseconds.
+	// to this publication's receivers, in Unix nanoseconds
+	// (keyFrameForwarded).
 	lastKeyFrameForward atomic.Int64
 	// lastKeyFrameSent is when the pacer finished passing a keyframe on.
 	lastKeyFrameSent atomic.Int64
@@ -2213,7 +2216,7 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				continue
 			}
 			if frame.keyFrame && frame.repairTargets == nil {
-				pub.lastKeyFrameForward.Store(time.Now().UnixNano())
+				pub.keyFrameForwarded(frame)
 			}
 			for _, packet := range packets {
 				if pub.paused.Load() {

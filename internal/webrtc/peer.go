@@ -204,6 +204,9 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	}
 	registry.Add(stamper)
 	registry.Add(resendHeaderCloner{})
+	// The limiter is the writer the responder resends through, so a resend
+	// it refuses costs nothing further down (resend_limit.go).
+	registry.Add(&resendLimiter{})
 	// What pion.ConfigureNackWithOptions does, with the generator replaced
 	// by one that can be told a resend arrived (nack_generator.go). The
 	// responder, which answers the receivers' requests, is the library's.
