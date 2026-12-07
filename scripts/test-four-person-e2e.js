@@ -1395,17 +1395,43 @@ async function scenarioFifthParticipantCapacity() {
   }
 }
 
-// Every browser saw the other three join as system chat messages; a leave and
-// rejoin add the matching notices on the continuous browsers.
+// Each browser announces in chat everyone who joined after it, and nobody who
+// was already in the room when it arrived (the server's roster replay is not
+// an arrival); a leave and rejoin add the matching notices on the continuous
+// browsers. The room is rebuilt from empty the usual way: P1, then P2, then
+// P3 and P4 at the same moment. Of those two, exactly one learns of the
+// other as an arrival (B5 in docs/network-testing.md), and it arrives within
+// a second of its own join: the 1.5 s window that used to hide the replay
+// hid that arrival too, and neither of them announced the other.
 async function scenarioChatSystemMessages() {
+  await leaveSharedRoom();
   await setupRoom();
   for (const page of pages.values()) await openChat(page);
-  for (const [role, page] of pages) {
-    const joined = await page.evaluate(() =>
+  const hasNotices = (count) =>
+    [...document.querySelectorAll("#chat-messages .chat-message--system")]
+      .filter((item) => item.textContent.includes("joined the room")).length >= count;
+  const announced = new Map();
+  // Every join had finished before the chats opened, so a second is ample
+  // for any late notice; P1 and P2 are waited on for theirs.
+  await delay(1000);
+  for (const [index, role] of roles.entries()) {
+    const page = pages.get(role);
+    // P1 and P2 hear of everyone after them; P3 and P4 share one notice.
+    const atLeast = index < 2 ? roles.length - index - 1 : 0;
+    await page.waitForFunction(hasNotices, atLeast, { timeout: 10000 }).catch(() => {});
+    const seen = await page.evaluate(() =>
       [...document.querySelectorAll("#chat-messages .chat-message--system")]
-        .filter((item) => item.textContent.includes("joined the room")).length);
-    assert.equal(joined, 3, `${role} expected 3 join system messages, saw ${joined}`);
+        .map((item) => item.textContent)
+        .filter((text) => text.includes("joined the room")));
+    announced.set(role, seen.map((text) => names.find((name) => text.includes(`${name} joined the room`)) || text));
   }
+  const describe = [...announced].map(([role, seen]) => `${role}: ${seen.join(", ") || "none"}`).join("; ");
+  assert.deepEqual(announced.get("P1").slice().sort(), names.slice(1).sort(), `P1 must announce the three who joined after it (${describe})`);
+  assert.deepEqual(announced.get("P2").slice().sort(), names.slice(2).sort(), `P2 must announce P3 and P4 only (${describe})`);
+  const lastPair = [...announced.get("P3"), ...announced.get("P4")];
+  assert.ok(lastPair.length === 1 && (
+    (announced.get("P3")[0] === names[3]) || (announced.get("P4")[0] === names[2])),
+  `of P3 and P4, which joined together, exactly one must announce the other (${describe})`);
   const p4 = pages.get("P4");
   await p4.locator("#leave").click();
   await p4.locator("#meeting").waitFor({ state: "hidden", timeout: 10000 });
@@ -1443,9 +1469,19 @@ async function scenarioReactionRateLimit() {
       socket.send(JSON.stringify({ version: 1, type: "emoji_reaction", participant_id: participantID, emoji: "👍" }));
     }
   }, { participantID });
-  const received = await observer.evaluate((baseline) =>
+  // The burst crosses the sender's socket, the server, and the observer's
+  // socket: counting in the very next round trip saw 1, 2, 4 or 5 of the six
+  // on a busy machine. Wait for the six, then long enough for a seventh to
+  // show if the limit let one through.
+  const reactionsSince = (baseline) =>
     (window.__slowMeetTest?.socketEvents || []).slice(baseline).filter((event) =>
-      event.direction === "receive" && event.message?.type === "emoji_reaction").length, baseline);
+      event.direction === "receive" && event.message?.type === "emoji_reaction").length;
+  await observer.waitForFunction(({ baseline, count }) =>
+    (window.__slowMeetTest?.socketEvents || []).slice(baseline).filter((event) =>
+      event.direction === "receive" && event.message?.type === "emoji_reaction").length >= count,
+  { baseline, count: 6 }, { timeout: 5000 }).catch(() => {});
+  await delay(500);
+  const received = await observer.evaluate(reactionsSince, baseline);
   assert.equal(received, 6, `expected the 6-per-3s reaction limit to pass 6 of 10, saw ${received}`);
   await observer.waitForFunction((name) => {
     const tile = [...document.querySelectorAll("li[data-participant-id]")]
@@ -4386,6 +4422,7 @@ async function scenarioOneFastThreeBadUplinks() {
   const badRoles = ["P2", "P3", "P4"];
   const p1 = pages.get("P1");
   let armer;
+  let badArmer;
   let sampler;
   let b1Evidence = null;
   installRoomQdisc();
@@ -4397,10 +4434,13 @@ async function scenarioOneFastThreeBadUplinks() {
     await restartAutomaticLadders();
     await waitForTopAutomaticLevel("P1", 45000, "on the fast tier before the three uplinks turned bad");
 
-    armer.stopped = true;
-    clearRoomProfiles();
-    installRoomQdisc();
-    armer = armParticipantTiers(tierByRole);
+    // Only the three bad participants are moved; P1's class and filters stay
+    // as they are. Deleting the root qdisc and building it again drops what
+    // P1 has queued and takes its delay away and back (overrideFilterCommands
+    // in netem-tiers.js), and P1 read that as loss on its own link in the
+    // first two seconds: in 32 of 35 runs, 0.5 to 10.6 %, never later in the
+    // window, and twice enough for the step down this scenario forbids.
+    badArmer = armParticipantTiers(Object.fromEntries(badRoles.map((role) => [role, tierByRole[role]])));
     const impairedAt = Date.now();
     sampler = startAdaptationSampler(roles);
     await delay(15000);
@@ -4449,6 +4489,7 @@ async function scenarioOneFastThreeBadUplinks() {
     console.log(`[${tag}] P3 left alone: P1 kept its peer connection, its audio, and both remaining streams`);
   } finally {
     if (armer) armer.stopped = true;
+    if (badArmer) badArmer.stopped = true;
     clearRoomProfiles();
     if (sampler) {
       const sampled = await sampler.stop();

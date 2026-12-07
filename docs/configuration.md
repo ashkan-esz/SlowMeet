@@ -496,6 +496,48 @@ The built-in `very-good` profile is 720p at 60 FPS and `ultra` is 1080p at
 30 FPS. The starter settings allow both with a 3 Mbps video ceiling, a 60 FPS
 ceiling, and a 96 kbps audio ceiling.
 
+#### Camera and screen-share defaults and ceilings
+
+These settings tell browsers what to start with and how far a participant may
+go. The server checks them, sends them to browsers in `/config`, and sends
+them again in the `config_update` message when an administrator changes them.
+It does not enforce them on forwarded media: the SFU's own ceilings stay
+`MAX_VIDEO_BITRATE` and `MAX_VIDEO_FPS`, which apply to the camera and to a
+shared screen alike, so a screen-share ceiling above them has no effect.
+
+| Variable | Default | Allowed values |
+|---|---|---|
+| `MAX_CAMERA_QUALITY` | `1080p` | `240p`, `360p`, `480p`, `720p`, `1080p` |
+| `DEFAULT_CAMERA_QUALITY` | `360p` | the same list, at most `MAX_CAMERA_QUALITY` |
+| `DEFAULT_VIDEO_BITRATE` | `0` | `0` (automatic), or 1 to `MAX_VIDEO_BITRATE` bits per second |
+| `MAX_SCREEN_FPS` | `30` | 1 to 60 |
+| `DEFAULT_SCREEN_FPS` | `0` | `0` (automatic), or 1 to `MAX_SCREEN_FPS` |
+| `MAX_SCREEN_BITRATE` | `3000000` | 100000 to 8000000 bits per second |
+| `DEFAULT_SCREEN_BITRATE` | `0` | `0` (automatic), or 100000 to `MAX_SCREEN_BITRATE` bits per second |
+
+A default of `0` means automatic: the browser picks the value itself and adapts
+it to the link. The JSON keys are the lower-case variable names
+(`max_camera_quality`, `default_screen_fps`, and so on). The three defaults
+that may be `0` are always present in `/config` and `config_update`, so `0` is
+never confused with a missing value.
+
+A default above its ceiling is rejected, at startup and on the admin page.
+Lowering a ceiling below the current default is rejected the same way; lower
+the default in the same save. Setting `MAX_CAMERA_QUALITY=240p` in `.env`
+therefore also needs `DEFAULT_CAMERA_QUALITY=240p`.
+
+#### Settings on the admin page
+
+Every limit and default in this section can be changed on the admin page
+without a restart: participants, `DEFAULT_VIDEO_QUALITY`, `MAX_VIDEO_QUALITY`,
+`DEFAULT_VIDEO_FPS`, `MAX_VIDEO_FPS`, `MAX_VIDEO_BITRATE`,
+`DEFAULT_AUDIO_BITRATE`, `MAX_AUDIO_BITRATE`, the seven settings in the table
+above, the codec list and default codec, and screen sharing. The page shows
+bitrates in kbps and uses `0` for automatic. A saved value is written to
+`CONFIG_FILE` and wins over the environment on every later start; the server
+logs which settings the file overrides (`persisted_settings_override_env`),
+never their values.
+
 #### Participant video controls
 
 Each participant can lower (never raise past the server) their own video

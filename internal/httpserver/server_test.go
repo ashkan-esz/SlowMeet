@@ -31,6 +31,11 @@ func testConfig(t testing.TB) config.Config {
 		MaxVideoBitrate:     500000,
 		MaxAudioBitrate:     64000,
 		EnableScreenShare:   true,
+
+		MaxCameraQuality:     "1080p",
+		DefaultCameraQuality: "360p",
+		MaxScreenFPS:         30,
+		MaxScreenBitrate:     3000000,
 	}
 }
 
@@ -689,6 +694,64 @@ func TestAdminConfigRequiresPasswordAndUpdatesRuntimeValues(t *testing.T) {
 	if values["max_participants"] != float64(3) || values["default_video_quality"] != "medium" ||
 		values["max_video_quality"] != "medium" || values["max_video_bitrate"] != float64(250000) {
 		t.Fatalf("runtime config was not updated: %#v", values)
+	}
+}
+
+func TestAdminUpdatesCameraScreenAndDefaultSettings(t *testing.T) {
+	handler := New(testConfig(t), NewLogger("error"))
+	save := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/admin/config", strings.NewReader(body))
+		request.Header.Set("X-Admin-Password", "admin-secret")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	saved := save(`{"max_camera_quality":"720p","default_camera_quality":"480p","default_video_bitrate":300000,` +
+		`"default_video_fps":24,"default_audio_bitrate":48000,"max_screen_fps":20,"default_screen_fps":10,` +
+		`"max_screen_bitrate":2000000,"default_screen_bitrate":900000}`)
+	if saved.Code != http.StatusOK {
+		t.Fatalf("save status = %d, body = %s", saved.Code, saved.Body.String())
+	}
+	want := map[string]any{
+		"max_camera_quality": "720p", "default_camera_quality": "480p",
+		"default_video_bitrate": float64(300000), "default_video_fps": float64(24),
+		"default_audio_bitrate": float64(48000), "max_screen_fps": float64(20),
+		"default_screen_fps": float64(10), "max_screen_bitrate": float64(2000000),
+		"default_screen_bitrate": float64(900000),
+	}
+	admin := httptest.NewRequest(http.MethodGet, "/admin/config", nil)
+	admin.Header.Set("X-Admin-Password", "admin-secret")
+	adminResponse := httptest.NewRecorder()
+	handler.ServeHTTP(adminResponse, admin)
+	public := httptest.NewRecorder()
+	handler.ServeHTTP(public, httptest.NewRequest(http.MethodGet, "/config", nil))
+	for name, response := range map[string]*httptest.ResponseRecorder{
+		"POST /admin/config": saved, "GET /admin/config": adminResponse, "GET /config": public,
+	} {
+		var values map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&values); err != nil {
+			t.Fatalf("decode %s: %v", name, err)
+		}
+		for key, value := range want {
+			if values[key] != value {
+				t.Errorf("%s %s = %#v, want %#v", name, key, values[key], value)
+			}
+		}
+	}
+
+	for body, wantErr := range map[string]string{
+		`{"default_camera_quality":"1080p"}`: "DEFAULT_CAMERA_QUALITY must not exceed MAX_CAMERA_QUALITY",
+		`{"default_screen_fps":21}`:          "DEFAULT_SCREEN_FPS",
+		`{"max_screen_bitrate":50000}`:       "MAX_SCREEN_BITRATE",
+		`{"default_video_bitrate":500001}`:   "DEFAULT_VIDEO_BITRATE",
+		`{"default_video_fps":31}`:           "MAX_VIDEO_FPS must be between DEFAULT_VIDEO_FPS and 60",
+	} {
+		rejected := save(body)
+		if rejected.Code != http.StatusBadRequest || !strings.Contains(rejected.Body.String(), wantErr) {
+			t.Errorf("save %s: status = %d, body = %s", body, rejected.Code, rejected.Body.String())
+		}
 	}
 }
 

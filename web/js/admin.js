@@ -29,6 +29,15 @@ const fields = {
   max_video_bitrate: document.querySelector("#video-bitrate"),
   max_video_fps: document.querySelector("#video-fps"),
   max_audio_bitrate: document.querySelector("#audio-bitrate"),
+  default_video_fps: document.querySelector("#default-video-fps"),
+  default_audio_bitrate: document.querySelector("#default-audio-bitrate"),
+  max_camera_quality: document.querySelector("#max-camera-quality"),
+  default_camera_quality: document.querySelector("#default-camera-quality"),
+  default_video_bitrate: document.querySelector("#default-video-bitrate"),
+  max_screen_fps: document.querySelector("#max-screen-fps"),
+  default_screen_fps: document.querySelector("#default-screen-fps"),
+  max_screen_bitrate: document.querySelector("#max-screen-bitrate"),
+  default_screen_bitrate: document.querySelector("#default-screen-bitrate"),
   screen_share_enabled: document.querySelector("#screen-share"),
   retain_chat_history: document.querySelector("#retain-chat-history")
 };
@@ -283,6 +292,11 @@ function formatMetric(value, suffix = "") {
   return Number.isFinite(value) && value >= 0 ? `${value}${suffix}` : "No sample";
 }
 
+// The server reports the latest media rates in kilobits per second.
+function formatRateMetric(kilobits) {
+  return Number.isFinite(kilobits) && kilobits >= 0 ? formatBitrate(kilobits * 1000) : "No sample";
+}
+
 function formatCount(value, suffix = "") {
   return Number.isFinite(value) && value >= 0 ? `${value.toLocaleString()}${suffix}` : "No data";
 }
@@ -307,6 +321,8 @@ function loadPublicPolicy() {
   return publicPolicyRequest;
 }
 
+// The rate fields hold kB/s; bitrateFromField turns them into the bits per
+// second the server expects.
 function collectSettings() {
   return {
     max_participants: Number(fields.max_participants.value),
@@ -318,6 +334,16 @@ function collectSettings() {
     max_video_bitrate: bitrateFromField(fields.max_video_bitrate.value, settingsValues.max_video_bitrate),
     max_video_fps: Number(fields.max_video_fps.value),
     max_audio_bitrate: bitrateFromField(fields.max_audio_bitrate.value, settingsValues.max_audio_bitrate),
+    default_video_fps: Number(fields.default_video_fps.value),
+    default_audio_bitrate: bitrateFromField(fields.default_audio_bitrate.value, settingsValues.default_audio_bitrate),
+    max_camera_quality: fields.max_camera_quality.value,
+    default_camera_quality: fields.default_camera_quality.value,
+    // An empty or zero default means Automatic, which the server stores as 0.
+    default_video_bitrate: bitrateFromField(fields.default_video_bitrate.value, settingsValues.default_video_bitrate),
+    max_screen_fps: Number(fields.max_screen_fps.value),
+    default_screen_fps: Number(fields.default_screen_fps.value),
+    max_screen_bitrate: bitrateFromField(fields.max_screen_bitrate.value, settingsValues.max_screen_bitrate),
+    default_screen_bitrate: bitrateFromField(fields.default_screen_bitrate.value, settingsValues.default_screen_bitrate),
     screen_share_enabled: fields.screen_share_enabled.checked,
     retain_chat_history: fields.retain_chat_history.checked,
     enabled_connection_methods: Object.entries(connectionMethodFields)
@@ -353,9 +379,18 @@ function applySettingsToForm(values) {
       field.checked = codec === "vp8" || values.video_codecs.includes(codec);
     });
   }
-  if (values.max_video_bitrate != null) fields.max_video_bitrate.value = displayKbps(values.max_video_bitrate);
+  if (values.max_video_bitrate != null) fields.max_video_bitrate.value = displayByteRate(values.max_video_bitrate);
   if (values.max_video_fps != null) fields.max_video_fps.value = values.max_video_fps;
-  if (values.max_audio_bitrate != null) fields.max_audio_bitrate.value = displayKbps(values.max_audio_bitrate);
+  if (values.max_audio_bitrate != null) fields.max_audio_bitrate.value = displayByteRate(values.max_audio_bitrate);
+  if (values.default_video_fps != null) fields.default_video_fps.value = values.default_video_fps;
+  if (values.default_audio_bitrate != null) fields.default_audio_bitrate.value = displayByteRate(values.default_audio_bitrate);
+  if (values.max_camera_quality) fields.max_camera_quality.value = values.max_camera_quality;
+  if (values.default_camera_quality) fields.default_camera_quality.value = values.default_camera_quality;
+  if (values.default_video_bitrate != null) fields.default_video_bitrate.value = displayByteRate(values.default_video_bitrate);
+  if (values.max_screen_fps != null) fields.max_screen_fps.value = values.max_screen_fps;
+  if (values.default_screen_fps != null) fields.default_screen_fps.value = values.default_screen_fps;
+  if (values.max_screen_bitrate != null) fields.max_screen_bitrate.value = displayByteRate(values.max_screen_bitrate);
+  if (values.default_screen_bitrate != null) fields.default_screen_bitrate.value = displayByteRate(values.default_screen_bitrate);
   if (values.screen_share_enabled != null) fields.screen_share_enabled.checked = values.screen_share_enabled;
   if (values.retain_chat_history != null) fields.retain_chat_history.checked = values.retain_chat_history;
   if (Array.isArray(values.enabled_connection_methods)) {
@@ -363,6 +398,21 @@ function applySettingsToForm(values) {
       field.checked = values.enabled_connection_methods.includes(method);
     });
   }
+  syncDefaultCodecOptions();
+}
+
+// The default codec has to be one of the allowed codecs, so the select offers
+// only those. When the chosen default is switched off it moves to the newest
+// codec still allowed, which is what the server uses for an unset default.
+function syncDefaultCodecOptions() {
+  const options = [...fields.default_video_codec.options];
+  options.forEach((option) => {
+    option.disabled = !videoCodecFields[option.value]?.checked;
+  });
+  const selected = options.find((option) => option.value === fields.default_video_codec.value);
+  if (selected && !selected.disabled) return;
+  const newestAllowed = options.find((option) => !option.disabled);
+  if (newestAllowed) fields.default_video_codec.value = newestAllowed.value;
 }
 
 function renderValidation(errors) {
@@ -403,8 +453,8 @@ function renderMetrics(values) {
   metricFields.latestPacketLoss.textContent = packetLoss;
   metricFields.packetLoss.textContent = packetLoss;
   metricFields.jitter.textContent = hasSamples ? formatMetric(values.last_jitter_ms, " ms") : "No sample";
-  metricFields.video.textContent = hasSamples ? formatMetric(values.last_video_kbps, " kbps") : "No sample";
-  metricFields.audio.textContent = hasSamples ? formatMetric(values.last_audio_kbps, " kbps") : "No sample";
+  metricFields.video.textContent = hasSamples ? formatRateMetric(values.last_video_kbps) : "No sample";
+  metricFields.audio.textContent = hasSamples ? formatRateMetric(values.last_audio_kbps) : "No sample";
   metricFields.samples.textContent = formatCount(values.network_samples_total);
   metricFields.failures.textContent = formatCount(values.connection_failures_total);
   markEmptyValues([metricFields.active, metricFields.peers, metricFields.averageRtt, metricFields.latestRtt,
@@ -613,6 +663,7 @@ password.addEventListener("blur", loadSettings);
 Object.values(fields).forEach((field) => field?.addEventListener("input", () => {
   if (validationSummary && !validationSummary.hidden) renderValidation({});
 }));
+Object.values(videoCodecFields).forEach((field) => field?.addEventListener("change", syncDefaultCodecOptions));
 refresh.addEventListener("click", refreshStatus);
 document.querySelector("#copy-diagnostics").addEventListener("click", async () => {
   const report = buildDiagnostics({

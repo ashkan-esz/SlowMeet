@@ -127,11 +127,18 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
 			DefaultAudioBitrate     int      `json:"default_audio_bitrate"`
+			DefaultCameraQuality    string   `json:"default_camera_quality"`
+			DefaultScreenBitrate    int      `json:"default_screen_bitrate"`
+			DefaultScreenFPS        int      `json:"default_screen_fps"`
+			DefaultVideoBitrate     int      `json:"default_video_bitrate"`
 			DefaultVideoCodec       string   `json:"default_video_codec"`
 			DefaultVideoFPS         int      `json:"default_video_fps"`
 			DefaultVideoQuality     string   `json:"default_video_quality"`
 			MaxAudioBitrate         int      `json:"max_audio_bitrate"`
+			MaxCameraQuality        string   `json:"max_camera_quality"`
 			MaxParticipants         int      `json:"max_participants"`
+			MaxScreenBitrate        int      `json:"max_screen_bitrate"`
+			MaxScreenFPS            int      `json:"max_screen_fps"`
 			MaxVideoBitrate         int      `json:"max_video_bitrate"`
 			MaxVideoFPS             int      `json:"max_video_fps"`
 			MaxVideoQuality         string   `json:"max_video_quality"`
@@ -141,11 +148,18 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			VideoCodecs             []string `json:"video_codecs"`
 		}{
 			DefaultAudioBitrate:     cfg.DefaultAudioBitrate,
+			DefaultCameraQuality:    cfg.DefaultCameraQuality,
+			DefaultScreenBitrate:    cfg.DefaultScreenBitrate,
+			DefaultScreenFPS:        cfg.DefaultScreenFPS,
+			DefaultVideoBitrate:     cfg.DefaultVideoBitrate,
 			DefaultVideoCodec:       cfg.EffectiveDefaultVideoCodec(),
 			DefaultVideoFPS:         cfg.DefaultVideoFPS,
 			DefaultVideoQuality:     cfg.DefaultVideoQuality,
 			MaxAudioBitrate:         cfg.MaxAudioBitrate,
+			MaxCameraQuality:        cfg.MaxCameraQuality,
 			MaxParticipants:         cfg.MaxParticipants,
+			MaxScreenBitrate:        cfg.MaxScreenBitrate,
+			MaxScreenFPS:            cfg.MaxScreenFPS,
 			MaxVideoBitrate:         cfg.MaxVideoBitrate,
 			MaxVideoFPS:             cfg.MaxVideoFPS,
 			MaxVideoQuality:         cfg.EffectiveMaxVideoQuality(),
@@ -645,12 +659,19 @@ func (s *Server) Close() {
 // are declared in JSON key order, which is the order encoding/json writes.
 type publicConfigBody struct {
 	DefaultAudioBitrate      int      `json:"default_audio_bitrate"`
+	DefaultCameraQuality     string   `json:"default_camera_quality"`
+	DefaultScreenBitrate     int      `json:"default_screen_bitrate"`
+	DefaultScreenFPS         int      `json:"default_screen_fps"`
+	DefaultVideoBitrate      int      `json:"default_video_bitrate"`
 	DefaultVideoCodec        string   `json:"default_video_codec"`
 	DefaultVideoFPS          int      `json:"default_video_fps"`
 	DefaultVideoQuality      string   `json:"default_video_quality"`
 	EnabledConnectionMethods []string `json:"enabled_connection_methods"`
 	MaxAudioBitrate          int      `json:"max_audio_bitrate"`
+	MaxCameraQuality         string   `json:"max_camera_quality"`
 	MaxParticipants          int      `json:"max_participants"`
+	MaxScreenBitrate         int      `json:"max_screen_bitrate"`
+	MaxScreenFPS             int      `json:"max_screen_fps"`
 	MaxVideoBitrate          int      `json:"max_video_bitrate"`
 	MaxVideoFPS              int      `json:"max_video_fps"`
 	MaxVideoQuality          string   `json:"max_video_quality"`
@@ -662,12 +683,19 @@ type publicConfigBody struct {
 func newPublicConfigBody(cfg config.Config) publicConfigBody {
 	return publicConfigBody{
 		DefaultAudioBitrate:      cfg.DefaultAudioBitrate,
+		DefaultCameraQuality:     cfg.DefaultCameraQuality,
+		DefaultScreenBitrate:     cfg.DefaultScreenBitrate,
+		DefaultScreenFPS:         cfg.DefaultScreenFPS,
+		DefaultVideoBitrate:      cfg.DefaultVideoBitrate,
 		DefaultVideoCodec:        cfg.EffectiveDefaultVideoCodec(),
 		DefaultVideoFPS:          cfg.DefaultVideoFPS,
 		DefaultVideoQuality:      cfg.DefaultVideoQuality,
 		EnabledConnectionMethods: cfg.EffectiveEnabledConnectionMethods(),
 		MaxAudioBitrate:          cfg.MaxAudioBitrate,
+		MaxCameraQuality:         cfg.MaxCameraQuality,
 		MaxParticipants:          cfg.MaxParticipants,
+		MaxScreenBitrate:         cfg.MaxScreenBitrate,
+		MaxScreenFPS:             cfg.MaxScreenFPS,
 		MaxVideoBitrate:          cfg.MaxVideoBitrate,
 		MaxVideoFPS:              cfg.MaxVideoFPS,
 		MaxVideoQuality:          cfg.EffectiveMaxVideoQuality(),
@@ -698,6 +726,13 @@ func writePublicConfigWithFields(w http.ResponseWriter, cfg config.Config, extra
 		"max_video_quality":     cfg.EffectiveMaxVideoQuality(),
 		"default_video_fps":     cfg.DefaultVideoFPS, "default_audio_bitrate": cfg.DefaultAudioBitrate,
 		"max_video_fps": cfg.MaxVideoFPS, "max_audio_bitrate": cfg.MaxAudioBitrate,
+		"max_camera_quality":         cfg.MaxCameraQuality,
+		"default_camera_quality":     cfg.DefaultCameraQuality,
+		"default_video_bitrate":      cfg.DefaultVideoBitrate,
+		"max_screen_fps":             cfg.MaxScreenFPS,
+		"default_screen_fps":         cfg.DefaultScreenFPS,
+		"max_screen_bitrate":         cfg.MaxScreenBitrate,
+		"default_screen_bitrate":     cfg.DefaultScreenBitrate,
 		"screen_share_enabled":       cfg.EnableScreenShare,
 		"retain_chat_history":        cfg.RetainChatHistory,
 		"enabled_connection_methods": cfg.EffectiveEnabledConnectionMethods(),

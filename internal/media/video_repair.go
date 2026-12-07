@@ -87,7 +87,11 @@ func (h *videoFrameHistory) followsForwardedFrame(packet *rtp.Packet, now time.T
 // second each, a viewer got 9 to 11 of 45 frames a second (B26 in
 // docs/network-testing.md). It reports true for the second copy of a packet
 // already passed on, like a duplicate of a forwarded frame's packet.
-func (h *videoFrameHistory) passOnMissingFrame(frames chan<- videoFrame, packet *rtp.Packet, now time.Time) bool {
+// startsKeyFrame is whether the packet is the first of a keyframe
+// (passOnLatePacket).
+func (h *videoFrameHistory) passOnMissingFrame(pub *publication, frames chan<- videoFrame, packet *rtp.Packet,
+	now time.Time, startsKeyFrame bool,
+) bool {
 	if h.wasThrownAway(packet.Timestamp) || !h.followsForwardedFrame(packet, now) {
 		return false
 	}
@@ -98,8 +102,9 @@ func (h *videoFrameHistory) passOnMissingFrame(frames chan<- videoFrame, packet 
 		}
 	}
 	// A resend a full queue refuses is not recorded, so its second copy can
-	// still be passed on.
-	if enqueueVideoFrame(frames, videoFrame{single: packet}) {
+	// still be passed on. Nothing of this frame is known to have gone out
+	// before this packet, so a keyframe it starts counts from now.
+	if pub.passOnLatePacket(frames, packet, startsKeyFrame, now) {
 		h.passedOn[h.passedOnNext] = lateVideoRecord{timestamp: packet.Timestamp, sequence: packet.SequenceNumber, used: true}
 		h.passedOnNext = (h.passedOnNext + 1) % len(h.passedOn)
 	}
@@ -178,21 +183,15 @@ func (f *videoRepairFrame) markSeen(sequence uint16) {
 func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoFrameHistory,
 	frames chan<- videoFrame, packet *rtp.Packet,
 ) bool {
-	if pub.startsKeyFrame(packet.Payload) {
-		// Once per picture: H.264 sends its parameter set and the picture as
-		// separate packets, and a retransmission repeats the first packet.
-		if stamp := keyFrameStamp(packet.Timestamp); pub.keyFrameTimestamp.Swap(stamp) != stamp {
-			pub.lastKeyFrameStart.Store(time.Now().UnixNano())
-			pub.videoDrops.KeyFrame()
-		}
-	}
+	startsKeyFrame := pub.startsKeyFrame(packet.Payload)
 	// Do not wait for missing packets before forwarding a frame: retransmissions
 	// and reordered packets can follow it through the same bounded pacer queue.
 	late := frame.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, frame.lastTimestamp)
 	// lastTimestamp is the last complete frame's, so a resend of a frame that
 	// the frame in assembly pushed out is not late by it. Such a packet is
 	// looked up in the history here as well, not dropped by add.
-	if !late && frame.active && rtpTimestampAfter(frame.timestamp, packet.Timestamp) {
+	behind := !late && frame.active && rtpTimestampAfter(frame.timestamp, packet.Timestamp)
+	if behind {
 		late = history.find(packet, time.Now()) != nil
 	}
 	if late {
@@ -203,15 +202,32 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		now := time.Now()
 		prior := history.find(packet, now)
 		if prior == nil {
-			return history.passOnMissingFrame(frames, packet, now)
+			return history.passOnMissingFrame(pub, frames, packet, now, startsKeyFrame)
 		}
 		if prior.hasSeen(packet.SequenceNumber) {
 			return true
 		}
-		if enqueueVideoFrame(frames, videoFrame{single: packet}) {
+		// The rest of the frame was queued at prior.forwarded, and a
+		// keyframe this packet starts counts from then.
+		if pub.passOnLatePacket(frames, packet, startsKeyFrame, prior.forwarded) {
 			prior.markSeen(packet.SequenceNumber)
 		}
 		return false
+	}
+	// A keyframe is recorded as arriving only by a first packet that joins
+	// the frame in assembly. A late one is recorded when it is passed on
+	// (passOnLatePacket), and one that is dropped is not recorded at all:
+	// a packet behind the frame in assembly that the history does not know
+	// is dropped by add below. Recorded on sight, the first packet of a
+	// keyframe that then never went out as one held every keyframe request
+	// on the publication back for keyFrameArrivalLimit.
+	if startsKeyFrame && !behind {
+		// Once per picture: H.264 sends its parameter set and the picture as
+		// separate packets, and a retransmission repeats the first packet.
+		if stamp := keyFrameStamp(packet.Timestamp); pub.keyFrameTimestamp.Swap(stamp) != stamp {
+			pub.lastKeyFrameStart.Store(time.Now().UnixNano())
+			pub.videoDrops.KeyFrame()
+		}
 	}
 
 	// The frame in assembly, should this packet's timestamp push it out.
@@ -250,9 +266,10 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		repair, hasRepair := newVideoRepairFrame(packets)
 		frameTimestamp := packets[0].Timestamp
 		if !enqueueVideoFrame(frames, videoFrame{
-			packets:  packets,
-			keyFrame: pub.keyFrameTimestamp.Load() == keyFrameStamp(packets[0].Timestamp),
-			recycle:  true,
+			packets:       packets,
+			keyFrame:      pub.keyFrameTimestamp.Load() == keyFrameStamp(packets[0].Timestamp),
+			keyFrameStart: pub.lastKeyFrameStart.Load(),
+			recycle:       true,
 		}) {
 			history.throwAway(frameTimestamp)
 			frame.packetPool.put(packets)
@@ -295,9 +312,10 @@ func forwardFrameWithoutEnd(pub *publication, frame *videoFrameBuffer, history *
 	now := time.Now()
 	repair := newVideoRepairFrameWithoutEnd(packets, timestamp, next)
 	if !enqueueVideoFrame(frames, videoFrame{
-		packets:  packets,
-		keyFrame: pub.keyFrameTimestamp.Load() == keyFrameStamp(timestamp),
-		recycle:  true,
+		packets:       packets,
+		keyFrame:      pub.keyFrameTimestamp.Load() == keyFrameStamp(timestamp),
+		keyFrameStart: pub.lastKeyFrameStart.Load(),
+		recycle:       true,
 	}) {
 		history.throwAway(timestamp)
 		frame.packetPool.put(packets)
@@ -379,6 +397,96 @@ func (pub *publication) keyFrameInTransit(now time.Time) bool {
 		return now.UnixNano()-started < int64(keyFrameArrivalLimit)
 	}
 	return sent != 0 && now.UnixNano()-sent < int64(keyFrameSettle)
+}
+
+// keyFrameWentToNobody records that the pacer took the keyframe that started
+// to arrive at started and found no receiver to pass it on to: the publication
+// has none, is paused, or has every one of them on another simulcast layer.
+// That keyframe is gone, and whoever subscribes next must be able to have one
+// asked for.
+// Left as it was, the keyframe counted as on its way until
+// keyFrameArrivalLimit ran out, and a receiver that subscribed just after it
+// showed nothing for up to five seconds: the first request for it was not
+// sent, the repeats ended as answered, and its own request was refused.
+//
+// The arrival is forgotten rather than marked as forwarded and sent: nothing
+// went out, and keyFrameComing would tell a request made before this moment
+// that its keyframe had. The read loop may be recording the next keyframe's
+// arrival at the same time, so the stamp is cleared only while it is still
+// this keyframe's.
+func (pub *publication) keyFrameWentToNobody(started int64) {
+	pub.lastKeyFrameStart.CompareAndSwap(started, 0)
+}
+
+// passOnLatePacket queues a late packet as a one-packet frame and reports
+// whether the queue took it. startsKeyFrame is whether the packet is the first
+// of a keyframe, and firstPiece when the first packet of its frame that the
+// server passed on was queued: earlier than now when the frame went out
+// without this packet.
+//
+// A keyframe whose first packet is late goes out in pieces, and has gone out
+// once the pacer has passed that packet on: it is what makes the pieces a
+// keyframe, and the last of them the server can name. The packet's frame is
+// therefore marked as the keyframe, and the pacer records it as it records a
+// keyframe that goes out whole (keyFrameForwarded, keyFrameWentToNobody).
+// Before, the arrival was recorded and nothing after it: the frame had gone
+// out unmarked and so did this packet. The keyframe then counted as on its way
+// until keyFrameArrivalLimit ran out, and for those five seconds a viewer who
+// joined, a receiver that switched to the layer and a receiver that had lost
+// part of the keyframe got none. With real peers and a real resend, the
+// request for a viewer who joined 450 ms after such a keyframe reached the
+// publisher 4.6 s later.
+//
+// The arrival is recorded as of firstPiece. Only a receiver that was there
+// from the keyframe's first piece on has all of it, so that is the moment
+// from which it answers requests: one made between the pieces is still
+// repeated.
+//
+// The first packet of a keyframe older than the latest one recorded is passed
+// on like any other late packet. The latest is the one requests wait for; a
+// resend that moved the record back to an older keyframe left the newer one
+// to go out unmarked, and held requests back in the same way.
+func (pub *publication) passOnLatePacket(frames chan<- videoFrame, packet *rtp.Packet, startsKeyFrame bool, firstPiece time.Time) bool {
+	single := videoFrame{single: packet}
+	if latest := pub.keyFrameTimestamp.Load(); startsKeyFrame &&
+		(latest == 0 || rtpTimestampAfter(packet.Timestamp, uint32(latest))) {
+		single.keyFrame, single.keyFrameStart = true, firstPiece.UnixNano()
+		// Before the frame is queued: the pacer may take it at once, and
+		// clears the arrival only while it is this frame's.
+		pub.lastKeyFrameStart.Store(single.keyFrameStart)
+	}
+	if !enqueueVideoFrame(frames, single) {
+		if single.keyFrame {
+			// Not passed on, so not on its way. keyFrameTimestamp is left
+			// as it was, and the packet's second copy is the keyframe's
+			// first packet again.
+			pub.keyFrameWentToNobody(single.keyFrameStart)
+		}
+		return false
+	}
+	if single.keyFrame {
+		pub.keyFrameTimestamp.Store(keyFrameStamp(packet.Timestamp))
+		pub.videoDrops.KeyFrame()
+	}
+	return true
+}
+
+// keyFrameForwarded records that the pacer has taken a keyframe to pass on to
+// the publication's receivers. Only the pacer calls it.
+//
+// A keyframe that goes out whole counts from now: the receivers there now get
+// all of it. A late first packet (passOnLatePacket) completes a keyframe whose
+// other packets went out before it, so the keyframe counts from when its
+// first piece was queued (frame.keyFrameStart), unless a keyframe has gone out
+// since then: a request made before that one is answered by it.
+func (pub *publication) keyFrameForwarded(frame videoFrame) {
+	if frame.single == nil {
+		pub.lastKeyFrameForward.Store(time.Now().UnixNano())
+		return
+	}
+	if frame.keyFrameStart > pub.lastKeyFrameForward.Load() {
+		pub.lastKeyFrameForward.Store(frame.keyFrameStart)
+	}
 }
 
 // keyFrameAfterDropInterval bounds the keyframes a publisher is asked for

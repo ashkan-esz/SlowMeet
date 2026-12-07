@@ -123,21 +123,65 @@
       if (timer) setSampling(codecChangeSampleIntervalMs);
     }
 
+    // Whether the app has switched the sender off. The pause that protects
+    // audio and audio-only mode set every encoding inactive and disable the
+    // track; a share started during such a pause has an enabled track and
+    // only its encodings off.
+    function sendingSwitchedOff() {
+      if (sender.track?.enabled === false) return true;
+      let encodings;
+      try {
+        encodings = sender.getParameters().encodings;
+      } catch (_) {
+        // A sender that cannot say is measured as it was before this check.
+        return false;
+      }
+      return Boolean(encodings?.length) && encodings.every((encoding) => encoding.active === false);
+    }
+
     async function sample() {
       if (stopped || sampleInProgress || !sender?.getStats || maxBitrate <= 0) return;
       sampleInProgress = true;
+      // However a sample ends, the next one may run: a sender that threw once
+      // used to leave this set, and the sampler silent for the rest of the
+      // share.
+      try {
+        await measure();
+      } finally {
+        sampleInProgress = false;
+      }
+    }
+
+    async function measure() {
+      if (sendingSwitchedOff()) {
+        // A switched-off sender is not measured. Chromium goes on counting
+        // the frames of its source and encodes none, which is what a starving
+        // encoder looks like, and nothing sent reads as a budget with room to
+        // spare. Measured: the size went to 1.5 after 10 s of pause, 2 after
+        // 20 s and 3 after 30 s, and a 1080p share came back at 640x360 and
+        // took six minutes to grow again. Nothing counted before or during
+        // the pause is carried over it, and the first sample after it only
+        // sets a baseline, so the window a pause begins or ends in is never
+        // judged. Faster sampling asked for meanwhile starts with that first
+        // sample: a new codec's encoder cannot starve before it runs.
+        previousBytes = undefined;
+        previousTimestamp = undefined;
+        previousFrames = undefined;
+        previousSourceFrames = undefined;
+        starvedSamples = 0;
+        overLimitSamples = 0;
+        underLimitSamples = 0;
+        settleWindows = 0;
+        return;
+      }
       const sampleGeneration = generation;
       let stats;
       try {
         stats = await sender.getStats();
       } catch (_) {
-        sampleInProgress = false;
         return;
       }
-      if (stopped || sampleGeneration !== generation) {
-        sampleInProgress = false;
-        return;
-      }
+      if (stopped || sampleGeneration !== generation) return;
       let outbound;
       let source;
       stats.forEach((stat) => {
@@ -148,10 +192,7 @@
           outbound = stat;
         }
       });
-      if (!outbound) {
-        sampleInProgress = false;
-        return;
-      }
+      if (!outbound) return;
       const codec = String(stats.get?.(outbound.codecId)?.mimeType || "").toLowerCase();
       if (codec && codec !== sentCodec) {
         const first = sentCodec === "";
@@ -252,7 +293,6 @@
       previousTimestamp = outbound.timestamp;
       previousFrames = outbound.framesEncoded;
       previousSourceFrames = source?.frames;
-      sampleInProgress = false;
     }
 
     return {

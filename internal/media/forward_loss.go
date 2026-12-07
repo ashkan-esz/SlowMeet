@@ -19,12 +19,20 @@ const forwardLossWindow = time.Second
 // cannot do this: the SFU's NACKs recover its packets, so the sender reads
 // 0 % while the late ones are still never forwarded.
 //
-// observe runs on the publication's single forwarding goroutine; lossTenths
-// may be read from any goroutine.
+// observe and skip run on the publication's single forwarding goroutine;
+// lossTenths may be read from any goroutine.
 type forwardLoss struct {
-	started     bool
-	lastSeq     uint16
-	ext         int64 // extended sequence number of lastSeq
+	started    bool
+	lastSeq    uint16
+	ext        int64     // extended sequence number of lastSeq
+	advancedAt time.Time // when lastSeq was forwarded
+	// skipped is set while the publication has packets it is not asked to
+	// forward (skip); skipTo is the newest of them. The first forwarded packet
+	// newer than skipTo clears it.
+	skipped bool
+	skipTo  uint16
+	// The window in progress expects the sequence numbers firstExt..maxExt
+	// and has forwarded count of them.
 	windowStart time.Time
 	firstExt    int64
 	maxExt      int64
@@ -60,6 +68,45 @@ const (
 // layer leaves that layer's last window behind, and it must not be reported.
 const forwardStaleAfter = 2 * forwardLossWindow
 
+// skip notes that the publication has a packet, sequence, that it is not asked
+// to forward: nobody is subscribed to it, or every receiver is on another
+// simulcast layer. The publisher's sequence numbers run on meanwhile, and what
+// nobody was to be sent nobody lost. Without the note the meter cannot tell
+// such a stretch from an outage: the receiver that comes back to a layer would
+// find it reported as losing nearly everything, and every receiver caps that
+// sender's camera at low on such a report (chooseSenderCameraLayers in
+// web/js/adaptation-policy.js).
+//
+// The note holds how far the stretch has come, not only that there is one.
+// The meter then carries on from that number, whatever is forwarded first: a
+// resend of a packet from inside the stretch is not taken for the stream's
+// next packet, and a stretch of more than half the sequence space, which seen
+// from the last forwarded packet reads as backwards, cannot leave the meter
+// taking every packet for a late one until the numbers come round.
+//
+// The packets a paused publication's read loop drops are not noted: they never
+// reach the goroutine that calls observe. Only a shared screen is ever paused
+// (SetPublicationActive), and a screen's loss is not reported (forwardLossAt).
+func (f *forwardLoss) skip(sequence uint16) {
+	if !f.started {
+		// Nothing forwarded yet: the first packet that is starts the count.
+		return
+	}
+	if !f.skipped {
+		if int16(sequence-f.lastSeq) <= 0 {
+			// A late packet nobody was left to want: no stretch of the
+			// stream begins with it.
+			return
+		}
+		f.skipped = true
+		f.skipTo = sequence
+		return
+	}
+	if int16(sequence-f.skipTo) > 0 {
+		f.skipTo = sequence
+	}
+}
+
 // forwardLayerLive reports whether a layer whose last observe was at
 // lastObserved (UnixNano, 0 before the first) still describes its stream at
 // now. A layer with no observe on record is not judged stale.
@@ -79,27 +126,69 @@ func forwardLayerLive(lastObserved int64, now time.Time) bool {
 
 // observe records one packet forwarded to the publication's receivers.
 func (f *forwardLoss) observe(sequence uint16, now time.Time) {
+	if f.started && f.skipped && int16(sequence-f.skipTo) <= 0 {
+		// A resend from inside the stretch that was not to be forwarded, or
+		// from before it: no window expects it. Nor does it make the layer
+		// live again, which would put the figure of before the stretch back
+		// in the report.
+		return
+	}
 	f.lastObserved.Store(now.UnixNano())
 	if !f.started {
 		f.started = true
 		f.lastSeq = sequence
 		f.ext = 0
-		f.startWindow(0, now)
+		f.advancedAt = now
+		f.startWindow(0, 0, now)
 		f.count = 1
 		return
 	}
+	if f.skipped {
+		// The stream is forwarded again. The numbers up to skipTo were
+		// skipped on purpose, so the count carries on as if skipTo had been
+		// the last packet forwarded; what is missing between it and this
+		// packet was to be forwarded and is loss.
+		f.skipped = false
+		f.lastSeq = f.skipTo
+	}
 	delta := int64(int16(sequence - f.lastSeq))
 	ext := f.ext + delta
+	stale := false
 	if delta > 0 {
-		f.lastSeq, f.ext = sequence, ext
+		stale = now.Sub(f.advancedAt) >= forwardStaleAfter
+		f.lastSeq, f.ext, f.advancedAt = sequence, ext, now
 	}
 	// Only an in-order packet opens the next window: a late one takes the
 	// sequence number of a span the previous window already counted, and
 	// would make the new window expect every sequence since it.
-	if delta > 0 && now.Sub(f.windowStart) >= forwardLossWindow {
-		f.closeWindow()
-		f.startWindow(ext, now)
+	if delta > 0 && (stale || now.Sub(f.windowStart) >= forwardLossWindow) {
+		if stale {
+			// Nothing was forwarded in order for forwardStaleAfter. What the
+			// windows hold is of the stream before that, and published now,
+			// with a packet just observed, it would be read as current: a
+			// window left open when the last receiver went away was handed
+			// to the one that came back minutes later.
+			f.result.Store(0)
+		} else {
+			f.closeWindow()
+		}
+		// The new window expects from the sequence number after the last one
+		// the window before it expected, not from this packet: a burst that
+		// was not forwarded across the edge is otherwise expected by neither
+		// window and read as 0 % in both, and so was any outage longer than
+		// a window.
+		f.startWindow(f.maxExt+1, ext, now)
 		f.count = 1
+		if stale && f.maxExt-f.firstExt+1 >= forwardPartialMinPackets {
+			// The stream is back from an outage. The receivers count what
+			// they missed with this very packet, and there is no window
+			// before this one left to speak for it: say so now and not in
+			// forwardPartialInterval. After two seconds without a packet
+			// the figure is high whatever follows.
+			if value, ok := f.windowValue(); ok {
+				f.partial.Store(value)
+			}
+		}
 		return
 	}
 	if ext < f.firstExt {
@@ -119,12 +208,17 @@ func (f *forwardLoss) observe(sequence uint16, now time.Time) {
 	}
 }
 
-func (f *forwardLoss) startWindow(ext int64, now time.Time) {
+// startWindow opens a window at now that expects the sequence numbers
+// first..last. Nothing of it is published until forwardPartialInterval has
+// passed, also when it opens with a gap behind a short break: one forwarded
+// packet behind 15 that were not would read 94 %, where the second that holds
+// the gap lost 23 %.
+func (f *forwardLoss) startWindow(first, last int64, now time.Time) {
 	f.windowStart = now
 	f.partialAt = now
 	f.partial.Store(0)
-	f.firstExt = ext
-	f.maxExt = ext
+	f.firstExt = first
+	f.maxExt = last
 	f.count = 0
 }
 

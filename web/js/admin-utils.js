@@ -22,11 +22,21 @@
     return {fraction, label: countLabel, ariaLabel: `${countLabel}; capacity available`};
   }
 
+  // The server, its API and its config file use bits per second. The page shows
+  // and accepts kilobytes per second: 1 kB/s is 8000 bits per second.
+  const bitsPerKilobyte = 8000;
+
+  // At most one decimal, and none when the rounded value is whole.
+  function oneDecimal(value) {
+    return String(Math.round(value * 10) / 10);
+  }
+
+  // Text for a rate given in bits per second: kB/s, and MB/s from 1000 kB/s up.
   function formatBitrate(value) {
     if (!Number.isFinite(value) || value < 0) return 'No data';
-    const kbps = value / 1000;
-    if (kbps >= 1000) return `${(kbps / 1000).toFixed(kbps % 1000 === 0 ? 0 : 1)} Mbps`;
-    return `${Number.isInteger(kbps) ? kbps : kbps.toFixed(1)} kbps`;
+    const kilobytes = Math.round(value / bitsPerKilobyte * 10) / 10;
+    if (kilobytes >= 1000) return `${oneDecimal(kilobytes / 1000)} MB/s`;
+    return `${kilobytes} kB/s`;
   }
 
   function formatSampleAge(sampleAt, now = new Date()) {
@@ -60,23 +70,35 @@
     return {level: 'success', label: 'Good', detail: 'Audio is prioritized'};
   }
 
-  function displayKbps(value) {
+  // The kB/s text an input shows for a stored value in bits per second.
+  function displayByteRate(value) {
     if (!Number.isFinite(value) || value < 0) return '';
-    const kbps = value / 1000;
-    return Number.isInteger(kbps) ? String(kbps) : kbps.toFixed(1);
+    return oneDecimal(value / bitsPerKilobyte);
   }
 
-  function bitrateFromKbps(value) {
-    const kbps = Number(value);
-    return Number.isFinite(kbps) && kbps > 0 ? Math.round(kbps * 1000) : kbps;
+  // The bits per second to send for kB/s typed into an input, to the nearest
+  // whole bit. Zero, empty and invalid text pass through for validation.
+  function bitrateFromByteRate(value) {
+    const kilobytes = Number(value);
+    return Number.isFinite(kilobytes) && kilobytes > 0 ? Math.round(kilobytes * bitsPerKilobyte) : kilobytes;
   }
 
-  // Keep the stored bps while the field still shows its display text, so saving
-  // an untouched field cannot round a bitrate that kbps text cannot express.
+  // Keep the stored value while the field still shows its display text, so
+  // saving an untouched field cannot round a rate that one decimal of kB/s
+  // cannot express.
   function bitrateFromField(text, stored) {
-    if (Number.isInteger(stored) && text === displayKbps(stored)) return stored;
-    return bitrateFromKbps(text);
+    if (Number.isInteger(stored) && text === displayByteRate(stored)) return stored;
+    return bitrateFromByteRate(text);
   }
+
+  // Camera resolutions, smallest first, and the bitrate bounds in bits per
+  // second. They mirror the server's validation, so the page can name a limit
+  // in kB/s before the server rejects it.
+  const cameraQualityOrder = ['240p', '360p', '480p', '720p', '1080p'];
+  const maxVideoBitrate = 20000000;
+  const maxAudioBitrate = 512000;
+  const minScreenBitrate = 100000;
+  const maxScreenBitrate = 8000000;
 
   function validateSettings(values, defaults = {}) {
     const errors = {};
@@ -95,18 +117,72 @@
     }
     if (!Number.isInteger(values.max_video_bitrate) || values.max_video_bitrate < 1) {
       errors.max_video_bitrate = 'Maximum video bitrate must be positive.';
+    } else if (values.max_video_bitrate > maxVideoBitrate) {
+      errors.max_video_bitrate = `Maximum video bitrate cannot exceed ${displayByteRate(maxVideoBitrate)} kB/s.`;
     }
-    const defaultVideoFPS = Number(defaults.default_video_fps);
+    // The defaults are edited in the same form; a caller that does not send
+    // them is checked against the values the server last reported.
+    const defaultVideoFPS = Number(values.default_video_fps ?? defaults.default_video_fps);
+    if (values.default_video_fps !== undefined &&
+      (!Number.isInteger(values.default_video_fps) || values.default_video_fps < 1 || values.default_video_fps > 60)) {
+      errors.default_video_fps = 'Default video FPS must be a whole number from 1 to 60.';
+    }
     if (!Number.isInteger(values.max_video_fps) || values.max_video_fps < 1 || values.max_video_fps > 60) {
       errors.max_video_fps = 'Maximum video FPS must be a whole number from 1 to 60.';
     } else if (Number.isFinite(defaultVideoFPS) && values.max_video_fps < defaultVideoFPS) {
       errors.max_video_fps = `Maximum video FPS cannot be below the default of ${defaultVideoFPS} FPS.`;
     }
-    const defaultAudioBitrate = Number(defaults.default_audio_bitrate);
+    const defaultAudioBitrate = Number(values.default_audio_bitrate ?? defaults.default_audio_bitrate);
+    if (values.default_audio_bitrate !== undefined &&
+      (!Number.isInteger(values.default_audio_bitrate) || values.default_audio_bitrate < 1)) {
+      errors.default_audio_bitrate = 'Default audio bitrate must be positive.';
+    }
     if (!Number.isInteger(values.max_audio_bitrate) || values.max_audio_bitrate < 1) {
       errors.max_audio_bitrate = 'Maximum audio bitrate must be positive.';
     } else if (Number.isFinite(defaultAudioBitrate) && values.max_audio_bitrate < defaultAudioBitrate) {
       errors.max_audio_bitrate = 'Maximum audio bitrate cannot be below the default audio bitrate.';
+    } else if (values.max_audio_bitrate > maxAudioBitrate) {
+      errors.max_audio_bitrate = `Maximum audio bitrate cannot exceed ${displayByteRate(maxAudioBitrate)} kB/s.`;
+    }
+    if (values.default_video_bitrate !== undefined) {
+      // Zero means Automatic, so it is valid under any maximum.
+      if (!Number.isInteger(values.default_video_bitrate) || values.default_video_bitrate < 0) {
+        errors.default_video_bitrate = 'Default video bitrate must be 0 (Automatic) or positive.';
+      } else if (Number.isInteger(values.max_video_bitrate) && values.default_video_bitrate > values.max_video_bitrate) {
+        errors.default_video_bitrate = 'Default video bitrate cannot exceed the maximum video bitrate.';
+      }
+    }
+    if (values.max_camera_quality !== undefined || values.default_camera_quality !== undefined) {
+      const maxRank = cameraQualityOrder.indexOf(values.max_camera_quality);
+      const defaultRank = cameraQualityOrder.indexOf(values.default_camera_quality);
+      if (maxRank < 0) errors.max_camera_quality = 'Choose a supported maximum camera resolution.';
+      if (defaultRank < 0) {
+        errors.default_camera_quality = 'Choose a supported default camera resolution.';
+      } else if (maxRank >= 0 && defaultRank > maxRank) {
+        errors.default_camera_quality = 'Default camera resolution cannot exceed the maximum camera resolution.';
+      }
+    }
+    if (values.max_screen_fps !== undefined || values.default_screen_fps !== undefined) {
+      const maxValid = Number.isInteger(values.max_screen_fps) && values.max_screen_fps >= 1 && values.max_screen_fps <= 60;
+      if (!maxValid) errors.max_screen_fps = 'Maximum screen share FPS must be a whole number from 1 to 60.';
+      if (!Number.isInteger(values.default_screen_fps) || values.default_screen_fps < 0) {
+        errors.default_screen_fps = 'Default screen share FPS must be 0 (Automatic) or a whole number of at least 1.';
+      } else if (maxValid && values.default_screen_fps > values.max_screen_fps) {
+        errors.default_screen_fps = 'Default screen share FPS cannot exceed the maximum screen share FPS.';
+      }
+    }
+    if (values.max_screen_bitrate !== undefined || values.default_screen_bitrate !== undefined) {
+      const maxValid = Number.isInteger(values.max_screen_bitrate) &&
+        values.max_screen_bitrate >= minScreenBitrate && values.max_screen_bitrate <= maxScreenBitrate;
+      const lowest = displayByteRate(minScreenBitrate);
+      const highest = displayByteRate(maxScreenBitrate);
+      if (!maxValid) errors.max_screen_bitrate = `Maximum screen share bitrate must be from ${lowest} to ${highest} kB/s.`;
+      if (!Number.isInteger(values.default_screen_bitrate) ||
+        (values.default_screen_bitrate !== 0 && values.default_screen_bitrate < minScreenBitrate)) {
+        errors.default_screen_bitrate = `Default screen share bitrate must be 0 (Automatic) or at least ${lowest} kB/s.`;
+      } else if (maxValid && values.default_screen_bitrate > values.max_screen_bitrate) {
+        errors.default_screen_bitrate = 'Default screen share bitrate cannot exceed the maximum screen share bitrate.';
+      }
     }
     if (values.video_codecs !== undefined || values.default_video_codec !== undefined) {
       const videoCodecs = Array.isArray(values.video_codecs) ? values.video_codecs : [];
@@ -147,6 +223,15 @@
         max_video_bitrate: settings.max_video_bitrate ?? metrics.max_video_bitrate ?? null,
         max_video_fps: settings.max_video_fps ?? null,
         max_audio_bitrate: settings.max_audio_bitrate ?? metrics.max_audio_bitrate ?? null,
+        default_video_fps: settings.default_video_fps ?? null,
+        default_audio_bitrate: settings.default_audio_bitrate ?? null,
+        max_camera_quality: settings.max_camera_quality ?? null,
+        default_camera_quality: settings.default_camera_quality ?? null,
+        default_video_bitrate: settings.default_video_bitrate ?? null,
+        max_screen_fps: settings.max_screen_fps ?? null,
+        default_screen_fps: settings.default_screen_fps ?? null,
+        max_screen_bitrate: settings.max_screen_bitrate ?? null,
+        default_screen_bitrate: settings.default_screen_bitrate ?? null,
         screen_share_enabled: settings.screen_share_enabled ?? null,
         video_codecs: settings.video_codecs ?? null,
         default_video_codec: settings.default_video_codec ?? null
@@ -159,8 +244,8 @@
   global.formatBitrate = formatBitrate;
   global.formatSampleAge = formatSampleAge;
   global.classifyNetworkHealth = classifyNetworkHealth;
-  global.displayKbps = displayKbps;
-  global.bitrateFromKbps = bitrateFromKbps;
+  global.displayByteRate = displayByteRate;
+  global.bitrateFromByteRate = bitrateFromByteRate;
   global.bitrateFromField = bitrateFromField;
   global.validateSettings = validateSettings;
   global.buildDiagnostics = buildDiagnostics;
@@ -171,8 +256,8 @@
       formatBitrate,
       formatSampleAge,
       classifyNetworkHealth,
-      displayKbps,
-      bitrateFromKbps,
+      displayByteRate,
+      bitrateFromByteRate,
       bitrateFromField,
       validateSettings,
       buildDiagnostics

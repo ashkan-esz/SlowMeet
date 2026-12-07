@@ -210,18 +210,26 @@ only exposes counters and latest samples.
 Expose the current runtime settings already supported by `/admin/config`:
 
 - Maximum participants.
-- Default video quality.
-- Maximum video bitrate.
-- Maximum video FPS.
-- Maximum audio bitrate.
+- Default and maximum video quality.
+- Default and maximum camera resolution.
+- Default and maximum video bitrate.
+- Default and maximum video FPS.
+- Default and maximum screen share FPS and bitrate.
+- Default and maximum audio bitrate.
+- Allowed video codecs and the default codec.
 - Screen sharing enabled/disabled.
 
 Group settings by consequence:
 
 - **Capacity:** maximum participants.
-- **Video policy:** default quality, maximum bitrate, maximum FPS.
-- **Audio policy:** maximum audio bitrate.
+- **Video policy:** default and maximum quality, camera resolution, bitrate, FPS.
+- **Screen sharing:** default and maximum FPS and bitrate.
+- **Audio policy:** default and maximum audio bitrate.
+- **Video codecs:** allowed codecs, default codec.
 - **Meeting features:** screen sharing.
+
+A default of 0 for the video bitrate, screen share FPS, or screen share bitrate
+means Automatic; say so beside the input.
 
 Show valid ranges and units beside numeric inputs. Explain that participant
 capacity changes apply to the active meeting state and that media policy changes

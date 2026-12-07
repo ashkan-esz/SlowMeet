@@ -39,7 +39,14 @@
     const number = capNumber(kind, value);
     if (number === null) return true;
     const limit = bitrateKinds.has(kind) ? Number(hostLimits?.maxVideoBitrate) : Number(hostLimits?.maxVideoFPS);
-    return !(limit > 0) || number <= limit;
+    if (limit > 0 && number > limit) return false;
+    // Screen share has ceilings of its own when the server sets them; they
+    // apply on top of the video ceilings above.
+    if (kind === "screenFps" || kind === "screenBitrate") {
+      const screenLimit = Number(kind === "screenBitrate" ? hostLimits?.maxScreenBitrate : hostLimits?.maxScreenFPS);
+      if (screenLimit > 0 && number > screenLimit) return false;
+    }
+    return true;
   }
 
   // The numeric option nearest to a value in the option's unit (fps, or
@@ -112,7 +119,90 @@
     return cameraLayerRank[layer] > cameraLayerRank[cap] ? cap : layer;
   }
 
+  // A data rate as people read it here, in bytes per second: "81 kB/s",
+  // "1.5 MB/s". The values themselves stay in bits per second, as WebRTC
+  // and the server's settings have them; only the text is converted. Under
+  // 10 kB/s one decimal is kept, so small audio budgets stay distinct.
+  function formatBitrate(bitsPerSecond) {
+    const kilobytes = bitsPerSecond / 8000;
+    if (kilobytes >= 1000) return `${Number((kilobytes / 1000).toFixed(1))} MB/s`;
+    return `${Number(kilobytes.toFixed(kilobytes < 10 ? 1 : 0))} kB/s`;
+  }
+
+  // What the Bandwidth rows show while upload quality is Automatic. The
+  // ladder, not the rows' own stored choices, decides what is sent then, so
+  // each row names Automatic and the value in force right now. applied is
+  // null under any other upload quality, and every label is then empty: the
+  // rows show their own choice. A camera that is off keeps its row at "Off".
+  function automaticRowLabels(applied) {
+    const labels = { header: "", profile: "", cameraQuality: "", videoFps: "", videoBitrate: "" };
+    if (!applied) return labels;
+    const prefix = "Automatic · ";
+    if (applied.profileLabel) labels.profile = prefix + applied.profileLabel;
+    const size = applied.width > 0 && applied.height > 0 ? `${Math.round(applied.width)}×${Math.round(applied.height)}` : "";
+    if (!applied.cameraOff && size) labels.cameraQuality = prefix + size;
+    // The group's header names the step alone; the rows carry the rest.
+    labels.header = labels.profile;
+    if (applied.fps > 0) labels.videoFps = `${prefix}${Math.round(applied.fps)} FPS`;
+    if (applied.bitrate > 0) labels.videoBitrate = prefix + formatBitrate(applied.bitrate);
+    return labels;
+  }
+
+  // The camera resolution a fixed quality is sent at: the smallest preset
+  // tall enough for the profile, so the camera captures no more than is
+  // sent, and never above maxHeight (the server's limit). presets maps a
+  // name to {height}; the result is a name, or "" when none fits.
+  function cameraQualityForHeight(presets, height, maxHeight = Infinity) {
+    const allowed = Object.entries(presets || {})
+      .filter(([, preset]) => preset.height <= maxHeight)
+      .sort((a, b) => a[1].height - b[1].height);
+    if (allowed.length === 0) return "";
+    const tallEnough = allowed.find(([, preset]) => preset.height >= height);
+    return (tallEnough || allowed[allowed.length - 1])[0];
+  }
+
+  // What an upload quality costs at most, video and audio together. Automatic
+  // and Custom adapt below the figure; the others send up to it.
+  function uploadEstimateLabel(bitsPerSecond, adaptive) {
+    if (!(bitsPerSecond > 0)) return "";
+    return `${adaptive ? "adapts, up to" : "up to"} ${formatBitrate(bitsPerSecond)}`;
+  }
+
+  // How much less data a codec needs than H.264 for the same picture, in
+  // percent. These are rule-of-thumb figures from published codec
+  // comparisons, not measurements of this app, and a real-time encoder
+  // reaches less of the gain; the text says "about" for that reason. The
+  // upload budget does not change with the codec: a better codec gives a
+  // better picture inside the same budget.
+  const codecDataSaving = Object.freeze({ av1: 40, vp9: 30, vp8: 0, h264: 0 });
+
+  function codecEfficiencyLabel(codec) {
+    const key = String(codec || "").toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(codecDataSaving, key)) return "";
+    if (key === "h264") return "the baseline the others are compared with";
+    const saving = codecDataSaving[key];
+    return saving > 0 ? `about ${saving}% less data than H.264 for the same picture` : "about the same data as H.264";
+  }
+
+  // Screen share and audio keep an Automatic of their own. A row left on it
+  // names Automatic and what that comes to now. A value that is not
+  // Automatic is passed as null and leaves the row showing its own choice.
+  function automaticChoiceLabels({ screenFps = null, screenBitrate = null, audioBitrate = null } = {}) {
+    const prefix = "Automatic · ";
+    return {
+      screenFps: screenFps > 0 ? `${prefix}${Math.round(screenFps)} FPS` : "",
+      screenBitrate: screenBitrate > 0 ? prefix + formatBitrate(screenBitrate) : "",
+      audio: audioBitrate > 0 ? prefix + formatBitrate(audioBitrate) : ""
+    };
+  }
+
   const utilities = Object.freeze({
+    automaticChoiceLabels,
+    automaticRowLabels,
+    cameraQualityForHeight,
+    codecEfficiencyLabel,
+    formatDataRate: formatBitrate,
+    uploadEstimateLabel,
     capOptions,
     normalizeCap,
     capNumber,

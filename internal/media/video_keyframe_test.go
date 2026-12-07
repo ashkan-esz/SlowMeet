@@ -305,3 +305,48 @@ func TestASenderALittleOverTheRateDoesNotFallBehind(t *testing.T) {
 		t.Fatal("the frame queue's peak was not recorded")
 	}
 }
+
+// keyFrameRetryDelayOfRole is the repeat delay of a publication of the given
+// role name, for tests that wait out a series of keyframe requests.
+func keyFrameRetryDelayOfRole(role string) time.Duration {
+	return (&publication{role: SourceRole(role)}).keyFrameRetryDelay()
+}
+
+// B34: the repeats of a keyframe request stop once a keyframe has started to
+// arrive. A camera's does within the 250 ms between them. A 1920x1080
+// screen's does not, so all three went out and the browser made three full
+// keyframes in a second and then nothing for five. A screen's repeats are a
+// second apart.
+func TestScreenKeyFrameRequestsAreRepeatedMoreSlowly(t *testing.T) {
+	t.Parallel()
+	if got := keyFrameRetryDelayOfRole(string(SourceRoleCamera)); got != videoKeyFrameRetryDelay {
+		t.Fatalf("a camera's keyframe request is repeated after %s; want %s", got, videoKeyFrameRetryDelay)
+	}
+	if got := keyFrameRetryDelayOfRole(string(SourceRoleScreen)); got != screenKeyFrameRetryDelay {
+		t.Fatalf("a screen's keyframe request is repeated after %s; want %s", got, screenKeyFrameRetryDelay)
+	}
+	if screenKeyFrameRetryDelay < 4*videoKeyFrameRetryDelay {
+		t.Fatalf("a screen's repeat delay of %s leaves a full-size keyframe no more time to start arriving than a camera's", screenKeyFrameRetryDelay)
+	}
+
+	// The series itself: the first repeat of a screen's request must not
+	// have gone out after a camera's delay has passed twice.
+	router := NewRouter()
+	screen := &publication{key: "source|screen", sourceID: "source", role: SourceRoleScreen}
+	router.mu.Lock()
+	router.pubs[screen.key] = screen
+	request := router.scheduleVideoKeyFrameRetryLocked(screen, "", nil)
+	router.mu.Unlock()
+	if request == nil {
+		t.Fatal("no repeat series was scheduled for the screen")
+	}
+	t.Cleanup(func() { request.timer.Stop() })
+	time.Sleep(2*videoKeyFrameRetryDelay + 50*time.Millisecond)
+	router.mu.Lock()
+	remaining := request.remaining
+	router.mu.Unlock()
+	if remaining != videoKeyFrameRequestCount-1 {
+		t.Fatalf("%d of a screen's repeats were left after %s; want all %d still to come",
+			remaining, 2*videoKeyFrameRetryDelay+50*time.Millisecond, videoKeyFrameRequestCount-1)
+	}
+}

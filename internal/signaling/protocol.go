@@ -112,6 +112,10 @@ type Message struct {
 	// RequestType is set on an error to the type of the client message that
 	// failed, so clients can tell which pending request the error answers.
 	RequestType string `json:"request_type,omitempty"`
+	// Replay marks a participant_joined that only tells a new joiner who is
+	// already in the room (the roster replay at admission), as opposed to
+	// someone arriving now. Clients announce only arrivals in chat.
+	Replay bool `json:"replay,omitempty"`
 	// Reason qualifies an ice_restart request: empty for recovery, or one of
 	// the ICERestartReason values for planned restarts.
 	Reason             string               `json:"reason,omitempty"`
@@ -132,6 +136,18 @@ type Message struct {
 	MaxVideoQuality    string               `json:"max_video_quality,omitempty"`
 	ScreenShareEnabled *bool                `json:"screen_share_enabled,omitempty"`
 	RetainChatHistory  *bool                `json:"retain_chat_history,omitempty"`
+	// The camera and screen-share settings below travel in config_update.
+	// The three defaults that may be zero (automatic) are pointers, so a
+	// config_update always carries them and no other message does.
+	DefaultVideoFPS      int    `json:"default_video_fps,omitempty"`
+	DefaultAudioBitrate  int    `json:"default_audio_bitrate,omitempty"`
+	MaxCameraQuality     string `json:"max_camera_quality,omitempty"`
+	DefaultCameraQuality string `json:"default_camera_quality,omitempty"`
+	DefaultVideoBitrate  *int   `json:"default_video_bitrate,omitempty"`
+	MaxScreenFPS         int    `json:"max_screen_fps,omitempty"`
+	DefaultScreenFPS     *int   `json:"default_screen_fps,omitempty"`
+	MaxScreenBitrate     int    `json:"max_screen_bitrate,omitempty"`
+	DefaultScreenBitrate *int   `json:"default_screen_bitrate,omitempty"`
 	// VideoCodecs is the codecs the joining browser supports (in join) or the
 	// codecs the server allows (in config_update). RoomVideoCodecs is the
 	// subset every current participant can decode, which is what a publisher

@@ -512,6 +512,333 @@ async function main() {
     } finally {
       restarted.adaptation.stop();
     }
+
+    // A fed sender with the track the app disables on a pause, a count of its
+    // stats reads and parameter writes, and reads that can be made to throw.
+    const makeSwitchableSender = () => {
+      const switchable = makeFedSender();
+      Object.assign(switchable, { statsReads: 0, writes: 0, failParameterReads: 0, failStatsReads: 0 });
+      const { getParameters, setParameters, getStats } = switchable.sender;
+      switchable.sender.track = { enabled: true };
+      switchable.sender.getParameters = () => {
+        if (switchable.failParameterReads > 0) {
+          switchable.failParameterReads -= 1;
+          throw new Error("getParameters failed");
+        }
+        return getParameters();
+      };
+      switchable.sender.setParameters = async (next) => {
+        switchable.writes += 1;
+        await setParameters(next);
+      };
+      switchable.sender.getStats = () => {
+        switchable.statsReads += 1;
+        if (switchable.failStatsReads > 0) {
+          switchable.failStatsReads -= 1;
+          throw new Error("getStats failed");
+        }
+        const stats = getStats();
+        const afterStatsRead = switchable.afterStatsRead;
+        switchable.afterStatsRead = undefined;
+        afterStatsRead?.();
+        return stats;
+      };
+      // What setVideoSending and writeSenderEncodingActive in app.js do to the
+      // screen sender for a pause and for the resume.
+      switchable.switchSending = (enabled) => {
+        switchable.parameters.encodings.forEach((encoding) => { encoding.active = enabled; });
+        switchable.sender.track.enabled = enabled;
+      };
+      // A 5 s window of a switched-off share as Chromium reports it: the
+      // source's frames are still counted (15 a second), none is encoded and
+      // nothing is sent.
+      switchable.switchedOffWindow = () => switchable.window(0, 75, 0);
+      // A 5 s window in which every offered frame is encoded, at 300 kbps.
+      switchable.healthyWindow = () => switchable.window(75, 75, 187_500);
+      // A 5 s window at 480 kbps.
+      switchable.overLimitWindow = () => switchable.window(75, 75, 300_000);
+      return switchable;
+    };
+
+    // A share paused to protect audio is not a starving encoder. Measured in
+    // Chromium before this was told apart: the size went to 1.5 after 10 s of
+    // pause, 2 after 20 s and 3 after 30 s, and a 1080p share came back at
+    // 640x360 for the three minutes a starved size is ruled out.
+    const paused = makeSwitchableSender();
+    try {
+      await paused.adaptation.update(400_000, 15);
+      await paused.adaptation.sample();
+      await paused.overLimitWindow();
+      await paused.overLimitWindow();
+      assert.equal(paused.adaptation.state().frameRate, 12, "two windows over the budget teach a frame-rate cap");
+      await paused.healthyWindow();
+      paused.switchSending(false);
+      const writesBeforePause = paused.writes;
+      for (let index = 1; index <= 8; index += 1) {
+        await paused.switchedOffWindow();
+        assert.equal(paused.adaptation.state().resolutionScale, 1, `the size stands after ${index * 5} s of pause`);
+        assert.equal(paused.adaptation.state().frameRate, 12, `the frame-rate cap stands after ${index * 5} s of pause`);
+      }
+      assert.equal(paused.writes, writesBeforePause, "the sampler writes nothing to a switched-off sender");
+      assert.equal(paused.parameters.encodings[0].scaleResolutionDownBy, 1);
+      assert.equal(paused.parameters.encodings[0].maxFramerate, 12);
+      assert.equal(paused.parameters.encodings[0].active, false);
+
+      // After the resume the first sample only sets a baseline and recovery
+      // counts five windows from there: the healthy window from before the
+      // pause is not one of them.
+      paused.switchSending(true);
+      for (let index = 0; index < 5; index += 1) await paused.healthyWindow();
+      assert.equal(paused.adaptation.state().frameRate, 12, "four judged windows after the resume are not yet a recovery step");
+      await paused.healthyWindow();
+      assert.equal(paused.adaptation.state().frameRate, 15, "the fifth judged window after the resume is");
+      assert.equal(paused.adaptation.state().resolutionScale, 1);
+    } finally {
+      paused.adaptation.stop();
+    }
+
+    // Nor is a paused share one with room to spare: it sends nothing, which
+    // the bitrate rule read as inside the budget, and the cap climbed a step
+    // every 25 s of pause. These are the stats of a browser that offers about
+    // a frame a second from a disabled track (Firefox).
+    const idle = makeSwitchableSender();
+    try {
+      await idle.adaptation.update(180_000, 15);
+      await idle.adaptation.sample();
+      for (let index = 0; index < 4; index += 1) await idle.window(75, 75, 150_000);
+      assert.equal(idle.adaptation.state().frameRate, 9);
+      idle.switchSending(false);
+      const writesBeforePause = idle.writes;
+      for (let index = 1; index <= 8; index += 1) {
+        await idle.window(0, 5, 0);
+        assert.equal(idle.adaptation.state().frameRate, 9, `the frame-rate cap does not climb in ${index * 5} s of pause`);
+      }
+      assert.equal(idle.adaptation.state().resolutionScale, 1);
+      assert.equal(idle.writes, writesBeforePause);
+      assert.equal(idle.parameters.encodings[0].maxFramerate, 9);
+    } finally {
+      idle.adaptation.stop();
+    }
+
+    // A pause that begins or ends inside a sampling window: the window it
+    // begins in is not judged, nothing counted before it is carried over it,
+    // and the stretch from the resume to the first sample after it (the
+    // keyframe the resume costs) is not judged either.
+    const resumed = makeSwitchableSender();
+    try {
+      await resumed.adaptation.update(180_000, 15);
+      await resumed.adaptation.sample();
+      await resumed.window(45);
+      await resumed.window(1);
+      resumed.switchSending(false);
+      // Half a second of frames, then the pause.
+      await resumed.window(7, 75, 9_000);
+      assert.equal(resumed.adaptation.state().resolutionScale, 1, "the window a pause began in is not judged");
+      await resumed.switchedOffWindow();
+      resumed.switchSending(true);
+      await resumed.window(1, 75, 600_000);
+      assert.equal(resumed.adaptation.state().resolutionScale, 1, "the first sample after the resume passes no verdict");
+      await resumed.window(1);
+      assert.equal(resumed.adaptation.state().resolutionScale, 1,
+        "one starved window after the resume is not enough: the one from before the pause does not count");
+      await resumed.window(1);
+      assert.equal(resumed.adaptation.state().resolutionScale, 1.5, "a share that starves after the resume shrinks as any other");
+      assert.equal(resumed.parameters.encodings[0].scaleResolutionDownBy, 1.5);
+    } finally {
+      resumed.adaptation.stop();
+    }
+
+    // The second sample after the resume judges only what was sent since the
+    // first: the 960 kbps of the resume's own window are not in its verdict.
+    const burst = makeSwitchableSender();
+    try {
+      await burst.adaptation.update(180_000, 15);
+      await burst.adaptation.sample();
+      await burst.window(45);
+      burst.switchSending(false);
+      await burst.switchedOffWindow();
+      await burst.switchedOffWindow();
+      burst.switchSending(true);
+      await burst.window(45, 50, 600_000);
+      await burst.window(45);
+      await burst.window(45, 50, 150_000);
+      assert.equal(burst.adaptation.state().frameRate, 15, "one window over the budget since the resume is not enough");
+      await burst.window(45, 50, 150_000);
+      assert.equal(burst.adaptation.state().frameRate, 12, "two are");
+      assert.equal(burst.adaptation.state().resolutionScale, 1);
+    } finally {
+      burst.adaptation.stop();
+    }
+
+    // A pause shorter than a sampling window, begun and ended between two
+    // samples, is not seen: its window is judged like any other and counts as
+    // one starved sample at most, which is not enough to shrink.
+    const blink = makeSwitchableSender();
+    try {
+      await blink.adaptation.update(180_000, 15);
+      await blink.adaptation.sample();
+      await blink.window(45);
+      blink.switchSending(false);
+      blink.switchSending(true);
+      await blink.window(7, 75, 14_000);
+      await blink.window(45);
+      await blink.window(45);
+      assert.equal(blink.adaptation.state().resolutionScale, 1);
+    } finally {
+      blink.adaptation.stop();
+    }
+
+    // A share that is not paused and starves shrinks exactly as it did, with
+    // a track and with encodings marked active: a size every second starved
+    // window, and the starved size ruled out for 36 samples.
+    const sending = makeSwitchableSender();
+    try {
+      sending.switchSending(true);
+      await sending.adaptation.update(180_000, 15);
+      await sending.adaptation.sample();
+      const sizes = [];
+      for (let index = 0; index < 6; index += 1) {
+        await sending.window(1);
+        sizes.push(sending.adaptation.state().resolutionScale);
+      }
+      assert.deepEqual(sizes, [1, 1.5, 1.5, 2, 2, 3]);
+      assert.equal(sending.parameters.encodings[0].scaleResolutionDownBy, 3);
+      assert.equal(sending.adaptation.state().frameRate, 15);
+      let fedWindows = 0;
+      while (sending.adaptation.state().resolutionScale === 3 && fedWindows < 100) {
+        await sending.window(45);
+        fedWindows += 1;
+      }
+      assert.equal(fedWindows, 40, "36 samples of hold and five within the budget before the picture grows a step");
+      assert.equal(sending.adaptation.state().resolutionScale, 2.75);
+    } finally {
+      sending.adaptation.stop();
+    }
+
+    // A share started while video is paused: startScreenShare leaves the new
+    // track enabled and only the encodings off, in which state Firefox goes
+    // on counting source frames as well.
+    const startedPaused = makeSwitchableSender();
+    try {
+      startedPaused.parameters.encodings[0].active = false;
+      await startedPaused.adaptation.update(400_000, 15);
+      assert.equal(startedPaused.parameters.encodings[0].active, false, "setting the budget does not switch the sender on");
+      await startedPaused.adaptation.sample();
+      for (let index = 1; index <= 8; index += 1) {
+        await startedPaused.switchedOffWindow();
+        assert.equal(startedPaused.adaptation.state().resolutionScale, 1,
+          `a share started while paused keeps its size after ${index * 5} s`);
+      }
+      assert.equal(startedPaused.parameters.encodings[0].scaleResolutionDownBy, 1);
+      startedPaused.parameters.encodings[0].active = true;
+      for (let index = 0; index < 4; index += 1) await startedPaused.healthyWindow();
+      assert.equal(startedPaused.adaptation.state().resolutionScale, 1);
+      assert.equal(startedPaused.adaptation.state().frameRate, 15);
+    } finally {
+      startedPaused.adaptation.stop();
+    }
+
+    // The track disabled with the encodings still on (the write that switches
+    // them off can fail): the encoder is fed black frames, which say nothing
+    // about what the share costs.
+    const blackFrames = makeSwitchableSender();
+    try {
+      await blackFrames.adaptation.update(180_000, 15);
+      await blackFrames.adaptation.sample();
+      for (let index = 0; index < 4; index += 1) await blackFrames.window(75, 75, 150_000);
+      assert.equal(blackFrames.adaptation.state().frameRate, 9);
+      blackFrames.sender.track.enabled = false;
+      for (let index = 0; index < 8; index += 1) await blackFrames.window(75, 75, 2_000);
+      assert.equal(blackFrames.adaptation.state().frameRate, 9, "black frames from a disabled track are no reason to climb");
+    } finally {
+      blackFrames.adaptation.stop();
+    }
+
+    // A sender that reports no encodings is not one that was switched off:
+    // it is measured as before.
+    const bare = makeSwitchableSender();
+    try {
+      bare.sender.getParameters = () => ({});
+      await bare.adaptation.update(180_000, 15);
+      await bare.adaptation.sample();
+      await bare.window(1);
+      await bare.window(1);
+      assert.equal(bare.adaptation.state().resolutionScale, 1.5);
+    } finally {
+      bare.adaptation.stop();
+    }
+
+    // A codec picked during a pause: the faster sampling waits for the
+    // resume, when the new encoder first runs, and nothing is judged before.
+    const announced = makeSwitchableSender();
+    try {
+      announced.codec = "video/AV1";
+      await announced.adaptation.update(180_000, 15);
+      await announced.adaptation.sample();
+      await announced.window(45);
+      announced.switchSending(false);
+      announced.adaptation.codecChanged();
+      for (let index = 0; index < 12; index += 1) await announced.shortWindow(0, 30, 0);
+      assert.equal(announced.adaptation.state().resolutionScale, 1, "24 s of pause sampled every 2 s shrink nothing");
+      assert.equal(announced.adaptation.state().sampleIntervalMs, 2000, "the faster sampling is still to come");
+      announced.codec = "video/VP9";
+      announced.switchSending(true);
+      await announced.shortWindow(1);
+      await announced.shortWindow(1);
+      assert.equal(announced.adaptation.state().resolutionScale, 1);
+      await announced.shortWindow(1);
+      assert.equal(announced.adaptation.state().resolutionScale, 1.5,
+        "starving in the new codec after the resume: two short windows after the baseline");
+      for (let index = 0; index < 9; index += 1) await announced.shortWindow(14);
+      assert.equal(announced.adaptation.state().sampleIntervalMs, 5000, "20 s after the resume the sampler is back at 5 s");
+    } finally {
+      announced.adaptation.stop();
+    }
+
+    // A sender that throws once must not stop the sampler for the rest of
+    // the share. Whether that one sample rejects is not pinned.
+    const throwing = makeSwitchableSender();
+    try {
+      await throwing.adaptation.update(400_000, 15);
+      await throwing.adaptation.sample();
+
+      throwing.failStatsReads = 1;
+      await throwing.overLimitWindow().catch(() => {});
+      let readsBefore = throwing.statsReads;
+      await throwing.overLimitWindow();
+      await throwing.overLimitWindow();
+      assert.equal(throwing.statsReads, readsBefore + 2, "the sampler reads stats again after a getStats that threw");
+      assert.equal(throwing.adaptation.state().frameRate, 12);
+      assert.equal(throwing.parameters.encodings[0].maxFramerate, 12);
+
+      // getParameters throws while the sampler writes a step: the step is in
+      // the sampler and not in the sender until the next write.
+      await throwing.overLimitWindow();
+      throwing.afterStatsRead = () => { throwing.failParameterReads = 1; };
+      await throwing.overLimitWindow().catch(() => {});
+      assert.equal(throwing.failParameterReads, 0, "the write of the step is what threw");
+      assert.equal(throwing.adaptation.state().frameRate, 9);
+      assert.equal(throwing.parameters.encodings[0].maxFramerate, 12);
+      readsBefore = throwing.statsReads;
+      await throwing.overLimitWindow();
+      await throwing.overLimitWindow();
+      assert.equal(throwing.statsReads, readsBefore + 2, "the sampler reads stats again after a getParameters that threw");
+      assert.equal(throwing.adaptation.state().frameRate, 7, "and steps again");
+      assert.equal(throwing.parameters.encodings[0].maxFramerate, 7, "its next write brings the sender level with it");
+
+      // getParameters throws at whatever reads it next: the check whether
+      // the sender is switched off. A sender that cannot say is measured as
+      // it was before there was such a check, so no sample is lost.
+      throwing.failParameterReads = 1;
+      readsBefore = throwing.statsReads;
+      for (let index = 0; index < 4; index += 1) await throwing.overLimitWindow();
+      assert.equal(throwing.failParameterReads, 0);
+      assert.equal(throwing.statsReads, readsBefore + 4, "a failed read of the parameters costs no sample");
+      assert.equal(throwing.adaptation.state().frameRate, 5);
+      assert.equal(throwing.parameters.encodings[0].maxFramerate, 5);
+    } finally {
+      throwing.adaptation.stop();
+    }
   }
 
   // A participant raising the screen-share frame-rate limit gets the new rate

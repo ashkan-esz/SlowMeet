@@ -92,12 +92,17 @@ type publication struct {
 	keyFrameAfterDrop       atomic.Bool
 	lastDropKeyFrameRequest atomic.Int64
 	// lastKeyFrameStart is when the first packet of this publication's latest
-	// keyframe arrived (startsVideoKeyFrame), in Unix nanoseconds.
+	// keyframe arrived (startsVideoKeyFrame), in Unix nanoseconds. It is 0
+	// again once the pacer found no receiver to pass that keyframe on to
+	// (keyFrameWentToNobody). For a keyframe whose first packet came late
+	// it is when the first piece of the keyframe was queued
+	// (passOnLatePacket).
 	lastKeyFrameStart atomic.Int64
 	// keyFrameTimestamp is that keyframe's RTP timestamp (keyFrameStamp).
 	keyFrameTimestamp atomic.Uint64
 	// lastKeyFrameForward is when the pacer last took a keyframe to pass on
-	// to this publication's receivers, in Unix nanoseconds.
+	// to this publication's receivers, in Unix nanoseconds
+	// (keyFrameForwarded).
 	lastKeyFrameForward atomic.Int64
 	// lastKeyFrameSent is when the pacer finished passing a keyframe on.
 	lastKeyFrameSent atomic.Int64
@@ -455,7 +460,18 @@ type videoKeyFrameRetry struct {
 }
 
 const (
-	videoKeyFrameRetryDelay   = 250 * time.Millisecond
+	videoKeyFrameRetryDelay = 250 * time.Millisecond
+	// screenKeyFrameRetryDelay is the same for a shared screen. The repeats
+	// stop once a keyframe has started to arrive (keyFrameComing). A
+	// camera's does within 250 ms; a 1920x1080 screen's does not, least of
+	// all right after a codec change, so all three requests went out, the
+	// browser made three full keyframes in a second, and then encoded
+	// nothing for about five more while it paid for them. The viewer saw
+	// two frames in six seconds, and the page, taking the encoder for
+	// starved, shrank the share to 1280x720 for good. With a second
+	// between the requests one reaches the sender, the stall is about four
+	// seconds and the share stays at full size (B34).
+	screenKeyFrameRetryDelay  = time.Second
 	videoKeyFrameRequestCount = 3
 	maxVideoFrameBufferBytes  = 16 << 20
 	// maxQueuedVideoFrames is how many complete frames wait for the pacer.
@@ -1248,11 +1264,20 @@ func (r *Router) scheduleVideoKeyFrameRetryLocked(pub *publication, receiverID s
 		startedAt:   time.Now().UnixNano(),
 		onError:     onError,
 	}
-	request.timer = time.AfterFunc(videoKeyFrameRetryDelay, func() {
+	request.timer = time.AfterFunc(pub.keyFrameRetryDelay(), func() {
 		r.retryVideoKeyFrame(key, request)
 	})
 	r.videoKeyFrameRetries[key] = request
 	return request
+}
+
+// keyFrameRetryDelay is how long the server waits before it repeats a
+// keyframe request to this publication's sender.
+func (pub *publication) keyFrameRetryDelay() time.Duration {
+	if pub.role == SourceRoleScreen {
+		return screenKeyFrameRetryDelay
+	}
+	return videoKeyFrameRetryDelay
 }
 
 func (r *Router) retryVideoKeyFrame(key videoKeyFrameRequestKey, request *videoKeyFrameRetry) {
@@ -1264,6 +1289,14 @@ func (r *Router) retryVideoKeyFrame(key videoKeyFrameRequestKey, request *videoK
 	hasSubscriber := request.publication.senders[key.receiverID] != nil
 	if key.receiverID == "" {
 		hasSubscriber = hasVideoKeyFrameSubscriber(request.publication)
+	}
+	if hasSubscriber && request.publication.layer != "" {
+		// Every subscriber of a simulcast camera has a sender on each of its
+		// layers. A layer nobody is selected on any more has nobody to show
+		// the keyframe to: the one that arrives is thrown away
+		// (keyFrameWentToNobody), which is no answer, and the repeats asked
+		// the publisher for two more to throw away.
+		hasSubscriber = r.hasSelectedCameraLayerSubscriberLocked(request.publication, time.Now())
 	}
 	// The repeats cover a request lost on the way. Once a keyframe has started
 	// to arrive, the request was answered, and every further one makes the
@@ -1283,7 +1316,7 @@ func (r *Router) retryVideoKeyFrame(key videoKeyFrameRequestKey, request *videoK
 		// Re-arm the same timer: its callback is this function with the same
 		// key and request, and request.timer is set before any callback can
 		// run (scheduleVideoKeyFrameRetryLocked holds r.mu across both).
-		request.timer.Reset(videoKeyFrameRetryDelay)
+		request.timer.Reset(request.publication.keyFrameRetryDelay())
 	}
 	r.mu.Unlock()
 
@@ -2162,6 +2195,18 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				targets = eligible
 			}
 			if len(targets) == 0 {
+				if frame.repairTargets == nil {
+					// Nobody was to get this frame, so nobody lost it. A repair
+					// with no receiver left to want it is a second copy and
+					// says nothing about the stream. The packets are read
+					// before they go back to the pool below.
+					for _, packet := range packets {
+						pub.forwardLoss.skip(packet.SequenceNumber)
+					}
+					if frame.keyFrame {
+						pub.keyFrameWentToNobody(frame.keyFrameStart)
+					}
+				}
 				if frame.recycle {
 					pub.framePackets.put(frame.packets)
 				}
@@ -2171,7 +2216,7 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 				continue
 			}
 			if frame.keyFrame && frame.repairTargets == nil {
-				pub.lastKeyFrameForward.Store(time.Now().UnixNano())
+				pub.keyFrameForwarded(frame)
 			}
 			for _, packet := range packets {
 				if pub.paused.Load() {
@@ -2279,6 +2324,7 @@ func (r *Router) forwardAudioSized(pub *publication, packet *rtp.Packet, packetB
 	r.mu.RLock()
 	if pub.paused.Load() || len(pub.tracks) == 0 {
 		r.mu.RUnlock()
+		pub.forwardLoss.skip(packet.SequenceNumber)
 		return
 	}
 	targets := pub.targetScratch[:0]
@@ -2641,6 +2687,10 @@ type videoFrame struct {
 	queuedAt time.Time
 	// keyFrame marks a frame whose first packet starts a keyframe.
 	keyFrame bool
+	// keyFrameStart is the publication's lastKeyFrameStart as the read loop
+	// queued the frame: for a keyframe, when this one started to arrive. It
+	// tells the pacer which keyframe it holds (keyFrameWentToNobody).
+	keyFrameStart int64
 	// recycle marks packets as a slice from the frame buffer's pool, which the
 	// pacer returns once the frame has been forwarded.
 	recycle bool

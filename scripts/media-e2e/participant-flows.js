@@ -433,6 +433,163 @@ const scenarios = [
     }
   },
   {
+    // The sidebar shows each select as a row: its name, its current value,
+    // and choices that open under it. Each select stays as the source of
+    // truth, so the two must move together in both directions, and the keys
+    // a row uses must stay with it.
+    name: "settings pickers mirror their selects",
+    async run(fixture) {
+      await joinPair(fixture);
+      const page = pageFor(fixture, "A");
+      await fixture.openSidebar("A", "#more");
+      const noteShown = (id) => page.evaluate((noteID) =>
+        document.getElementById(noteID).getBoundingClientRect().height > 2, id);
+
+      const rowValue = (id) => page.evaluate((selectID) =>
+        document.querySelector(`#${selectID} + .picker .picker__value`)?.textContent, id);
+
+      // Under Automatic the ladder decides what is sent, so the quality row
+      // and the three camera rows it drives name Automatic and the value in
+      // force. A fixed quality hands each row back to its own choice.
+      await page.locator("#profile").selectOption("auto");
+      await page.waitForFunction(() =>
+        /^Automatic · \S/.test(document.querySelector("#profile + .picker .picker__value")?.textContent || ""),
+      null, { timeout: 5000 });
+      assert.match(await rowValue("camera-quality"), /^Automatic · \d+×\d+$/, "Resolution should show the applied size");
+      assert.match(await rowValue("video-fps-cap"), /^Automatic · \d+ FPS$/, "Frame rate should show the applied rate");
+      assert.match(await rowValue("video-bitrate-cap"), /^Automatic · [\d.]+ (kB\/s|MB\/s)$/,
+        "Max bitrate should show the applied budget");
+      // The open list agrees with the closed row: Automatic is the checked
+      // entry in each, the group's header shows the applied step and size,
+      // and choosing the checked entry changes nothing.
+      const checkedEntry = (id) => page.evaluate((selectID) =>
+        document.querySelector(`#${selectID} + .picker .picker__option[aria-selected="true"] .picker__option-label`)?.textContent, id);
+      for (const id of ["camera-quality", "video-fps-cap", "video-bitrate-cap"]) {
+        assert.equal(await checkedEntry(id), "Automatic", `#${id} should check Automatic under Automatic`);
+      }
+      assert.match(await page.locator("#bandwidth-group-hint").textContent(), /^Automatic · [^·]+$/,
+        "the Bandwidth header should show the applied step and nothing else");
+      // Screen share and audio keep an Automatic of their own, and show what
+      // it comes to in the same way.
+      assert.match(await rowValue("screen-fps-cap"), /^Automatic · \d+ FPS$/, "Screen share frame rate should show its applied rate");
+      assert.match(await rowValue("screen-bitrate-cap"), /^Automatic · [\d.]+ (kB\/s|MB\/s)$/,
+        "Screen share max bitrate should show its applied budget");
+      assert.match(await rowValue("audio-upload-quality"), /^Automatic · [\d.]+ kB\/s$/, "Audio upload quality should show its applied bitrate");
+      await page.locator("#audio-upload-quality").selectOption("low");
+      await page.waitForFunction(() =>
+        document.querySelector("#audio-upload-quality + .picker .picker__value")?.textContent === "Low · 3 kB/s",
+      null, { timeout: 5000 });
+      await page.locator("#audio-upload-quality").selectOption("auto");
+      const fpsBefore = await page.locator("#video-fps-cap").inputValue();
+      await page.locator('#video-fps-cap + .picker [role="combobox"]').click();
+      await page.locator('#video-fps-cap + .picker .picker__option[aria-selected="true"]').click();
+      assert.equal(await page.locator("#video-fps-cap").inputValue(), fpsBefore, "choosing the checked Automatic must change nothing");
+      assert.equal(await page.locator("#profile").inputValue(), "auto", "choosing the checked Automatic must stay on Automatic");
+
+      await page.locator("#profile").selectOption("high");
+      await page.waitForFunction(() =>
+        document.querySelector("#profile + .picker .picker__value")?.textContent === "High", null, { timeout: 5000 });
+      assert.equal(await checkedEntry("video-fps-cap"), "24 FPS", "a fixed quality should check its own frame rate");
+      assert.equal(await rowValue("video-fps-cap"), "24 FPS", "a fixed quality should show its own frame rate");
+      assert.equal(await rowValue("video-bitrate-cap"), "81 kB/s", "a fixed quality should show its own bitrate");
+      assert.equal(await rowValue("camera-quality"), "480p", "a fixed quality should set the resolution to its own size");
+      assert.equal(await page.locator("#camera-quality").inputValue(), "480p");
+      await page.locator("#profile").selectOption("normal");
+      await page.waitForFunction(() =>
+        document.querySelector("#camera-quality + .picker .picker__value")?.textContent === "360p", null, { timeout: 5000 });
+      await page.locator("#profile").selectOption("high");
+      await page.waitForFunction(() =>
+        document.querySelector("#camera-quality + .picker .picker__value")?.textContent === "480p", null, { timeout: 5000 });
+
+      const qualityButton = page.locator('#camera-quality + .picker [role="combobox"]');
+      const qualityOptions = page.locator("#camera-quality + .picker .picker__option");
+      await page.locator('label[for="camera-quality"]').click();
+      assert.equal(await qualityButton.getAttribute("aria-expanded"), "true", "clicking a row's name should open it");
+      assert.equal(await qualityOptions.count(), cameraQualities.length, "every camera quality should be listed");
+      await qualityOptions.filter({ hasText: /^720p$/ }).click();
+      assert.equal(await page.locator("#camera-quality").inputValue(), "720p", "choosing in a row should set the select");
+      assert.equal(await page.evaluate(() => localStorage.getItem("meeting.cameraQuality")), "720p",
+        "choosing in a row should reach the app's change handler");
+      assert.equal(await page.locator("#camera-quality + .picker .picker__value").textContent(), "720p");
+      assert.equal(await qualityButton.getAttribute("aria-expanded"), "false", "choosing should close the row");
+      await page.locator("#camera-quality").selectOption("360p");
+      await page.waitForFunction(() =>
+        document.querySelector("#camera-quality + .picker .picker__value")?.textContent === "360p",
+      null, { timeout: 5000 });
+
+      const profileButton = page.locator('#profile + .picker [role="combobox"]');
+      // A row's help note shows only while the row is open, and opening one
+      // row closes another.
+      assert.equal(await noteShown("profile-help"), false, "a note should stay hidden until its row opens");
+      await qualityButton.click();
+      await profileButton.click();
+      assert.equal(await qualityButton.getAttribute("aria-expanded"), "false", "opening a row should close the open one");
+      assert.equal(await noteShown("profile-help"), true, "an open row should show its note");
+      await profileButton.click();
+      assert.equal(await noteShown("profile-help"), false, "closing a row should hide its note again");
+      const profileValue = page.locator("#profile + .picker .picker__value");
+      const sidebarOpen = () => page.evaluate(() =>
+        document.querySelector("#meeting-sidebar")?.getAttribute("aria-hidden") === "false");
+      await page.locator("#profile").selectOption("slow");
+      await page.waitForFunction(() =>
+        document.querySelector("#profile + .picker .picker__value")?.textContent === "Slow", null, { timeout: 5000 });
+
+      await profileButton.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await profileButton.getAttribute("aria-expanded"), "true", "Enter should open the list");
+      await page.keyboard.press("Escape");
+      assert.equal(await profileButton.getAttribute("aria-expanded"), "false", "Escape should close the list");
+      assert.equal(await sidebarOpen(), true, "Escape in an open list must not close the sidebar");
+
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await profileButton.getAttribute("aria-expanded"), "true", "ArrowDown should open the list");
+      // "c" opens chat as a page shortcut; inside an open list it is type-ahead.
+      await page.keyboard.press("c");
+      assert.equal(await page.evaluate(() =>
+        document.querySelector("#profile + .picker .picker__option.is-active .picker__option-label")?.textContent), "Custom (my limits)",
+      "a letter should move to the option that starts with it");
+      assert.equal(await sidebarOpen(), true, "type-ahead must not trigger the page's chat shortcut");
+      await page.keyboard.press("Home");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      assert.equal(await page.locator("#profile").inputValue(), "normal", "Enter should choose the active option");
+      assert.equal(await profileValue.textContent(), "Normal");
+      assert.equal(await profileButton.getAttribute("aria-expanded"), "false", "choosing should close the list");
+      assert.equal(await page.evaluate(() => localStorage.getItem("meeting.bandwidthProfile")), "normal",
+        "a list choice should reach the app's change handler");
+
+      await profileButton.click();
+      // Each quality says what it sends at most, on the option's own line;
+      // each codec says how it compares, under the option's name.
+      const optionDetail = (id, label) => page.evaluate(([selectID, name]) =>
+        [...document.querySelectorAll(`#${selectID} + .picker .picker__option`)]
+          .find((item) => item.querySelector(".picker__option-label")?.textContent === name)
+          ?.querySelector(".picker__option-detail")?.textContent, [id, label]);
+      assert.match(await optionDetail("profile", "High"), /^up to [\d.]+ (kB\/s|MB\/s)$/, "a fixed quality should show its upload");
+      assert.match(await optionDetail("profile", "Automatic"), /^adapts, up to [\d.]+ (kB\/s|MB\/s)$/,
+        "Automatic should show the most it sends");
+      const detailOffsets = (id) => page.evaluate((selectID) =>
+        [...document.querySelectorAll(`#${selectID} + .picker .picker__option`)]
+          .filter((item) => item.querySelector(".picker__option-detail"))
+          .map((item) => {
+            const label = item.querySelector(".picker__option-label").getBoundingClientRect();
+            const detail = item.querySelector(".picker__option-detail").getBoundingClientRect();
+            return { below: detail.top >= label.bottom - 1, beside: detail.left >= label.right - 1 && detail.top < label.bottom - 1 };
+          }), id);
+      const profileOffsets = await detailOffsets("profile");
+      assert.ok(profileOffsets.length > 0 && profileOffsets.every((item) => item.beside),
+        `each upload figure should sit beside its quality's name: ${JSON.stringify(profileOffsets)}`);
+      const codecDetails = await page.evaluate(() =>
+        [...document.querySelectorAll("#video-codec + .picker .picker__option-detail")].map((item) => item.textContent));
+      assert.ok(codecDetails.some((text) => /H\.264/.test(text)), "codec options should say how they compare");
+      await page.locator("#profile + .picker .picker__option-label", { hasText: /^Automatic$/ }).click();
+      assert.equal(await page.locator("#profile").inputValue(), "auto", "an option click should set the select");
+      await fixture.assertPeersConnected("settings pickers");
+    }
+  },
+  {
     name: "audio upload quality caps the audio sender alone and stays local",
     async run(fixture) {
       await joinPair(fixture);
@@ -506,11 +663,11 @@ const scenarios = [
       await sidebar.waitFor({ state: "visible" });
       const focusOrder = await sidebar.evaluate((element) => [...element.querySelectorAll(
         "button, select, input, summary, textarea, [tabindex]"
-      )].filter((item) => !item.disabled && item.offsetParent !== null && item.checkVisibility()).length);
+      )].filter((item) => !item.disabled && item.tabIndex >= 0 && item.offsetParent !== null && item.checkVisibility()).length);
       assert.ok(focusOrder > 1, "settings sidebar should expose multiple focus targets");
       await sidebar.evaluate((element) => {
         const focusable = [...element.querySelectorAll("button, select, input, summary, textarea, [tabindex]")]
-          .filter((item) => !item.disabled && item.offsetParent !== null && item.checkVisibility());
+          .filter((item) => !item.disabled && item.tabIndex >= 0 && item.offsetParent !== null && item.checkVisibility());
         focusable.at(-1).focus();
       });
       await page.keyboard.press("Tab");
@@ -518,7 +675,7 @@ const scenarios = [
       await page.keyboard.press("Shift+Tab");
       assert.equal(await sidebar.evaluate((element) => {
         const focusable = [...element.querySelectorAll("button, select, input, summary, textarea, [tabindex]")]
-          .filter((item) => !item.disabled && item.offsetParent !== null && item.checkVisibility());
+          .filter((item) => !item.disabled && item.tabIndex >= 0 && item.offsetParent !== null && item.checkVisibility());
         return document.activeElement === focusable.at(-1);
       }), true);
       await page.keyboard.press("Escape");

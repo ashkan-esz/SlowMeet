@@ -367,6 +367,8 @@ printf 'HTTP_PUBLISH_PORT=1111\nCOMPOSE_FILE=docker-compose.yml:deploy/compose.h
 PATH="$TEMP_DIR/bin:$PATH" compose up -d --build
 assert_not_contains "$DOCKER_ARGS_FILE" ' -f '
 assert_contains "$DOCKER_ARGS_FILE" 'compose up -d --build'
+# The single quotes are deliberate: this matches the installer's literal source.
+# shellcheck disable=SC2016
 grep -Fq '"http://$h:${HTTP_ADDR##*:}/ready"' "$INSTALLER" \
     || fail 'the readiness check must probe /ready on the port the app listens on, not a fixed 8080'
 

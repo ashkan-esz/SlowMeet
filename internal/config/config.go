@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -83,10 +84,21 @@ type Config struct {
 	DefaultAudioBitrate int
 	MaxVideoBitrate     int
 	MaxAudioBitrate     int
-	EnableScreenShare   bool
-	RetainChatHistory   bool
-	ReconnectTimeout    time.Duration
-	LogLevel            string
+	// The settings below bound and seed the choices browsers offer for the
+	// camera and for screen sharing. The server validates them and sends them
+	// to browsers; it does not enforce them on forwarded media. A default of
+	// zero leaves the choice to the browser's automatic adaptation.
+	MaxCameraQuality     string
+	DefaultCameraQuality string
+	DefaultVideoBitrate  int
+	MaxScreenFPS         int
+	DefaultScreenFPS     int
+	MaxScreenBitrate     int
+	DefaultScreenBitrate int
+	EnableScreenShare    bool
+	RetainChatHistory    bool
+	ReconnectTimeout     time.Duration
+	LogLevel             string
 }
 
 func cloneConfig(cfg Config) Config {
@@ -115,6 +127,25 @@ const (
 	maxVideoBitrateCap = 20_000_000
 	maxAudioBitrateCap = 512_000
 )
+
+// Screen-share bounds. Below the lower bitrate a shared screen is unreadable,
+// and the upper bounds are the most a browser is asked to encode.
+const (
+	maxScreenFPSCap     = 60
+	minScreenBitrate    = 100_000
+	maxScreenBitrateCap = 8_000_000
+)
+
+// cameraQualityOrder lists the camera resolutions a browser may be told to
+// use, smallest first. The position in the list is the rank that
+// DEFAULT_CAMERA_QUALITY is compared to MAX_CAMERA_QUALITY by.
+var cameraQualityOrder = []string{"240p", "360p", "480p", "720p", "1080p"}
+
+// cameraQualityRank returns the position of quality in cameraQualityOrder, or
+// -1 when it is not a camera resolution the server understands.
+func cameraQualityRank(quality string) int {
+	return slices.Index(cameraQualityOrder, quality)
+}
 
 // validICEServerURL checks that an ICE server entry carries one of the
 // accepted schemes; browsers silently drop malformed URLs, which reads as
@@ -161,6 +192,26 @@ func LoadFromEnv() (Config, error) {
 		return Config{}, err
 	}
 	maxAudioBitrate, err := envInt("MAX_AUDIO_BITRATE", 96000)
+	if err != nil {
+		return Config{}, err
+	}
+	defaultVideoBitrate, err := envInt("DEFAULT_VIDEO_BITRATE", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	maxScreenFPS, err := envInt("MAX_SCREEN_FPS", 30)
+	if err != nil {
+		return Config{}, err
+	}
+	defaultScreenFPS, err := envInt("DEFAULT_SCREEN_FPS", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	maxScreenBitrate, err := envInt("MAX_SCREEN_BITRATE", 3000000)
+	if err != nil {
+		return Config{}, err
+	}
+	defaultScreenBitrate, err := envInt("DEFAULT_SCREEN_BITRATE", 0)
 	if err != nil {
 		return Config{}, err
 	}
@@ -271,6 +322,14 @@ func LoadFromEnv() (Config, error) {
 		EnableScreenShare:   enableScreenShare,
 		ReconnectTimeout:    secondsDuration(int64(reconnectSeconds)),
 		LogLevel:            envString("LOG_LEVEL", "info"),
+
+		MaxCameraQuality:     strings.ToLower(strings.TrimSpace(envString("MAX_CAMERA_QUALITY", "1080p"))),
+		DefaultCameraQuality: strings.ToLower(strings.TrimSpace(envString("DEFAULT_CAMERA_QUALITY", "360p"))),
+		DefaultVideoBitrate:  defaultVideoBitrate,
+		MaxScreenFPS:         maxScreenFPS,
+		DefaultScreenFPS:     defaultScreenFPS,
+		MaxScreenBitrate:     maxScreenBitrate,
+		DefaultScreenBitrate: defaultScreenBitrate,
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -388,6 +447,40 @@ func (c Config) Validate() error {
 	}
 	if c.LogLevel != "" && c.LogLevel != "info" && c.LogLevel != "debug" {
 		return fmt.Errorf("LOG_LEVEL must be info or debug")
+	}
+	return c.validateCameraAndScreenDefaults()
+}
+
+// validateCameraAndScreenDefaults checks the camera resolution, screen-share
+// and default-bitrate settings. A default of zero means automatic, so it is
+// valid whatever its ceiling is.
+func (c Config) validateCameraAndScreenDefaults() error {
+	qualities := strings.Join(cameraQualityOrder, ", ")
+	if cameraQualityRank(c.MaxCameraQuality) < 0 {
+		return fmt.Errorf("MAX_CAMERA_QUALITY must be one of %s", qualities)
+	}
+	if cameraQualityRank(c.DefaultCameraQuality) < 0 {
+		return fmt.Errorf("DEFAULT_CAMERA_QUALITY must be one of %s", qualities)
+	}
+	if cameraQualityRank(c.DefaultCameraQuality) > cameraQualityRank(c.MaxCameraQuality) {
+		return fmt.Errorf("DEFAULT_CAMERA_QUALITY must not exceed MAX_CAMERA_QUALITY")
+	}
+	if c.DefaultVideoBitrate < 0 || c.DefaultVideoBitrate > c.MaxVideoBitrate {
+		return fmt.Errorf("DEFAULT_VIDEO_BITRATE must be 0 (automatic) or between 1 and MAX_VIDEO_BITRATE")
+	}
+	if c.MaxScreenFPS < 1 || c.MaxScreenFPS > maxScreenFPSCap {
+		return fmt.Errorf("MAX_SCREEN_FPS must be between 1 and %d", maxScreenFPSCap)
+	}
+	if c.DefaultScreenFPS < 0 || c.DefaultScreenFPS > c.MaxScreenFPS {
+		return fmt.Errorf("DEFAULT_SCREEN_FPS must be 0 (automatic) or between 1 and MAX_SCREEN_FPS")
+	}
+	if c.MaxScreenBitrate < minScreenBitrate || c.MaxScreenBitrate > maxScreenBitrateCap {
+		return fmt.Errorf("MAX_SCREEN_BITRATE must be between %d and %d bps", minScreenBitrate, maxScreenBitrateCap)
+	}
+	if c.DefaultScreenBitrate != 0 &&
+		(c.DefaultScreenBitrate < minScreenBitrate || c.DefaultScreenBitrate > c.MaxScreenBitrate) {
+		return fmt.Errorf("DEFAULT_SCREEN_BITRATE must be 0 (automatic) or between %d bps and MAX_SCREEN_BITRATE",
+			minScreenBitrate)
 	}
 	return nil
 }

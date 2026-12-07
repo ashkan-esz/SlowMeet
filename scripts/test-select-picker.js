@@ -1,0 +1,97 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {optionParts, nextEnabledIndex, typeaheadIndex} = require("../web/js/select-picker.js");
+
+// An option's reason is shown apart from its name. Brackets that belong to
+// the name of an option the user can choose must not be mistaken for one.
+assert.deepEqual(optionParts("Automatic", "", false), {label: "Automatic", detail: ""},
+  "a plain option has no detail");
+assert.deepEqual(optionParts("Custom (my limits)", "", false), {label: "Custom (my limits)", detail: ""},
+  "brackets in an enabled option's name stay in the name");
+assert.deepEqual(optionParts("Automatic (AV1)", "", false), {label: "Automatic (AV1)", detail: ""},
+  "the codec in Automatic's name stays in the name");
+assert.deepEqual(
+  optionParts("TURN over UDP (Not configured on this server)", "Not configured on this server", true),
+  {label: "TURN over UDP", detail: "Not configured on this server"},
+  "a reason given as the option's title is split off");
+assert.deepEqual(
+  optionParts("TURN over TCP (rotating) (Not configured on this server)", "Not configured on this server", true),
+  {label: "TURN over TCP (rotating)", detail: "Not configured on this server"},
+  "only the reason is split off a name that has brackets of its own");
+assert.deepEqual(optionParts("375 kB/s (server limit)", "", true), {label: "375 kB/s", detail: "server limit"},
+  "a disabled option's trailing brackets are its reason");
+assert.deepEqual(optionParts("Direct", "Blocked by the host", true), {label: "Direct", detail: "Blocked by the host"},
+  "a title is the reason even when the text does not repeat it");
+assert.deepEqual(optionParts("  720p  ", undefined, false), {label: "720p", detail: ""},
+  "surrounding whitespace is trimmed");
+assert.deepEqual(optionParts(null, null, true), {label: "", detail: ""}, "missing text is an empty label");
+
+const scale = [{disabled: false}, {disabled: true}, {disabled: false}, {disabled: false}];
+assert.equal(nextEnabledIndex(scale, 0, 1), 2, "moving forward skips a disabled option");
+assert.equal(nextEnabledIndex(scale, 2, -1), 0, "moving back skips a disabled option");
+assert.equal(nextEnabledIndex(scale, 3, 1), 0, "moving forward wraps to the start");
+assert.equal(nextEnabledIndex(scale, 0, -1), 3, "moving back wraps to the end");
+assert.equal(nextEnabledIndex(scale, -1, 1), 0, "Home lands on the first enabled option");
+assert.equal(nextEnabledIndex(scale, scale.length, -1), 3, "End lands on the last enabled option");
+assert.equal(nextEnabledIndex([{disabled: true}, {disabled: true}], 0, 1), 0,
+  "with nothing to move to the position stays");
+assert.equal(nextEnabledIndex([], 0, 1), 0, "an empty list keeps the position");
+
+const methods = [
+  {label: "Automatic", disabled: false},
+  {label: "Direct", disabled: false},
+  {label: "TURN over UDP", disabled: true},
+  {label: "TURN over TCP", disabled: false},
+  {label: "TURN over TLS", disabled: false}
+];
+assert.equal(typeaheadIndex(methods, 0, "d"), 1, "a letter jumps to the option that starts with it");
+assert.equal(typeaheadIndex(methods, 0, "t"), 3, "a disabled match is skipped");
+assert.equal(typeaheadIndex(methods, 3, "t"), 4, "the same letter again moves to the next match");
+assert.equal(typeaheadIndex(methods, 4, "t"), 3, "and wraps round to the first match");
+assert.equal(typeaheadIndex(methods, 3, "turn over tl"), 4, "several letters narrow the match");
+assert.equal(typeaheadIndex(methods, 3, "turn over tc"), 3, "several letters may keep the current option");
+assert.equal(typeaheadIndex(methods, 0, "D"), 1, "matching ignores case");
+assert.equal(typeaheadIndex(methods, 0, "x"), -1, "no match is reported as none");
+assert.equal(typeaheadIndex(methods, 0, ""), -1, "an empty query matches nothing");
+assert.equal(typeaheadIndex([], 0, "a"), -1, "an empty list matches nothing");
+
+assert.equal(typeof globalThis.SlowMeetSelectPicker.optionParts, "function",
+  "the module also exposes itself on globalThis for the browser");
+
+// Every dropdown in the settings sidebar is shown as a row, and each keeps its
+// <select> so the app and the browser suites can still drive it.
+const indexSource = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
+const sidebarStart = indexSource.indexOf('id="meeting-sidebar"');
+const sidebarSource = indexSource.slice(sidebarStart, indexSource.indexOf("</aside>", sidebarStart));
+const sidebarSelects = [
+  "settings-connection-method",
+  "profile", "camera-quality", "video-fps-cap", "video-bitrate-cap", "video-codec",
+  "screen-fps-cap", "screen-bitrate-cap",
+  "audio-upload-quality",
+  "receive-quality",
+  "settings-mic", "settings-camera", "settings-speaker"
+];
+const found = {};
+for (const match of sidebarSource.matchAll(/<select id="([^"]+)"([^>]*)>/g)) {
+  found[match[1]] = /data-picker="([^"]+)"/.exec(match[2])?.[1] || "";
+}
+assert.deepEqual(found, Object.fromEntries(sidebarSelects.map((id) => [id, "row"])),
+  "each sidebar select must be shown as a row, in this order");
+// A row's help note is found through the select's aria-describedby, so each
+// note a select names has to exist.
+for (const match of sidebarSource.matchAll(/<select id="([^"]+)"[^>]*aria-describedby="([^"]+)"/g)) {
+  assert.ok(sidebarSource.includes(`id="${match[2]}"`), `#${match[1]} names a help note that must exist: #${match[2]}`);
+}
+
+const moduleScriptAt = indexSource.indexOf('<script defer src="/js/select-picker.js"></script>');
+const appScriptAt = indexSource.indexOf('<script defer src="/js/app.js"></script>');
+assert.ok(moduleScriptAt !== -1, "index.html must load select-picker.js");
+assert.ok(appScriptAt > moduleScriptAt, "select-picker.js must load before app.js");
+
+// The hidden selects cannot take focus by Tab, so the sidebar focus trap must
+// not count them as its last element.
+const appSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "app.js"), "utf8");
+assert.ok(appSource.includes("element.tabIndex >= 0 && element.offsetParent !== null && !hiddenByClosedDetails(element)"),
+  "the sidebar focus trap must skip elements that Tab cannot reach");
+console.log("Select picker tests passed");

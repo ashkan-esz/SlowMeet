@@ -72,7 +72,6 @@ const peopleCount = document.querySelector("#people-count");
 const selfView = document.querySelector("#self-view");
 const connectionSummary = document.querySelector("#connection-summary");
 const connectionSummaryTitle = document.querySelector("#connection-summary-title");
-const connectionSummaryCopy = document.querySelector("#connection-summary-copy");
 const connectionPreference = document.querySelector("#connection-preference");
 const connectionActivePath = document.querySelector("#connection-active-path");
 const joinConnectionMethod = document.querySelector("#join-connection-method");
@@ -205,8 +204,8 @@ function renderConnectionHistory() {
     sampleBody.replaceChildren(...snapshot.samples.map((sample) => {
       const row = document.createElement("tr");
       const values = [sample.at, sample.rttMs, sample.jitterMs, sample.packetLossPct,
-        `${sample.inboundVideoKbps ?? "—"} / ${sample.outboundVideoKbps ?? "—"} kbps`,
-        `${sample.inboundAudioKbps ?? "—"} / ${sample.outboundAudioKbps ?? "—"} kbps`];
+        `${kilobytes(sample.inboundVideoKbps, "—")} / ${kilobytes(sample.outboundVideoKbps, "—")} kB/s`,
+        `${kilobytes(sample.inboundAudioKbps, "—")} / ${kilobytes(sample.outboundAudioKbps, "—")} kB/s`];
       values.forEach((value, index) => {
         const cell = document.createElement("td");
         cell.textContent = index === 0 ? formatHistoryTime(value) :
@@ -1801,7 +1800,7 @@ function setOpenPanel(panel, trigger = null) {
   document.querySelectorAll("#meeting-sidebar > .settings-section").forEach((section) => {
     section.hidden = section.id === "people-section" ? nextPanel !== "people" : nextPanel !== "settings";
   });
-  syncBandwidthGroupHint();
+  syncBandwidthRows();
   if (nextPanel === "people") renderPeopleList();
 }
 
@@ -1981,7 +1980,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Tab" && meeting.classList.contains("sidebar-open")) {
-    const focusable = [...meetingSidebar.querySelectorAll("button, select, input, summary, textarea, [tabindex]")].filter((element) => !element.disabled && element.offsetParent !== null && !hiddenByClosedDetails(element));
+    const focusable = [...meetingSidebar.querySelectorAll("button, select, input, summary, textarea, [tabindex]")].filter((element) => !element.disabled && element.tabIndex >= 0 && element.offsetParent !== null && !hiddenByClosedDetails(element));
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
@@ -2255,9 +2254,6 @@ const directPathStableResetSeconds = 30;
 let directPathStableSamples = 0;
 let directPathWatchdogTimer;
 let reconnectAttempts = 0;
-// The server replays participant_joined for existing members right after our
-// own participant message; those replays must not add chat system lines.
-let rosterReplayUntil = 0;
 let wasReconnectResume = false;
 const maxReconnectAttempts = 5;
 let statsTimer;
@@ -2369,11 +2365,23 @@ let hostLimits = {
   maxVideoBitrate: 500000,
   maxVideoFPS: 30,
   maxAudioBitrate: 96000,
-  maxVideoQuality: "high"
+  maxVideoQuality: "high",
+  // The tallest camera resolution the server allows, and screen share's own
+  // ceilings. A screen ceiling of 0 means the server set none: screen share
+  // is then bounded by the video ceilings alone.
+  maxCameraQuality: "1080p",
+  maxScreenFPS: 0,
+  maxScreenBitrate: 0
 };
 const hostDefaults = {
   videoFPS: 15,
-  audioBitrate: 32000
+  audioBitrate: 32000,
+  // Starting values for a participant who has never chosen. An empty
+  // resolution and a 0 limit mean the server leaves the choice at Automatic.
+  cameraQuality: "",
+  videoBitrate: 0,
+  screenFPS: 0,
+  screenBitrate: 0
 };
 let iceServers = [];
 let iceTransportPolicy = "all";
@@ -2555,6 +2563,9 @@ function refreshVideoCodecUI() {
         option.value = codec;
         option.textContent = supported ? codecLabel(codec) : `${codecLabel(codec)} (not supported on this device)`;
         option.disabled = !supported;
+        // A codec the device can use says how it compares; the row shows an
+        // option's title under its name.
+        if (supported) option.title = videoQuality.codecEfficiencyLabel(codec);
         return option;
       }));
     }
@@ -2863,12 +2874,13 @@ function refreshConnectionMethodSelectors({ authoritative = true } = {}) {
     else connectionMethodSetAside = true;
   }
   const reason = connectionMethodOptions.get(connectionMethod)?.reason;
-  const help = reason || "Choose a network path for this meeting.";
   if (joinConnectionMethodHelp) {
     joinConnectionMethodHelp.textContent = reason ||
       "Automatic suits most networks. Choose a relay type if calls keep reconnecting.";
   }
-  if (settingsConnectionMethodHelp) settingsConnectionMethodHelp.textContent = help;
+  // The sidebar line speaks only when the chosen method has something to
+  // say (why it is unavailable); the label already names the control.
+  if (settingsConnectionMethodHelp) settingsConnectionMethodHelp.textContent = reason || "";
   updateConnectionMethodSummary();
   syncLoginURL();
 }
@@ -3048,14 +3060,14 @@ function joinProfileSelection() {
     storedProfile: readStoredValue("meeting.bandwidthProfile"),
     defaultVideoQuality: serverDefaultVideoQuality,
     profileNames: profiles.map((item) => item.name),
-    otherProfiles: ["custom"],
+    otherProfiles: ["custom", "custom-fixed"],
     automaticProfileCount
   });
 }
 // fpsOverride replaces the preset's bundled frame rate (the Custom profile's
 // frame-rate ceiling), so a fresh capture already runs at it.
 function cameraConstraintsForQuality(quality, fpsOverride = null) {
-  const preset = cameraQualityPresets[quality] || cameraQualityPresets["360p"];
+  const preset = limitedCameraPreset(quality) || cameraQualityPresets["360p"];
   const fps = fpsOverride > 0 ? fpsOverride : preset.fps;
   return {
     width: { ideal: preset.width, max: preset.width },
@@ -3704,14 +3716,82 @@ const settingsGroupsStorageKey = "meeting.settingsGroups";
 const settingsGroupDetails = [...meetingSidebar.querySelectorAll("details[data-settings-group]")];
 const bandwidthGroupHint = document.querySelector("#bandwidth-group-hint");
 
-// The collapsed Bandwidth header names the current choices, so reading what
+// The collapsed Bandwidth header names the upload quality, so reading what
 // is selected needs no expanding. Setting a select's value from code fires no
 // change event, so the code paths that do it call this themselves.
 function syncBandwidthGroupHint() {
-  const labels = [profile, cameraQuality]
-    .map((select) => select?.selectedOptions[0]?.textContent.trim())
-    .filter(Boolean);
-  setTextIfChanged(bandwidthGroupHint, labels.join(" · "));
+  const label = profile.selectedOptions[0]?.textContent.trim().replace(/ \(server limit\)$/, "") || "";
+  setTextIfChanged(bandwidthGroupHint, label);
+}
+
+// Under Automatic the ladder decides what is sent, not the choices kept in
+// the Resolution, Frame rate and Max bitrate rows. Those rows and the Upload
+// quality row then read "Automatic" with the value in force now ("Automatic ·
+// High", "Automatic · 15 FPS"); under any other upload quality they show
+// their own choice again. Only called once the page has loaded: resolving a
+// profile reads state that is declared further down this file.
+function syncAutomaticRowValues() {
+  // The camera may not be captured yet. Any target other than the shared
+  // screen resolves the camera's values.
+  const camera = profile.value === "auto" ? resolveVideoProfile("auto", localStream || {}) : null;
+  const labels = videoQuality.automaticRowLabels(camera && {
+    profileLabel: [...profile.options].find((option) => option.value === camera.requested.name)?.textContent.trim(),
+    width: camera.width,
+    height: camera.height,
+    fps: camera.fps,
+    bitrate: camera.bitrate,
+    cameraOff: selectedCameraQuality === "off"
+  });
+  for (const [select, label] of [
+    [profile, labels.profile],
+    [cameraQuality, labels.cameraQuality],
+    [videoFpsCapSelect, labels.videoFps],
+    [videoBitrateCapSelect, labels.videoBitrate]
+  ]) {
+    if (!select) continue;
+    if (!label) delete select.dataset.pickerDisplay;
+    else if (select.dataset.pickerDisplay !== label) select.dataset.pickerDisplay = label;
+    // The open list agrees with the closed row: Automatic is the checked
+    // entry, and the choice kept in the row says what it is still for. The
+    // quality row needs none of this; Automatic is its chosen option.
+    if (select === profile) continue;
+    if (!label) {
+      delete select.dataset.pickerChecked;
+      delete select.dataset.pickerChosenNote;
+    } else {
+      select.dataset.pickerChecked = "auto";
+      select.dataset.pickerChosenNote = select === cameraQuality ? "your maximum" : "your limit in Custom";
+    }
+  }
+  // The estimates in the quality list move with the limits and the audio
+  // choice, so they are refreshed on the same occasions.
+  refreshUploadEstimates();
+  // Screen share and audio have an Automatic of their own, whatever the
+  // upload quality. A row left on it shows what that comes to now.
+  const screen = resolveVideoProfile(profile.value, screenStream);
+  const sending = camera || resolveVideoProfile(profile.value, localStream || {});
+  const own = videoQuality.automaticChoiceLabels({
+    screenFps: userVideoCaps.screenFps === "auto" ? screen?.fps : null,
+    screenBitrate: userVideoCaps.screenBitrate === "auto" ? screen?.bitrate : null,
+    audioBitrate: selectedAudioUploadQuality === "auto" ? sending?.audioBitrate : null
+  });
+  for (const [select, label] of [
+    [screenFpsCapSelect, own.screenFps],
+    [screenBitrateCapSelect, own.screenBitrate],
+    [audioUploadQuality, own.audio]
+  ]) {
+    if (!select) continue;
+    if (!label) delete select.dataset.pickerDisplay;
+    else if (select.dataset.pickerDisplay !== label) select.dataset.pickerDisplay = label;
+  }
+  // The group's header follows suit; outside Automatic it names the quality.
+  if (labels.header) setTextIfChanged(bandwidthGroupHint, labels.header);
+  else syncBandwidthGroupHint();
+}
+
+function syncBandwidthRows() {
+  syncBandwidthGroupHint();
+  syncAutomaticRowValues();
 }
 
 const rememberedSettingsGroups = window.SlowMeetSettingsGroups.parseOpenGroups(
@@ -3722,10 +3802,10 @@ for (const details of settingsGroupDetails) {
   details.addEventListener("toggle", () => {
     writeStoredValue(settingsGroupsStorageKey, window.SlowMeetSettingsGroups.serializeOpenGroups(
       settingsGroupDetails.filter((group) => group.open).map((group) => group.dataset.settingsGroup)));
-    syncBandwidthGroupHint();
+    syncBandwidthRows();
   });
 }
-meetingSidebar.addEventListener("change", syncBandwidthGroupHint);
+meetingSidebar.addEventListener("change", syncBandwidthRows);
 syncBandwidthGroupHint();
 
 function setLocalVideoMirror(enabled) {
@@ -4407,6 +4487,7 @@ fetch("/config").then((response) => response.json()).then((config) => {
   hostLimits.maxVideoFPS = config.max_video_fps || hostLimits.maxVideoFPS;
   hostLimits.maxAudioBitrate = config.max_audio_bitrate || hostLimits.maxAudioBitrate;
   if (config.max_video_quality) hostLimits.maxVideoQuality = config.max_video_quality;
+  noteServerMediaSettings(config);
   if (Number.isFinite(config.default_video_fps) && config.default_video_fps > 0) {
     hostDefaults.videoFPS = config.default_video_fps;
   }
@@ -4427,6 +4508,7 @@ fetch("/config").then((response) => response.json()).then((config) => {
     serverDefaultProfile = selection.serverDefaultProfile;
     if (!peer) adaptationLevel = selection.adaptationLevel;
   }
+  applyServerDefaultChoices();
   videoLimitsChanged({ toTop: true });
   syncBandwidthGroupHint();
   if (peer) applyProfile(profile.value, peer, screenStream || localStream);
@@ -4437,7 +4519,7 @@ if (storedProfile && [...profile.options].some((option) => option.value === stor
 if (cameraQuality) cameraQuality.value = selectedCameraQuality;
 syncBandwidthGroupHint();
 if (audioUploadQuality) audioUploadQuality.value = selectedAudioUploadQuality;
-if (profile.value === "custom") adaptationLevel = activeLadder().length - 1;
+if (usesCustomLimits(profile.value)) adaptationLevel = activeLadder().length - 1;
 refreshCameraConstraints();
 refreshVideoCapSelects();
 
@@ -4748,6 +4830,8 @@ function connectSocket(name, password) {
         hostLimits.maxAudioBitrate = message.max_audio_bitrate;
       }
       if (message.max_video_quality) hostLimits.maxVideoQuality = message.max_video_quality;
+      noteServerMediaSettings(message);
+      applyServerDefaultChoices();
       noteServerVideoCodecs(message.video_codecs, message.default_video_codec);
       if (message.screen_share_enabled === false) {
         screenShareEnabled = false;
@@ -4843,11 +4927,14 @@ function connectSocket(name, password) {
       const participant = message.participant;
       addParticipant(participant);
       if (message.type === "participant_joined") {
-        if (Date.now() >= rosterReplayUntil) addChatSystem(`${participant.name} joined the room`);
+        // The server replays participant_joined, marked replay, for everyone
+        // already in the room right after our own participant message; only a
+        // real arrival gets a chat line. A time window here used to swallow
+        // people who joined within 1.5 s of us.
+        if (!message.replay) addChatSystem(`${participant.name} joined the room`);
         rebindRememberedTracks(participant.id);
       }
         if (message.type === "participant") {
-          rosterReplayUntil = Date.now() + 1500;
           localParticipantID = participant.id;
           markLocalParticipant(participant.id);
           updateParticipantPagination();
@@ -5405,11 +5492,11 @@ function syncConnectionPopoverStats() {
   renderMetric("ice", connectionMetrics.iceState && connectionMetrics.iceState !== "new"
     ? connectionMetrics.iceState : null);
   renderMetric("video", connectionMetrics.incomingVideoKbps == null && connectionMetrics.outgoingVideoKbps == null
-    ? null : `${connectionMetrics.incomingVideoKbps ?? "-"} / ${connectionMetrics.outgoingVideoKbps ?? "-"} kbps`);
+    ? null : `${kilobytes(connectionMetrics.incomingVideoKbps, "-")} / ${kilobytes(connectionMetrics.outgoingVideoKbps, "-")} kB/s`);
   renderMetric("audio", connectionMetrics.incomingAudioKbps == null && connectionMetrics.outgoingAudioKbps == null
-    ? null : `${connectionMetrics.incomingAudioKbps ?? "-"} / ${connectionMetrics.outgoingAudioKbps ?? "-"} kbps`);
+    ? null : `${kilobytes(connectionMetrics.incomingAudioKbps, "-")} / ${kilobytes(connectionMetrics.outgoingAudioKbps, "-")} kB/s`);
   renderMetric("available", connectionMetrics.availableOutgoingKbps == null
-    ? null : `${connectionMetrics.availableOutgoingKbps} kbps`);
+    ? null : `${kilobytes(connectionMetrics.availableOutgoingKbps, "-")} kB/s`);
   if (connectionPopoverEmpty) connectionPopoverEmpty.hidden = available;
 }
 
@@ -5456,17 +5543,6 @@ function setConnectionPopoverOpen(open, trigger = null, restoreFocus = true) {
 
 function updateConnectionSummary(level, label) {
   setTextIfChanged(connectionSummaryTitle, label);
-  if (connectionSummaryCopy) {
-    const audioAvailable = Boolean(localStream?.getAudioTracks().length);
-    const mediaConnected = isPeerConnectionConnected(peer);
-    const audioText = !audioAvailable
-      ? "Audio is not available yet."
-      : mediaConnected ? "Audio is connected." : "Audio is ready on this device.";
-    const videoText = receiveVideoEnabled
-      ? "Incoming video is on for this device."
-      : "Incoming video is off for this device.";
-    setTextIfChanged(connectionSummaryCopy, `${audioText} ${videoText}`);
-  }
   if (connectionPreference) {
     updateConnectionMethodSummary();
   }
@@ -6194,6 +6270,15 @@ function metricElement(id) {
 
 // Skips identical text writes so a steady one-second stats tick does not
 // re-dirty the DOM for labels that did not change.
+// Rates are measured in kilobits per second and shown in kilobytes per
+// second: divided by 8, with one decimal under 10 so small audio rates do not
+// all read the same. missing is shown when there is no sample.
+function kilobytes(kbps, missing) {
+  if (kbps == null || !Number.isFinite(Number(kbps))) return missing;
+  const value = Number(kbps) / 8;
+  return String(Number(value.toFixed(value < 10 ? 1 : 0)));
+}
+
 function setTextIfChanged(node, text) {
   if (node && node.textContent !== text) node.textContent = text;
 }
@@ -6240,9 +6325,9 @@ function updateConnectionMetrics(values) {
     : `${connectionMetrics.jitterMs == null ? "Unavailable" : `${connectionMetrics.jitterMs} ms`} / ` +
       `${connectionMetrics.packetLossPct == null ? "Unavailable" : `${connectionMetrics.packetLossPct}%`}`);
   text("metric-video-bitrate", connectionMetrics.incomingVideoKbps == null && connectionMetrics.outgoingVideoKbps == null
-    ? "No sample" : `${connectionMetrics.incomingVideoKbps ?? "Unavailable"} / ${connectionMetrics.outgoingVideoKbps ?? "Unavailable"} kbps`);
+    ? "No sample" : `${kilobytes(connectionMetrics.incomingVideoKbps, "Unavailable")} / ${kilobytes(connectionMetrics.outgoingVideoKbps, "Unavailable")} kB/s`);
   text("metric-audio-bitrate", connectionMetrics.incomingAudioKbps == null && connectionMetrics.outgoingAudioKbps == null
-    ? "No sample" : `${connectionMetrics.incomingAudioKbps ?? "Unavailable"} / ${connectionMetrics.outgoingAudioKbps ?? "Unavailable"} kbps`);
+    ? "No sample" : `${kilobytes(connectionMetrics.incomingAudioKbps, "Unavailable")} / ${kilobytes(connectionMetrics.outgoingAudioKbps, "Unavailable")} kB/s`);
   text("metric-camera-format", connectionMetrics.incomingCameraResolution
     ? `${connectionMetrics.incomingCameraResolution} / ${connectionMetrics.incomingCameraFps ?? "Unavailable"} FPS` : "Not active");
   text("metric-screen-format", connectionMetrics.incomingScreenResolution
@@ -6767,7 +6852,7 @@ async function runDiagnosticsUpdate() {
   setStatValue(statLoss, values.packetLoss == null ? null : `${values.packetLoss.toFixed(1)}%`);
   setStatValue(statBitrate, values.inboundKbps == null && values.outboundKbps == null
     ? null
-    : `${values.inboundKbps == null ? "-" : values.inboundKbps} / ${values.outboundKbps == null ? "-" : values.outboundKbps} kbps`);
+    : `${kilobytes(values.inboundKbps, "-")} / ${kilobytes(values.outboundKbps, "-")} kB/s`);
   setStatValue(statResolution, values.resolution || null);
   connectionMetrics.incomingCameraResolution = values.cameraResolution || connectionMetrics.incomingCameraResolution;
   connectionMetrics.incomingCameraFps = values.cameraFps ?? connectionMetrics.incomingCameraFps;
@@ -7058,7 +7143,7 @@ function hostMaxProfileIndex() {
 function customTopProfile() {
   return videoQuality.customTopLevel({
     profiles,
-    preset: cameraQualityPresets[selectedCameraQuality] || cameraQualityPresets[lastCameraQuality],
+    preset: limitedCameraPreset(selectedCameraQuality) || limitedCameraPreset(lastCameraQuality),
     fpsCap: videoQuality.capNumber("videoFps", userVideoCaps.videoFps),
     bitrateCap: videoQuality.capNumber("videoBitrate", userVideoCaps.videoBitrate),
     hostLimits,
@@ -7070,19 +7155,32 @@ function customTopProfile() {
 // The steps the adaptation ladder moves through: Automatic's built-in steps,
 // or the Custom ladder (built-in steps below the participant's top, then it).
 function activeLadder() {
+  // Custom fixed holds the participant's limits: its ladder is that one step.
+  if (profile.value === "custom-fixed") {
+    const top = customTopProfile();
+    return top ? [top] : [];
+  }
   if (profile.value === "custom") return videoQuality.customLadder(profiles, customTopProfile());
   return profiles.slice(0, automaticProfileCount);
 }
 
-// Automatic and Custom adapt to the network; the fixed profiles do not.
+// Automatic and Custom adapt to the network; the fixed profiles and Custom
+// fixed do not.
 function isAdaptiveProfile() {
   return profile.value === "auto" || profile.value === "custom";
+}
+
+// Two upload qualities are built from the participant's own limits (camera
+// resolution, frame rate, max bitrate): Custom adapts below them, Custom
+// fixed holds them whatever the network does.
+function usesCustomLimits(value) {
+  return value === "custom" || value === "custom-fixed";
 }
 
 // The capture frame rate the Custom profile asks of the camera, or null to
 // keep the camera quality's own rate.
 function customCaptureFps() {
-  return profile.value === "custom" ? customTopProfile()?.fps ?? null : null;
+  return usesCustomLimits(profile.value) ? customTopProfile()?.fps ?? null : null;
 }
 
 function refreshCameraConstraints() {
@@ -7092,7 +7190,7 @@ function refreshCameraConstraints() {
 function resolveVideoProfile(name, targetStream = localStream) {
   const forScreen = targetStream === screenStream;
   let selected;
-  if (name === "custom") {
+  if (usesCustomLimits(name)) {
     // The ladder shrinks when a ceiling, the camera quality or a server limit
     // drops; the level is pulled into it here so no caller can index past it.
     const ladder = activeLadder();
@@ -7111,11 +7209,11 @@ function resolveVideoProfile(name, targetStream = localStream) {
   const selectedIndex = selected ? profiles.findIndex((item) => item.name === selected.name) : -1;
   const maximumIndex = hostMaxProfileIndex();
   const capped = maximumIndex >= 0 && selectedIndex > maximumIndex ? profiles[maximumIndex] : selected;
-  const requested = applyServerDefaults(capped, hostDefaults, serverDefaultProfile && name !== "auto" && name !== "custom");
+  const requested = applyServerDefaults(capped, hostDefaults, serverDefaultProfile && name !== "auto" && name !== "custom" && name !== "custom-fixed");
   if (!requested) return null;
-  const cameraPreset = forScreen ? undefined : cameraQualityPresets[selectedCameraQuality];
+  const cameraPreset = forScreen ? undefined : limitedCameraPreset(selectedCameraQuality);
   // In Custom the frame-rate ceiling replaces the camera quality's bundled rate.
-  const capturePreset = cameraPreset && name === "custom" ? { ...cameraPreset, fps: customCaptureFps() || cameraPreset.fps } : cameraPreset;
+  const capturePreset = cameraPreset && usesCustomLimits(name) ?{ ...cameraPreset, fps: customCaptureFps() || cameraPreset.fps } : cameraPreset;
   let bitrate = Math.min(requested.bitrate, hostLimits.maxVideoBitrate);
   let fps = Math.min(requested.fps, hostLimits.maxVideoFPS, capturePreset?.fps || requested.fps);
   if (forScreen) {
@@ -7123,6 +7221,9 @@ function resolveVideoProfile(name, targetStream = localStream) {
       bitrate: videoQuality.capNumber("screenBitrate", userVideoCaps.screenBitrate),
       fps: videoQuality.capNumber("screenFps", userVideoCaps.screenFps)
     }));
+    // The server's screen share ceilings, when it sets any, bound the result.
+    if (hostLimits.maxScreenBitrate > 0) bitrate = Math.min(bitrate, hostLimits.maxScreenBitrate);
+    if (hostLimits.maxScreenFPS > 0) fps = Math.min(fps, hostLimits.maxScreenFPS);
   }
   const width = capturePreset ? Math.min(requested.width, capturePreset.width) : requested.width;
   const height = capturePreset ? Math.min(requested.height, capturePreset.height) : requested.height;
@@ -7168,15 +7269,18 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
   // not be overwritten by the one current at that time.
   const audioBitrate = resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate);
   if (effectiveProfile) {
-    const requestedLabel = name === "custom"
-      ? `custom (step: ${selected?.name === "custom" ? "top" : selected?.name || "unknown"})`
+    const requestedLabel = usesCustomLimits(name)
+      ? `${name} (step: ${selected?.name === "custom" ? "top" : selected?.name || "unknown"})`
       : selected?.name || "unknown";
     effectiveProfile.textContent =
       `Requested: ${requestedLabel}; effective: ${requested.name} ` +
       `${Math.round(width)}x${Math.round(height)} / ` +
-      `${fps} FPS / ${Math.round(bitrate / 1000)} kbps video / ` +
-      `${Math.round(audioBitrate / 1000)} kbps audio (${selectedAudioUploadQuality})`;
+      `${fps} FPS / ${videoQuality.formatDataRate(bitrate)} video / ` +
+      `${videoQuality.formatDataRate(audioBitrate)} audio (${selectedAudioUploadQuality})`;
   }
+  // Every profile pass, the ladder's steps included, refreshes what the
+  // Bandwidth rows show under Automatic.
+  syncAutomaticRowValues();
   // An audio-only pass (the audio upload quality picker) rewrites the audio
   // senders alone: it must not reconfigure the live camera capture or touch
   // the camera, simulcast or screen-share encodings.
@@ -7238,8 +7342,13 @@ async function applyAudioSenderBitrate(targetPeer, audioBitrate) {
     // On a thin uplink the audio stream should win the send budget over the
     // camera. priority changes allocation between streams, not buffering, so
     // no delay is added.
+    // networkPriority is left alone on purpose. Set to "high" beside this it
+    // made each camera send half again as much at the lowest level (58 to 85
+    // kbps against 43 to 49) with the same send estimate; three senders on
+    // one link of 300 kbit then overfilled it and the listener lost 18 % of
+    // the audio against 10 % (docs/network-testing.md, B33). priority alone
+    // does not do that.
     parameters.encodings[0].priority = "high";
-    parameters.encodings[0].networkPriority = "high";
     await sender.setParameters(parameters).catch(() => {});
   }
 }
@@ -7298,7 +7407,7 @@ profile.addEventListener("change", async () => {
     adaptationLevel = Math.min(adaptationLevel, automaticProfileCount - 1);
     poorSamples = 0;
     goodSamples = 0;
-  } else if (profile.value === "custom") {
+  } else if (usesCustomLimits(profile.value)) {
     adaptationLevel = activeLadder().length - 1;
     poorSamples = 0;
     goodSamples = 0;
@@ -7316,8 +7425,11 @@ profile.addEventListener("change", async () => {
 // select does (setting the select's value from code fires no change event):
 // stored, no server-default frame rate, fresh streaks, at the top step.
 function enterCustomProfile() {
-  profile.value = "custom";
-  writeStoredValue("meeting.bandwidthProfile", "custom");
+  // A limit changed under Custom fixed stays Custom fixed; from anywhere
+  // else it leads to Custom.
+  const next = profile.value === "custom-fixed" ? "custom-fixed" : "custom";
+  profile.value = next;
+  writeStoredValue("meeting.bandwidthProfile", next);
   serverDefaultProfile = false;
   climbBackoff.reset();
   poorSamples = 0;
@@ -7333,6 +7445,16 @@ function fillCameraCapsFromProfile(selected) {
   userVideoCaps.videoBitrate = videoQuality.nearestCapOption("videoBitrate", selected.bitrate);
   writeStoredValue("meeting.videoFpsCap", userVideoCaps.videoFps);
   writeStoredValue("meeting.videoBitrateCap", userVideoCaps.videoBitrate);
+  // The resolution follows as well. A fixed quality is sent at its own size;
+  // an older resolution choice left in the row would cap it below that, or
+  // show a size that is not the one sent. A camera turned off stays off.
+  const quality = videoQuality.cameraQualityForHeight(cameraQualityPresets, selected.height, maxCameraHeight());
+  if (quality && selectedCameraQuality !== "off" && quality !== selectedCameraQuality) {
+    selectedCameraQuality = quality;
+    lastCameraQuality = quality;
+    if (cameraQuality) cameraQuality.value = quality;
+    writeStoredValue("meeting.cameraQuality", quality);
+  }
   refreshVideoCapSelects();
 }
 
@@ -7349,6 +7471,125 @@ function refreshVideoCapSelects() {
     select.value = userVideoCaps[kind];
   }
   if (receiveQualitySelect) receiveQualitySelect.value = receiveQualityCap;
+  refreshQualityOptionLimits();
+}
+
+// The camera preset in force for a quality: the chosen one, or the server's
+// maximum resolution when the choice is above it. Undefined for "off".
+function limitedCameraPreset(quality) {
+  const preset = cameraQualityPresets[quality];
+  const limit = cameraQualityPresets[hostLimits.maxCameraQuality];
+  return preset && limit && preset.height > limit.height ? limit : preset;
+}
+
+// The server's resolution and screen share limits and its starting values,
+// from /config and from a config_update. A key the server does not send (an
+// older server) leaves the setting as it was.
+function noteServerMediaSettings(source) {
+  if (cameraQualityPresets[source.max_camera_quality]) hostLimits.maxCameraQuality = source.max_camera_quality;
+  if (Number.isFinite(source.max_screen_fps) && source.max_screen_fps > 0) hostLimits.maxScreenFPS = source.max_screen_fps;
+  if (Number.isFinite(source.max_screen_bitrate) && source.max_screen_bitrate > 0) {
+    hostLimits.maxScreenBitrate = source.max_screen_bitrate;
+  }
+  if (cameraQualityPresets[source.default_camera_quality]) hostDefaults.cameraQuality = source.default_camera_quality;
+  // The default frame rate and audio bitrate can change from the admin page
+  // while a meeting runs, so a config_update carries them too.
+  if (Number.isFinite(source.default_video_fps) && source.default_video_fps > 0) hostDefaults.videoFPS = source.default_video_fps;
+  if (Number.isFinite(source.default_audio_bitrate) && source.default_audio_bitrate > 0) {
+    hostDefaults.audioBitrate = source.default_audio_bitrate;
+  }
+  for (const [key, name] of [
+    ["default_video_bitrate", "videoBitrate"],
+    ["default_screen_fps", "screenFPS"],
+    ["default_screen_bitrate", "screenBitrate"]
+  ]) {
+    if (Number.isFinite(source[key]) && source[key] >= 0) hostDefaults[name] = source[key];
+  }
+}
+
+// A starting value from the server applies only where the participant has
+// never chosen: a saved choice always wins, and so does a camera turned off.
+function applyServerDefaultChoices() {
+  if (hostDefaults.cameraQuality && selectedCameraQuality !== "off" && readStoredValue("meeting.cameraQuality") === null) {
+    selectedCameraQuality = hostDefaults.cameraQuality;
+    lastCameraQuality = selectedCameraQuality;
+    if (cameraQuality) cameraQuality.value = selectedCameraQuality;
+  }
+  for (const [kind, value] of [
+    ["videoBitrate", hostDefaults.videoBitrate],
+    ["screenFps", hostDefaults.screenFPS],
+    ["screenBitrate", hostDefaults.screenBitrate]
+  ]) {
+    if (readStoredValue(videoCapStorageKeys[kind]) !== null) continue;
+    userVideoCaps[kind] = value > 0 ? videoQuality.nearestCapOption(kind, value) : "auto";
+  }
+}
+
+// A choice the server's limits rule out stays listed, but disabled and
+// marked, so the row shows why it cannot be picked.
+function markServerLimit(option, allowed) {
+  option.disabled = !allowed;
+  option.textContent = option.textContent.replace(/ \(server limit\)$/, "") + (allowed ? "" : " (server limit)");
+}
+
+// The tallest camera picture the server allows: its maximum video quality's
+// height, and its maximum camera resolution when it sets one.
+function maxCameraHeight() {
+  const limitProfile = profiles[hostMaxProfileIndex()];
+  const qualityHeight = limitProfile ? limitProfile.height : Infinity;
+  const resolutionHeight = cameraQualityPresets[hostLimits.maxCameraQuality]?.height ?? Infinity;
+  return Math.min(qualityHeight, resolutionHeight);
+}
+
+// Upload quality, resolution and audio upload quality follow the server's
+// limits the way the frame-rate and bitrate rows do. Automatic, Custom and
+// Off are never limited: they resolve under the limits by themselves.
+function refreshQualityOptionLimits() {
+  const maxIndex = hostMaxProfileIndex();
+  for (const option of profile.options) {
+    const index = profiles.findIndex((item) => item.name === option.value);
+    markServerLimit(option, !hostLimitsKnown || index < 0 || maxIndex < 0 || index <= maxIndex);
+  }
+  const maxHeight = maxCameraHeight();
+  for (const option of cameraQuality?.options || []) {
+    const preset = cameraQualityPresets[option.value];
+    markServerLimit(option, !hostLimitsKnown || !preset || preset.height <= maxHeight);
+  }
+  const maxAudio = Number(hostLimits.maxAudioBitrate);
+  for (const option of audioUploadQuality?.options || []) {
+    const bitrate = audioUploadQualityBitrates[option.value];
+    markServerLimit(option, !hostLimitsKnown || !(bitrate > 0) || !(maxAudio > 0) || bitrate <= maxAudio);
+  }
+  refreshUploadEstimates();
+}
+
+// What an upload quality sends at most, video and audio together, under the
+// server's limits. Automatic and Custom adapt below it.
+function uploadEstimate(value) {
+  const total = (step) => Math.min(step.bitrate, hostLimits.maxVideoBitrate) +
+    resolveAudioUploadBitrate(selectedAudioUploadQuality, step.audioBitrate, hostLimits.maxAudioBitrate);
+  if (value === "auto") {
+    const maxIndex = hostMaxProfileIndex();
+    const top = profiles[Math.min(automaticProfileCount - 1, maxIndex >= 0 ? maxIndex : automaticProfileCount - 1)];
+    return top ? { bitrate: total(top), adaptive: true } : null;
+  }
+  if (usesCustomLimits(value)) {
+    const top = customTopProfile();
+    return top ? { bitrate: total(top), adaptive: value === "custom" } : null;
+  }
+  const step = profiles.find((item) => item.name === value);
+  return step ? { bitrate: total(step), adaptive: false } : null;
+}
+
+// Each upload quality carries that figure as its option title, which the row
+// shows beside the option's name. A choice the server rules out keeps its
+// "server limit" mark in that place.
+function refreshUploadEstimates() {
+  for (const option of profile.options) {
+    const estimate = option.disabled ? null : uploadEstimate(option.value);
+    const title = estimate ? videoQuality.uploadEstimateLabel(estimate.bitrate, estimate.adaptive) : "";
+    if (option.title !== title) option.title = title;
+  }
 }
 
 // The server's limits arrived or changed: the Custom ladder and the select
@@ -7358,7 +7599,7 @@ function refreshVideoCapSelects() {
 // real top. A later config_update only keeps the level inside the ladder.
 function videoLimitsChanged({ toTop = false } = {}) {
   hostLimitsKnown = true;
-  if (profile.value === "custom") {
+  if (usesCustomLimits(profile.value)) {
     const top = activeLadder().length - 1;
     adaptationLevel = toTop ? top : Math.min(adaptationLevel, top);
   }
@@ -7403,7 +7644,7 @@ cameraQuality?.addEventListener("change", async () => {
   const value = cameraQualityOptions.includes(cameraQuality.value) ? cameraQuality.value : "360p";
   selectedCameraQuality = value;
   if (value !== "off") lastCameraQuality = value;
-  if (profile.value === "custom") adaptationLevel = activeLadder().length - 1;
+  if (usesCustomLimits(profile.value)) adaptationLevel = activeLadder().length - 1;
   refreshCameraConstraints();
   writeStoredValue("meeting.cameraQuality", value);
   if (value === "off") {
@@ -8357,7 +8598,7 @@ leave.addEventListener("click", () => {
   participantPage = 0;
   focusedParticipantID = undefined;
   profile.value = nextSelection.value;
-  if (profile.value === "custom") adaptationLevel = activeLadder().length - 1;
+  if (usesCustomLimits(profile.value)) adaptationLevel = activeLadder().length - 1;
   cameraQuality.value = selectedCameraQuality;
   syncBandwidthGroupHint();
   audioOnly.checked = audioOnlyPreference;

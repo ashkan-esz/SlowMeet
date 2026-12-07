@@ -381,6 +381,11 @@ func (h *Hub) Close() {
 func (h *Hub) BroadcastConfig(cfg config.Config) {
 	screenShareEnabled := cfg.EnableScreenShare
 	retainChatHistory := cfg.RetainChatHistory
+	// Zero means automatic for these three, so they are sent by pointer to
+	// keep the zero in the message.
+	defaultVideoBitrate := cfg.DefaultVideoBitrate
+	defaultScreenFPS := cfg.DefaultScreenFPS
+	defaultScreenBitrate := cfg.DefaultScreenBitrate
 	videoCodecs := cfg.EffectiveVideoCodecs()
 	releasedScreenShare := false
 	releasedScreenSharerID := ""
@@ -413,6 +418,12 @@ func (h *Hub) BroadcastConfig(cfg config.Config) {
 		RetainChatHistory:  &retainChatHistory,
 		VideoCodecs:        videoCodecs,
 		DefaultVideoCodec:  cfg.EffectiveDefaultVideoCodec(),
+
+		DefaultVideoFPS: cfg.DefaultVideoFPS, DefaultAudioBitrate: cfg.DefaultAudioBitrate,
+		MaxCameraQuality: cfg.MaxCameraQuality, DefaultCameraQuality: cfg.DefaultCameraQuality,
+		DefaultVideoBitrate: &defaultVideoBitrate,
+		MaxScreenFPS:        cfg.MaxScreenFPS, DefaultScreenFPS: &defaultScreenFPS,
+		MaxScreenBitrate: cfg.MaxScreenBitrate, DefaultScreenBitrate: &defaultScreenBitrate,
 	})
 	if !cfg.RetainChatHistory {
 		h.clearChatHistory()
@@ -1297,6 +1308,24 @@ func (h *Hub) scheduleICEFailureTeardown(c *client) {
 	})
 }
 
+// streamLimitReached handles a participant that sent on far more stream ids
+// than a browser does: its peer is already closed
+// (internal/webrtc/stream_guard.go), but what the library kept for those ids
+// is freed only once the peer is let go, so the participant is disconnected
+// too, which ends in the usual teardown.
+func (h *Hub) streamLimitReached(c *client, participantID string) func(kind string, streams int) {
+	return func(kind string, streams int) {
+		h.Logger.Warn("webrtc_stream_limit", "participant_id", participantID,
+			"kind", kind, "streams", streams)
+		c.negotiationMu.Lock()
+		conn := c.conn
+		c.negotiationMu.Unlock()
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}
+}
+
 // iceConnectionRecovered reports whether the peer connection has returned to
 // a progressing ICE state since the failure timer was armed.
 func (h *Hub) iceConnectionRecovered(c *client) bool {
@@ -1641,6 +1670,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.Logger.Info("webrtc_ciphers", "participant_id", participant.ID,
 				"srtp_cipher", srtpCipher, "dtls_cipher", dtlsCipher)
 		})
+		c.peer.OnStreamLimit(h.streamLimitReached(c, participant.ID))
 		c.peer.OnTrack(func(track *pion.TrackRemote, _ *pion.RTPReceiver) {
 			role := media.SourceRoleAudio
 			if track.Kind() == pion.RTPCodecTypeVideo {
