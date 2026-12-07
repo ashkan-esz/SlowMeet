@@ -79,7 +79,7 @@ func (h *Hub) admit(c *client, participant meeting.Participant, response Message
 		if _, ok := h.announced[existing.ID]; !ok {
 			continue
 		}
-		_ = c.write(Message{Version: ProtocolVersion, Type: TypeJoined, Participant: &existing})
+		_ = c.write(Message{Version: ProtocolVersion, Type: TypeJoined, Participant: &existing, Replay: true})
 	}
 	for _, state := range h.mediaStates {
 		if state.raw != nil {

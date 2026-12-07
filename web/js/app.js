@@ -2254,9 +2254,6 @@ const directPathStableResetSeconds = 30;
 let directPathStableSamples = 0;
 let directPathWatchdogTimer;
 let reconnectAttempts = 0;
-// The server replays participant_joined for existing members right after our
-// own participant message; those replays must not add chat system lines.
-let rosterReplayUntil = 0;
 let wasReconnectResume = false;
 const maxReconnectAttempts = 5;
 let statsTimer;
@@ -4912,11 +4909,14 @@ function connectSocket(name, password) {
       const participant = message.participant;
       addParticipant(participant);
       if (message.type === "participant_joined") {
-        if (Date.now() >= rosterReplayUntil) addChatSystem(`${participant.name} joined the room`);
+        // The server replays participant_joined, marked replay, for everyone
+        // already in the room right after our own participant message; only a
+        // real arrival gets a chat line. A time window here used to swallow
+        // people who joined within 1.5 s of us.
+        if (!message.replay) addChatSystem(`${participant.name} joined the room`);
         rebindRememberedTracks(participant.id);
       }
         if (message.type === "participant") {
-          rosterReplayUntil = Date.now() + 1500;
           localParticipantID = participant.id;
           markLocalParticipant(participant.id);
           updateParticipantPagination();

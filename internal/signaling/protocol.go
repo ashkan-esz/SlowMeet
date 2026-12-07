@@ -112,6 +112,10 @@ type Message struct {
 	// RequestType is set on an error to the type of the client message that
 	// failed, so clients can tell which pending request the error answers.
 	RequestType string `json:"request_type,omitempty"`
+	// Replay marks a participant_joined that only tells a new joiner who is
+	// already in the room (the roster replay at admission), as opposed to
+	// someone arriving now. Clients announce only arrivals in chat.
+	Replay bool `json:"replay,omitempty"`
 	// Reason qualifies an ice_restart request: empty for recovery, or one of
 	// the ICERestartReason values for planned restarts.
 	Reason             string               `json:"reason,omitempty"`
