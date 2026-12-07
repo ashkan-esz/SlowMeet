@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ice "github.com/pion/ice/v4"
@@ -63,6 +64,11 @@ type Peer struct {
 	// nacks asks the participant again for the packets of its streams that
 	// did not arrive (nack_generator.go). Nil in a peer built without it.
 	nacks *nackGenerator
+	// streams is the buffer factory that bounds the read streams the
+	// library keeps for the participant (stream_guard.go). Nil in a peer
+	// built without it.
+	streams       *streamGuard
+	onStreamLimit atomic.Pointer[func(kind string, streams int)]
 }
 
 func NewPeer(iceServers []string) (*Peer, error) {
@@ -292,6 +298,13 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 			})
 		}
 	}
+	// Every read stream the library opens takes its buffer from the guard,
+	// which bounds what stream ids nobody negotiated can hold
+	// (stream_guard.go). With a buffer factory set, the library starts
+	// reading a retransmission stream when the application first reads its
+	// track rather than at once; the router reads every track it is given.
+	streams := newStreamGuard()
+	settingEngine.BufferFactory = streams.newBuffer
 	mediaEngine, registry, downlink, nacks, err := newMediaEngineAndRegistry(&settingEngine)
 	if err != nil {
 		return nil, fmt.Errorf("configure media engine and interceptors: %w", err)
@@ -302,7 +315,26 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 	if err != nil {
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
-	return &Peer{connection: connection, ciphers: ciphers, downlink: downlink, nacks: nacks}, nil
+	peer := &Peer{connection: connection, ciphers: ciphers, downlink: downlink, nacks: nacks, streams: streams}
+	// No packet reaches the guard before the connection is negotiated, so
+	// the handler is in place before it can be called.
+	streams.onExceeded = peer.streamLimitReached
+	return peer, nil
+}
+
+// OnStreamLimit sets what runs when the participant has opened more stream
+// ids than any browser does (stream_guard.go). The peer connection is
+// closed either way; the handler is told which kind went over and how many
+// were open.
+func (p *Peer) OnStreamLimit(handler func(kind string, streams int)) {
+	p.onStreamLimit.Store(&handler)
+}
+
+func (p *Peer) streamLimitReached(kind string, streams int64) {
+	if handler := p.onStreamLimit.Load(); handler != nil && *handler != nil {
+		(*handler)(kind, int(streams))
+	}
+	_ = p.Close()
 }
 
 // localInterfaceHasIP reports whether ip is assigned to a local interface.

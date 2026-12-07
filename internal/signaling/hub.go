@@ -1652,6 +1652,21 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.Logger.Info("webrtc_ciphers", "participant_id", participant.ID,
 				"srtp_cipher", srtpCipher, "dtls_cipher", dtlsCipher)
 		})
+		// A participant that sends on far more stream ids than a browser
+		// does has its peer closed (internal/webrtc/stream_guard.go). What
+		// the library kept for those ids is freed only once the peer is let
+		// go, so the participant is disconnected too, which ends in the
+		// usual teardown.
+		c.peer.OnStreamLimit(func(kind string, streams int) {
+			h.Logger.Warn("webrtc_stream_limit", "participant_id", participant.ID,
+				"kind", kind, "streams", streams)
+			c.negotiationMu.Lock()
+			conn := c.conn
+			c.negotiationMu.Unlock()
+			if conn != nil {
+				_ = conn.Close()
+			}
+		})
 		c.peer.OnTrack(func(track *pion.TrackRemote, _ *pion.RTPReceiver) {
 			role := media.SourceRoleAudio
 			if track.Kind() == pion.RTPCodecTypeVideo {
