@@ -406,3 +406,52 @@ func TestJoinPasswordBudgetUsesOnlyTrustedProxyIdentity(t *testing.T) {
 		})
 	}
 }
+
+// The roster replay a joiner receives is marked replay, and the announcement
+// of someone arriving is not, however soon after the joiner's own admission
+// it comes: the client announces only unmarked joins in chat, and a time
+// window it used instead hid real arrivals within 1.5 s of its own join.
+func TestRosterReplayIsMarkedAndArrivalsAreNot(t *testing.T) {
+	t.Parallel()
+	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
+	defer h.Close()
+	s := httptest.NewServer(h)
+	defer s.Close()
+	u := "ws" + strings.TrimPrefix(s.URL, "http")
+
+	join := func(name string) *websocket.Conn {
+		conn := dialTestSocket(t, u)
+		t.Cleanup(func() { conn.Close() })
+		writeTestMessage(t, conn, Message{Version: ProtocolVersion, Type: TypeJoin, Name: name})
+		var joined Message
+		readTestMessage(t, conn, &joined)
+		if joined.Type != TypeParticipant || joined.Participant == nil || joined.Replay {
+			t.Fatalf("%s join response = %+v", name, joined)
+		}
+		return conn
+	}
+	first := join("First")
+	second := join("Second")
+	third := join("Third")
+
+	for _, want := range []string{"Second", "Third"} {
+		arrival := readUntilTestMessageType(t, first, TypeJoined)
+		if arrival.Participant == nil || arrival.Participant.Name != want || arrival.Replay {
+			t.Fatalf("first saw %s arrive as %+v, want an unmarked arrival", want, arrival)
+		}
+	}
+	replay := readUntilTestMessageType(t, second, TypeJoined)
+	if replay.Participant == nil || replay.Participant.Name != "First" || !replay.Replay {
+		t.Fatalf("second's roster replay of first = %+v, want replay", replay)
+	}
+	arrival := readUntilTestMessageType(t, second, TypeJoined)
+	if arrival.Participant == nil || arrival.Participant.Name != "Third" || arrival.Replay {
+		t.Fatalf("second saw third arrive as %+v, want an unmarked arrival", arrival)
+	}
+	for _, want := range []string{"First", "Second"} {
+		replay := readUntilTestMessageType(t, third, TypeJoined)
+		if replay.Participant == nil || replay.Participant.Name != want || !replay.Replay {
+			t.Fatalf("third's roster replay of %s = %+v, want replay", want, replay)
+		}
+	}
+}
