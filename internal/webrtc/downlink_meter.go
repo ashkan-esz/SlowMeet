@@ -212,11 +212,21 @@ func (m *downlinkMeter) onFeedback(feedback *rtcp.TransportLayerCC, now time.Tim
 	sequence := feedback.BaseSequenceNumber
 	remaining := int(feedback.PacketStatusCount)
 	deltaIndex := 0
+	// A feedback reports consecutive sequence numbers up to the newest that
+	// arrived, and the ring holds the last downlinkRingSize sent, so only the
+	// last downlinkRingSize statuses of a feedback can be about a packet the
+	// meter still knows. The ones ahead of them are stepped over, keeping the
+	// sequence number and the arrival time in step, and a run-length chunk of
+	// them in one step: it claims 8191 statuses in two bytes, so 40 bytes
+	// claiming 65535 were walked one by one under the lock. It is the end
+	// that counts, not the start: after an outage a browser reports up to
+	// 32766 packets missing ahead of the first one that arrived.
 	status := func(symbol uint16) {
 		if remaining <= 0 {
 			return
 		}
 		remaining--
+		known := remaining < downlinkRingSize
 		current := sequence
 		sequence++
 		switch symbol {
@@ -226,15 +236,34 @@ func (m *downlinkMeter) onFeedback(feedback *rtcp.TransportLayerCC, now time.Tim
 			}
 			arrivalUs += feedback.RecvDeltas[deltaIndex].Delta
 			deltaIndex++
-			m.noteReceivedLocked(current, arrivalUs)
+			if known {
+				m.noteReceivedLocked(current, arrivalUs)
+			}
 		case rtcp.TypeTCCPacketNotReceived:
-			m.noteLostLocked(current)
+			if known {
+				m.noteLostLocked(current)
+			}
 		}
 	}
 	for _, chunk := range feedback.PacketChunks {
 		switch chunk := chunk.(type) {
 		case *rtcp.RunLengthChunk:
-			for index := uint16(0); index < chunk.RunLength && remaining > 0; index++ {
+			run := int(chunk.RunLength)
+			if early := min(run, remaining-downlinkRingSize); early > 0 {
+				run -= early
+				remaining -= early
+				sequence += uint16(early)
+				switch chunk.PacketStatusSymbol {
+				case rtcp.TypeTCCPacketReceivedSmallDelta, rtcp.TypeTCCPacketReceivedLargeDelta:
+					// Each delta is a byte or two of the feedback, so this
+					// is bounded by its size and not by what it claims.
+					for ; early > 0 && deltaIndex < len(feedback.RecvDeltas); early-- {
+						arrivalUs += feedback.RecvDeltas[deltaIndex].Delta
+						deltaIndex++
+					}
+				}
+			}
+			for ; run > 0 && remaining > 0; run-- {
 				status(chunk.PacketStatusSymbol)
 			}
 		case *rtcp.StatusVectorChunk:
