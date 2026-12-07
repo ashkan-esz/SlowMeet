@@ -33,13 +33,16 @@ import (
 const maxRTPReadStreams = 256
 
 // maxRTCPReadStreams is how many RTCP read streams one peer may hold at
-// once. Besides one per stream the participant sends, the library opens one
-// for every stream the server sends it: in a full room of 100 that is about
-// three for each of 99 others. A stream removed from a participant can come
-// back for a moment as RTCP on its old id, which the library keeps for good,
-// so a long meeting adds some. 2048 is about seven times the full room; at
-// 2.7 KB an id it is 6 MB.
-const maxRTCPReadStreams = 2048
+// once on ids the server does not send on: one per stream the participant
+// sends, as for RTP. The library also opens one for every stream the server
+// sends the participant and one for its retransmission stream, and keeps
+// both after the sender is removed (the latter is never closed, and the
+// participant's next report reopens the former), two for good for every
+// track removed: 60 after 30 rounds of adding and removing a track. That
+// grows with how much comes and goes in the room, not with what the
+// participant sends, so those ids are not counted (ownStream). 256 is
+// twenty times what a browser needs; at 2.7 KB an id it is 0.7 MB.
+const maxRTCPReadStreams = 256
 
 // maxBufferedBytes is what one peer's read streams may hold together. A
 // stream the application reads holds almost nothing; the ones nobody reads
@@ -72,6 +75,35 @@ type streamGuard struct {
 	buffered          atomic.Int64
 	exceeded          atomic.Bool
 	onExceeded        func(kind string, streams int64)
+
+	// own holds every id the server has sent on to this participant, and
+	// ownRTCP counts the open RTCP streams on them, which no limit applies
+	// to.
+	ownMu   sync.Mutex
+	own     map[uint32]struct{}
+	ownRTCP atomic.Int64
+}
+
+// ownStream records ids the server sends on to this participant. A sender's
+// ids are known when it is added, before any RTCP about them can arrive.
+func (g *streamGuard) ownStream(ssrcs ...uint32) {
+	g.ownMu.Lock()
+	defer g.ownMu.Unlock()
+	if g.own == nil {
+		g.own = map[uint32]struct{}{}
+	}
+	for _, ssrc := range ssrcs {
+		if ssrc != 0 {
+			g.own[ssrc] = struct{}{}
+		}
+	}
+}
+
+func (g *streamGuard) isOwn(ssrc uint32) bool {
+	g.ownMu.Lock()
+	defer g.ownMu.Unlock()
+	_, ok := g.own[ssrc]
+	return ok
 }
 
 func newStreamGuard() *streamGuard {
@@ -81,10 +113,16 @@ func newStreamGuard() *streamGuard {
 // newBuffer is the SettingEngine's BufferFactory. The library calls it with
 // its session lock held, from the goroutine that reads every packet, so the
 // report runs on its own goroutine.
-func (g *streamGuard) newBuffer(packetType packetio.BufferPacketType, _ uint32) io.ReadWriteCloser {
+func (g *streamGuard) newBuffer(packetType packetio.BufferPacketType, ssrc uint32) io.ReadWriteCloser {
 	live, peak, limit, kind, size := &g.rtp, &g.peakRTP, g.maxRTP, "rtp", rtpBufferLimit
 	if packetType == packetio.RTCPBufferPacket {
 		live, peak, limit, kind, size = &g.rtcp, &g.peakRTCP, g.maxRTCP, "rtcp", rtcpBufferLimit
+		if g.isOwn(ssrc) {
+			buffer := &guardedBuffer{Buffer: packetio.NewBuffer(), guard: g, live: &g.ownRTCP}
+			buffer.SetLimitSize(size)
+			g.ownRTCP.Add(1)
+			return buffer
+		}
 	}
 	buffer := &guardedBuffer{Buffer: packetio.NewBuffer(), guard: g, live: live}
 	buffer.SetLimitSize(size)

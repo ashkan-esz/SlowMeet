@@ -498,3 +498,111 @@ func TestRetransmissionOfANegotiatedStreamStillArrives(t *testing.T) {
 		t.Fatal("a stream and its retransmission stream hit the stream limit")
 	}
 }
+
+// serverOffers runs one offer/answer round from the server, as the hub does
+// when it adds or removes what a participant receives, with candidates in
+// the descriptions.
+func serverOffers(t *testing.T, server *Peer, client *pion.PeerConnection) {
+	t.Helper()
+	serverGathered := pion.GatheringCompletePromise(server.Connection())
+	if _, err := server.CreateOffer(false); err != nil {
+		t.Fatalf("server offer: %v", err)
+	}
+	<-serverGathered
+	if err := client.SetRemoteDescription(*server.Connection().LocalDescription()); err != nil {
+		t.Fatalf("client set offer: %v", err)
+	}
+	clientGathered := pion.GatheringCompletePromise(client)
+	answer, err := client.CreateAnswer(nil)
+	if err != nil {
+		t.Fatalf("client answer: %v", err)
+	}
+	if err := client.SetLocalDescription(answer); err != nil {
+		t.Fatalf("client set answer: %v", err)
+	}
+	<-clientGathered
+	if err := server.SetRemoteAnswer(client.LocalDescription().SDP); err != nil {
+		t.Fatalf("server set answer: %v", err)
+	}
+}
+
+// A stream the server stops sending can come back as RTCP on its old id:
+// the receiver goes on reporting on it until the renegotiation reaches it,
+// and pion keeps a read stream for that report for good, besides the one
+// for the retransmission stream, which it never closes. Each round adds a
+// track to a pion client (which sends a receiver report about every second,
+// as a browser does), removes it, and renegotiates only after the client
+// has had time to report on it. 30 rounds left 60 RTCP streams, two a
+// track; they are on the server's own ids and must not count toward
+// maxRTCPReadStreams, or a viewer in a busy meeting would be disconnected.
+func TestRemovedTracksDoNotCountTowardTheStreamLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes about half a minute")
+	}
+	server, err := newPeerWithPortRange(pion.Configuration{}, 0, 0, false, "")
+	if err != nil {
+		t.Fatalf("server peer: %v", err)
+	}
+	defer server.Close()
+	client, err := pion.NewPeerConnection(pion.Configuration{})
+	if err != nil {
+		t.Fatalf("client peer: %v", err)
+	}
+	defer client.Close()
+	client.OnTrack(func(remote *pion.TrackRemote, _ *pion.RTPReceiver) {
+		go func() {
+			buf := make([]byte, 1500)
+			for {
+				if _, _, err := remote.Read(buf); err != nil {
+					return
+				}
+			}
+		}()
+	})
+	// A data channel lets the first offer connect before any track.
+	if _, err := server.Connection().CreateDataChannel("keepalive", nil); err != nil {
+		t.Fatalf("data channel: %v", err)
+	}
+	serverOffers(t, server, client)
+	const rounds = 8
+	var sequence uint16
+	for round := 0; round < rounds; round++ {
+		track, err := pion.NewTrackLocalStaticRTP(pion.RTPCodecCapability{MimeType: pion.MimeTypeVP8},
+			fmt.Sprintf("video-%d", round), "server")
+		if err != nil {
+			t.Fatalf("server track: %v", err)
+		}
+		sender, err := server.AddTrack(track)
+		if err != nil {
+			t.Fatalf("server add track: %v", err)
+		}
+		serverOffers(t, server, client)
+		// Long enough for the client's reports to name the stream.
+		for range 75 {
+			sequence++
+			_ = track.WriteRTP(&rtp.Packet{
+				Header:  rtp.Header{Version: 2, SequenceNumber: sequence, Timestamp: uint32(sequence) * 3000},
+				Payload: make([]byte, 100),
+			})
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err := server.RemoveTrack(sender); err != nil {
+			t.Fatalf("server remove track: %v", err)
+		}
+		time.Sleep(1500 * time.Millisecond)
+		serverOffers(t, server, client)
+	}
+	time.Sleep(2 * time.Second)
+	own, counted := server.streams.ownRTCP.Load(), server.streams.rtcp.Load()
+	t.Logf("after %d tracks added and removed: %d RTCP streams on the server's own ids, %d counted, %d RTP",
+		rounds, own, counted, server.streams.rtp.Load())
+	if own < rounds {
+		t.Fatalf("%d RTCP streams on the server's own ids after %d rounds; the measurement did not reproduce", own, rounds)
+	}
+	if counted > 2 {
+		t.Fatalf("%d RTCP streams counted toward the limit after %d rounds", counted, rounds)
+	}
+	if server.streams.exceeded.Load() {
+		t.Fatal("coming and going hit the stream limit")
+	}
+}

@@ -418,6 +418,13 @@ func (p *Peer) AddTrack(track pion.TrackLocal) (*pion.RTPSender, error) {
 	if err != nil {
 		return nil, fmt.Errorf("add track: %w", err)
 	}
+	if p.streams != nil {
+		// RTCP about the server's own streams is not the participant's to
+		// limit (stream_guard.go maxRTCPReadStreams).
+		for _, encoding := range sender.GetParameters().Encodings {
+			p.streams.ownStream(uint32(encoding.SSRC), uint32(encoding.RTX.SSRC))
+		}
+	}
 	return sender, nil
 }
 

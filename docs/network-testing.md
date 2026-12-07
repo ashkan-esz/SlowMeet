@@ -1657,8 +1657,8 @@ what should change. Fixing an issue means flipping that assertion.
     `BufferFactory`, which the session calls for each one. Each peer now
     has its own factory (`streamGuard` in `internal/webrtc/stream_guard.go`)
     that hands out the same buffers with the same limits, and counts the
-    peer's open read streams and the bytes they hold. Past 256 RTP or
-    2048 RTCP streams open at once it refuses the stream, closes the peer
+    peer's open read streams and the bytes they hold. Past 256 RTP or 256
+    RTCP streams open at once it refuses the stream, closes the peer
     connection, and the hub logs `webrtc_stream_limit` and disconnects the
     participant, which ends in the usual teardown and lets the peer go.
     A packet that would take the peer's buffers past 16 MB together is
@@ -1667,28 +1667,41 @@ what should change. Fixing an issue means flipping that assertion.
     264 of `internal/media` and `internal/signaling` tests, held at most 6
     RTP and 12 RTCP streams and 660 bytes; a browser with three camera
     layers, a screen and their retransmission streams needs about a dozen
-    of each, and a full room of 100 about 300 RTCP streams for what the
-    server sends.
+    of each.
+    RTCP about the server's own streams is not counted. pion opens an RTCP
+    stream for each stream the server sends a participant and one for its
+    retransmission stream, and when the sender is removed it never closes
+    the second, and the participant's next receiver report, sent before the
+    renegotiation reaches it, opens the first again for good: 30 rounds of
+    adding and removing a track to a pion client left 60 RTCP streams, two
+    a track. With a first limit of 2048 on all RTCP streams, a viewer in a
+    full room whose others turned their cameras off and on a few hundred
+    times between them would have been disconnected. Those streams grow
+    with what the server sends, not with what the participant does, so the
+    guard is told the SSRCs of each sender the peer adds and leaves them
+    out of the count (`TestRemovedTracksDoNotCountTowardTheStreamLimit`,
+    16 left after 8 rounds, none counted). What is left to count is one per
+    stream the participant sends, as for RTP, so the RTCP limit is 256 too.
     After: the same 2000 RTP packets close the peer at 256 streams, and
     the server keeps 0.8 MB (2.3 MB with the offer that names no SSRC),
     goroutines back to where they were; the 3100 RTCP SSRCs close it at
-    2048, 5.5 MB; with the byte budget lowered to 2 MB, the 11 MB on 50
+    256, 0.5 MB; with the byte budget lowered to 2 MB, the 11 MB on 50
     SSRCs kept 3.6 MB and did not close the peer. Three simulcast layers
-    known only by their RID still arrive, and a resend on a negotiated
-    retransmission stream still reaches its track.
+    known only by their RID still arrive, a resend on a negotiated
+    retransmission stream still reaches its track, and the hub's handler
+    logs and closes the socket (`TestStreamLimitLogsAndDisconnects`).
     The worst one peer can now hold is about 16 MB of buffers (their
     storage can be twice what they hold, so up to 32) plus 256 RTP streams
-    at 15 KB and 2048 RTCP streams at 2.7 KB, some 40 MB, until it is
+    at 15 KB and 256 RTCP streams at 2.7 KB, some 37 MB, until it is
     closed. A participant can join again and repeat it, as any can.
     Costs: with a buffer factory set, pion starts reading a retransmission
     stream when the application first reads its track rather than at once
-    (the router reads every track it is given). Not measured: how many RTCP
-    streams a long meeting with much coming and going leaves on a peer (a
-    stream removed from a participant can come back as RTCP on its old
-    SSRC, and pion keeps that for good); the four-person browser suite was
-    not run with the change. The bound needs no change in pion; a setting
-    there limiting streams per session, or dropping RTCP for SSRCs no
-    stream has, would make the factory unnecessary.
+    (the router reads every track it is given). Left as it was: the two
+    RTCP streams pion keeps for every removed sender, about 5 KB each pair,
+    for as long as the viewer stays. The bound needs no change in pion; a
+    setting there limiting streams per session, dropping RTCP for SSRCs no
+    stream has, and closing a stopped sender's retransmission RTCP stream
+    would make the factory and its exemption unnecessary.
   - B2, keyframe requests not coalesced: one retry series per publication
     (not per receiver), and relayed PLI/FIR share a 200 ms budget per
     publication with the SFU's own requests, so N receivers losing the
