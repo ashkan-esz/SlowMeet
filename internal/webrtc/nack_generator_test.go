@@ -3,6 +3,7 @@ package webrtc
 import (
 	"fmt"
 	"io"
+	"math/bits"
 	"math/rand"
 	"slices"
 	"sync"
@@ -663,6 +664,292 @@ func TestNackReceiveLogMissesWhatDidNotComeWhileItCoveredIt(t *testing.T) {
 					t.Fatalf("step %d: after %d, which is %d behind the newest %d, the log no longer misses %v and newly misses %v",
 						step, uint16(number), behind, uint16(newest), hidden, added)
 				}
+			}
+		})
+	}
+}
+
+// nackReferenceAdd is add as it was while it cleared the slots between the
+// newest number and a newer one in a loop, one slot for each number between,
+// however far the new one was ahead: up to 32766 slots of a log of 512 for
+// one packet. It is kept as what add must still do, slot for slot.
+func nackReferenceAdd(l *nackReceiveLog, sequence uint16) {
+	if !l.started {
+		l.set(sequence)
+		l.end = sequence
+		l.lastConsecutive = sequence
+		l.started = true
+		return
+	}
+	ahead := sequence - l.end
+	switch {
+	case ahead == 0:
+		return
+	case ahead < sequenceHalf:
+		for between := l.end + 1; between != sequence; between++ {
+			l.clear(between)
+		}
+		l.end = sequence
+		if l.lastConsecutive+1 == sequence {
+			l.lastConsecutive = sequence
+		} else if sequence-l.lastConsecutive > nackLogSize {
+			l.lastConsecutive = sequence - nackLogSize
+			l.advanceLastConsecutive()
+		}
+	case l.end-sequence >= nackLogSize:
+		return
+	case l.lastConsecutive+1 == sequence:
+		l.lastConsecutive = sequence
+		l.advanceLastConsecutive()
+	}
+	l.set(sequence)
+}
+
+// nackReferenceAddLate is addLate over nackReferenceAdd.
+func nackReferenceAddLate(l *nackReceiveLog, sequence uint16) bool {
+	if !l.started {
+		return false
+	}
+	if behind := l.end - sequence; behind == 0 || behind >= nackLogSize {
+		return false
+	}
+	missing := !l.has(sequence)
+	nackReferenceAdd(l, sequence)
+	return missing
+}
+
+// nackLogState writes a log out for a failed comparison.
+func nackLogState(l nackReceiveLog) string {
+	return fmt.Sprintf("newest %d, first gap after %d, slots %016x", l.end, l.lastConsecutive, l.packets)
+}
+
+// nackLogArrived is how many slots of a log count as arrived.
+func nackLogArrived(l nackReceiveLog) int {
+	arrived := 0
+	for _, word := range l.packets {
+		arrived += bits.OnesCount64(word)
+	}
+	return arrived
+}
+
+// nackLogFills are what a log holds of the numbers behind its newest before
+// a jump: all of them, so that every slot is set and a slot left uncleared
+// shows; half of them; none.
+var nackLogFills = []struct {
+	name string
+	came func(sequence uint16) bool
+}{
+	{"every number came", func(uint16) bool { return true }},
+	{"every other number came", func(sequence uint16) bool { return sequence%2 == 0 }},
+	{"nothing else came", func(uint16) bool { return false }},
+}
+
+// A number ahead of the newest leaves the log exactly as the slot by slot
+// loop left it, at every distance around the log size and at the furthest
+// one that still counts as ahead. The loop cleared the slots of the numbers
+// between, ahead-1 of them, and the new number's slot was set after it:
+//
+//   - nackLogSize-1 ahead, the furthest inside the log: nackLogSize-2 slots
+//     cleared, every one but the old newest number's and the new one's. Both
+//     count as arrived afterwards, so this jump must not clear the whole log.
+//   - nackLogSize ahead: every slot but one cleared, and that one is the old
+//     newest number's and the new number's at once.
+//   - further: every slot cleared, some more than once.
+//
+// From nackLogSize ahead on the log holds the new number alone. 65536 is a
+// multiple of the log size, so the same holds for a jump across the wrap;
+// the newest numbers here put the wrap behind the log, inside it, between
+// the old and the new number and beyond both.
+func TestNackReceiveLogJumpsAheadAsTheSlotBySlotLoopDid(t *testing.T) {
+	t.Parallel()
+	aheads := []uint16{sequenceHalf - 2, sequenceHalf - 1}
+	for ahead := uint16(1); ahead <= 2*nackLogSize+1; ahead++ {
+		aheads = append(aheads, ahead)
+	}
+	for _, newest := range append([]uint16{65000, 40000}, nackLogNewests...) {
+		for _, fill := range nackLogFills {
+			t.Run(fmt.Sprintf("newest %d, %s", newest, fill.name), func(t *testing.T) {
+				t.Parallel()
+				var before nackReceiveLog
+				before.add(newest - 700)
+				for sequence := newest - 699; sequence != newest; sequence++ {
+					if fill.came(sequence) {
+						before.add(sequence)
+					}
+				}
+				before.add(newest)
+
+				for _, ahead := range aheads {
+					sequence := newest + ahead
+					got, want := before, before
+					got.add(sequence)
+					nackReferenceAdd(&want, sequence)
+					if got != want {
+						t.Fatalf("after a number %d ahead the log is\n%s\nthe slot by slot loop left\n%s",
+							ahead, nackLogState(got), nackLogState(want))
+					}
+					arrived := nackLogArrived(got)
+					if ahead >= nackLogSize && (arrived != 1 || !got.has(sequence)) {
+						t.Fatalf("after a number %d ahead %d slots count as arrived; want that of the new number alone", ahead, arrived)
+					}
+					if ahead == nackLogSize-1 && (arrived != 2 || !got.has(newest) || !got.has(sequence)) {
+						t.Fatalf("after a number %d ahead %d slots count as arrived; want those of the old newest number and the new one",
+							ahead, arrived)
+					}
+				}
+			})
+		}
+	}
+}
+
+// nackTestJump returns how far ahead of the newest number a number that
+// jumps is: mostly beside the log size and its double, where the slots the
+// loop cleared stop and start being all of them, otherwise anywhere up to
+// just past where a number stops counting as ahead.
+func nackTestJump(random *rand.Rand) uint16 {
+	switch choice := random.Intn(10); {
+	case choice < 4:
+		return uint16(nackLogSize - 2 + random.Intn(5))
+	case choice < 5:
+		return uint16(2*nackLogSize - 1 + random.Intn(3))
+	case choice < 7:
+		return uint16(1 + random.Intn(3*nackLogSize))
+	case choice < 9:
+		return uint16(1 + random.Intn(sequenceHalf-1))
+	default:
+		return uint16(sequenceHalf - 2 + random.Intn(4))
+	}
+}
+
+// Whatever comes in whatever order, the log is after every number what the
+// slot by slot loop made of it: the slots, the newest number and the first
+// gap. The streams here are a publisher's with some loss, late packets and
+// now and then a jump, and for stretches one that jumps with every packet,
+// which is what the loop was costly for.
+func TestNackReceiveLogStaysWhatTheSlotBySlotLoopMadeOfIt(t *testing.T) {
+	t.Parallel()
+	for _, first := range []uint16{1000, 65000, 0, 65535, sequenceHalf} {
+		t.Run(fmt.Sprintf("from %d", first), func(t *testing.T) {
+			t.Parallel()
+			random := rand.New(rand.NewSource(int64(first) + 7)) // #nosec G404 -- a test's fixed sequence
+			var got, want nackReceiveLog
+			got.add(first)
+			nackReferenceAdd(&want, first)
+			jumping := false
+			far, wraps := 0, 0
+
+			for step := range 30000 {
+				if jumping && random.Intn(50) == 0 || !jumping && random.Intn(300) == 0 {
+					jumping = !jumping
+				}
+				var sequence uint16
+				late := false
+				switch choice := random.Intn(100); {
+				case jumping || choice < 2:
+					sequence = want.end + nackTestJump(random)
+				case choice < 70:
+					sequence = want.end + 1
+				case choice < 85:
+					sequence = want.end + 1 + uint16(random.Intn(8))
+				case choice < 95:
+					// Late, on either side of the far end of the log.
+					sequence = want.end - uint16(random.Intn(nackLogSize+3))
+				case choice < 99:
+					// The same as a resend, which is entered by addLate.
+					late = true
+					sequence = want.end - uint16(random.Intn(nackLogSize+3))
+				default:
+					sequence = uint16(random.Intn(1 << 16))
+				}
+				ahead := sequence - want.end
+				if ahead >= nackLogSize && ahead < sequenceHalf {
+					far++
+					if sequence < want.end {
+						wraps++
+					}
+				}
+
+				if late {
+					wasMissing := got.addLate(sequence)
+					if wantMissing := nackReferenceAddLate(&want, sequence); wasMissing != wantMissing {
+						t.Fatalf("step %d: the resend of %d was missing until now: %t; with the slot by slot loop: %t",
+							step, sequence, wasMissing, wantMissing)
+					}
+				} else {
+					got.add(sequence)
+					nackReferenceAdd(&want, sequence)
+				}
+				if got != want {
+					t.Fatalf("step %d: after %d, which is %d ahead of the newest, the log is\n%s\nthe slot by slot loop left\n%s",
+						step, sequence, ahead, nackLogState(got), nackLogState(want))
+				}
+			}
+			// Without these the comparison would not have met what changed.
+			if far < 1000 || wraps < 10 {
+				t.Fatalf("only %d numbers jumped a log size or more ahead, %d of them across the wrap; the streams are too tame", far, wraps)
+			}
+		})
+	}
+}
+
+// nackAddCost is the time the log takes for one number when each is the
+// given step ahead of the last: the best of some rounds, so that a round
+// another test or the collector cut into does not count. It also returns the
+// log it ended with.
+func nackAddCost(step uint16) (time.Duration, nackReceiveLog) {
+	const adds = 1000
+	var best time.Duration
+	var log nackReceiveLog
+	for round := range 5 {
+		log = nackReceiveLog{}
+		sequence := uint16(0)
+		log.add(sequence)
+		start := time.Now()
+		for range adds {
+			sequence += step
+			log.add(sequence)
+		}
+		if took := time.Since(start); round == 0 || took < best {
+			best = took
+		}
+	}
+	return best / adds, log
+}
+
+// The work for one packet is bounded by the size of the log, not by how far
+// its number is ahead. A publisher chooses its sequence numbers; one that
+// made every packet jump half the sequence space had the log clear 32766
+// slots for each, 64 times the 510 of the furthest jump inside a log of 512,
+// under the stream's lock (measured: 16 to 17 us a packet against 2 ns for a
+// stream in order). The two are timed against each other, so the machine's
+// speed and the race detector cancel out; the far jump may take four times
+// the jump inside the log, where it took about 64 times.
+//
+// Not parallel: the parallel tests wait until this one has returned.
+func TestNackReceiveLogAFarJumpCostsNoMoreThanTheLogSize(t *testing.T) {
+	inside, _ := nackAddCost(nackLogSize - 1)
+	far, log := nackAddCost(sequenceHalf - 1)
+	if arrived := nackLogArrived(log); arrived != 1 || !log.has(log.end) {
+		t.Fatalf("after jumps of half the sequence space %d slots count as arrived; want that of the newest number alone", arrived)
+	}
+	t.Logf("one number %d ahead takes %v, one %d ahead takes %v", nackLogSize-1, inside, sequenceHalf-1, far)
+	if far > 4*max(inside, time.Nanosecond) {
+		t.Fatalf("a number %d ahead takes %v, a number %d ahead, the furthest inside the log, takes %v: "+
+			"the work grows with the jump, not with the log", sequenceHalf-1, far, nackLogSize-1, inside)
+	}
+}
+
+// What one number costs the log by how far it is ahead of the last: in
+// order, around the log size, and half the sequence space.
+func BenchmarkNackReceiveLogAdd(b *testing.B) {
+	for _, step := range []uint16{1, nackLogSize - 1, nackLogSize, nackLogSize + 1, sequenceHalf - 1} {
+		b.Run(fmt.Sprintf("%d ahead", step), func(b *testing.B) {
+			var log nackReceiveLog
+			sequence := uint16(0)
+			log.add(sequence)
+			for b.Loop() {
+				sequence += step
+				log.add(sequence)
 			}
 		})
 	}

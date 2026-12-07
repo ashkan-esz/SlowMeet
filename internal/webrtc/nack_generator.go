@@ -388,8 +388,20 @@ func (l *nackReceiveLog) add(sequence uint16) {
 	case ahead < sequenceHalf:
 		// Newer than anything seen. The slots between are those of numbers
 		// one log size back and must not count as arrived.
-		for between := l.end + 1; between != sequence; between++ {
-			l.clear(between)
+		if ahead > nackLogSize {
+			// The numbers between are a log size of them or more, and that
+			// many in a row have every slot of the log among theirs, across
+			// the wrap as well: 65536 is a multiple of the log size. All
+			// slots at once is what clearing them one by one came to, and
+			// the work for a packet stays that of one log however far its
+			// number jumps. A publisher chooses its numbers; one that jumped
+			// half the sequence space with every packet had 32766 slots
+			// cleared for each, under the stream's lock.
+			l.packets = [nackLogSize / 64]uint64{}
+		} else {
+			for between := l.end + 1; between != sequence; between++ {
+				l.clear(between)
+			}
 		}
 		l.end = sequence
 		if l.lastConsecutive+1 == sequence {
