@@ -466,10 +466,12 @@ for (const rule of [
   }
 }
 for (const rule of [
-  ".network-chip.connection.connecting {\n  color: var(--lm-text);\n  background: var(--lm-surface-2);\n  border-color: var(--lm-border);",
-  ".network-chip.connection.good {\n  color: var(--lm-on-success);\n  background: var(--lm-success);\n  border-color: var(--lm-success);",
-  ".network-chip.connection.fair {\n  color: var(--lm-on-warning);\n  background: var(--lm-warning);\n  border-color: var(--lm-warning);",
-  ".network-chip.connection.poor {\n  color: var(--lm-on-danger);\n  background: var(--lm-danger);\n  border-color: var(--lm-danger);"
+  "background: color-mix(in srgb, var(--chip-tone) 12%, var(--lm-surface-2));",
+  ".network-chip.connection.connecting {\n  --chip-tone: var(--lm-text-dim);",
+  ".network-chip.connection.good {\n  --chip-tone: var(--lm-success);\n  color: var(--lm-text);",
+  ".network-chip.connection.fair {\n  --chip-tone: var(--lm-warning);",
+  ".network-chip.connection.poor {\n  --chip-tone: var(--lm-danger);",
+  ".network-chip.connection.fair .network-chip__bar:nth-child(n + 3),\n.network-chip.connection.poor .network-chip__bar:nth-child(n + 2) {\n  opacity: .24;"
 ]) {
   if (!styleSource.includes(rule)) {
     throw new Error(`connection chip state color rule is missing: ${rule}`);
