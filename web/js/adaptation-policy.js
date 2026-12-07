@@ -62,16 +62,77 @@ const minimumParticipantPackets = 10;
 // No packets at all while the sender is sending (`sending` is true when its
 // microphone is on, or its camera is on and this client takes video) is a
 // frozen or blacked-out stream, and reads poor.
-function classifyRemoteParticipantQuality(stats) {
+//
+// The window's loss is what this client counted on the sender's streams: the
+// sender's own uplink and this client's own download together. While this
+// client's own download loses ownLinkChargeLimitPct or more (`ownLinkLossPct`,
+// the own-link figure the ladder uses), the window no longer speaks for the
+// sender: a viewer on a lossy download in a five-person room, receiving four
+// cameras, painted every healthy sender with a camera on red, and only on its
+// own screen. The sender is then judged on the smaller of two figures that each
+// leave this client's download out: the window's loss with the own-link loss
+// divided out (1 - (1 - observed) / (1 - own), noisy over one second's
+// packets), and the loss the SFU measured on the sender's packets before
+// forwarding them (`senderLossPct`, from source_quality: the same figure every
+// receiver gets, noisy only for a sender with few packets). A sender that
+// really loses packets reads high on both. A clean own link keeps the window
+// as it is.
+const ownLinkChargeLimitPct = 2;
+
+function classifyRemoteParticipantQuality(stats, { ownLinkLossPct = null, senderLossPct = null } = {}) {
   if (!stats || !stats.hasData) return null;
   const lost = Number.isFinite(stats.lostPackets) && stats.lostPackets >= 0 ? stats.lostPackets : 0;
   const received = Number.isFinite(stats.receivedPackets) && stats.receivedPackets >= 0 ? stats.receivedPackets : 0;
   if (received === 0) return stats.sending === true ? "poor" : null;
   if (lost + received < minimumParticipantPackets) return null;
-  const loss = packetLossPercentFromDeltas(lost, received);
+  let loss = packetLossPercentFromDeltas(lost, received);
+  if (Number.isFinite(ownLinkLossPct) && ownLinkLossPct >= ownLinkChargeLimitPct) {
+    loss = senderShareOfLossPct(loss, ownLinkLossPct);
+    if (Number.isFinite(senderLossPct) && senderLossPct >= 0) loss = Math.min(loss, senderLossPct);
+  }
   if (loss > 5) return "poor";
   if (loss >= 2) return "degraded";
   return "good";
+}
+
+// The part of an observed loss left once an independent own-path loss is
+// divided out: observed = 1 - (1 - sender) (1 - own).
+function senderShareOfLossPct(observedPct, ownPct) {
+  if (!Number.isFinite(observedPct) || observedPct <= 0) return 0;
+  if (!Number.isFinite(ownPct) || ownPct <= 0) return observedPct;
+  if (ownPct >= 100) return 0;
+  return Math.max(0, Math.round((1 - (1 - observedPct / 100) / (1 - ownPct / 100)) * 1000) / 10);
+}
+
+// The loss the SFU measured on a remote sender's packets before forwarding
+// them (its source_quality report), over the stream kinds this client is
+// receiving from it: audio always, the camera only while `video` is true (a
+// camera that is off or not taken here keeps its last report). Null with no
+// usable report.
+function reportedSenderLossPct(source, { video = false } = {}) {
+  if (!source) return null;
+  let loss = null;
+  for (const value of [source.audioLossPct, video ? source.videoLossPct : null]) {
+    if (Number.isFinite(value) && value >= 0 && (loss === null || value > loss)) loss = value;
+  }
+  return loss;
+}
+
+// A remote tile marked poor or degraded is reset to unknown after this many
+// samples in a row that say nothing about its sender (a null verdict from
+// classifyRemoteParticipantQuality). A sender that turns its microphone and
+// camera off sends too few packets to be judged, so without the reset a badge
+// set by a short real burst stayed red for the rest of the call.
+const silentRemoteBadgeResetSamples = 8;
+
+// nextSilentRemoteBadge counts one more silent sample for a remote tile whose
+// badge is `quality`: { silentSamples, reset }. Only a poor or degraded badge
+// is reset; a good or unknown one keeps counting nothing.
+function nextSilentRemoteBadge(silentSamples, quality) {
+  if (quality !== "poor" && quality !== "degraded") return { silentSamples: 0, reset: false };
+  const next = (Number.isFinite(silentSamples) && silentSamples > 0 ? silentSamples : 0) + 1;
+  if (next >= silentRemoteBadgeResetSamples) return { silentSamples: 0, reset: true };
+  return { silentSamples: next, reset: false };
 }
 
 function stabilizeParticipantQuality(current, candidate, poorSamples = 0, goodSamples = 0) {
@@ -1130,6 +1191,9 @@ if (typeof module !== "undefined") {
     senderUplinkForStream,
     classifyParticipantQuality,
     classifyRemoteParticipantQuality,
+    senderShareOfLossPct,
+    reportedSenderLossPct,
+    nextSilentRemoteBadge,
     stabilizeParticipantQuality,
     chooseAdaptationLevel,
     createClimbBackoff,

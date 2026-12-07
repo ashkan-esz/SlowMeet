@@ -22,6 +22,8 @@ const {
   cameraStreamsLossPct,
   cameraDropPctForLayer,
   classifyRemoteParticipantQuality,
+  reportedSenderLossPct,
+  nextSilentRemoteBadge,
   classifyNetworkSample,
   createRTTBaseline,
   shouldPauseVideo
@@ -90,8 +92,11 @@ const localBadge = "local";
     'if (shouldPauseVideo(isAdaptiveProfile(), adaptationLevel, criticalSamples)) {',
     "} else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable)) {",
     "hasData: values.rttMs != null,",
-    "const remoteQuality = classifyRemoteParticipantQuality(remoteStats);",
+    "const remoteQuality = classifyRemoteParticipantQuality(remoteStats, {",
+    "ownLinkLossPct: ownLink.lossPct,",
+    "senderLossPct: reportedSenderLossPct(remoteSourceQuality.get(id), { video: remoteCameraOn && remoteSubscribed })",
     "if (remoteQuality !== null) setParticipantQualityFromSample(element, id, remoteQuality);",
+    "else noteSilentRemoteSample(element, id);",
     "sending: remoteSending",
   ]) {
     assert.ok(appSource.includes(statement),
@@ -242,11 +247,15 @@ function runLadder(ticks, sampleAt, {
     for (const [participantID, stats] of participantStats) {
       // Remote tiles take no round trip; a null candidate is a window that says
       // nothing about the sender, so the badge and its streaks stay as they are.
+      // As app.js: this client's own download is left out of the sender's verdict.
       const candidate = classifyRemoteParticipantQuality({
         hasData: stats.hasData,
         lostPackets: stats.lostPackets,
         receivedPackets: stats.receivedPackets,
         sending: true
+      }, {
+        ownLinkLossPct: ownLink.lossPct,
+        senderLossPct: reportedSenderLossPct(sample.senderUplinks?.get(participantID), { video: true })
       });
       if (candidate !== null) badgeCandidates.set(participantID, candidate);
     }
@@ -255,6 +264,16 @@ function runLadder(ticks, sampleAt, {
       badges.set(participantID, stabilizeParticipantQuality(
         previous.quality, candidate, previous.poorSamples, previous.goodSamples
       ));
+    }
+    // As app.js (noteSilentRemoteSample): a remote badge with no verdict this
+    // sample counts a silent sample, and a poor or degraded one that has heard
+    // nothing for long enough goes back to unknown.
+    for (const [participantID, badge] of badges) {
+      if (participantID === localBadge || badgeCandidates.has(participantID)) continue;
+      const next = nextSilentRemoteBadge(badge.silentSamples, badge.quality);
+      badges.set(participantID, next.reset
+        ? { quality: "unknown", poorSamples: 0, goodSamples: 0 }
+        : { ...badge, silentSamples: next.silentSamples });
     }
 
     const packetLoss = values.packetLoss ?? 0;
@@ -818,6 +837,49 @@ for (const [name, uplinkLossPcts] of [
   assert.ok(threeBadOneClean.samples.every((sample) => sample.good && !sample.poor && sample.packetLoss === 0),
     "one clean stream must keep the own-link verdict good while three senders are marked poor");
   assert.equal(threeBadOneClean.level, topLevel, "one clean stream must keep the good participant at the top level");
+
+  // Five-person room, four clean senders, and this participant's own download
+  // losing 8 %: every sender's streams read 8 %, but none of it is theirs. The
+  // badges used to mark all four poor on this participant's screen alone. With
+  // the server's own measurement of the download, and with the senders'
+  // reports only, the senders stay good.
+  const ownLossyRoom = (serverDownlink) => runLadder(8, () => ({
+    ...goodParticipantLink,
+    streams: roomStreams([0, 0, 0, 0], { ownDownlinkLossPct: 8 }),
+    senderUplinks: senderReports([0, 0, 0, 0]),
+    ...(serverDownlink ? { serverDownlink: { lossPct: 8, jitterMs: 5 } } : {})
+  }), { startLevel: topLevel, uplinkLossPct: 0 });
+  for (const [label, run] of [["server downlink", ownLossyRoom(true)], ["senders' reports", ownLossyRoom(false)]]) {
+    assert.deepEqual(sampleOf(run, 5).badges,
+      { local: "good", "remote-1": "good", "remote-2": "good", "remote-3": "good", "remote-4": "good" },
+      `${label}: a lossy own download must not mark clean senders poor`);
+  }
+  // The same lossy download with one sender really losing 12 % upstream: that
+  // sender alone is marked poor.
+  const ownLossyOneBad = runLadder(8, () => ({
+    ...goodParticipantLink,
+    streams: roomStreams([0, 12, 0, 0], { ownDownlinkLossPct: 8 }),
+    senderUplinks: senderReports([0, 12, 0, 0]),
+    serverDownlink: { lossPct: 8, jitterMs: 5 }
+  }), { startLevel: topLevel, uplinkLossPct: 0 });
+  assert.deepEqual(sampleOf(ownLossyOneBad, 5).badges,
+    { local: "good", "remote-1": "good", "remote-2": "poor", "remote-3": "good", "remote-4": "good" },
+    "on a lossy own download a sender that really loses packets must still be marked poor");
+
+  // A sender marked poor that then turns its microphone and camera off sends
+  // nothing this client can judge. Its badge used to stay red for the rest of
+  // the call; it now returns to unknown on the eighth silent sample, and the
+  // clean senders' badges are untouched.
+  const wentSilent = runLadder(14, (tick) => ({
+    ...goodParticipantLink,
+    streams: roomStreams(tick <= 4 ? [0, 12, 0, 0] : [0, 0, 0, 0])
+      .filter((stream) => tick <= 4 || stream.participantID !== "remote-2"),
+    senderUplinks: senderReports(tick <= 4 ? [0, 12, 0, 0] : [0, 0, 0, 0])
+  }), { startLevel: topLevel, uplinkLossPct: 0 });
+  assert.equal(sampleOf(wentSilent, 4).badges["remote-2"], "poor", "the lossy sender is marked poor first");
+  assert.equal(sampleOf(wentSilent, 11).badges["remote-2"], "poor", "seven silent samples keep the badge");
+  assert.equal(sampleOf(wentSilent, 12).badges["remote-2"], "unknown", "the eighth silent sample resets it");
+  assert.equal(sampleOf(wentSilent, 12).badges["remote-1"], "good", "silence of one sender leaves the others alone");
 
   // Degraded, not poor: a 3 % uplink marks its sender degraded only.
   assert.equal(sampleOf(badgesFor([0, 3, 12]), 2).badges["remote-2"], "degraded",

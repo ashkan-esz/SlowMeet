@@ -4042,6 +4042,24 @@ function setParticipantQualityFromSample(element, participantID, candidate) {
   setParticipantQuality(element, next.quality);
 }
 
+// A sample that says nothing about a remote sender (silence, too few packets,
+// no stats) keeps its badge and streaks, but a poor or degraded badge that has
+// heard nothing for silentRemoteBadgeResetSamples samples goes back to unknown
+// (nextSilentRemoteBadge). The count lives in the sender's quality samples, so
+// any real verdict (setParticipantQualityFromSample replaces the entry) and
+// every path that clears the samples also clears it.
+function noteSilentRemoteSample(element, participantID) {
+  const samples = participantQualitySamples.get(participantID);
+  if (!samples) return;
+  const next = nextSilentRemoteBadge(samples.silentSamples, element.item.dataset.quality);
+  if (next.reset) {
+    participantQualitySamples.delete(participantID);
+    setParticipantQuality(element, "unknown");
+    return;
+  }
+  samples.silentSamples = next.silentSamples;
+}
+
 function participantForInboundStat(stat, trackStatsOwners) {
   return inboundStatOwner(stat.trackIdentifier, trackStatsOwners) ||
     inboundStatOwner(stat.trackId, trackStatsOwners) ||
@@ -6781,10 +6799,12 @@ async function runDiagnosticsUpdate() {
     // A local drop empties every remote window for a reason that is not the
     // sender's; the badges stay as setParticipantConnectionState set them.
     if (!localConnectionIsUp()) return;
+    const remoteCameraOn = element.item.dataset.camera === "on";
+    const remoteSubscribed = remoteVideoSubscribed(element, id);
     const remoteSending = remoteSendingExpected({
       micOn: element.item.dataset.mic === "on",
-      cameraOn: element.item.dataset.camera === "on",
-      subscribed: remoteVideoSubscribed(element, id)
+      cameraOn: remoteCameraOn,
+      subscribed: remoteSubscribed
     });
     const remoteStats = participantLossStats
       ? {
@@ -6796,8 +6816,15 @@ async function runDiagnosticsUpdate() {
       : { hasData: false, lostPackets: 0, receivedPackets: 0, sending: false };
     // null: this window says nothing about the sender (too few packets, or silence from
     // a sender that is not sending). The badge and its streaks stay as they were.
-    const remoteQuality = classifyRemoteParticipantQuality(remoteStats);
+    // This client's own download loss is not the sender's: with a lossy own link the
+    // sender is judged without it (ownLinkLossPct, and the SFU's measurement of the
+    // sender's packets before forwarding, senderLossPct).
+    const remoteQuality = classifyRemoteParticipantQuality(remoteStats, {
+      ownLinkLossPct: ownLink.lossPct,
+      senderLossPct: reportedSenderLossPct(remoteSourceQuality.get(id), { video: remoteCameraOn && remoteSubscribed })
+    });
     if (remoteQuality !== null) setParticipantQualityFromSample(element, id, remoteQuality);
+    else noteSilentRemoteSample(element, id);
   });
   const packetLoss = values.packetLoss ?? 0;
   // With the camera off and no screen shared, or in audio-only mode, the

@@ -6,6 +6,9 @@ const {
   selectOwnLinkMeasurements,
   classifyParticipantQuality,
   classifyRemoteParticipantQuality,
+  senderShareOfLossPct,
+  reportedSenderLossPct,
+  nextSilentRemoteBadge,
   stabilizeParticipantQuality,
   chooseAdaptationLevel,
   createClimbBackoff,
@@ -1949,6 +1952,60 @@ if (indexSource.includes("control-button__label") ||
       throw new Error(`remote badge: expected ${expected} (${why}), got ${actual} for ${JSON.stringify(stats)}`);
     }
   }
+  // This client's own download loss is not the sender's. A five-person room
+  // seen from a viewer whose download loses 7 %: a healthy sender's window
+  // reads 7-16 % (2-4 of ~25 camera packets), and every such sender used to be
+  // marked poor on that viewer's screen alone.
+  const ownLossy = { ownLinkLossPct: 7 };
+  const ownLossyChecks = [
+    [remote(2, 23), ownLossy, "good", "8 % observed on a 7 % own link is the own link's"],
+    [remote(4, 21), { ...ownLossy, senderLossPct: 0 }, "good",
+      "16 % observed on a 7 % own link with a clean SFU report is not the sender's"],
+    [remote(4, 21), ownLossy, "poor", "without a report the excess over the own link still marks the sender"],
+    [remote(12, 88), { ...ownLossy, senderLossPct: 10 }, "poor", "a sender the SFU measures at 10 % stays poor"],
+    [remote(12, 88), { ownLinkLossPct: 1.5, senderLossPct: 0 }, "poor",
+      "below the own-link limit the window is the sender's, as before"],
+    [remote(12, 88), { ownLinkLossPct: null, senderLossPct: 0 }, "poor", "an unknown own link changes nothing"],
+    [remote(0, 0, true), { ownLinkLossPct: 30, senderLossPct: 0 }, "poor", "a frozen stream is poor on any own link"],
+    [remote(2, 7), ownLossy, null, "a too-small window says nothing on a lossy own link either"]
+  ];
+  for (const [stats, options, expected, why] of ownLossyChecks) {
+    const actual = classifyRemoteParticipantQuality(stats, options);
+    if (actual !== expected) {
+      throw new Error(`remote badge on a lossy own link: expected ${expected} (${why}), got ${actual} for ${JSON.stringify({ stats, options })}`);
+    }
+  }
+  for (const [observed, own, expected] of [[8, 7, 1.1], [7, 7, 0], [5, 7, 0], [10, 0, 10], [0, 7, 0], [50, 100, 0]]) {
+    const actual = senderShareOfLossPct(observed, own);
+    if (actual !== expected) throw new Error(`senderShareOfLossPct(${observed}, ${own}): expected ${expected}, got ${actual}`);
+  }
+  const report = { audioLossPct: 1, videoLossPct: 9 };
+  if (reportedSenderLossPct(report, { video: true }) !== 9 || reportedSenderLossPct(report, { video: false }) !== 1 ||
+      reportedSenderLossPct({ audioLossPct: null, videoLossPct: 4 }) !== null || reportedSenderLossPct(null, { video: true }) !== null) {
+    throw new Error("the sender's reported loss covers audio, and the camera only while this client takes it");
+  }
+  // A poor or degraded badge on a sender that has gone silent (microphone and
+  // camera off: every window null) returns to unknown after eight samples; it
+  // used to stay red for the rest of the call.
+  for (const quality of ["poor", "degraded"]) {
+    let silent = 0;
+    for (let sample = 1; sample <= 7; sample += 1) {
+      const next = nextSilentRemoteBadge(silent, quality);
+      if (next.reset || next.silentSamples !== sample) {
+        throw new Error(`a ${quality} badge must hold through ${sample} silent samples, got ${JSON.stringify(next)}`);
+      }
+      silent = next.silentSamples;
+    }
+    const eighth = nextSilentRemoteBadge(silent, quality);
+    if (!eighth.reset || eighth.silentSamples !== 0) {
+      throw new Error(`a ${quality} badge must reset on the eighth silent sample, got ${JSON.stringify(eighth)}`);
+    }
+  }
+  for (const quality of ["good", "unknown"]) {
+    if (JSON.stringify(nextSilentRemoteBadge(7, quality)) !== JSON.stringify({ silentSamples: 0, reset: false })) {
+      throw new Error(`a ${quality} badge is not reset by silence`);
+    }
+  }
   // The local tile keeps its own RTT rule, and a remote tile never takes one.
   if (classifyParticipantQuality({ hasData: true, packetLossPct: null }, 301) !== "poor") {
     throw new Error("the local tile must keep its round-trip rule");
@@ -1975,8 +2032,12 @@ if (indexSource.includes("control-button__label") ||
   }
 }
 for (const statement of [
-  "const remoteQuality = classifyRemoteParticipantQuality(remoteStats);",
+  "const remoteQuality = classifyRemoteParticipantQuality(remoteStats, {",
+  "ownLinkLossPct: ownLink.lossPct,",
+  "senderLossPct: reportedSenderLossPct(remoteSourceQuality.get(id), { video: remoteCameraOn && remoteSubscribed })",
   "if (remoteQuality !== null) setParticipantQualityFromSample(element, id, remoteQuality);",
+  "else noteSilentRemoteSample(element, id);",
+  "const next = nextSilentRemoteBadge(samples.silentSamples, element.item.dataset.quality);",
   "const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);",
   "role: remoteTrackRoles.get(stat.trackIdentifier) || null"
 ]) {

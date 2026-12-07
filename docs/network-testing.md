@@ -1302,8 +1302,18 @@ server side is in `internal/media/router.go`, the client side in
   RTT, keeps the current badge on windows under 10 packets, and reads poor for
   an empty window from a subscribed sender that should be sending. A local
   connection drop shows on the local tile; remote badges go neutral and are not
-  reclassified while the local link is down.
-  `scripts/test-room-network-scenarios.js`.
+  reclassified while the local link is down. When the viewer's own download
+  loses 2 % or more, that loss is left out of each sender's verdict: the
+  sender is judged on the smaller of its window loss with the own-link loss
+  divided out and the SFU's `source_quality` measurement of the sender.
+  Before this, a viewer on a 7 % lossy download in a five-person room saw
+  every healthy sender with a camera or microphone on turn red, on its screen
+  only (measured in a namespace with loss on that viewer's download port).
+  A poor or degraded badge goes back to unknown after 8 samples in a row
+  that say nothing about the sender (`nextSilentRemoteBadge`): a sender that
+  turned its microphone and camera off after a short real burst used to stay
+  red for the rest of the call.
+  `scripts/test-adaptation.js` and `scripts/test-room-network-scenarios.js`.
 - **Video stalled.** A remote camera that is on but has decoded no frame for
   3 s gets `data-video-stalled` and a "Video stalled" chip. The avatar shows,
   and the hidden video keeps playing. `web/js/app.js`.
