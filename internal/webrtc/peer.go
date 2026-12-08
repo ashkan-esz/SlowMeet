@@ -158,7 +158,8 @@ func NewPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 	return newPeerWithPortRange(configuration, portMin, portMax, false, "")
 }
 
-// newMediaEngineAndRegistry replicates pion's RegisterDefaultInterceptors
+// newMediaEngineAndRegistry registers the codecs the router can forward
+// (codecs.go) and replicates pion's RegisterDefaultInterceptors
 // (webrtc/v4@v4.2.23 interceptor.go:33-74, including its logger wiring and
 // the default logger fallback of api.go:40-42) minus the stats interceptor
 // (interceptor.go:69). The recorder data the stats interceptor collects is
@@ -167,9 +168,10 @@ func NewPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 // it adds a full rtp.Header clone plus a mutex critical section to every
 // outgoing packet, mutex-and-counter work to every inbound packet, and an
 // O(streams) walk under a shared mutex to every RTCP batch. The skipped step
-// touches no MediaEngine state, so codecs, header extensions, and feedback
-// negotiation are unchanged; TestCustomRegistrySDPMatchesDefault pins the
-// negotiated SDP against a default-construction peer. Re-verify this recipe
+// touches no MediaEngine state, so header extensions and feedback
+// negotiation are unchanged; TestCustomRegistrySDPMatchesDefaultInterceptors
+// pins every non-codec SDP line against a default-construction peer, and
+// TestRegisteredCodecsArePinned pins the codec lines. Re-verify this recipe
 // against interceptor.go if the pion version is ever bumped.
 func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEngine, *interceptor.Registry, *downlinkMeter, *nackGenerator, error) {
 	loggerFactory := settingEngine.LoggerFactory
@@ -177,7 +179,7 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 		loggerFactory = logging.NewDefaultLoggerFactory()
 	}
 	mediaEngine := &pion.MediaEngine{}
-	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
+	if err := registerForwardableCodecs(mediaEngine); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	registry := &interceptor.Registry{}
@@ -250,6 +252,17 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 	if err := settingEngine.SetAnsweringDTLSRole(pion.DTLSRoleServer); err != nil {
 		return nil, fmt.Errorf("configure DTLS role: %w", err)
 	}
+	// The DTLS cookie exchange (HelloVerifyRequest) guards a server against
+	// ClientHellos from spoofed source addresses. Here DTLS starts only once
+	// ICE has selected a pair, and the ICE agent sends only to that pair and
+	// accepts non-STUN packets only from known remote candidates, so a
+	// spoofed ClientHello gets no reply. Skipping the exchange saves one
+	// round trip on every new connection, and two flights that a lossy link
+	// could drop, each costing a retransmission backoff of a second or more.
+	// RFC 6347 4.2.1 makes the cookie optional, and the libwebrtc DTLS server
+	// (Chrome, Safari) never sends one, so every browser client handles a
+	// handshake without it.
+	settingEngine.SetDTLSInsecureSkipHelloVerify(true)
 	ciphers := &cipherReport{}
 	settingEngine.SetDTLSServerHelloMessageHook(ciphers.serverHello)
 	// Which simulcast layers run is the publisher's choice. pion otherwise

@@ -144,10 +144,13 @@ func TestPeerCloseIsIdempotent(t *testing.T) {
 	}
 }
 
-// The custom interceptor registry must negotiate SDP content-identical to
-// pion's default construction: the removed stats interceptor contributes no
-// MediaEngine state, so codec, header-extension, and feedback negotiation
-// must not shift. Volatile per-connection fields (the o= line, ICE
+// Apart from the codec list (codecs.go, pinned by
+// TestRegisteredCodecsArePinned), the custom interceptor registry must
+// negotiate SDP content-identical to pion's default construction: the
+// removed stats interceptor contributes no MediaEngine state, so
+// header-extension and session-level negotiation must not shift. The codec
+// lines (each m= line's payload list, a=rtpmap, a=fmtp, a=rtcp-fb) are left
+// out of the comparison. Volatile per-connection fields (the o= line, ICE
 // credentials, the DTLS fingerprint, and the random SSRC/CNAME and
 // stream/track identifiers pion generates per connection) are stripped, and
 // the remaining lines are compared as multisets: pion emits the a=extmap
@@ -166,8 +169,18 @@ func TestCustomRegistrySDPMatchesDefaultInterceptors(t *testing.T) {
 				strings.HasPrefix(line, "a=ice-pwd") ||
 				strings.HasPrefix(line, "a=fingerprint") ||
 				strings.HasPrefix(line, "a=ssrc") ||
-				strings.HasPrefix(line, "a=msid") {
+				strings.HasPrefix(line, "a=msid") ||
+				strings.HasPrefix(line, "a=rtpmap:") ||
+				strings.HasPrefix(line, "a=fmtp:") ||
+				strings.HasPrefix(line, "a=rtcp-fb:") {
 				continue
+			}
+			if strings.HasPrefix(line, "m=") {
+				// Keep the media kind and transport, drop the payload list.
+				fields := strings.Fields(line)
+				if len(fields) > 3 {
+					line = strings.Join(fields[:3], " ")
+				}
 			}
 			kept = append(kept, line)
 		}

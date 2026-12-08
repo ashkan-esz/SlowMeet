@@ -2,9 +2,11 @@ package webrtc
 
 import (
 	"encoding/binary"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/pion/dtls/v3/pkg/protocol/handshake"
 	ice "github.com/pion/ice/v4"
 	"github.com/pion/srtp/v3"
 	pion "github.com/pion/webrtc/v4"
@@ -43,6 +45,15 @@ func TestSFUPicksCheapestSRTPProfile(t *testing.T) {
 			})
 
 			var settings pion.SettingEngine
+			// A ClientHello carries a cookie only when it answers a
+			// HelloVerifyRequest, which the SFU must not send.
+			var sawCookie atomic.Bool
+			settings.SetDTLSClientHelloMessageHook(func(hello handshake.MessageClientHello) handshake.Message {
+				if len(hello.Cookie) > 0 {
+					sawCookie.Store(true)
+				}
+				return &hello
+			})
 			settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 			settings.SetNetworkTypes([]pion.NetworkType{pion.NetworkTypeUDP4})
 			settings.SetIncludeLoopbackCandidate(true)
@@ -92,6 +103,11 @@ func TestSFUPicksCheapestSRTPProfile(t *testing.T) {
 				}
 				if ciphers[1] == "" {
 					t.Fatal("DTLS cipher suite was not reported")
+				}
+				// The SFU is the DTLS server either way: it answers as
+				// server, and pion answers an actpass offer as client.
+				if sawCookie.Load() {
+					t.Fatal("SFU sent a DTLS HelloVerifyRequest")
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("peers did not finish the DTLS handshake")
