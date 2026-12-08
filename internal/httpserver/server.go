@@ -51,6 +51,9 @@ type TURNStats struct {
 	// TURN-over-TLS connections.
 	TCPConnections int
 	TLSConnections int
+	// QuotaRejections counts the allocations refused since startup because
+	// their credential subject already held its quota.
+	QuotaRejections uint64
 }
 
 // SetTURNStats makes /metrics report the built-in TURN relay's allocations and
@@ -228,7 +231,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			return
 		}
 		cfg := store.Current()
-		writeICEConfig(w, *cfg, browserICEServers(*cfg, time.Now(), false))
+		writeICEConfig(w, *cfg, browserICEServers(*cfg, time.Now(), ""))
 	})
 	mux.HandleFunc("/ice-config/credentials", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -247,7 +250,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			return
 		}
 		cfg := store.Current()
-		writeICEConfig(w, *cfg, browserICEServers(*cfg, time.Now(), true))
+		writeICEConfig(w, *cfg, browserICEServers(*cfg, time.Now(), token))
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodGet) {
@@ -269,6 +272,9 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			// and makes further clients wait once it is full.
 			buf = appendMetric(buf, `slowmeet_turn_stream_connections{transport="tcp"}`, stats.TCPConnections)
 			buf = appendMetric(buf, `slowmeet_turn_stream_connections{transport="tls"}`, stats.TLSConnections)
+			// Allocations refused because one participant's credential
+			// already held as many as TURN_SERVER_ALLOCATION_QUOTA allows.
+			buf = appendMetric(buf, "slowmeet_turn_quota_rejections_total", stats.QuotaRejections)
 		}
 		buf = appendMetric(buf, "slowmeet_connection_failures_total", snapshot.ConnectionFailures)
 		buf = appendMetric(buf, "slowmeet_reconnects_total", snapshot.Reconnects)
@@ -857,7 +863,10 @@ type browserICEServer struct {
 	Credential string   `json:"credential,omitempty"`
 }
 
-func browserICEServers(cfg config.Config, now time.Time, includeCredentials bool) []browserICEServer {
+// browserICEServers lists the ICE servers a browser is given. session is the
+// reconnect token of the admitted session the TURN credentials are issued to;
+// empty leaves the credentials out.
+func browserICEServers(cfg config.Config, now time.Time, session string) []browserICEServer {
 	servers := make([]browserICEServer, 0, len(cfg.STUNServers)+1)
 	for _, server := range cfg.STUNServers {
 		servers = append(servers, browserICEServer{URLs: []string{server}})
@@ -866,12 +875,14 @@ func browserICEServers(cfg config.Config, now time.Time, includeCredentials bool
 	if len(turnURLs) == 0 {
 		return servers
 	}
-	username, credential, ok := cfg.TURNCredentials("browser", now)
+	// Each session has a subject of its own, which the built-in relay counts
+	// allocations by.
+	username, credential, ok := cfg.TURNCredentials(cfg.BrowserTURNSubject(session), now)
 	if !ok {
 		return servers
 	}
 	turnServer := browserICEServer{URLs: turnURLs}
-	if includeCredentials {
+	if session != "" {
 		turnServer.Username = username
 		turnServer.Credential = credential
 	}

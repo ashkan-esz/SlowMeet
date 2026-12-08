@@ -42,6 +42,9 @@ type Server struct {
 	tcpConns  *streamConns
 	tlsConns  *streamConns
 	addresses relayAddresses
+	// quota limits the allocations of each credential subject; nil on a
+	// relay that was never started.
+	quota *allocationQuota
 
 	closeOnce sync.Once
 	closeErr  error
@@ -100,7 +103,11 @@ func startWith(cfg config.Config, logger *slog.Logger, options startOptions) (_ 
 	if err != nil {
 		return nil, err
 	}
-	server := &Server{logger: logger, addresses: addresses}
+	server := &Server{
+		logger:    logger,
+		addresses: addresses,
+		quota:     newAllocationQuota(cfg.EffectiveTURNServerAllocationQuota(), logger),
+	}
 	defer func() {
 		if err != nil {
 			server.closeListeners()
@@ -167,8 +174,13 @@ func startWith(cfg config.Config, logger *slog.Logger, options startOptions) (_ 
 	turnConfig := turn.ServerConfig{
 		Realm:         cmp.Or(cfg.TURNServerRealm, config.DefaultTURNServerRealm),
 		AuthHandler:   newAuthHandler(cfg.TURNSharedSecret, now, logger),
+		QuotaHandler:  server.quota.allow,
 		LoggerFactory: pionLoggerFactory{logger: logger},
-		EventHandler:  turn.EventHandler{OnAllocationError: logRequestFailure(logger)},
+		EventHandler: turn.EventHandler{
+			OnAllocationCreated: server.quota.created,
+			OnAllocationDeleted: server.quota.deleted,
+			OnAllocationError:   logRequestFailure(logger),
+		},
 		// Relays are IPv4 whatever address family the client reached the
 		// listener over, as the SFU's media ports are.
 		StrictAddressFamily: true,
@@ -214,6 +226,7 @@ func startWith(cfg config.Config, logger *slog.Logger, options startOptions) (_ 
 		"relay_ip", addresses.relayIP.String(),
 		"relay_ports", fmt.Sprintf("%d-%d", cfg.TURNServerRelayPortMin, cfg.TURNServerRelayPortMax),
 		"sfu_ports", sfuPorts,
+		"allocation_quota", server.quota.limit,
 		"translates_public_ip", addresses.translates())
 	if cfg.ICEUDPPortMin == 0 {
 		// Only a media port range tells the SFU's sockets from other UDP
@@ -501,6 +514,9 @@ type Stats struct {
 	// Each count is limited by maxStreamClients.
 	TCPConnections int
 	TLSConnections int
+	// QuotaRejections counts the allocations refused since startup because
+	// their credential subject already held its quota.
+	QuotaRejections uint64
 }
 
 // Stats returns the relay's current allocation and stream connection counts.
@@ -509,9 +525,10 @@ func (s *Server) Stats() Stats {
 		return Stats{}
 	}
 	return Stats{
-		Allocations:    s.AllocationCount(),
-		TCPConnections: s.tcpConns.count(),
-		TLSConnections: s.tlsConns.count(),
+		Allocations:     s.AllocationCount(),
+		TCPConnections:  s.tcpConns.count(),
+		TLSConnections:  s.tlsConns.count(),
+		QuotaRejections: s.quota.rejected(),
 	}
 }
 

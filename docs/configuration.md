@@ -69,6 +69,7 @@ use it. With the relay off, none of the settings below are read.
 | `TURN_SERVER_RELAY_PORT_MIN`, `TURN_SERVER_RELAY_PORT_MAX` | `49152`, `49999` | UDP ports for relay allocations; must not overlap the ICE UDP range |
 | `TURN_SERVER_LISTEN_IP` | every address | One local address (IPv4 or IPv6) for the relay's listeners, for host-network and non-container installs |
 | `TURN_SERVER_RELAY_IP` | automatic | Local IPv4 address relay sockets bind: one address of this host, not the wildcard, a multicast, or the broadcast address |
+| `TURN_SERVER_ALLOCATION_QUOTA` | automatic | Relay allocations one participant's credential may hold at once (1–65535); see below |
 
 What to expect from it:
 
@@ -173,6 +174,21 @@ What to expect from it:
   library whole frames only. A connection that sends anything other than a
   STUN message or TURN ChannelData is closed. A frame of 1600 bytes or more,
   larger than any relayed media packet, is read past without being stored.
+- **One participant cannot take every relay port.** Each admitted session
+  gets credentials with a subject of its own: a keyed hash of its session
+  under `TURN_SHARED_SECRET`, so the username names no one, and the same
+  subject every time the session asks for credentials again. The relay
+  counts live allocations per subject and refuses more once it holds
+  `TURN_SERVER_ALLOCATION_QUOTA`, answering 486 (Allocation Quota Reached).
+  The default is three times what one participant holds on a rotating
+  method (see `TURN_TCP_ROTATE_SECONDS`) for every URL in `TURN_URLS`, and at
+  least 32: 81 with the default 12-second rotation and three URLs. That
+  leaves room for a browser on several networks and for a reconnect whose
+  earlier allocations have not expired yet. The quota stops a participant,
+  or someone holding a removed participant's credential, from filling the
+  relay range; it does not stop one who joins again as a new participant.
+  Raise it if `slowmeet_turn_quota_rejections_total` climbs during ordinary
+  calls.
 - **A full relay port range fails fast.** When every port in
   `TURN_SERVER_RELAY_PORT_MIN`-`TURN_SERVER_RELAY_PORT_MAX` is in use, further
   allocations are refused at once and the relay logs
@@ -182,8 +198,8 @@ What to expect from it:
   closes its allocations and every open TURN over TCP and TLS connection.
 
 The log line `turn_server_started` lists the bound addresses, the relay
-address, the SFU ports it forwards to, and whether the public address is
-translated. At startup the relay also warns when `TURN_URLS` cannot lead
+address, the SFU ports it forwards to, the allocation quota, and whether the
+public address is translated. At startup the relay also warns when `TURN_URLS` cannot lead
 browsers to it: `turn_server_without_urls` when it is empty,
 `turn_server_tls_url_without_listener` for a `turns:` URL while the TLS
 listener is off, and `turn_server_urls_miss_listen_ports` when no URL names
@@ -202,8 +218,11 @@ integrity check) are logged only with `LOG_LEVEL=debug`. While the relay runs,
 browser currently holds (several per participant on a rotating method), so it
 shows how much of the relay port range is in use. It also exports
 `slowmeet_turn_stream_connections{transport="tcp"}` and `{transport="tls"}`,
-the open TURN over TCP and TLS connections, to compare with the cap of 1024.
-The relay has no per-user allocation quota.
+the open TURN over TCP and TLS connections, to compare with the cap of 1024,
+and `slowmeet_turn_quota_rejections_total`, the allocations refused because
+a participant's credential already held `TURN_SERVER_ALLOCATION_QUOTA`. Each
+refusal is logged as `turn_server_allocation_quota_reached` with
+`LOG_LEVEL=debug`.
 
 To serve TURN over TLS on port 443 next to the HTTPS proxy, put an SNI router
 in front of both and forward the TURN name to `TURN_SERVER_TLS_PORT`; the
