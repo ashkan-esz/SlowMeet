@@ -489,6 +489,25 @@ function setStageFocusParticipant(participantID, trigger) {
 const mobileLayoutQuery = typeof window.matchMedia === "function"
   ? window.matchMedia("(max-width: 720px)") : undefined;
 
+// On phones the primary group holds only mic and camera, so Raise hand moves
+// into the secondary group next to Reactions. The button itself moves (not a
+// CSS order swap), so focus and screen-reader order match what is on screen.
+const phoneToolbarQuery = typeof window.matchMedia === "function"
+  ? window.matchMedia("(max-width: 700px)") : undefined;
+const raiseHandHome = raiseHand ? { parent: raiseHand.parentElement, next: raiseHand.nextElementSibling } : undefined;
+
+function placeRaiseHandForViewport() {
+  if (!raiseHand || !raiseHandHome?.parent) return;
+  const reactionsWrap = reactions?.closest(".toolbar-popover-wrap") || reactions;
+  if (phoneToolbarQuery?.matches && reactionsWrap?.parentElement) {
+    if (reactionsWrap.nextElementSibling !== raiseHand) reactionsWrap.after(raiseHand);
+  } else if (raiseHand.parentElement !== raiseHandHome.parent) {
+    raiseHandHome.parent.insertBefore(raiseHand, raiseHandHome.next?.parentElement === raiseHandHome.parent ? raiseHandHome.next : null);
+  }
+}
+placeRaiseHandForViewport();
+phoneToolbarQuery?.addEventListener?.("change", placeRaiseHandForViewport);
+
 // Scratch collections reused by every layout pass so the per-pass tile lists
 // and pinned set are not reallocated on each speaker change.
 const pinnedFilmstripScratch = [];

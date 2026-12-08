@@ -4615,36 +4615,29 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   .meeting-toolbar .control-button[data-hint]::after { transition: none; }
 }
 
-/* Desktop: a lower dock (42px buttons, 56px bar) and a shorter bar row,
-   so the stage gets the height back. Touch layouts keep 44px targets. */
+/* Desktop: a lower dock (46px buttons, 60px bar) and a shorter bar row,
+   so the stage gets the height back. */
 @media (min-width: 701px) {
-  .meeting-toolbar { min-height: 0; padding: 6px; border-radius: 17px; }
+  .meeting-toolbar { min-height: 0; padding: 6px; border-radius: 18px; }
   .meeting-toolbar .toolbar-primary,
   .meeting-toolbar .toolbar-secondary { padding-block: 0; }
   .meeting-toolbar .control-button,
   .meeting-toolbar .control-button--danger,
   .meeting-toolbar > #leave {
-    flex-basis: 42px;
-    width: 42px;
-    min-width: 42px;
-    height: 42px;
-    min-height: 42px;
-    border-radius: 12px;
+    flex-basis: 46px;
+    width: 46px;
+    min-width: 46px;
+    height: 46px;
+    min-height: 46px;
+    border-radius: 13px;
   }
-  .meeting-toolbar #leave { flex-basis: auto; width: auto; padding: 0 14px 0 12px; }
-  .meeting-toolbar .control-icon svg { width: 19px; height: 19px; }
-  .meeting-toolbar .control-separator { height: 22px; }
-  .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 72px; }
+  .meeting-toolbar #leave { flex-basis: auto; width: auto; padding: 0 16px 0 13px; font-size: 12.5px; }
+  .meeting-toolbar .control-icon svg { width: 20px; height: 20px; }
+  .meeting-toolbar .control-separator { height: 24px; }
+  .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 76px; }
 }
 @media (min-width: 701px) and (max-width: 900px) {
-  .meeting-shell { grid-template-rows: 52px minmax(0, 1fr) 72px; }
-}
-@media (min-width: 701px) and (pointer: coarse) {
-  .meeting-toolbar .control-button,
-  .meeting-toolbar .control-button--danger,
-  .meeting-toolbar > #leave { height: 44px; min-height: 44px; }
-  .meeting-toolbar .control-button:not(#leave) { flex-basis: 44px; width: 44px; min-width: 44px; }
-  .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 72px; }
+  .meeting-shell { grid-template-rows: 52px minmax(0, 1fr) 76px; }
 }
 
 /* Phones: a 44px single-line header ("Room · 2 participants") with a smaller
@@ -4712,7 +4705,94 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   .public-page .device-test-details:has(.device-preview:not([hidden])),
   .public-page .device-test-details:has(#stop-media-test:not([hidden])) { margin-top: .6rem; }
 
-  .public-page .button-primary { min-height: 50px; margin-top: .9rem; border-radius: 14px; font-size: 1rem; }
+  .public-page .join-panel .button-primary { min-height: 50px; margin-top: .9rem; border-radius: 14px; font-size: 1rem; }
   .public-page .status-message { min-height: 0; margin-top: .5rem; }
   .public-page .form-note { margin-top: .35rem; font-size: .75rem; text-align: center; }
+}
+
+/* Narrow phones: let toolbar buttons share the width instead of a fixed 44px
+   each, so Mic and Leave never fall off the edges at 360px. */
+@media (max-width: 420px) {
+  .meeting-toolbar .toolbar-primary,
+  .meeting-toolbar .toolbar-secondary,
+  .meeting-toolbar .control-group { flex: 1 1 auto; gap: 3px; padding-inline: 2px; }
+  .meeting-toolbar .control-button,
+  .meeting-toolbar .control-button--danger,
+  .meeting-toolbar > #leave,
+  .meeting-toolbar #leave {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 36px;
+    max-width: 48px;
+  }
+}
+
+/* Join page on phones: who is in the room as one scrollable row of chips,
+   so a busy room does not push the form off the first screen. */
+@media (max-width: 40rem) {
+  .public-page .room-roster__list {
+    display: flex;
+    gap: .4rem;
+    margin-top: .5rem;
+    padding-bottom: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .public-page .room-roster__list::-webkit-scrollbar { display: none; }
+  /* Grid items default to min-width: auto, which would let the chip row widen the page. */
+  .public-page .welcome-grid > *,
+  .public-page .room-roster { min-width: 0; }
+  .public-page .room-roster__item {
+    flex: 0 0 auto;
+    min-height: 0;
+    gap: .4rem;
+    padding: .2rem .65rem .2rem .2rem;
+    background: var(--surface-raised);
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+  }
+  .public-page .room-roster__initials { width: 1.5rem; height: 1.5rem; flex-basis: 1.5rem; font-size: .75rem; }
+  .public-page .room-roster__name { max-width: 9rem; overflow: hidden; font-size: .82rem; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* Join page on phones: when the form runs past the screen (a password field,
+   a camera preview), Join stays pinned to the bottom edge until reached. */
+@media (max-width: 40rem) {
+  .public-page #join {
+    position: sticky;
+    inset-block-end: max(.75rem, env(safe-area-inset-bottom));
+    z-index: 2;
+    box-shadow: 0 0 0 6px var(--surface), 0 10px 28px rgba(0, 0, 0, .45);
+  }
+}
+
+/* Meeting-ended screen on phones: Rejoin and Return home stacked full width,
+   same height and shape, primary action first. */
+@media (max-width: 40rem) {
+  .meeting-ended { padding-top: 14vh; }
+  .meeting-ended h1 { font-size: clamp(1.75rem, 8vw, 2.2rem); }
+  .meeting-ended__actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: .6rem;
+    width: min(100%, 22rem);
+    margin-top: 1.75rem;
+  }
+  .meeting-ended__actions .button-primary,
+  .meeting-ended__actions .button-secondary {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    min-height: 48px;
+    margin: 0;
+    border-radius: 12px;
+    font-size: 1rem;
+  }
+}
+@media (max-width: 420px) {
+  /* Reactions sits in a popover wrapper; let the wrapper share width like a button. */
+  .meeting-toolbar .toolbar-popover-wrap { display: flex; flex: 1 1 0; min-width: 36px; max-width: 48px; }
+  .meeting-toolbar .toolbar-popover-wrap > .control-button { flex: 1 1 auto; max-width: none; }
+  /* Leave is the one control that must never be the smallest target. */
+  .meeting-toolbar #leave { min-width: 44px; }
 }
