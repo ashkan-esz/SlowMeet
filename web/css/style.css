@@ -4672,3 +4672,47 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   .network-chip.connection .network-chip__icon svg { width: 14px; height: 14px; flex-basis: 14px; }
   .connection-popover { inset-block-start: 50px; }
 }
+
+/* Join page on phones: a short headline, the room roster as a small card,
+   and a flat form, so Name through Join fit on the first screen. */
+@media (max-width: 40rem) {
+  .public-page .public-shell { width: calc(100% - 2rem); padding: .75rem 0 1.5rem; }
+  .public-page .brand-bar { padding-bottom: 0; }
+  .public-page .welcome-grid { gap: 1.1rem; padding: 1.4rem 0 0; }
+  .public-page .welcome-copy h1 { max-width: none; margin: 0; font-size: clamp(1.75rem, 8.4vw, 2.15rem); line-height: 1.05; letter-spacing: -.035em; text-wrap: balance; }
+  .public-page .lead { margin: .55rem 0 0; font-size: .92rem; line-height: 1.45; }
+  .public-page .principle-list { display: none; }
+
+  .public-page .room-roster {
+    margin-top: 1rem;
+    padding: .7rem .85rem;
+    background: var(--surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 14px;
+  }
+  .public-page .room-roster__heading h2 { font-size: .85rem; }
+  .public-page .room-roster__count { font-size: .78rem; }
+  .public-page .room-roster__status { margin-top: .2rem; font-size: .82rem; }
+  .public-page .room-roster__list { margin-top: .55rem; }
+
+  .public-page .join-panel { padding: 1rem 1rem 1.1rem; border-radius: 18px; }
+  .public-page .panel-heading .eyebrow,
+  .public-page .panel-heading .status-dot,
+  .public-page .panel-copy { display: none; }
+  .public-page .panel-heading h2 { margin: 0; font-size: 1.05rem; }
+  .public-page .join-panel .form-field { margin-top: .85rem; }
+  .public-page .join-panel label { font-size: .8rem; }
+  .public-page .join-panel input,
+  .public-page .join-panel select { min-height: 46px; margin-top: .35rem; border-radius: 12px; font-size: 1rem; }
+  .public-page .join-panel .field-help { display: block; margin-top: .35rem; font-size: .75rem; line-height: 1.35; }
+
+  .public-page .device-test { margin-top: .9rem; padding: 0; background: none; border: 0; }
+  .public-page .device-test-heading { display: none; }
+  .public-page .device-test-summary .button-secondary { min-height: 44px; border-radius: 12px; }
+  .public-page .device-test-details:has(.device-preview:not([hidden])),
+  .public-page .device-test-details:has(#stop-media-test:not([hidden])) { margin-top: .6rem; }
+
+  .public-page .button-primary { min-height: 50px; margin-top: .9rem; border-radius: 14px; font-size: 1rem; }
+  .public-page .status-message { min-height: 0; margin-top: .5rem; }
+  .public-page .form-note { margin-top: .35rem; font-size: .75rem; text-align: center; }
+}
