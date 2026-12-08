@@ -4495,3 +4495,154 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   .meeting-toolbar .control-button { height: 48px; padding: 4px; }
   .meeting-toolbar .control-icon svg { width: 22px; height: 22px; }
 }
+
+/* Compact toolbar: icon-only buttons; the action and its shortcut show in a
+   tooltip on hover or keyboard focus. Leave keeps its word so it is never
+   mistaken for another control. */
+.meeting-toolbar .control-button { position: relative; }
+.meeting-toolbar .control-button [data-control-label] { display: none; }
+.meeting-toolbar .control-button,
+.meeting-toolbar .control-button--danger,
+.meeting-toolbar > #leave {
+  flex: 0 0 44px;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 12px;
+}
+.meeting-toolbar .control-icon svg { width: 20px; height: 20px; }
+.meeting-toolbar #leave {
+  flex: 0 0 auto;
+  flex-direction: row;
+  gap: 6px;
+  width: auto;
+  padding: 0 14px 0 12px;
+  font-size: 12px;
+}
+.meeting-toolbar #leave [data-control-label] { display: inline; }
+.meeting-toolbar .control-separator { height: 24px; }
+
+@media (min-width: 701px) {
+  .meeting-toolbar {
+    /* Size to the buttons; at this width no toolbar container query applies. */
+    container-type: normal;
+    align-self: center;
+    width: max-content;
+    max-width: calc(100% - 24px);
+    height: auto;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 18px;
+  }
+  .meeting-toolbar .toolbar-primary,
+  .meeting-toolbar .toolbar-secondary,
+  .meeting-toolbar .toolbar-session,
+  .meeting-toolbar .control-group { gap: 2px; }
+  .meeting-toolbar .toolbar-secondary,
+  .meeting-toolbar .toolbar-session { padding-inline-start: 6px; }
+  .meeting-toolbar .toolbar-leave { padding-inline: 4px 0; }
+  /* An older 900px rule hides Chat on tablets; compact buttons leave room for it. */
+  .meeting-toolbar #chat { display: inline-flex; }
+}
+
+@media (max-width: 700px) {
+  .meeting-toolbar #leave { padding: 0; width: 52px; flex-basis: 52px; }
+  .meeting-toolbar #leave [data-control-label] { display: none; }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .meeting-toolbar .control-button[data-hint]::after {
+    content: attr(data-hint);
+    position: absolute;
+    inset-block-end: calc(100% + 10px);
+    inset-inline: 50% auto;
+    z-index: var(--lm-z-toast);
+    width: max-content;
+    max-width: 240px;
+    padding: 6px 9px;
+    color: var(--lm-text);
+    background: var(--lm-surface-active);
+    border: 1px solid var(--lm-border);
+    border-radius: 8px;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, .32);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0;
+    line-height: 1.25;
+    text-align: center;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translate(-50%, 4px);
+    transition: opacity 120ms ease, transform 120ms ease, visibility 0s linear 120ms;
+  }
+  .meeting-toolbar .control-button[data-hint][data-shortcut]::after {
+    content: attr(data-hint) "\00a0\00a0·\00a0\00a0" attr(data-shortcut);
+  }
+  /* Incoming video already explains itself in a longer data-tooltip. */
+  .meeting-toolbar .control-button[data-tooltip]::after {
+    content: attr(data-tooltip);
+    inset-inline: auto 0;
+    width: 240px;
+    white-space: normal;
+    text-align: start;
+    transform: translateY(4px);
+  }
+  .meeting-toolbar .control-button:hover::after,
+  .meeting-toolbar .control-button:focus-visible::after {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0);
+    transition-delay: 200ms, 200ms, 0s;
+  }
+  .meeting-toolbar .control-button[data-tooltip]:hover::after,
+  .meeting-toolbar .control-button[data-tooltip]:focus-visible::after { transform: translateY(0); }
+  .meeting-toolbar .control-button:active::after,
+  .meeting-toolbar .control-button[aria-expanded="true"]::after { opacity: 0; visibility: hidden; }
+  /* The leftmost and rightmost tooltips open inward so they never clip. */
+  .meeting-toolbar #mic[data-hint]::after { inset-inline: 0 auto; transform: translateY(4px); }
+  .meeting-toolbar #mic:hover::after,
+  .meeting-toolbar #mic:focus-visible::after { transform: translateY(0); }
+  .meeting-toolbar #leave[data-hint]::after { inset-inline: auto 0; transform: translateY(4px); }
+  .meeting-toolbar #leave:hover::after,
+  .meeting-toolbar #leave:focus-visible::after { transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meeting-toolbar .control-button[data-hint]::after { transition: none; }
+}
+
+/* Desktop: a lower dock (42px buttons, 56px bar) and a shorter bar row,
+   so the stage gets the height back. Touch layouts keep 44px targets. */
+@media (min-width: 701px) {
+  .meeting-toolbar { min-height: 0; padding: 6px; border-radius: 17px; }
+  .meeting-toolbar .toolbar-primary,
+  .meeting-toolbar .toolbar-secondary { padding-block: 0; }
+  .meeting-toolbar .control-button,
+  .meeting-toolbar .control-button--danger,
+  .meeting-toolbar > #leave {
+    flex-basis: 42px;
+    width: 42px;
+    min-width: 42px;
+    height: 42px;
+    min-height: 42px;
+    border-radius: 12px;
+  }
+  .meeting-toolbar #leave { flex-basis: auto; width: auto; padding: 0 14px 0 12px; }
+  .meeting-toolbar .control-icon svg { width: 19px; height: 19px; }
+  .meeting-toolbar .control-separator { height: 22px; }
+  .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 72px; }
+}
+@media (min-width: 701px) and (max-width: 900px) {
+  .meeting-shell { grid-template-rows: 52px minmax(0, 1fr) 72px; }
+}
+@media (min-width: 701px) and (pointer: coarse) {
+  .meeting-toolbar .control-button,
+  .meeting-toolbar .control-button--danger,
+  .meeting-toolbar > #leave { height: 44px; min-height: 44px; }
+  .meeting-toolbar .control-button:not(#leave) { flex-basis: 44px; width: 44px; min-width: 44px; }
+  .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 72px; }
+}

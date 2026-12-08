@@ -324,7 +324,19 @@ function updateControlLabel(button, label) {
   const accessibleLabel = namePrefix && !` ${label.toLowerCase()} `.includes(` ${namePrefix.toLowerCase()} `)
     ? `${namePrefix}: ${label}` : label;
   button.setAttribute("aria-label", accessibleLabel);
-  button.setAttribute("title", label);
+  setControlHint(button, label);
+}
+
+// Toolbar buttons are icon-only and show a styled tooltip from data-hint
+// (plus data-shortcut). A native title would pop up over it, so they carry
+// none; controls outside the toolbar keep the plain title tooltip.
+function setControlHint(button, label) {
+  if (button.closest(".meeting-toolbar")) {
+    button.dataset.hint = label;
+    button.removeAttribute("title");
+  } else {
+    button.setAttribute("title", label);
+  }
 }
 
 for (const button of [mic, document.querySelector("#participants-button")]) {
@@ -1402,7 +1414,7 @@ function syncFullscreenControls() {
   fullscreenControls.forEach((button) => {
     button.setAttribute("aria-pressed", String(isFullscreen));
     button.setAttribute("aria-label", label);
-    button.title = label;
+    setControlHint(button, label);
     const text = button.querySelector("[data-fullscreen-label]");
     if (text) text.textContent = label;
     else button.textContent = label;
@@ -1770,7 +1782,6 @@ function setChatOpen(open, trigger = null, restoreFocus = true) {
   chatToggle?.setAttribute("aria-pressed", String(open));
   if (chatToggle) {
     updateControlLabel(chatToggle, open ? "Close chat" : "Open chat");
-    chatToggle.title = `${open ? "Close" : "Open"} chat (C)`;
   }
   if (open) {
     unreadMessages = 0;
