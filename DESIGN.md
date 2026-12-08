@@ -21,15 +21,15 @@ colors:
   inverse-text: '#d9e3ea'
 typography:
   display:
-    fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    fontFamily: '"SlowMeet Persian", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
     fontWeight: 700
     lineHeight: 1.15
   body:
-    fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    fontFamily: '"SlowMeet Persian", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
     fontWeight: 400
     lineHeight: 1.5
   label:
-    fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    fontFamily: '"SlowMeet Persian", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
     fontWeight: 600
     lineHeight: 1.3
   data:
@@ -130,6 +130,17 @@ states.
 Use the existing system sans-serif stack for dependable rendering on a
 self-hosted product with no font download dependency. This keeps the dashboard
 fast on the same constrained networks SlowMeet is designed to tolerate.
+
+`"SlowMeet Persian"` heads every sans stack. It is Vazirmatn (SIL OFL 1.1),
+bundled as a 30 KB variable WOFF2 subset in `web/css/fonts/` (weights
+400–800; Persian/Arabic letters, Persian digits, Arabic punctuation,
+ZWNJ/bidi marks, «»). `unicode-range` limits it to those characters, so it is
+fetched only when Persian text is on screen and Latin text keeps the system
+font; rarer Arabic-script blocks fall back to an installed Naskh-style sans.
+Keep the subset when updating the font: it is the network budget for this
+face. Text written by people (chat, names, toasts) takes its direction
+from its own content (`dir="auto"` or `unicode-bidi: plaintext`); English
+system sentences stay left-to-right.
 
 - `display` is for the page title and major section headings. Use it sparingly.
 - `body` is for descriptions, help text, and status explanations.

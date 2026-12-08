@@ -1717,7 +1717,10 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
   meta.append(authorLabel, timestamp);
   const content = document.createElement("div");
   content.className = "chat-message__body";
-  content.dir = "auto";
+  // People's messages take their direction from their own text (Persian reads
+  // right-to-left). System lines are English sentences that may start with a
+  // Persian name, so they stay left-to-right.
+  content.dir = system ? "ltr" : "auto";
   content.textContent = body;
   message.append(meta, content);
   chatMessages.append(message);

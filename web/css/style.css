@@ -53,7 +53,7 @@
   --radius-md: 12px;
   --radius-lg: 16px;
   --radius-pill: 999px;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: "SlowMeet Persian", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--text);
   background: var(--canvas);
 }
@@ -3797,7 +3797,7 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   color: var(--text);
   background: var(--canvas);
   color-scheme: dark;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: "SlowMeet Persian", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 .admin-page h1, .admin-page h2 { margin: 0; }
 .admin-page :is(a, button, input, select, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -4796,3 +4796,79 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   /* Leave is the one control that must never be the smallest target. */
   .meeting-toolbar #leave { min-width: 44px; }
 }
+
+/* Design review fixes. */
+
+/* Tile status ("Camera off", "Reconnecting…") sits as a chip in the tile's
+   top-left corner instead of over the avatar initial, on every layout. */
+#meeting-layout-host .participant-tile .participant-state {
+  inset-block-start: 12px;
+  inset-inline-start: 12px;
+  max-width: calc(100% - 76px);
+  padding: 5px 10px;
+  overflow: hidden;
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: none;
+}
+
+/* Toasts on desktop stay on the left but sit above the bottom row of name
+   tags, so "You're muted" no longer covers your own name. */
+@media (min-width: 701px) {
+  .toast-region { inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 68px); }
+}
+
+/* Chat composer uses the interface font, not the monospace default. */
+.chat-composer textarea { font-family: inherit; font-size: 13px; }
+
+/* Quick actions on phones: only paused incoming video is a warning. */
+.more-action[aria-pressed="false"]:not(#mobile-receive-video) { color: var(--lm-text); }
+
+/* Meeting-ended actions match in shape on every width. */
+.meeting-ended__actions .button-primary,
+.meeting-ended__actions .button-secondary {
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+}
+
+/* Join page: the grey dots carried no state, so they go. */
+.public-page .panel-heading .status-dot,
+.public-page .device-test-heading .status-dot { display: none; }
+
+/* Persian text: Vazirmatn, bundled as a 30 KB variable WOFF2 subset
+   (weights 400-800; Persian/Arabic letters, Persian digits, Arabic
+   punctuation, ZWNJ/bidi marks and «»). It is listed first in the UI stack
+   but limited by unicode-range, so the browser fetches it only when Persian
+   text is on screen and Latin text keeps the system font. Licence:
+   css/fonts/Vazirmatn-OFL.txt (SIL Open Font License 1.1). */
+@font-face {
+  font-family: "SlowMeet Persian";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("fonts/vazirmatn-fa.woff2") format("woff2");
+  unicode-range: U+0600-06FF, U+200C-200F, U+00AB, U+00BB;
+}
+/* Rarer Arabic-script blocks the subset leaves out fall back to an installed
+   Naskh-style sans instead of the browser's last resort. */
+@font-face {
+  font-family: "SlowMeet Persian";
+  font-style: normal;
+  font-weight: 400 800;
+  src: local("Vazirmatn"), local("Vazirmatn Regular"), local("Noto Sans Arabic Regular"),
+    local("NotoSansArabic-Regular"), local("Noto Sans Arabic"), local("Segoe UI"), local("Tahoma");
+  unicode-range: U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+
+/* Names and toasts take their direction from their own text, so a Persian
+   name reads right-to-left without reordering what sits next to it. */
+.participant-name,
+.people-list__name,
+.room-roster__name,
+.chat-message__meta > span,
+.toast { unicode-bidi: plaintext; }
+
+/* Persian script needs a little more line height than Latin. */
+.chat-message__body { line-height: 1.55; }
