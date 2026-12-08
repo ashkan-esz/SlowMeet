@@ -64,6 +64,9 @@ type Peer struct {
 	// nacks asks the participant again for the packets of its streams that
 	// did not arrive (nack_generator.go). Nil in a peer built without it.
 	nacks *nackGenerator
+	// rtxWake wakes a track's reader when a resend comes on its
+	// retransmission stream (rtx_wake.go). Nil in a peer built without it.
+	rtxWake *rtxWake
 	// streams is the buffer factory that bounds the read streams the
 	// library keeps for the participant (stream_guard.go). Nil in a peer
 	// built without it.
@@ -322,13 +325,17 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 	if err != nil {
 		return nil, fmt.Errorf("configure media engine and interceptors: %w", err)
 	}
+	// It only observes what is read, so it changes nothing that is
+	// negotiated or sent, and it can come last.
+	rtxWake := newRTXWake()
+	registry.Add(rtxWake)
 	api := pion.NewAPI(pion.WithSettingEngine(settingEngine),
 		pion.WithMediaEngine(mediaEngine), pion.WithInterceptorRegistry(registry))
 	connection, err := api.NewPeerConnection(configuration)
 	if err != nil {
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
-	peer := &Peer{connection: connection, ciphers: ciphers, downlink: downlink, nacks: nacks, streams: streams}
+	peer := &Peer{connection: connection, ciphers: ciphers, downlink: downlink, nacks: nacks, rtxWake: rtxWake, streams: streams}
 	// No packet reaches the guard before the connection is negotiated, so
 	// the handler is in place before it can be called.
 	streams.onExceeded = peer.streamLimitReached
@@ -384,6 +391,20 @@ func (p *Peer) ResendArrived(ssrc uint32, sequence uint16) {
 		return
 	}
 	p.nacks.markArrived(ssrc, sequence)
+}
+
+// SetRTXWaker sets wake to run each time a resend of the participant's comes
+// on the retransmission stream rtxSSRC, as it is read off the network and
+// before the library queues it for the track's reader (rtx_wake.go). wake
+// runs on the library's reading goroutine and must not block. A later call
+// for the same SSRC replaces it. The returned function removes it again; it
+// leaves a waker set by a later call alone, so the reader of a track handed
+// to a new owner can remove its own without removing the new owner's.
+func (p *Peer) SetRTXWaker(rtxSSRC uint32, wake func()) (remove func()) {
+	if p == nil || p.rtxWake == nil || rtxSSRC == 0 || wake == nil {
+		return func() {}
+	}
+	return p.rtxWake.set(rtxSSRC, wake)
 }
 
 func (p *Peer) Connection() *pion.PeerConnection {

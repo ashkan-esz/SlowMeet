@@ -134,11 +134,40 @@ func newNackIntegrationPeer(t *testing.T, probe *nackIntegrationProbe) *pion.Pee
 
 func TestRouterRetransmitsIngressVideoPacketLostBeforeMarker(t *testing.T) {
 	parallelPeerTest(t)
-	t.Run("continuous source", func(t *testing.T) { testRouterRetransmitsIngressVideo(t, false) })
-	t.Run("idle source", func(t *testing.T) { testRouterRetransmitsIngressVideo(t, true) })
+	t.Run("continuous source", func(t *testing.T) { testRouterRetransmitsIngressVideo(t, retransmitWhileSending) })
+	t.Run("idle source", func(t *testing.T) { testRouterRetransmitsIngressVideo(t, retransmitWhileIdle) })
 }
 
-func testRouterRetransmitsIngressVideo(t *testing.T, idleSource bool) {
+// A resend that comes while the video read loop waits for the track's next
+// packet is read at once, not when the camera sends again or the loop's
+// poll wakes it: pion returns a queued resend only from a read that has not
+// started to wait (track_remote.go:153-166). The track stays quiet, and the
+// loop is parked with a deadline far past the poll, as it is just after a
+// poll woke it; only the wake on the retransmission stream can take the
+// resend in time.
+func TestRouterReadsAResendWithoutWaitingForThePoll(t *testing.T) {
+	parallelPeerTest(t)
+	testRouterRetransmitsIngressVideo(t, retransmitWhileParked)
+}
+
+// retransmitSource is what the publisher does around the resend in
+// testRouterRetransmitsIngressVideo.
+type retransmitSource int
+
+const (
+	// retransmitWhileSending keeps sending frames after the resend.
+	retransmitWhileSending retransmitSource = iota
+	// retransmitWhileIdle sends nothing more once the resend is released,
+	// after the read loop has crossed several polls.
+	retransmitWhileIdle
+	// retransmitWhileParked is retransmitWhileIdle with the read loop parked
+	// far past its poll when the resend is released, which must then reach
+	// the receiver well within one poll.
+	retransmitWhileParked
+)
+
+func testRouterRetransmitsIngressVideo(t *testing.T, source retransmitSource) {
+	idleSource := source != retransmitWhileSending
 	probe := &nackIntegrationProbe{
 		dropped: make(chan uint16, 1),
 		nacked:  make(chan uint16, 1),
@@ -186,7 +215,12 @@ func testRouterRetransmitsIngressVideo(t *testing.T, idleSource bool) {
 		targetTracks <- track
 	})
 	router.Register("source", sourceIngress, nil)
+	ingressTracks := make(chan *pion.TrackRemote, 1)
 	sourceIngress.OnTrack(func(track *pion.TrackRemote, _ *pion.RTPReceiver) {
+		select {
+		case ingressTracks <- track:
+		default:
+		}
 		router.Publish("source", SourceRoleCamera, sourceIngress, track)
 	})
 
@@ -270,12 +304,22 @@ func testRouterRetransmitsIngressVideo(t *testing.T, idleSource bool) {
 			t.Fatalf("received RTP packet = %v, error = %v; want sequence %d", packet, err, want)
 		}
 	}
+	var released time.Time
 	if idleSource {
 		// The final original packet has reached the receiver. Let the ingress
 		// reader park before releasing RTX, with no further primary packets.
 		// Cross more than one idle poll interval while the track is quiet.
 		time.Sleep(2*videoRTXReadPollInterval + 50*time.Millisecond)
 		waitIntegrationPublicationCount(t, router, 1)
+		if source == retransmitWhileParked {
+			// The loop waits on the quiet track; push its deadline past
+			// the receiver's, so that only a wake delivers the resend.
+			ingressTrack := waitIntegrationTrack(t, ctx, ingressTracks, "ingress video track")
+			if err := ingressTrack.SetReadDeadline(time.Now().Add(20 * videoRTXReadPollInterval)); err != nil {
+				t.Fatalf("park ingress read: %v", err)
+			}
+		}
+		released = time.Now()
 		close(releaseRTX)
 		releaseRTX = nil
 		if err := targetTrack.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
@@ -326,6 +370,15 @@ func testRouterRetransmitsIngressVideo(t *testing.T, idleSource bool) {
 		if packet.SequenceNumber == nackIntegrationLostSequence {
 			break
 		}
+	}
+	if source == retransmitWhileParked {
+		// The resend crosses two loopback hops and the pacer; the read
+		// loop's poll is not part of that.
+		took := time.Since(released)
+		if took > videoRTXReadPollInterval/2 {
+			t.Fatalf("resend reached the receiver %v after its release, want under %v", took, videoRTXReadPollInterval/2)
+		}
+		t.Logf("resend reached the receiver %v after its release", took)
 	}
 }
 

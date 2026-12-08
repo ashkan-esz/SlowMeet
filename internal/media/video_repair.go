@@ -199,6 +199,9 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 		// generator that asks does not read the retransmission stream, so
 		// it is told here, and stops asking for this one (B30).
 		pub.resendArrived(packet.SequenceNumber)
+		// A track signalled by rid has its retransmission SSRC from its
+		// first resend on (wakeOnRTX).
+		pub.wakeOnRTX()
 		now := time.Now()
 		prior := history.find(packet, now)
 		if prior == nil {

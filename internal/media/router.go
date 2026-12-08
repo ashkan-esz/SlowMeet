@@ -121,6 +121,9 @@ type publication struct {
 	// forwarding goroutine; packets must copy their payload out of it before
 	// escaping the read loop.
 	readBuf []byte
+	// stopRTXWake removes the waker wakeOnRTX set on the publisher's peer;
+	// nil until it is set. Only the video read loop touches it.
+	stopRTXWake func()
 	// framePackets recycles the packet slices of forwarded video frames. The
 	// ingress goroutine takes from it and the pacer returns to it.
 	framePackets framePacketPool
@@ -1948,8 +1951,11 @@ func (r *Router) forwardVideo(pub *publication) {
 	go r.forwardVideoFrames(pub, frames, stopPacer)
 	defer close(stopPacer)
 	// TrackRemote checks Pion's separate RTX queue before waiting for primary
-	// RTP. Wake periodically so a quiet screen share can deliver a queued
-	// retransmission even if no more primary packets arrive.
+	// RTP. Wake when a retransmission comes (wakeOnRTX), and periodically so
+	// a quiet screen share can deliver a queued retransmission even if no
+	// more primary packets arrive and the wake was missed.
+	pub.wakeOnRTX()
+	defer pub.stopWakeOnRTX()
 	if err := pub.remote.SetReadDeadline(time.Now().Add(videoRTXReadPollInterval)); err != nil {
 		r.reportPublicationReadStop(pub, err)
 		return
@@ -2026,6 +2032,58 @@ func (r *Router) forwardVideo(pub *publication) {
 }
 
 const videoRTXReadPollInterval = 100 * time.Millisecond
+
+// videoRTXWakeDelay is how long after a resend is read off the network the
+// video read loop is woken to take it. The library's repair reader queues
+// the resend for the track only after the interceptors' read has returned
+// and the packet has been rewritten (webrtc/v4@v4.2.23
+// rtpreceiver.go:685-751). Woken at once, the loop could look before the
+// resend is queued, find nothing, and wait the whole poll again.
+const videoRTXWakeDelay = time.Millisecond
+
+// wakeOnRTX has the publisher's peer cut the video read loop's wait short
+// when a resend comes on the track's retransmission stream. The library
+// returns a queued resend only from a read that has not yet started to wait
+// for the track's next packet (track_remote.go:153-166), so without a wake a
+// resend that comes while the loop waits sits until the camera's next
+// packet or the poll: up to a frame interval on a camera, the whole poll on
+// a quiet screen share. In that time the request generator, which hears of
+// the resend only when the loop reads it (resendArrived), may ask for the
+// packet again, and the resend times it keeps to judge early retries are
+// read long.
+//
+// The library knows the retransmission SSRC of a track signalled by SSRC
+// from the start; one signalled by rid only, from its first resend
+// (rtpreceiver.go:636-646). wakeOnRTX is therefore also called when a late
+// packet is read, and sets the waker once the SSRC is known. Only the video
+// read loop calls it.
+func (p *publication) wakeOnRTX() {
+	if p.stopRTXWake != nil || p.source == nil || p.remote == nil {
+		return
+	}
+	rtxSSRC := uint32(p.remote.RtxSSRC())
+	if rtxSSRC == 0 {
+		return
+	}
+	remote := p.remote
+	// Setting the deadline from the library's goroutine can race the loop's
+	// own re-arm after a poll. Either order is harmless: at worst the loop
+	// wakes once more for nothing, or this wake is lost and the resend waits
+	// for the poll as it did without it.
+	p.stopRTXWake = p.source.SetRTXWaker(rtxSSRC, func() {
+		_ = remote.SetReadDeadline(time.Now().Add(videoRTXWakeDelay))
+	})
+}
+
+// stopWakeOnRTX removes the waker wakeOnRTX set, when the read loop ends. A
+// publication that replaces this one on the same track (a codec change) may
+// already have set its own, which stays.
+func (p *publication) stopWakeOnRTX() {
+	if p.stopRTXWake != nil {
+		p.stopRTXWake()
+		p.stopRTXWake = nil
+	}
+}
 
 func (r *Router) forwardAudio(pub *publication) {
 	for {
