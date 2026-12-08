@@ -140,8 +140,8 @@ namespace:
 
 ### Known issues pinned by tests
 
-These tests pin today's behaviour and say in a `KNOWN ISSUE (Bn)` comment
-what should change. Fixing an issue means flipping that assertion.
+These tests pin today's behaviour with a `knownIssue("Bn", ...)` check that
+says what should change. Fixing an issue means flipping that assertion.
 
 - **B10 — a ghost tile after a signaling stall.** In
   `signaling-stall-during-churn` one participant's signaling is held while
@@ -307,11 +307,20 @@ what should change. Fixing an issue means flipping that assertion.
   before the scenario closed any browser, P1's page had no tile for P3. A
   tile always carries its ID, so the tile itself was gone. P3's ICE port did
   not change in that time. Not reproduced: 0 failures in 19 runs here, 13 of
-  them pinned to two CPUs beside four busy loops. The code leaves two ways:
-  P3's signaling socket closed and did not resume inside the 5 s grace
-  window, so the server removed P3; or P1's own signaling reconnected, and a
-  page drops every tile until the room list comes back
-  (`resetMediaConnection` in `web/js/app.js`). The keepalive (60 s) and the
+  them pinned to two CPUs beside four busy loops. The code leaves two ways.
+  The likelier one: P3's signaling socket closed. The server sends
+  `participant_left` as soon as the socket closes, not when the 5 s grace
+  window ends (`internal/signaling/hub.go`, the left fan-out before the
+  grace timer is armed), and the other pages remove the tile 1.2 s later.
+  A reconnect after an ordinary close waits at least 2 s
+  (`nextReconnectStep` in `web/js/reconnect-policy.js`), so any such close
+  leaves P3 without a tile on the other pages for about 0.8 s or more, even
+  when P3 resumes well inside the grace window. Only the connection-method
+  switch fallback reconnects at once. The other way: P1's own signaling
+  reconnected, and a page drops every tile until the room list comes back
+  (`resetMediaConnection` in `web/js/app.js`). That window is only the few
+  milliseconds before the join reply on the same socket, and it would have
+  removed every tile, not only P3's. The keepalive (60 s) and the
   write timeout (10 s) are too long to have closed either socket in 18 s.
   The CI log could not say which, and the job kept no artifacts. Now the
   failed lookup prints the tiles the page had, its socket count and state,
@@ -319,12 +328,17 @@ what should change. Fixing an issue means flipping that assertion.
   CI job uploads the failure folder (page state, signaling messages,
   screenshots, traces, the end of the server log) when a shard fails.
 
-- **Open, seen once: `TestRouterReplacesPublicationWhenPublisherReFiresTrack`**
+- **Closed, a fault of the test: `TestRouterReplacesPublicationWhenPublisherReFiresTrack`**
   failed in one `make check` on `5ef6b04` ("stale publication was not
-  replaced by the re-fired track", a 10 s wait). Not reproduced: 35 of 35
-  alone and 9 of 9 for the whole `internal/media` package with the race
-  detector, the last 30 and 5 of them on a machine busy with other test
-  runs. Nothing changed for it.
+  replaced by the re-fired track", a 10 s wait). Not reproduced at first:
+  35 of 35 alone and 9 of 9 for the whole `internal/media` package with the
+  race detector. For the second swap the test read the publication it
+  expected to be replaced only after it had sent the third track's packet.
+  When `Router.Publish` for that track ran first, the test took the new
+  publication for the old one and waited for a replacement that could not
+  come. A 300 ms sleep before that read failed 2 of 2 runs. The test now
+  reads the publication before it adds the third track. `Router.Publish`
+  was right throughout.
 
 - **Closed, a fault of the test: `TestRepeatedICERestartsReleaseTheOldPath`
   failed on a developer machine** ("stream went silent for 830-980 ms across
@@ -343,8 +357,16 @@ what should change. Fixing an issue means flipping that assertion.
   before it has not selected a pair releases the kept-alive pair and has
   nothing to put in its place (`retainSelectedPairAsLegacy` in
   `third_party/pion-ice/legacy_pair.go`). In the test that was the
-  answering side, which in production is a browser and keeps its old path;
-  the server cannot replace an offer that was not answered. Keeping the
+  answering side, which in production is a browser and keeps its old path.
+  The server cannot replace an offer that was not answered, but it can
+  still hit the same release: an `ice_restart` queued behind a restart
+  offer is sent from the handler that applies that offer's answer
+  (`internal/signaling/hub.go`), before any pair can have been selected, and
+  so can one that arrives just after that answer. The pre-restart path is
+  then released with nothing in its place, and media stops both ways until
+  the second restart selects a pair. It recovers by itself; the triggers
+  are a user's method switch or Retry during a rotation or recovery
+  restart. Not fixed. Keeping the
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
@@ -453,7 +475,13 @@ what should change. Fixing an issue means flipping that assertion.
   timestamp is not after the last frame that completed; one whose frame
   lies between that and the frame being put together is ignored by the
   frame buffer (`videoFrameBuffer.add`), which happens when the frame after
-  it has lost its last packet too. Counted with the busy camera, three
+  it has lost its last packet too. More exactly: a packet behind the frame
+  being put together takes the late path only when the repair history
+  knows its frame (`queueVideoPacket` in `internal/media/video_repair.go`).
+  A frame that never reached the server has no record, so the resend of
+  any frame lost whole is dropped whenever it arrives before a newer frame
+  completes, whether that frame is still arriving or lost its marker.
+  Sending such a packet on as a late one at once would add no delay. Counted with the busy camera, three
   senders held at "high": once in 30 s at 10 % upload loss (of about 700
   lost packets) and 13 times at 20 % (of about 1300). The server asks for
   such a packet again, so it costs one resend and 100 ms each time.
@@ -475,6 +503,18 @@ what should change. Fixing an issue means flipping that assertion.
   connected. What would mend it is the server keeping a publication's
   latest keyframe for a receiver that connects just after it, or holding
   the new stream back until its receivers are ready; neither is tried.
+  Found later in the code and not yet measured: the packet that shows the
+  new payload type is dropped. `forwardVideo` (`internal/media/router.go`)
+  hands it to `handleIngressCodecChange`, which builds the replacement
+  publication, and the old loop then returns without passing that packet
+  on. A browser changing codec starts with a keyframe, so this is most
+  likely the first packet of the new codec's first keyframe: for H.264 the
+  one with the parameter sets (SPS and PPS), without which the viewer
+  cannot decode the IDR that follows, even with its receiver ready. For VP9
+  and AV1 it is the packet that starts the frame, which matches "the first
+  one's bytes reach the viewer and make no frame" below. A keyframe cache
+  would store the same incomplete keyframe, so passing that packet on
+  comes first.
 
   Where the seconds go was then measured in bytes, half second by half
   second (same page, 10 frames a second offered, the share's cap 650 kbps
@@ -739,7 +779,7 @@ what should change. Fixing an issue means flipping that assertion.
     browser and logs the rate; on failure it records the tiers' tc counters,
     host load and every browser's packet counters.
     `TestRouterStampsItsOwnTransportSequenceOnForwardedPackets`,
-    `TestWithOwnHeaderExtensionsIsolatesConcurrentWriters`,
+    `TestEgressHeaderExtensionsRewriteForEachReceiver`,
     `all-fast-link-top-quality`.
   - B16, a source-quality change marked as sent without being sent: the
     hub's 250 ms refresher recorded each relayed value before checking that

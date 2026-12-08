@@ -5466,8 +5466,11 @@ async function scenarioSimultaneousReconnect() {
     const joined = await joinedCounts(marks);
     const duplicates = Object.entries(joined).flatMap(([role, byID]) =>
       Object.entries(byID).filter(([, count]) => count > 1).map(([id, count]) => `${role} got participant_joined for ${id} x${count}`));
-    knownIssue("B5", duplicates.length === 0,
-      `concurrent resumes announced a participant more than once (${duplicates.join("; ")})`, joined);
+    // B5 is fixed (admit in internal/signaling/admission.go): a duplicate
+    // announcement fails the scenario.
+    if (duplicates.length > 0) recordEvidence("simultaneous-reconnect-joined", joined);
+    assert.equal(duplicates.length, 0,
+      `concurrent resumes announced a participant more than once (B5: ${duplicates.join("; ")})`);
     await assertFullMeshMedia({ label: `after ${dropped.length} simultaneous resumes` });
   }
 }

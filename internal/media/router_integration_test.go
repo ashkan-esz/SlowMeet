@@ -895,6 +895,12 @@ func TestRouterReplacesPublicationWhenPublisherReFiresTrack(t *testing.T) {
 
 	// A second consecutive swap must behave identically: the leak previously
 	// compounded per swap over a long session.
+	// Read the publication to be replaced before the third track can reach
+	// the router: read after its packet, it could already be the new one.
+	secondPublication := router.currentPublication(publicationKey("source", SourceRoleCamera, ""))
+	if secondPublication == nil || secondPublication == firstPublication {
+		t.Fatal("replacement camera publication is not current before the second swap")
+	}
 	thirdSourceTrack := newIntegrationTrack(pion.RTPCodecCapability{
 		MimeType: pion.MimeTypeVP8, ClockRate: 90000,
 	}, "browser-camera-third")
@@ -903,7 +909,12 @@ func TestRouterReplacesPublicationWhenPublisherReFiresTrack(t *testing.T) {
 	}
 	negotiateIntegrationPeers(t, sourceClient, sourceIngress.Connection())
 	sendIntegrationPacket(t, thirdSourceTrack, pion.RTPCodecTypeVideo, 90_000, 5)
-	waitForPublicationReplacement(t, router, router.currentPublication(publicationKey("source", SourceRoleCamera, "")))
+	waitForPublicationReplacement(t, router, secondPublication)
+	select {
+	case <-secondPublication.stopped:
+	case <-time.After(routerIntegrationTimeout):
+		t.Fatal("second replaced publication was not stopped")
+	}
 	select {
 	case <-targetOffer:
 		t.Fatal("second swap triggered an unnecessary renegotiation offer")
