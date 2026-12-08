@@ -3669,6 +3669,11 @@ function setSidebarOpen(open, trigger = null, restoreFocus = true) {
   participantsButton?.setAttribute("aria-expanded", String(open));
   if (participantsButton) updateControlLabel(participantsButton, open ? "Close meeting controls" : "Open participants");
   more?.setAttribute("aria-expanded", String(open));
+  // Both buttons open the same sidebar, so aria-expanded is true on both;
+  // mark only the one whose panel is showing for the toolbar highlight.
+  const activePanel = open ? meetingViewState.openPanel : "none";
+  participantsButton?.classList.toggle("is-panel-open", activePanel === "people");
+  more?.classList.toggle("is-panel-open", activePanel === "settings");
   if (more) {
     const moreLabel = open
       ? "Close meeting controls"

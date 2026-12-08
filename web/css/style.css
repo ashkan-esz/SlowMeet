@@ -4331,3 +4331,167 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   .connection-popover.is-open { transform: none; }
   .connection-popover[data-level="connecting"] .connection-popover__badge .network-chip__bar { animation: none; opacity: .5; }
 }
+
+/* Meeting toolbar: floating dock, single-line labels, clear on/off states. */
+.meeting-toolbar {
+  gap: 8px;
+  background: var(--lm-surface);
+  border-color: color-mix(in srgb, var(--lm-border) 85%, transparent);
+  border-radius: 20px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 16px 40px rgba(0, 0, 0, .36), 0 2px 6px rgba(0, 0, 0, .2);
+}
+.meeting-toolbar .toolbar-primary,
+.meeting-toolbar .toolbar-secondary,
+.meeting-toolbar .toolbar-session,
+.meeting-toolbar .control-group { gap: 4px; }
+.meeting-toolbar .toolbar-secondary,
+.meeting-toolbar .toolbar-session {
+  padding-inline-start: 8px;
+  border-inline-start-color: color-mix(in srgb, var(--lm-border) 70%, transparent);
+}
+
+.meeting-toolbar .control-button {
+  gap: 5px;
+  color: var(--lm-text-muted);
+  background: transparent;
+  border-color: transparent;
+  border-radius: 13px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
+  white-space: nowrap;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+.meeting-toolbar .control-button [data-control-label] {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.meeting-toolbar .control-icon svg { width: 20px; height: 20px; }
+.meeting-toolbar .control-button:hover {
+  color: var(--lm-text);
+  background: var(--lm-surface-hover);
+  border-color: transparent;
+}
+.meeting-toolbar .control-button:focus-visible { border-color: transparent; }
+.meeting-toolbar .control-button:active { transform: scale(.96); }
+
+/* On: accent tint. */
+.meeting-toolbar .control-button[aria-pressed="true"],
+.meeting-toolbar .control-button.is-panel-open,
+.meeting-toolbar #reactions[aria-expanded="true"] {
+  color: var(--lm-text);
+  background: var(--lm-accent-soft);
+  border-color: color-mix(in srgb, var(--lm-accent) 30%, transparent);
+}
+.meeting-toolbar .control-button[aria-pressed="true"] .control-icon,
+.meeting-toolbar .control-button.is-panel-open .control-icon,
+.meeting-toolbar #reactions[aria-expanded="true"] .control-icon { color: var(--lm-accent); }
+.meeting-toolbar .control-button[aria-pressed="false"] {
+  color: var(--lm-text-muted);
+  background: transparent;
+  border-color: transparent;
+}
+.meeting-toolbar .control-button[aria-pressed="false"]:hover { color: var(--lm-text); background: var(--lm-surface-hover); }
+
+/* Mic and camera off: red tint plus a slash through the icon. */
+.meeting-toolbar #mic[aria-pressed="false"],
+.meeting-toolbar #camera[aria-pressed="false"] {
+  color: var(--lm-danger-hover);
+  background: color-mix(in srgb, var(--lm-danger) 14%, transparent);
+  border-color: color-mix(in srgb, var(--lm-danger) 28%, transparent);
+}
+.meeting-toolbar #mic[aria-pressed="false"]:hover,
+.meeting-toolbar #camera[aria-pressed="false"]:hover { background: color-mix(in srgb, var(--lm-danger) 22%, transparent); }
+.meeting-toolbar #mic[aria-pressed="false"] .control-icon::after,
+.meeting-toolbar #camera[aria-pressed="false"] .control-icon::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  width: 26px;
+  height: 2px;
+  background: currentColor;
+  border-radius: 2px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lm-danger) 14%, var(--lm-surface));
+  transform: translate(-50%, -50%) rotate(-45deg);
+  pointer-events: none;
+}
+.meeting-toolbar #camera.control-button--pending .control-icon::after { display: none; }
+
+/* Incoming video paused: amber, same weight as the other off states. */
+.meeting-toolbar #receive-video[aria-pressed="false"] {
+  color: var(--lm-warning);
+  background: color-mix(in srgb, var(--lm-warning) 12%, transparent);
+  border-color: color-mix(in srgb, var(--lm-warning) 26%, transparent);
+}
+.meeting-toolbar #receive-video[aria-pressed="true"] {
+  color: var(--lm-text-muted);
+  background: transparent;
+  border-color: transparent;
+}
+.meeting-toolbar #receive-video[aria-pressed="true"] .control-icon { color: inherit; }
+.meeting-toolbar #receive-video[aria-pressed="true"]:hover { color: var(--lm-text); background: var(--lm-surface-hover); }
+
+/* Raised hand: warm amber instead of a pale yellow block. */
+.meeting-toolbar .control-button--raise-hand[aria-pressed="true"],
+.meeting-toolbar .control-button--raise-hand[aria-pressed="true"]:hover {
+  color: var(--lm-warning);
+  background: color-mix(in srgb, var(--lm-warning) 18%, transparent);
+  border-color: color-mix(in srgb, var(--lm-warning) 42%, transparent);
+}
+.meeting-toolbar .control-button--raise-hand[aria-pressed="true"] .control-icon { color: var(--lm-warning); }
+
+.meeting-toolbar .control-button--danger,
+.meeting-toolbar > #leave,
+.meeting-toolbar #leave {
+  color: var(--lm-on-danger) !important;
+  background: var(--lm-danger);
+  border-color: var(--lm-danger);
+  border-radius: 13px;
+  font-weight: 700;
+}
+.meeting-toolbar .control-button--danger:hover,
+.meeting-toolbar #leave:hover {
+  background: var(--lm-danger-hover);
+  border-color: var(--lm-danger-hover);
+}
+
+@media (min-width: 701px) {
+  .meeting-toolbar {
+    width: min(calc(100% - 32px), 820px);
+    padding-inline: 8px;
+  }
+  .meeting-toolbar .control-button {
+    flex: 0 0 clamp(48px, calc((100vw - 210px) / 10), 64px);
+    width: clamp(48px, calc((100vw - 210px) / 10), 64px);
+    min-width: 0;
+    height: 54px;
+    padding: 6px 2px 5px;
+  }
+  .meeting-toolbar .control-button--danger,
+  .meeting-toolbar > #leave,
+  .meeting-toolbar #leave {
+    flex-basis: 68px;
+    width: 68px;
+  }
+}
+
+@media (max-width: 700px) {
+  .meeting-toolbar { border-radius: 18px; }
+  .meeting-toolbar .control-button { border-radius: 12px; }
+  .meeting-toolbar .control-icon svg { width: 22px; height: 22px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meeting-toolbar .control-button:active { transform: none; }
+}
+.meeting-toolbar #receive-video [data-control-label] { display: none; }
+
+/* Tablet widths: icons only, so labels never truncate. */
+@media (min-width: 701px) and (max-width: 900px) {
+  .meeting-toolbar .control-button [data-control-label] { display: none; }
+  .meeting-toolbar .control-button { height: 48px; padding: 4px; }
+  .meeting-toolbar .control-icon svg { width: 22px; height: 22px; }
+}
