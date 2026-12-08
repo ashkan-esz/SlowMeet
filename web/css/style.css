@@ -4646,3 +4646,29 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   .meeting-toolbar .control-button:not(#leave) { flex-basis: 44px; width: 44px; min-width: 44px; }
   .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 72px; }
 }
+
+/* Phones: a 44px single-line header ("Room · 2 participants") with a smaller
+   mark and connection chip, giving the stage the height back. */
+@media (max-width: 700px) {
+  .meeting-shell { grid-template-rows: 44px minmax(0, 1fr) 56px; }
+  .meeting-header { height: 44px; min-height: 44px; padding-block: 0; padding-inline: 10px; gap: 8px; }
+  .room-identity { gap: 8px; }
+  .room-mark { flex: 0 0 24px; width: 24px; height: 24px; border-radius: 7px; font-size: 12px; }
+  .room-identity > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .room-identity h1 {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: none;
+    overflow: hidden;
+    font-size: 14px;
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .room-meta { flex: 0 0 auto; margin: 0; font-size: 11.5px; }
+  .room-meta::before { content: "·"; margin-inline-end: 6px; color: var(--lm-text-dim); }
+  .network-chip.connection { min-height: 28px; gap: 5px; padding: 0 9px 0 7px; font-size: 11px; }
+  .network-chip.connection .network-chip__icon,
+  .network-chip.connection .network-chip__icon svg { width: 14px; height: 14px; flex-basis: 14px; }
+  .connection-popover { inset-block-start: 50px; }
+}
