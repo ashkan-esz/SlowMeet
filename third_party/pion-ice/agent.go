@@ -549,6 +549,11 @@ func newAgentWithConfig(agent *Agent, opts ...AgentOption) (*Agent, error) {
 		}
 
 		agent.removeUfragFromMux()
+		// SlowMeet patch: the legacy candidates are detached from the candidate
+		// sets, so deleteAllCandidates does not reach them. The pre-stop hook
+		// already aborted their IO; this runs their full close (a relay
+		// candidate's OnClose releases its TURN client) and stops the timer.
+		agent.releaseLegacyPair()
 		agent.deleteAllCandidates()
 		agent.startedFn()
 
@@ -769,6 +774,8 @@ func (a *Agent) updateConnectionState(newState ConnectionState) {
 			a.pairsByID = make(map[uint64]*CandidatePair)
 			a.pendingBindingRequests = make([]bindingRequest, 0)
 			a.setSelectedPair(nil)
+			// SlowMeet patch: failed means no path, the legacy pair included.
+			a.releaseLegacyPair()
 			a.deleteAllCandidates()
 		}
 
@@ -1606,10 +1613,6 @@ func (a *Agent) GracefulClose() error {
 }
 
 func (a *Agent) close(graceful bool) error {
-	// SlowMeet patch: the legacy candidates are still registered as started,
-	// so the pre-stop hook below aborts their IO; only the timer needs stopping.
-	a.stopLegacyPairReleaseTimer()
-
 	// the loop is safe to wait on no matter what
 	a.loop.CloseWithPreStop(a.abortStartedCandidateIO)
 

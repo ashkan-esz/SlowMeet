@@ -39,6 +39,7 @@ build: ## Build the application binary
 
 test: ## Run all Go tests with the race detector
 	$(GO) test -race ./...
+	cd third_party/pion-ice && $(GO) test -race -run Legacy .
 
 cover: ## Run Go tests with a coverage report
 	$(GO) test -race -coverprofile=coverage.out ./...
@@ -99,6 +100,10 @@ test-relay-rotation: ## Test TURN/TCP and TURN/TLS relay rotation scheduling
 
 test-plain-relay-probe: ## Test the plain-relay probe verdict, memory, and suspension guard
 	$(NODE) scripts/test-plain-relay-probe.js
+
+.PHONY: test-pion-ice-patch
+test-pion-ice-patch: ## Run upstream pion/ice's tests and the make-before-break guards against third_party/pion-ice
+	scripts/test-pion-ice-patch.sh
 
 .PHONY: test-relay-rotation-e2e
 test-relay-rotation-e2e: ## Verify rotating TURN methods, in-place method switching, and the Automatic relay handoff in Chromium

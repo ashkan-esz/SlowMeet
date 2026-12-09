@@ -30,7 +30,14 @@ import (
 // direct host pair replaced by a relay) keeps sending on the old pair until
 // its own connectivity timeout, several seconds after the restart. The legacy
 // pair is also released when it has been kept for legacyPairMaxLifetime, when
-// another Restart replaces it, or when the agent closes.
+// a later Restart replaces it with a newer selected pair, when the agent fails,
+// or when the agent closes. A Restart that comes before the previous one
+// selected a pair keeps the current legacy pair (and its deadline): it is
+// still the only path carrying data.
+//
+// The patch assumes no ICE UDP/TCP mux. Restart removes the old ufrag from a
+// mux before the legacy pair is retained, which leaves the legacy pair
+// send-only (UDPMux) or closed (TCPMux).
 const (
 	legacyPairMaxLifetime  = 10 * time.Second
 	legacyPairDrainTimeout = 500 * time.Millisecond
@@ -39,12 +46,13 @@ const (
 // retainSelectedPairAsLegacy must run on the agent loop, before the selected
 // pair is cleared and the candidates are deleted.
 func (a *Agent) retainSelectedPairAsLegacy() {
-	a.releaseLegacyPair()
-
 	pair := a.getSelectedPair()
 	if pair == nil {
+		// Restarted again before the previous restart selected a pair: the
+		// current legacy pair, if any, keeps bridging under its own deadline.
 		return
 	}
+	a.releaseLegacyPair()
 
 	a.detachCandidate(a.localCandidates, pair.Local)
 	a.detachCandidate(a.remoteCandidates, pair.Remote)
@@ -95,6 +103,10 @@ func (a *Agent) scheduleLegacyPairRelease(after time.Duration) {
 
 				return
 			}
+			if a.getSelectedPair() == nil {
+				a.log.Warnf("Releasing legacy pair %s after %s: the restarted session selected no pair",
+					pair, legacyPairMaxLifetime)
+			}
 			a.releaseLegacyPair()
 		})
 	})
@@ -127,10 +139,11 @@ func (a *Agent) releaseLegacyPair() {
 
 // legacyRemoteCandidate (agent loop) returns the legacy pair's remote
 // candidate when a non-STUN packet arrived on the legacy local candidate from
-// the legacy remote address, else nil.
+// the legacy remote address, else nil. local is the receiving *candidateBase,
+// never the concrete candidate stored in the pair, so compare with Equal.
 func (a *Agent) legacyRemoteCandidate(local Candidate, remote netip.AddrPort) Candidate {
 	pair := a.legacyPair.Load()
-	if pair == nil || pair.Local != local || !addrPortEqual(pair.Remote.addrPort(), remote) {
+	if pair == nil || !pair.Local.Equal(local) || !addrPortEqual(pair.Remote.addrPort(), remote) {
 		return nil
 	}
 
