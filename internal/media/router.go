@@ -2,6 +2,7 @@ package media
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
@@ -2122,6 +2123,36 @@ func nextSlot[T any](slots *[]T) *T {
 	return &(*slots)[n]
 }
 
+// rtcpRelayMaxConsecutiveReadErrors is how many reads of a sender's RTCP in
+// a row may fail without the sender having closed before relayRTCP stops. A
+// failed read has already consumed its datagram, so a few bad batches pass
+// in a few reads; only an error that comes back on every read (one the
+// classification below does not know as a closure) reaches the cap, which
+// keeps such a read from spinning for the life of the sender.
+const rtcpRelayMaxConsecutiveReadErrors = 1000
+
+// rtcpBatchReader is the part of *pion.RTPSender the relay reads from.
+type rtcpBatchReader interface {
+	Read([]byte) (int, interceptor.Attributes, error)
+}
+
+// rtcpReadClosed reports whether a sender RTCP read error means the sender's
+// RTCP is gone for good. The library returns io.ErrClosedPipe from
+// RTPSender.Read once Stop was called (webrtc/v4@v4.2.23 rtpsender.go:410-416,
+// srtp_writer_future.go:29-51), and the SRTCP read stream returns io.EOF once
+// its buffer is closed and drained (transport/v5@v5.1.1
+// packetio/buffer.go:232-235). net.ErrClosed is what a closed connection
+// returns, should one surface here.
+//
+// Everything else is about one batch: an interceptor that parses the batch
+// (the NACK responder, interceptor@v0.1.49
+// pkg/nack/responder_interceptor.go:79-95) and readSenderRTCP itself return
+// the parse error of a batch that does not parse, after the datagram was
+// read off the stream.
+func rtcpReadClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed)
+}
+
 // relayRTCP forwards receiver feedback to the publication's source. The route
 // is read per batch so a publication swap that reuses this sender retargets
 // the feedback to the new source peer and track without restarting the
@@ -2129,14 +2160,37 @@ func nextSlot[T any](slots *[]T) *T {
 // failed write does not end the relay: it can be the superseded peer closing
 // just before a swap moves the route, and the goroutine still exits when the
 // sender itself stops.
-func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], relayed *metrics.RTCPRelay) {
+//
+// This loop is the only reader of the sender's RTCP, and the library runs the
+// peer's RTCP interceptors inside its read, so it also drives the NACK
+// responder and the downlink meter for this sender. A read error that is not
+// a closure (rtcpReadClosed) therefore skips the batch and goes on: returning
+// would silently end NACK answers, keyframe-request relay and transport-cc
+// metering for the track until the receiver resubscribes.
+func relayRTCP(sender rtcpBatchReader, route *atomic.Pointer[feedbackRoute], relayed *metrics.RTCPRelay) {
 	buf := make([]byte, receiveMTU)
 	scratch := new(rtcpRelayScratch)
+	readErrors := 0
+	logged := false
 	for {
 		packets, err := readSenderRTCP(sender, buf)
 		if err != nil {
-			return
+			if rtcpReadClosed(err) {
+				return
+			}
+			relayed.ReadErrors.Add(1)
+			readErrors++
+			if !logged {
+				logged = true
+				logRTCPRelayError("media_rtcp_read_error", route.Load(), err)
+			}
+			if readErrors >= rtcpRelayMaxConsecutiveReadErrors {
+				logRTCPRelayError("media_rtcp_relay_stopped", route.Load(), err)
+				return
+			}
+			continue
 		}
+		readErrors = 0
 		current := route.Load()
 		if !feedbackConcernsPublisher(packets) {
 			// routeFilteredRTCPFeedback returns nothing for a batch with
@@ -2176,9 +2230,21 @@ func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], rel
 	}
 }
 
-func readSenderRTCP(sender interface {
-	Read([]byte) (int, interceptor.Attributes, error)
-}, buf []byte) ([]rtcp.Packet, error) {
+// logRTCPRelayError logs a sender RTCP read error with the publication the
+// sender carries. relayRTCP logs only the first per sender and the one that
+// makes it stop, so a peer that sends many bad batches cannot flood the log.
+func logRTCPRelayError(event string, route *feedbackRoute, err error) {
+	attrs := []any{"error", err}
+	if route != nil {
+		attrs = append(attrs, "ssrc", route.ssrc)
+		if route.pub != nil {
+			attrs = append(attrs, "source_id", route.pub.sourceID, "role", route.pub.role, "layer", route.pub.layer)
+		}
+	}
+	slog.Default().Warn(event, attrs...)
+}
+
+func readSenderRTCP(sender rtcpBatchReader, buf []byte) ([]rtcp.Packet, error) {
 	n, attrs, err := sender.Read(buf)
 	if err != nil {
 		return nil, err

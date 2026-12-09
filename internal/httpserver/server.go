@@ -311,6 +311,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		buf = appendMetric(buf, "slowmeet_rtcp_relayed_batches_total", relayed.Batches)
 		buf = appendMetric(buf, "slowmeet_rtcp_forwarded_batches_total", relayed.ForwardedBatches)
 		buf = appendMetric(buf, "slowmeet_rtcp_relayed_report_only_batches_total", relayed.ReportOnlyBatches)
+		buf = appendMetric(buf, "slowmeet_rtcp_read_errors_total", relayed.ReadErrors)
 		for _, entry := range []struct {
 			kind  string
 			count uint64

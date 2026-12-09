@@ -90,9 +90,10 @@ func TestRTCPRelayCountsForwardedPacketsByType(t *testing.T) {
 	relayed.Observe([]rtcp.Packet{&rtcp.TransportLayerNack{}, &rtcp.FullIntraRequest{}})
 	relayed.Observe([]rtcp.Packet{&rtcp.ReceiverEstimatedMaximumBitrate{}, &rtcp.SenderReport{}, &rtcp.SourceDescription{}})
 	relayed.Observe(nil)
+	relayed.ReadErrors.Add(2)
 	got := relayed.Snapshot()
 	want := RTCPRelaySnapshot{Batches: 5, PLI: 1, FIR: 1, NACK: 1, ReceiverReport: 2, SenderReport: 1,
-		TransportCC: 1, REMB: 1, Other: 1, ReportOnlyBatches: 3}
+		TransportCC: 1, REMB: 1, Other: 1, ReportOnlyBatches: 3, ReadErrors: 2}
 	if got != want {
 		t.Fatalf("snapshot = %+v, want %+v", got, want)
 	}

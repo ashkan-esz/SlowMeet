@@ -32,6 +32,7 @@ slowmeet_video_frame_wait_max_ms 0
 slowmeet_rtcp_relayed_batches_total 0
 slowmeet_rtcp_forwarded_batches_total 0
 slowmeet_rtcp_relayed_report_only_batches_total 0
+slowmeet_rtcp_read_errors_total 0
 slowmeet_rtcp_relayed_total{type="pli"} 0
 slowmeet_rtcp_relayed_total{type="fir"} 0
 slowmeet_rtcp_relayed_total{type="nack"} 0

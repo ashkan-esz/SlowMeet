@@ -358,6 +358,12 @@ would lower the stream for the whole room. The SFU no longer negotiates
 Receiver reports and transport-cc feedback describe the
 SFU-to-subscriber leg and are dropped: the SFU sends the publisher its own
 reports and transport-cc feedback for the publisher's leg.
+`slowmeet_rtcp_read_errors_total` counts subscriber RTCP batches the SFU
+could not read, such as one that does not parse. The batch is skipped and the
+sender's RTCP keeps being read, so NACK answers, keyframe-request relay and
+transport-cc metering for that track go on; the first such error per sender
+is logged as `media_rtcp_read_error`. A sender whose reads fail 1000 times in
+a row stops reading its RTCP (`media_rtcp_relay_stopped`).
 
 `OPUS_DTX_ENABLED=true` (the default) adds `usedtx=1` to the Opus parameters in
 every SDP the server sends, so browsers send discontinuous audio: a
