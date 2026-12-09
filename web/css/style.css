@@ -4961,3 +4961,12 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   color: var(--lm-text);
   background: var(--lm-surface-hover);
 }
+
+/* Design review, fourth pass. */
+
+/* Settings: switch titles (Silence suppression, Music mode, Protect audio)
+   used the dim label colour, so they read as disabled beside the white
+   dropdown labels in the same card. They now match; a switch that really is
+   disabled stays dim. */
+.meeting-sidebar .settings-card > .switch-row strong { color: var(--lm-text); }
+.meeting-sidebar .settings-card > .switch-row:has(input:disabled) strong { color: var(--lm-text-dim); }
