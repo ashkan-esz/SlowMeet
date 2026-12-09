@@ -380,10 +380,30 @@ func (t *publicationTarget) continueAudioFrom(predecessor *publicationTarget, cl
 // new encoder's frames from chaining onto the old one's
 // (videoRebaseSequenceStep), keeps both working.
 //
+// A packet of the new source behind the first one the target wrote is
+// dropped, not written (apply), while one can still arrive late
+// (videoLateWindow). Rewritten, the one right behind it would
+// fill the gap and chain the new encoder's frame onto the old one's after
+// all, and those further behind would repeat numbers the old source already
+// used. Such packets do reach a target after its first one: late packets
+// and resends the pacer gives every receiver of the layer
+// (passOnLatePacket, passOnMissingFrame), and repairs of mailbox drops. A
+// target's first packet is the first of whatever frame the pacer hands it
+// next, which need not be a keyframe or a whole frame (a frame goes out
+// without its late first packet), so a dropped packet can belong to the
+// first frame. That frame then cannot be decoded. A delta frame could not
+// be anyway: it references frames of the new encoder the receiver never
+// got. Only a keyframe whose first packet came late is lost: the receiver
+// waits for the next one, which it asks for, as the swap
+// (requestReplacementKeyFrame) and a layer start already did. Keeping that
+// one packet would take the codec's keyframe check in the writer, and it
+// would still fill the gap.
+//
 // The receiver's NACKs then name the continued numbers; relayRTCP maps them
-// back with sourceSequenceOffset before it looks them up in the mailbox-loss
+// back with sourceSequences before it looks them up in the mailbox-loss
 // records (target_video_loss.go, which stay in the publisher's numbering)
-// and relays them to the publisher. A publisher's resend that repairs a
+// and relays them to the publisher, except those that map behind the first
+// packet, which the target would drop. A publisher's resend that repairs a
 // mailbox drop goes through the target's writer like any other packet, so it
 // is rewritten too.
 type videoRebase struct {
@@ -393,9 +413,22 @@ type videoRebase struct {
 	started         bool
 	sequenceOffset  uint16
 	timestampOffset uint32
-	// offset is sequenceOffset for relayRTCP's goroutine, with
-	// videoRebaseStarted set once the first packet was rewritten.
-	offset atomic.Uint32
+	// first is the source sequence number of the first packet rewritten.
+	// While guarded, packets behind it are dropped: set when the stream
+	// continues a predecessor's, cleared once the source is
+	// videoRebaseGuardSpan packets past first or the target has written
+	// nothing for videoLateWindow (lastWriteAt), whichever comes first.
+	first   uint16
+	guarded bool
+	// lastWriteAt is the lossClock of the target's last write while guarded:
+	// of the first packet's rewrite, stored before the state that first
+	// publishes it, then of each packet written (wrote). A dropped packet is
+	// not a write.
+	lastWriteAt atomic.Int64
+	// state is sequenceOffset, first and guarded for relayRTCP's goroutine,
+	// with videoRebaseStarted set once the first packet was rewritten
+	// (publish, sourceSequences).
+	state atomic.Uint64
 	// scratch is audioRebase.scratch for video.
 	scratch rtp.Packet
 }
@@ -406,7 +439,35 @@ const (
 	// advances the timestamp by its real length, as for audio.
 	videoRebaseFrameTicks = 3000
 	videoRebaseClockRate  = 90000
-	videoRebaseStarted    = 1 << 16
+	// videoRebaseStarted and videoRebaseGuarded are flags of
+	// videoRebase.state, above the offset (bits 0-15) and first (16-31).
+	videoRebaseStarted = 1 << 32
+	videoRebaseGuarded = 1 << 33
+	// videoRebaseGuardSpan is how far past its first packet a swapped
+	// target's source may run before packets behind the first are written
+	// again, unless an idle target ends the guard first (videoLateWindow).
+	// Late packets are passed on only within videoRepairWindow of their
+	// frame, a few thousand packets at most, so none can be behind the first
+	// by then; past half the sequence space the modular comparison would
+	// read the source's new packets as behind it.
+	//
+	// This is what ends a busy target's guard, so a busy target must write a
+	// packet in [span, 2^15) past the first before its packets read as
+	// behind it. Its writes are less than videoLateWindow apart, and to step
+	// over the range its source would have to number 2^14 packets between
+	// two of them, none of which the target gets: over 3000 packets a
+	// second, about 30 Mbps of full packets, where the bitrate cap is 20
+	// Mbps (the pacer's catch-up sends a backlog faster, but the publisher
+	// numbered those packets at its own rate). A receiver that leaves the
+	// layer and comes back within the window is the same case. Only a
+	// publisher whose numbers jump, or one far over the cap, can do it; the
+	// target then drops its packets for at most videoLateWindow, because a
+	// dropped packet is not a write and an idle target's guard ends.
+	//
+	// The span alone does not bound the guard: a simulcast layer's target
+	// gets no packets while its receiver is on another layer, and its
+	// source's numbers run on meanwhile.
+	videoRebaseGuardSpan = 1 << 14
 	// videoRebaseSequenceStep is the step from the predecessor's newest
 	// sequence number to the new source's first one: one number is left
 	// out on purpose. The SFU strips the publisher's header extensions,
@@ -419,14 +480,34 @@ const (
 	// encoder's delta frames would be decoded against the old encoder's
 	// picture: corruption with no decode error and so no PLI, until the
 	// keyframe. With the gap the browser holds them until a keyframe, as it
-	// does after any loss, and a keyframe decodes at once. The browser's
-	// NACK for the missing number finds nothing in the NACK responder and
-	// maps to the source packet before the first one this target wrote,
-	// which its mailbox did not drop (it drops only when holding earlier
-	// packets, which it would have written first), so it is not relayed.
-	// The responder's buffer takes a step of 2 as in order.
+	// does after any loss, and a keyframe decodes at once. The gap stays
+	// empty: the target never writes a packet behind its first one
+	// (videoRebase.apply), and the one right behind it is the one that would
+	// land there. The browser's NACK for the missing number finds nothing in
+	// the NACK responder and maps to that packet, so relayRTCP does not relay
+	// it even when the target's mailbox dropped it (keepResendable). The
+	// responder's buffer takes a step of 2 as in order.
 	videoRebaseSequenceStep = 2
 )
+
+// videoLateWindow is how long a target must have written nothing before a
+// packet that seems behind the ones it wrote is taken for a new one: the
+// source's numbers having run on while the target got none (a simulcast layer
+// its receiver left and came back to). Every path that passes on an older
+// packet does so within videoRepairWindow: a late packet or a resend of a
+// missing frame within it of its frame going out (passOnLatePacket,
+// passOnMissingFrame), and the repair of a mailbox drop, recorded no later
+// than that, within it of the drop (targetVideoLoss). The pacer and the
+// target's mailbox then hold it for no bounded time: the pacer's FIFO takes up
+// to 64 frames of up to 512 packets and drains them at the publication's
+// limit, at most twice that when it catches up, so a late packet queued
+// behind a large keyframe at a low limit goes out many seconds later. So the
+// window is not counted from the packet it is late for but from the target's
+// last write: while a late packet waits in the pacer or the mailbox, the
+// packets queued ahead of it are written to the target, which is busy, not
+// idle. A target idle for the window is one whose receiver was off the layer,
+// and the pacer gave it nothing meanwhile, late packets included.
+const videoLateWindow = 2*videoRepairWindow + time.Second
 
 // lastVideoSource is lastAudioSource for video.
 func (rebase *videoRebase) lastVideoSource() *publicationTarget {
@@ -450,17 +531,43 @@ func newVideoRebase(predecessor *publicationTarget, clockRate uint32) *videoReba
 	return rebase
 }
 
+// apply returns the packet rewritten for the receiver, or nil for a packet
+// behind the first one rewritten, which must not be written (videoRebase).
 func (rebase *videoRebase) apply(packet *rtp.Packet) *rtp.Packet {
 	if !rebase.started {
 		rebase.started = true
+		rebase.first = packet.SequenceNumber
+		rebase.lastWriteAt.Store(lossClock(time.Now()))
 		if source := rebase.lastVideoSource(); source != nil {
 			last := source.lastVideo.Load()
 			rebase.sequenceOffset = uint16(last>>32) + videoRebaseSequenceStep - packet.SequenceNumber
 			ticks := rebaseGapTicks(source.lastVideoAt.Load(), time.Now(),
 				rebase.clockRate, videoRebaseClockRate, videoRebaseFrameTicks)
 			rebase.timestampOffset = uint32(last) + ticks - packet.Timestamp
+			// Only a continued stream has a gap and old numbers to keep
+			// clear; with no predecessor stream the receiver has nothing on
+			// this SSRC, and late packets of its first frame are written.
+			rebase.guarded = true
 		}
-		rebase.offset.Store(videoRebaseStarted | uint32(rebase.sequenceOffset))
+		rebase.publish()
+	} else if rebase.guarded {
+		switch ahead := packet.SequenceNumber - rebase.first; {
+		case ahead >= 1<<15:
+			// Behind the first only while a late packet can still arrive,
+			// which is while the target writes: once it has written
+			// nothing for videoLateWindow, the source ran on while it got
+			// nothing, and this is a new packet. The clock is read here
+			// only for a packet that seems behind; wrote reads it after
+			// the write, where writeVideo already does.
+			if lossClock(time.Now())-rebase.lastWriteAt.Load() < int64(videoLateWindow) {
+				return nil
+			}
+			rebase.guarded = false
+			rebase.publish()
+		case ahead >= videoRebaseGuardSpan:
+			rebase.guarded = false
+			rebase.publish()
+		}
 	}
 	// The packet is shared by every target of the publication: rewrite a
 	// copy, reused like audioRebase.scratch.
@@ -470,17 +577,59 @@ func (rebase *videoRebase) apply(packet *rtp.Packet) *rtp.Packet {
 	return &rebase.scratch
 }
 
-// sourceSequenceOffset returns what t adds to its publisher's sequence numbers
-// on the way to the receiver, so the receiver's NACKs can be mapped back.
-// It reports false while a swapped target has written nothing yet: the
-// receiver's NACKs then name the predecessor's packets, which this
-// publisher never sent.
-func (t *publicationTarget) sourceSequenceOffset() (uint16, bool) {
-	if t.videoRebase == nil {
-		return 0, true
+// wrote records that the target wrote a packet at now, which keeps the guard
+// on (lastWriteAt). Once the guard is over nothing reads the time.
+func (rebase *videoRebase) wrote(now time.Time) {
+	if rebase.guarded {
+		rebase.lastWriteAt.Store(lossClock(now))
 	}
-	offset := t.videoRebase.offset.Load()
-	return uint16(offset), offset&videoRebaseStarted != 0
+}
+
+// publish stores the rebase's numbering for relayRTCP (sourceSequences).
+func (rebase *videoRebase) publish() {
+	state := videoRebaseStarted | uint64(rebase.first)<<16 | uint64(rebase.sequenceOffset)
+	if rebase.guarded {
+		state |= videoRebaseGuarded
+	}
+	rebase.state.Store(state)
+}
+
+// sourceSequenceMap maps a receiver's video sequence numbers back to its
+// publisher's.
+type sourceSequenceMap struct {
+	// offset is what the target adds to the publisher's numbers.
+	offset uint16
+	// first is the publisher's number of the first packet the target wrote.
+	// While guarded the target writes no packet behind it (videoRebase).
+	first   uint16
+	guarded bool
+}
+
+// source returns the publisher's number for the receiver's sequence, and
+// false when it names a packet the target never writes.
+func (m sourceSequenceMap) source(sequence uint16) (uint16, bool) {
+	source := sequence - m.offset
+	return source, !m.guarded || source-m.first < 1<<15
+}
+
+// sourceSequences returns how t's receiver numbering maps back to its
+// publisher's at now, so the receiver's NACKs can be mapped back. It reports
+// false while a swapped target has written nothing yet: the receiver's NACKs
+// then name the predecessor's packets, which this publisher never sent. The
+// guard ends by the same rule as in apply, once the target has written
+// nothing for videoLateWindow, without waiting for its next packet.
+func (t *publicationTarget) sourceSequences(now time.Time) (sourceSequenceMap, bool) {
+	if t.videoRebase == nil {
+		return sourceSequenceMap{}, true
+	}
+	state := t.videoRebase.state.Load()
+	guarded := state&videoRebaseGuarded != 0 &&
+		lossClock(now)-t.videoRebase.lastWriteAt.Load() < int64(videoLateWindow)
+	return sourceSequenceMap{
+		offset:  uint16(state),
+		first:   uint16(state >> 16),
+		guarded: guarded,
+	}, state&videoRebaseStarted != 0
 }
 
 // writeVideo writes one video packet to the receiver, continuing its stream
@@ -488,23 +637,33 @@ func (t *publicationTarget) sourceSequenceOffset() (uint16, bool) {
 // swap.
 func (t *publicationTarget) writeVideo(packet *rtp.Packet) error {
 	if t.videoRebase != nil {
-		packet = t.videoRebase.apply(packet)
+		if packet = t.videoRebase.apply(packet); packet == nil {
+			return nil
+		}
 	}
 	packet = t.egress.packet(packet)
 	if err := t.track.WriteRTP(packet); err != nil {
 		return err
 	}
-	if t.hasLastVideo.Load() {
+	written := time.Now()
+	if t.videoRebase != nil {
+		t.videoRebase.wrote(written)
+	}
+	now := written.UnixNano()
+	if t.hasLastVideo.Load() && now-t.lastVideoAt.Load() < int64(videoLateWindow) {
 		// Late packets and repairs are older than what was already sent; a
 		// swap must continue after the newest one, or its first numbers would
-		// repeat ones the receiver already has.
+		// repeat ones the receiver already has. Past videoLateWindow no
+		// older packet can come, and a packet that seems behind the newest
+		// is the source's numbers having run on while the target got none:
+		// it is the newest.
 		newest := uint16(t.lastVideo.Load() >> 32)
 		if ahead := packet.SequenceNumber - newest; ahead == 0 || ahead >= 1<<15 {
 			return nil
 		}
 	}
 	t.lastVideo.Store(uint64(packet.SequenceNumber)<<32 | uint64(packet.Timestamp))
-	t.lastVideoAt.Store(time.Now().UnixNano())
+	t.lastVideoAt.Store(now)
 	if !t.hasLastVideo.Load() {
 		t.hasLastVideo.Store(true)
 		if t.videoRebase != nil {
@@ -1910,15 +2069,15 @@ type rtcpRelayScratch struct {
 	// batch time isResendable judges NACKed sequence numbers by.
 	resendTarget *publicationTarget
 	resendNow    time.Time
-	// sequenceOffset is what resendTarget adds to the publisher's sequence
-	// numbers after a swap (videoRebase). keepResendable subtracts it from
-	// every NACKed number, so the mailbox-loss records and the publisher see
-	// the publisher's own numbers.
-	sequenceOffset uint16
+	// sequences maps resendTarget's receiver numbering back to the
+	// publisher's after a swap (videoRebase). keepResendable maps every
+	// NACKed number with it, so the mailbox-loss records and the publisher
+	// see the publisher's own numbers.
+	sequences sourceSequenceMap
 }
 
 // resendNothing is the NACK filter of a swapped target that has not written
-// a packet yet (sourceSequenceOffset).
+// a packet yet (sourceSequences).
 func resendNothing(uint16) bool { return false }
 
 // isResendable reports, for a receiver's NACK, the packets only the
@@ -1978,12 +2137,12 @@ func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], rel
 			keyFrameAllowed = func() bool { return current.keyFrameRequestAllowed(now) }
 		}
 		var resendable func(uint16) bool
-		scratch.sequenceOffset = 0
+		scratch.sequences = sourceSequenceMap{}
 		if current.videoTarget != nil {
-			offset, sent := current.videoTarget.sourceSequenceOffset()
+			sequences, sent := current.videoTarget.sourceSequences(now)
 			scratch.resendTarget = current.videoTarget
 			scratch.resendNow = now
-			scratch.sequenceOffset = offset
+			scratch.sequences = sequences
 			resendable = scratch.isResendable
 			if !sent {
 				resendable = resendNothing
@@ -2117,15 +2276,18 @@ func feedbackConcernsPublisher(packets []rtcp.Packet) bool {
 }
 
 // keepResendable collects into s.kept the sequence numbers of pairs, mapped
-// back to the publisher's numbering (s.sequenceOffset), that resendable
+// back to the publisher's numbering (s.sequences), that resendable
 // accepts, in order. The receiver's pairs are never modified.
 func (s *rtcpRelayScratch) keepResendable(pairs []rtcp.NackPair, resendable func(uint16) bool) {
 	s.kept = s.kept[:0]
 	for _, pair := range pairs {
 		pair.Range(func(sequence uint16) bool {
 			// Subtracting one offset keeps the numbers ascending in RTP's
-			// modular order, which is all appendNackPairs needs.
-			if source := sequence - s.sequenceOffset; resendable(source) {
+			// modular order, which is all appendNackPairs needs. A number
+			// that maps behind a swapped target's first packet is never
+			// written to the receiver (videoRebase), so its resend would be
+			// dropped: it is not relayed even after a mailbox drop.
+			if source, writable := s.sequences.source(sequence); writable && resendable(source) {
 				s.kept = append(s.kept, source)
 			}
 			return true

@@ -15,7 +15,7 @@ import (
 
 // After a publication swap a receiver keeps its sender, SSRC and NACK
 // responder, so the new source's video continues the receiver's sequence
-// numbers and timestamps, one number past the predecessor's newest
+// numbers and timestamps past a one-number gap after the predecessor's newest
 // (videoRebaseSequenceStep), and the target reports the offset its NACKs are
 // mapped back by.
 func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
@@ -74,7 +74,7 @@ func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
 			t.Parallel()
 			target := &publicationTarget{}
 			target.continueVideoFrom(tt.predecessor(), 90000)
-			if _, sent := target.sourceSequenceOffset(); sent {
+			if _, sent := target.sourceSequences(time.Now()); sent {
 				t.Fatal("a swapped target that wrote nothing reported an offset")
 			}
 			shared := &rtp.Packet{Header: tt.packet}
@@ -86,9 +86,9 @@ func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
 			if shared.SequenceNumber != tt.packet.SequenceNumber || shared.Timestamp != tt.packet.Timestamp {
 				t.Fatal("the packet shared with other receivers was modified")
 			}
-			offset, sent := target.sourceSequenceOffset()
-			if !sent || tt.packet.SequenceNumber+offset != tt.wantSeq {
-				t.Fatalf("sourceSequenceOffset = %d, %v, want %d, true", offset, sent, tt.wantSeq-tt.packet.SequenceNumber)
+			sequences, sent := target.sourceSequences(time.Now())
+			if !sent || tt.packet.SequenceNumber+sequences.offset != tt.wantSeq {
+				t.Fatalf("sourceSequences offset = %d, %v, want %d, true", sequences.offset, sent, tt.wantSeq-tt.packet.SequenceNumber)
 			}
 			// apply reuses its copy, so keep the first packet's values.
 			firstTimestamp := out.Timestamp
@@ -142,14 +142,14 @@ func TestVideoSwapLeavesSequenceGapForSeqOnlyReferenceFinder(t *testing.T) {
 	// The receiver NACKs the skipped number. Even with a mailbox loss on
 	// the target, it maps to no packet the publisher should resend.
 	recordTestMailboxLoss(target, newSource+5)
-	offset, sent := target.sourceSequenceOffset()
+	sequences, sent := target.sourceSequences(time.Now())
 	if !sent {
 		t.Fatal("a target that wrote a packet reported no offset")
 	}
 	var scratch rtcpRelayScratch
 	scratch.resendTarget = target
 	scratch.resendNow = time.Now()
-	scratch.sequenceOffset = offset
+	scratch.sequences = sequences
 	batch := []rtcp.Packet{&rtcp.TransportLayerNack{SenderSSRC: 1, MediaSSRC: 2,
 		Nacks: rtcp.NackPairsFromSequenceNumbers([]uint16{oldNewest + 1})}}
 	if routed := scratch.route(batch, 77, scratch.isResendable, nil); len(routed) != 0 {
@@ -223,7 +223,7 @@ func TestRTCPRelayMapsSwappedReceiverNACKToSource(t *testing.T) {
 	var scratch rtcpRelayScratch
 	scratch.resendTarget = target
 	scratch.resendNow = time.Now()
-	scratch.sequenceOffset = 1000 // the receiver sees source sequence s as s+1000
+	scratch.sequences = sourceSequenceMap{offset: 1000} // the receiver sees source sequence s as s+1000
 	batch := []rtcp.Packet{&rtcp.TransportLayerNack{SenderSSRC: 1, MediaSSRC: 2,
 		Nacks: rtcp.NackPairsFromSequenceNumbers([]uint16{999, 1000, 1001, 1003})}}
 	routed := scratch.route(batch, 77, scratch.isResendable, nil)
