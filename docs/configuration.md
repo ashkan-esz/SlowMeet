@@ -118,10 +118,12 @@ What to expect from it:
   the default route, and then translate the public address to the local one
   themselves. Set `TURN_SERVER_RELAY_IP` only if that choice is wrong for your
   host. On a host that does not own `ICE_PUBLIC_IP` the SFU then gathers its
-  IPv4 candidates on that address too, since the relay delivers media for the
-  public address there. Browsers may therefore see a private address in their
-  relay candidate; that is expected. On a host that owns its public address nothing
-  is translated, whichever relay address is used.
+  IPv4 candidates only on that address, instead of the routed one, since the
+  relay delivers media for the public address there (a loopback address, or
+  one that is on no interface, is ignored for this and the routed one kept).
+  Browsers may therefore see a private address in their relay candidate; that
+  is expected. On a host that owns its public address nothing is translated,
+  whichever relay address is used.
 - **It answers from the address it was asked on.** UDP is bound on each local
   address separately at startup. After adding an address to the host, restart
   SlowMeet. An address that disappears while the relay starts is skipped with

@@ -308,7 +308,12 @@ func TestHostGatherFilter(t *testing.T) {
 		ipv6    = "2001:db8::5"
 	)
 	isLocal := func(ip net.IP) bool {
-		return ip.IsLoopback() || ip.Equal(net.ParseIP(ownIPv4))
+		for _, address := range []string{routed, docker, tunnel, ownIPv4, pinned} {
+			if ip.Equal(net.ParseIP(address)) {
+				return true
+			}
+		}
+		return ip.IsLoopback()
 	}
 	route := func(net.IP) net.IP { return net.ParseIP(routed) }
 	noRoute := func(net.IP) net.IP { return nil }
@@ -327,6 +332,13 @@ func TestHostGatherFilter(t *testing.T) {
 		{name: "1:1 NAT keeps the routed address and IPv6", public: "203.0.113.7", route: route, kept: []string{"::1", routed, ipv6}},
 		{name: "1:1 NAT with a local address keeps that one", public: "203.0.113.7", local: pinned, route: noRoute, kept: []string{"::1", pinned, ipv6}},
 		{name: "1:1 NAT without a route gathers everywhere", public: "203.0.113.7", route: noRoute, unfilter: true},
+		// TURN_SERVER_RELAY_IP accepts loopback and any IPv4 address; the
+		// agent gathers on neither one that is loopback nor one on no
+		// interface, so keeping only it would leave no IPv4 candidate.
+		{name: "1:1 NAT ignores a loopback local address", public: "203.0.113.7", local: "127.0.0.1", route: route, kept: []string{"::1", routed, ipv6}},
+		{name: "1:1 NAT ignores a local address on no interface", public: "203.0.113.7", local: "198.51.100.4", route: route, kept: []string{"::1", routed, ipv6}},
+		{name: "1:1 NAT ignores an IPv6 local address", public: "203.0.113.7", local: ipv6, route: route, kept: []string{"::1", routed, ipv6}},
+		{name: "1:1 NAT with an unusable local address and no route gathers everywhere", public: "203.0.113.7", local: "127.0.0.1", route: noRoute, unfilter: true},
 		{name: "IPv6 public address that is not local gathers everywhere", public: "2001:db8::1", route: route, unfilter: true},
 	}
 	for _, test := range tests {

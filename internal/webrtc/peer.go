@@ -419,7 +419,11 @@ func acceptRemoteCandidateIP(ip net.IP, allowLoopback bool) bool {
 //     which delivers to the local address behind the public one:
 //     localAddress when given, else the address of the route to the public
 //     one, which is also where the built-in relay translates the public
-//     address to (turnserver.routedLocalIPv4). Only IPv4 is filtered: the
+//     address to (turnserver.routedLocalIPv4). A localAddress that is not an
+//     IPv4 address of one of this host's interfaces, or is loopback, is
+//     ignored for the route: the agent gathers on neither (loopback only with
+//     a loopback public address), so keeping only it would leave no IPv4
+//     host candidate at all. Only IPv4 is filtered: the
 //     rewrite has no IPv6 mapping then, so IPv6 candidates keep their own
 //     addresses (third_party/pion-ice/gather.go:232). Without a route no
 //     address can be singled out and nothing is filtered.
@@ -436,7 +440,7 @@ func hostGatherFilter(publicAddress, localAddress net.IP, isLocal func(net.IP) b
 		return nil
 	}
 	behindNAT := localAddress
-	if behindNAT == nil {
+	if behindNAT == nil || behindNAT.To4() == nil || behindNAT.IsLoopback() || !isLocal(behindNAT) {
 		behindNAT = routeSource(publicAddress)
 	}
 	if behindNAT == nil {
