@@ -343,8 +343,9 @@ async function roster(page, expected) {
   // Tiles live under #participants (grid), #pinned-main/#pinned-filmstrip
   // (pinned or the 1:1 auto-pin layout), or #layout-parking (hidden); only
   // parked tiles are excluded from the visible roster. Departed tiles linger
-  // for ~1.2s showing "Participant left", so wait for the exact composition
-  // to settle instead of just a minimum count.
+  // for ~1.2s showing "Participant left", and a dropped connection's tile for
+  // up to 6 s showing "Reconnecting…" (tileRemovalDelayMs), so wait for the
+  // exact composition to settle instead of just a minimum count.
   await page.waitForFunction((expected) => {
     const visible = [...document.querySelectorAll("#meeting-layout-host .participant-tile")]
       .filter((tile) => !tile.closest("#layout-parking"));
@@ -1631,7 +1632,7 @@ async function scenarioEscapePriorityChain() {
 }
 
 // During a member's reconnect grace window the other browsers show the
-// "Participant left" state, then the same identity resumes without ghosts.
+// "Reconnecting…" state, then the same identity resumes without ghosts.
 async function scenarioGraceWindowChurn() {
   await setupRoom();
   const leaver = pages.get("P2");

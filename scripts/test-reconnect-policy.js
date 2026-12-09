@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { nextReconnectStep, reconnectSchedule } = require("../web/js/reconnect-policy.js");
+const { nextReconnectStep, reconnectSchedule, tileRemovalDelayMs } = require("../web/js/reconnect-policy.js");
 
 const root = path.join(__dirname, "..");
 const appSource = fs.readFileSync(path.join(root, "web/js/app.js"), "utf8");
@@ -105,8 +105,30 @@ assert.deepEqual(reconnectSchedule(0), []);
   assert.equal(client.offline, false);
 }
 
+// A departed tile: a deliberate leave keeps the short "Participant left"
+// moment; a held seat keeps the tile as reconnecting past the first retry,
+// but not past the server's hold, and never shorter than a leave.
+assert.equal(tileRemovalDelayMs(0), 1200);
+assert.equal(tileRemovalDelayMs(undefined), 1200);
+assert.equal(tileRemovalDelayMs(-5), 1200);
+assert.equal(tileRemovalDelayMs(30000), 6000, "the default 30 s hold is capped");
+assert.equal(tileRemovalDelayMs(5000), 5000, "a shorter hold is followed");
+assert.equal(tileRemovalDelayMs(1000), 1200, "a hold shorter than a leave keeps the leave's moment");
+assert.ok(tileRemovalDelayMs(30000) > nextReconnectStep(1).delayMs,
+  "the reconnecting tile must outlast the first retry's backoff");
+
 // Wiring: app.js uses the policy in its socket close handler with the
 // existing budget, and the policy script loads before app.js.
+assert.match(appSource, /tileRemovalDelayMs\(message\.reconnect_grace_ms\)/,
+  "the participant_left handler must take the tile's removal delay from tileRemovalDelayMs");
+// A held seat keeps its raised hand on the server, so the reconnecting tile
+// keeps it, and a resume into the tile takes the server's hand again.
+assert.match(appSource,
+  /if \(!reconnecting\) \{\s*element\.item\.dataset\.handRaised = "false";/,
+  "only a deliberate leave lowers the tile's hand");
+assert.match(appSource,
+  /existing\.item\.dataset\.connection = "connected";\s*\/\/[^\n]*\n\s*existing\.item\.dataset\.handRaised = String\(participant\.raised_hand === true/,
+  "a resume into a kept tile must restore the hand from participant_joined");
 assert.match(appSource, /const maxReconnectAttempts = 5;/);
 assert.match(appSource,
   /reconnectAttempts\+\+;\s*setConnection\("fair", "Reconnecting"\);\s*const reconnectStep = nextReconnectStep\(reconnectAttempts, maxReconnectAttempts\);\s*if \(reconnectStep\.offline\) \{/,

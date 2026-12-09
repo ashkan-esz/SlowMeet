@@ -327,6 +327,17 @@ says what should change. Fixing an issue means flipping that assertion.
   its status line and its last six signaling messages, and the four-person
   CI job uploads the failure folder (page state, signaling messages,
   screenshots, traces, the end of the server log) when a shard fails.
+  The first way is closed for a resume on the first retry: the server marks
+  the `participant_left` it sends for a held seat with `reconnect_grace_ms`,
+  and the other pages keep that tile as "Reconnecting…" for the grace
+  window, at most 6 s and at least the 1.2 s of a deliberate leave
+  (`tileRemovalDelayMs` in `web/js/reconnect-policy.js`). The chat says
+  the participant left only if the tile is removed, and a resume into the
+  tile adds no "joined" line. The tile keeps a raised hand, as the server
+  does for a held seat, and a resume takes the hand from its
+  `participant_joined`. A resume on a later retry (4 s and more of
+  backoff) still finds the tile gone. Whether this was the cause is
+  unproven, so the entry stays open.
 
 - **Closed, a fault of the test: `TestRouterReplacesPublicationWhenPublisherReFiresTrack`**
   failed in one `make check` on `5ef6b04` ("stale publication was not
@@ -366,7 +377,9 @@ says what should change. Fixing an issue means flipping that assertion.
   then released with nothing in its place, and media stops both ways until
   the second restart selects a pair. It recovers by itself; the triggers
   are a user's method switch or Retry during a rotation or recovery
-  restart. Not fixed. Keeping the
+  restart. Fixed in `eec1dfe`: a restart that comes before the previous one
+  selected a pair keeps the current kept-alive pair and its deadline
+  (`third_party/pion-ice/legacy_pair_test.go`, part of the patch). Keeping the
   best pair instead took the failures from 37 % to 20 % and was taken out
   again: no test could show it, and nothing in production asks for it.
 
@@ -470,8 +483,8 @@ says what should change. Fixing an issue means flipping that assertion.
   `MEDIA_E2E_RESEND_DELAY` sets the delay of the bad link in
   `resends-under-upload-loss`.
 
-- **Measured and left as it is: a resend that comes while the next frame
-  but one is arriving is dropped.** A late packet is passed on when its
+- **Fixed: a resend that came while the next frame but one was arriving
+  was dropped.** A late packet is passed on when its
   timestamp is not after the last frame that completed; one whose frame
   lies between that and the frame being put together is ignored by the
   frame buffer (`videoFrameBuffer.add`), which happens when the frame after
@@ -481,10 +494,17 @@ says what should change. Fixing an issue means flipping that assertion.
   A frame that never reached the server has no record, so the resend of
   any frame lost whole is dropped whenever it arrives before a newer frame
   completes, whether that frame is still arriving or lost its marker.
-  Sending such a packet on as a late one at once would add no delay. Counted with the busy camera, three
-  senders held at "high": once in 30 s at 10 % upload loss (of about 700
-  lost packets) and 13 times at 20 % (of about 1300). The server asks for
-  such a packet again, so it costs one resend and 100 ms each time.
+  Counted with the busy camera, three senders held at "high": once in 30 s
+  at 10 % upload loss (of about 700 lost packets) and 13 times at 20 % (of
+  about 1300). The server asked for such a packet again, so it cost one
+  resend and 100 ms each time.
+  Now a packet behind the frame in assembly is late whether or not the
+  history knows its frame, and one the history does not know goes through
+  `passOnMissingFrame` (a frame lost whole on the way up), at once, so no
+  frame is held back. Behind a keyframe in assembly only the history's
+  packets go on: the receivers start again from that keyframe.
+  `TestLateResendBehindAFrameStillArrivingIsPassedOn`. Not measured again
+  in `resends-under-upload-loss`.
 
 - **Open, measured: a shared screen changed to H.264 still stalls and is
   shrunk.** A 1920x1080 share changed from AV1 to H.264 (OpenH264, headless

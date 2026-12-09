@@ -125,6 +125,10 @@ type Message struct {
 	// already in the room (the roster replay at admission), as opposed to
 	// someone arriving now. Clients announce only arrivals in chat.
 	Replay bool `json:"replay,omitempty"`
+	// ReconnectGraceMs marks a participant_left sent when a participant's
+	// connection dropped and its seat is held for a resume: how long the
+	// server holds it. Zero for a participant that has gone.
+	ReconnectGraceMs int `json:"reconnect_grace_ms,omitempty"`
 	// Reason qualifies an ice_restart request: empty for recovery, or one of
 	// the ICERestartReason values for planned restarts.
 	Reason             string               `json:"reason,omitempty"`

@@ -714,7 +714,12 @@ func (h *Hub) disconnect(c *client) {
 	}
 	h.mu.Unlock()
 
-	left := Message{Version: ProtocolVersion, Type: TypeLeft, Participant: &c.participant}
+	// Marked as a held seat, so the room can show the participant as
+	// reconnecting instead of removing its tile before a resume can arrive.
+	left := Message{
+		Version: ProtocolVersion, Type: TypeLeft, Participant: &c.participant,
+		ReconnectGraceMs: int(timeout / time.Millisecond),
+	}
 	left.prepare()
 	for _, client := range clients {
 		_ = client.writePrepared(&left)

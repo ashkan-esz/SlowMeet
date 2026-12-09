@@ -295,10 +295,15 @@ func TestKeyFrameLateFirstPacketNotPassedOnIsNotComing(t *testing.T) {
 		feed.deliver(t, viewer, 3)
 		feed.expectKeyFrameGoneOut(t)
 	})
-	// The keyframe is lost whole and the resend of its first packet comes
-	// while the frame behind it is still arriving. Such a packet does not go
-	// through the late branch at all: the frame buffer drops it.
-	t.Run("it came behind a frame still arriving", func(t *testing.T) {
+}
+
+// A frame lost whole on the way up has its resend come while a newer frame is
+// still arriving. The packet is passed on at once, not dropped by the frame
+// buffer: it was dropped until the newer frame completed, and each time the
+// receivers waited for a second request.
+func TestLateResendBehindAFrameStillArrivingIsPassedOn(t *testing.T) {
+	t.Parallel()
+	t.Run("the first packet of a lost keyframe", func(t *testing.T) {
 		t.Parallel()
 		feed := newKeyFrameFeed(t, "viewer")
 		viewer := feed.pub.tracks["viewer"]
@@ -307,16 +312,58 @@ func TestKeyFrameLateFirstPacketNotPassedOnIsNotComing(t *testing.T) {
 		next := vp8TestFrame(12_000, 104, 2, false)
 		feed.arrive(next[0])
 		feed.arrive(keyFrame[0])
-		if len(feed.frames) != 1 {
-			t.Fatalf("frames queued = %d, want only the frame before the keyframe", len(feed.frames))
+		if len(feed.frames) != 2 {
+			t.Fatalf("frames queued = %d, want the frame before the keyframe and the keyframe's first packet", len(feed.frames))
 		}
-		feed.expectNothingOnItsWay(t, "the first packet of a lost keyframe was dropped behind a frame still arriving")
 
-		// Once that frame is complete the resends are passed on, the first
-		// packet's second copy among them.
+		// The rest of the keyframe follows it; its first packet's second
+		// copy is not passed on again.
 		feed.arrive(next[1])
 		feed.arrive(keyFrame...)
 		feed.deliver(t, viewer, 6)
+		feed.expectKeyFrameGoneOut(t)
+	})
+	// "A resend that comes while the next frame but one is arriving" in
+	// docs/network-testing.md: B is lost whole, C loses its marker and is
+	// pushed out by D, and B's resend comes while D arrives.
+	t.Run("a frame lost whole, behind one pushed out without its end", func(t *testing.T) {
+		t.Parallel()
+		feed := newKeyFrameFeed(t, "viewer")
+		viewer := feed.pub.tracks["viewer"]
+		feed.arrive(vp8TestFrame(3_000, 100, 1, false)...)
+		lost := vp8TestFrame(6_000, 101, 1, false)
+		withoutEnd := vp8TestFrame(9_000, 102, 2, false)
+		arriving := vp8TestFrame(12_000, 104, 2, false)
+		feed.arrive(withoutEnd[0])
+		feed.arrive(arriving[0])
+		queued := len(feed.frames)
+		feed.arrive(lost[0])
+		if got := len(feed.frames); got != queued+1 {
+			t.Fatalf("frames queued after the resend = %d, want %d: the resend was dropped", got, queued+1)
+		}
+		feed.arrive(lost[0])
+		if got := len(feed.frames); got != queued+1 {
+			t.Fatalf("frames queued after the resend's second copy = %d, want %d", got, queued+1)
+		}
+		feed.arrive(arriving[1])
+		feed.deliver(t, viewer, 5)
+	})
+	// Behind a keyframe in assembly a frame nobody has is of no use: the
+	// receivers start again from that keyframe.
+	t.Run("not behind a keyframe in assembly", func(t *testing.T) {
+		t.Parallel()
+		feed := newKeyFrameFeed(t, "viewer")
+		viewer := feed.pub.tracks["viewer"]
+		feed.arrive(vp8TestFrame(6_000, 100, 1, false)...)
+		lost := vp8TestFrame(9_000, 101, 1, false)
+		keyFrame := vp8TestFrame(12_000, 102, 2, true)
+		feed.arrive(keyFrame[0])
+		feed.arrive(lost[0])
+		if len(feed.frames) != 1 {
+			t.Fatalf("frames queued = %d, want only the frame before the keyframe", len(feed.frames))
+		}
+		feed.arrive(keyFrame[1])
+		feed.deliver(t, viewer, 3)
 		feed.expectKeyFrameGoneOut(t)
 	})
 }

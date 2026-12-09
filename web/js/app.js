@@ -809,7 +809,7 @@ function updateParticipantTileState(element) {
   const connectionState = element.item.dataset.connection || "connected";
   let label = "";
   if (connectionState === "left") label = "Participant left";
-  else if (connectionState === "disconnected") label = "Reconnecting…";
+  else if (connectionState === "disconnected" || connectionState === "reconnecting") label = "Reconnecting…";
   else if (cameraState === "paused") label = "Video paused to protect audio";
   else if (cameraState === "on" && !element.item.classList.contains("is-local") && !receiveVideoEnabled) {
     label = "Incoming video off for you";
@@ -893,7 +893,7 @@ function updatePeopleMedia() {
   peopleMediaNodes.forEach((node, participantID) => {
     const isLocal = participantID === localParticipantID;
     const element = participantElements.get(participantID);
-    let lines = element?.item.dataset.connection === "left"
+    let lines = element?.item.dataset.connection === "left" || element?.item.dataset.connection === "reconnecting"
       ? []
       : mediaProfile.describePublishStats(isLocal ? local : remotePublishStats.get(participantID));
     // A relayed screen line outlives the share by up to one report.
@@ -941,7 +941,7 @@ function renderPeopleList() {
     const handRaised = element.item.dataset.handRaised === "true";
     const handOrder = Number(element.item.dataset.handOrder) || 0;
     const baseState = element.item.dataset.connection === "left" ? "Left" :
-      element.item.dataset.connection === "disconnected" ? "Reconnecting" :
+      element.item.dataset.connection === "disconnected" || element.item.dataset.connection === "reconnecting" ? "Reconnecting" :
         element.item.dataset.mic === "off" ? "Muted" :
           cameraState === "incoming video off" ? "Incoming video off" :
             cameraState === "video paused" ? "Video paused" :
@@ -4457,8 +4457,9 @@ function setParticipantConnectionState(state) {
       updateParticipantAriaLabel(element);
       return;
     }
-    // A tile already leaving (pending removal) keeps its "left" state.
-    if (element.item.dataset.connection === "left") return;
+    // A tile already leaving (pending removal) keeps its "left" or
+    // "reconnecting" state.
+    if (element.item.dataset.connection === "left" || element.item.dataset.connection === "reconnecting") return;
     if (disconnected) {
       participantQualitySamples.delete(participantID);
       setParticipantQuality(element, "unknown");
@@ -5149,13 +5150,16 @@ function connectSocket(name, password) {
     }
     if (message.type === "participant" || message.type === "participant_joined") {
       const participant = message.participant;
+      // A resume into a tile still shown as reconnecting: the chat never said
+      // this participant left, so it does not say they joined either.
+      const resumed = participantElements.get(participant.id)?.item.dataset.connection === "reconnecting";
       addParticipant(participant);
       if (message.type === "participant_joined") {
         // The server replays participant_joined, marked replay, for everyone
         // already in the room right after our own participant message; only a
         // real arrival gets a chat line. A time window here used to swallow
         // people who joined within 1.5 s of us.
-        if (!message.replay) addChatSystem(`${participant.name} joined the room`);
+        if (!message.replay && !resumed) addChatSystem(`${participant.name} joined the room`);
         rebindRememberedTracks(participant.id);
       }
         if (message.type === "participant") {
@@ -5227,8 +5231,13 @@ function connectSocket(name, password) {
     }
     if (message.type === "participant_left" && message.participant?.id) {
       const leftParticipant = message.participant;
-      addChatSystem(`${leftParticipant.name || "A participant"} left the room`);
+      const leftName = leftParticipant.name || "A participant";
       const element = participantElements.get(leftParticipant.id);
+      // A dropped connection whose seat the server holds shows as
+      // reconnecting until a resume reuses the tile or the delay ends;
+      // the chat says "left" only if it ends.
+      const reconnecting = element !== undefined && message.reconnect_grace_ms > 0;
+      if (!reconnecting) addChatSystem(`${leftName} left the room`);
       if (element) {
         // Schedule the tile's removal before any of the UI updates below, so
         // an exception in one of them cannot leave a "Participant left" ghost
@@ -5236,6 +5245,7 @@ function connectSocket(name, password) {
         const removalTimer = setTimeout(() => {
           participantRemovalTimers.delete(leftParticipant.id);
           if (participantElements.get(leftParticipant.id)?.item === element.item) {
+            if (reconnecting) addChatSystem(`${leftName} left the room`);
             // The window closed without a rejoin: the dropped pin is not restored later.
             pinnedBeforeLeave.delete(leftParticipant.id);
             tileFitObserver?.unobserve(element.item);
@@ -5248,10 +5258,16 @@ function connectSocket(name, password) {
             remoteCameraLayerTracks.delete(leftParticipant.id);
             const orderIndex = participantOrder.indexOf(leftParticipant.id);
             if (orderIndex >= 0) participantOrder.splice(orderIndex, 1);
+            if (reconnecting) {
+              // The kept hand leaves with the tile.
+              normalizeRaisedHandOrders();
+              updateRaisedHandsUI();
+              renderPeopleList();
+            }
             updateParticipantCount();
             renderMeetingLayout();
           }
-        }, 1200);
+        }, tileRemovalDelayMs(message.reconnect_grace_ms));
         const previousRemovalTimer = participantRemovalTimers.get(leftParticipant.id);
         if (previousRemovalTimer) clearTimeout(previousRemovalTimer);
         participantRemovalTimers.set(leftParticipant.id, removalTimer);
@@ -5278,11 +5294,15 @@ function connectSocket(name, password) {
         remoteScreenTracks.delete(leftParticipant.id);
         element.item.classList.remove("is-speaking");
         element.item.classList.add("is-disconnected");
-        element.item.dataset.connection = "left";
-        element.item.dataset.handRaised = "false";
-        element.item.dataset.handOrder = "0";
-        normalizeRaisedHandOrders();
-        element.micIndicator.setAttribute("aria-label", `${leftParticipant.name || "A participant"} disconnected`);
+        element.item.dataset.connection = reconnecting ? "reconnecting" : "left";
+        // The server keeps a held seat's raised hand and queue place, so a
+        // reconnecting tile keeps them too; they go when the tile does.
+        if (!reconnecting) {
+          element.item.dataset.handRaised = "false";
+          element.item.dataset.handOrder = "0";
+          normalizeRaisedHandOrders();
+        }
+        element.micIndicator.setAttribute("aria-label", `${leftName} ${reconnecting ? "reconnecting" : "disconnected"}`);
         updateParticipantTileState(element);
         renderPeopleList();
       }
@@ -8032,6 +8052,9 @@ function addParticipant(participant) {
       if (participantMenuOwner?.participantID === participant.id) closeParticipantMenu(false);
       existing.item.classList.remove("is-disconnected");
       existing.item.dataset.connection = "connected";
+      // The resumed session's hand is the server's, as for a new tile.
+      existing.item.dataset.handRaised = String(participant.raised_hand === true || participant.raisedHand === true);
+      existing.item.dataset.handOrder = String(Number(participant.hand_order ?? participant.handOrder) || 0);
       existing.item.dataset.camera = "unknown";
       existing.item.dataset.mic = "unknown";
       existing.video.srcObject = null;
@@ -8059,6 +8082,7 @@ function addParticipant(participant) {
       if (reset.clearDecodeProgress) cameraDecodeProgress.delete(participant.id);
       if (reset.clearQualitySamples) participantQualitySamples.delete(participant.id);
       existing.menuTrigger.setAttribute("aria-expanded", "false");
+      updateRaisedHandsUI();
       updateParticipantTileState(existing);
       updateParticipantAriaLabel(existing);
       updateParticipantCount();

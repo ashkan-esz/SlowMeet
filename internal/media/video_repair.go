@@ -187,12 +187,19 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	// Do not wait for missing packets before forwarding a frame: retransmissions
 	// and reordered packets can follow it through the same bounded pacer queue.
 	late := frame.hasLastTimestamp && !rtpTimestampAfter(packet.Timestamp, frame.lastTimestamp)
-	// lastTimestamp is the last complete frame's, so a resend of a frame that
-	// the frame in assembly pushed out is not late by it. Such a packet is
-	// looked up in the history here as well, not dropped by add.
+	// lastTimestamp is the last complete frame's, so a packet older than the
+	// frame in assembly is not late by it. It is late all the same, and add
+	// would drop it: a resend of a frame that frame pushed out (in the
+	// history), or of a frame lost whole on the way up, which
+	// passOnMissingFrame passes on. That resend used to be dropped whenever
+	// it came before a newer frame completed: 13 times in 30 s on 20 % upload
+	// loss, each costing a second request. Behind a keyframe in assembly
+	// only the history's packets go on: the receivers start again from that
+	// keyframe, and the missing frame's packet is of no use to them.
 	behind := !late && frame.active && rtpTimestampAfter(frame.timestamp, packet.Timestamp)
 	if behind {
-		late = history.find(packet, time.Now()) != nil
+		late = history.find(packet, time.Now()) != nil ||
+			pub.keyFrameTimestamp.Load() != keyFrameStamp(frame.timestamp)
 	}
 	if late {
 		// A late packet is nearly always a resend the server asked for. The
@@ -220,7 +227,7 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	// A keyframe is recorded as arriving only by a first packet that joins
 	// the frame in assembly. A late one is recorded when it is passed on
 	// (passOnLatePacket), and one that is dropped is not recorded at all:
-	// a packet behind the frame in assembly that the history does not know
+	// a packet behind a keyframe in assembly that the history does not know
 	// is dropped by add below. Recorded on sight, the first packet of a
 	// keyframe that then never went out as one held every keyframe request
 	// on the publication back for keyFrameArrivalLimit.

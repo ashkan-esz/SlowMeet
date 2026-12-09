@@ -20,6 +20,21 @@ function reconnectSchedule(maxAttempts = 5) {
   }
 }
 
+// How long another participant's tile stays after participant_left. A
+// deliberate leave (graceMs 0) keeps the short "Participant left" moment. A
+// dropped connection whose seat the server holds (graceMs, reconnect_grace_ms)
+// keeps the tile as reconnecting for long enough to cover the first retry
+// above (2 s, plus the new socket and the join), but never past the server's
+// own hold and never shorter than the deliberate leave: a resume used to find
+// the tile already gone, so it vanished and came back on every short drop.
+const leftTileRemovalMs = 1200;
+const reconnectingTileMaxMs = 6000;
+
+function tileRemovalDelayMs(graceMs) {
+  if (!(graceMs > 0)) return leftTileRemovalMs;
+  return Math.max(leftTileRemovalMs, Math.min(graceMs, reconnectingTileMaxMs));
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { nextReconnectStep, reconnectSchedule };
+  module.exports = { nextReconnectStep, reconnectSchedule, tileRemovalDelayMs };
 }

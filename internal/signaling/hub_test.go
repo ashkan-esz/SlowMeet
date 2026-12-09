@@ -2231,6 +2231,11 @@ func TestHubDeadConnectionEntersGraceThenReclaims(t *testing.T) {
 	if left.Participant == nil || left.Participant.ID != joined.Participant.ID {
 		t.Fatalf("participant_left = %+v, want participant %q", left, joined.Participant.ID)
 	}
+	// The room is told the seat is held, so it shows the participant as
+	// reconnecting rather than removing its tile before a resume can come.
+	if left.ReconnectGraceMs != 5000 {
+		t.Fatalf("participant_left reconnect_grace_ms = %d, want the 5000 ms grace window", left.ReconnectGraceMs)
+	}
 
 	// The grace window holds the slot: the token still reclaims it.
 	reclaim := dialTestSocket(t, socketURL)
@@ -2246,6 +2251,19 @@ func TestHubDeadConnectionEntersGraceThenReclaims(t *testing.T) {
 	}
 	if got := hub.ActiveParticipants(); got != 2 {
 		t.Fatalf("active participants after reclaim = %d, want 2", got)
+	}
+
+	// A deliberate leave under the same grace window holds no seat, so its
+	// participant_left is not marked as one.
+	writeTestMessage(t, reclaim, Message{
+		Version: ProtocolVersion, Type: TypeLeave, ParticipantID: joined.Participant.ID,
+	})
+	left = waitForEvent(TypeLeft, 5*time.Second)
+	if left.Participant == nil || left.Participant.ID != joined.Participant.ID {
+		t.Fatalf("participant_left after leave = %+v, want participant %q", left, joined.Participant.ID)
+	}
+	if left.ReconnectGraceMs != 0 {
+		t.Fatalf("a deliberate leave is marked as a held seat for %d ms", left.ReconnectGraceMs)
 	}
 }
 
