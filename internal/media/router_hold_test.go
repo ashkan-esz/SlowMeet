@@ -19,7 +19,7 @@ func TestAudioRebaseContinuesSwappedStream(t *testing.T) {
 	predecessor := &publicationTarget{}
 	predecessor.lastAudio.Store(uint64(65534)<<32 | uint64(4_000_000_000))
 	predecessor.hasLastAudio.Store(true)
-	rebase := &audioRebase{predecessor: predecessor}
+	rebase := newAudioRebase(predecessor, 0)
 
 	shared := &rtp.Packet{Header: rtp.Header{SequenceNumber: 1200, Timestamp: 77}}
 	first := rebase.apply(shared)
@@ -36,7 +36,7 @@ func TestAudioRebaseContinuesSwappedStream(t *testing.T) {
 	}
 
 	// A predecessor that never wrote audio leaves the new source untouched.
-	untouched := (&audioRebase{predecessor: &publicationTarget{}}).apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 9, Timestamp: 10}})
+	untouched := newAudioRebase(&publicationTarget{}, 0).apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 9, Timestamp: 10}})
 	if untouched.SequenceNumber != 9 || untouched.Timestamp != 10 {
 		t.Fatalf("packet without a predecessor stream = seq %d ts %d, want unchanged", untouched.SequenceNumber, untouched.Timestamp)
 	}
@@ -48,7 +48,7 @@ func TestAudioRebaseContinuesSwappedStream(t *testing.T) {
 	gapped.lastAudio.Store(uint64(7)<<32 | uint64(1000))
 	gapped.hasLastAudio.Store(true)
 	gapped.lastAudioAt.Store(time.Now().Add(-2 * time.Second).UnixNano())
-	stretched := (&audioRebase{predecessor: gapped, clockRate: 48000}).apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 500, Timestamp: 42}})
+	stretched := newAudioRebase(gapped, 48000).apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 500, Timestamp: 42}})
 	if stretched.SequenceNumber != 8 {
 		t.Fatalf("sequence after a 2 s gap = %d, want 8 (continues by one)", stretched.SequenceNumber)
 	}
@@ -61,7 +61,7 @@ func TestAudioRebaseContinuesSwappedStream(t *testing.T) {
 	brief.lastAudio.Store(uint64(7)<<32 | uint64(1000))
 	brief.hasLastAudio.Store(true)
 	brief.lastAudioAt.Store(time.Now().Add(-5 * time.Millisecond).UnixNano())
-	briefPacket := (&audioRebase{predecessor: brief, clockRate: 48000}).apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 500, Timestamp: 42}})
+	briefPacket := newAudioRebase(brief, 48000).apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 500, Timestamp: 42}})
 	if advance := briefPacket.Timestamp - 1000; advance != audioRebaseFrameTicks {
 		t.Fatalf("timestamp advance after a 5 ms gap = %d, want %d", advance, audioRebaseFrameTicks)
 	}

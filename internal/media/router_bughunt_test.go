@@ -89,8 +89,8 @@ func TestAudioRebaseChainContinuesPastSilentPredecessor(t *testing.T) {
 	first := &publicationTarget{}
 	first.lastAudio.Store(uint64(100)<<32 | uint64(5000))
 	first.hasLastAudio.Store(true)
-	middle := &publicationTarget{audioRebase: &audioRebase{predecessor: first}}
-	last := &publicationTarget{audioRebase: &audioRebase{predecessor: middle}}
+	middle := &publicationTarget{audioRebase: newAudioRebase(first, 0)}
+	last := &publicationTarget{audioRebase: newAudioRebase(middle, 0)}
 
 	out := last.audioRebase.apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 7, Timestamp: 9000}})
 	if out.SequenceNumber != 101 {

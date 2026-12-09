@@ -137,7 +137,7 @@ func TestAudioRebaseReuseKeepsWrittenValues(t *testing.T) {
 	predecessor := &publicationTarget{}
 	predecessor.lastAudio.Store(uint64(65534)<<32 | uint64(4_000_000_000))
 	predecessor.hasLastAudio.Store(true)
-	rebase := &audioRebase{predecessor: predecessor}
+	rebase := newAudioRebase(predecessor, 0)
 
 	a := &rtp.Packet{Header: rtp.Header{SequenceNumber: 1200, Timestamp: 77}, Payload: []byte{1}}
 	b := &rtp.Packet{Header: rtp.Header{SequenceNumber: 1201, Timestamp: 77 + 960}, Payload: []byte{2}}
@@ -172,7 +172,7 @@ func TestAudioRebaseApplyAllocsResolved(t *testing.T) {
 	predecessor := &publicationTarget{}
 	predecessor.lastAudio.Store(uint64(10)<<32 | uint64(20))
 	predecessor.hasLastAudio.Store(true)
-	rebase := &audioRebase{predecessor: predecessor}
+	rebase := newAudioRebase(predecessor, 0)
 	p := &rtp.Packet{Header: rtp.Header{SequenceNumber: 5, Timestamp: 6}, Payload: []byte{1, 2}}
 	_ = rebase.apply(p)
 	if allocs := testing.AllocsPerRun(1000, func() { _ = rebase.apply(p) }); allocs != 0 {
