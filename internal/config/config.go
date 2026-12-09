@@ -568,6 +568,37 @@ func (c Config) validateTURNServer() error {
 	return nil
 }
 
+// ICEUDPPortsNeeded reports the size of ICE_UDP_PORT_MIN-ICE_UDP_PORT_MAX and
+// how many of its ports a full room can hold at once. needed is 0 when the
+// range does not limit the SFU: no range is set (0/0, any port), or the
+// relay-only policy, under which the SFU gathers only relay candidates and
+// their sockets bind outside the range (the forked pion/ice gather.go
+// gatherCandidatesRelay binds with net.ListenPacket on port 0 at
+// gather.go:1097, not with listenUDPInPortRange).
+//
+// Each SFU peer binds at least one host socket in the range
+// (gatherCandidatesLocal, gather.go:474) and one more per STUN URL for its
+// server-reflexive candidate (gatherCandidatesSrflx, gather.go:905); a host
+// with several gathered addresses (no ICE_PUBLIC_IP, IPv6 as well) binds
+// more. A participant can hold two peers' worth for a while: a resumed
+// participant's superseded peer stays open for a few seconds after the new
+// one is built (signaling hub reclaim), and an ICE restart keeps the
+// previous pair's port while the new session gathers
+// (third_party/README.md). A shortfall is a warning, not an error: a room is
+// rarely full with everyone reconnecting at once, and pion/ice then only
+// fails to gather the candidates it has no port for.
+func (c Config) ICEUDPPortsNeeded() (ports, needed int) {
+	if c.ICEUDPPortMin == 0 || c.ICEUDPPortMax < c.ICEUDPPortMin {
+		return 0, 0
+	}
+	ports = c.ICEUDPPortMax - c.ICEUDPPortMin + 1
+	if c.ICETransportPolicy == "relay" {
+		return ports, 0
+	}
+	socketsPerPeer := 1 + len(c.STUNServers)
+	return ports, 2 * c.MaxParticipants * socketsPerPeer
+}
+
 // minTURNServerAllocationQuota is the smallest default allocation quota, for
 // a server with a single TURN URL and no rotation.
 const minTURNServerAllocationQuota = 32

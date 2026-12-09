@@ -55,7 +55,7 @@ func TestServerICEServersMatchJoinPeer(t *testing.T) {
 
 	peer, err := webrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 		cfg.STUNServers, cfg.ServerTURNURLs(), username, password,
-		0, 0, false, cfg.ICETransportPolicy, "",
+		0, 0, false, cfg.ICETransportPolicy, "", nil,
 	)
 	if err != nil {
 		t.Fatalf("join peer: %v", err)
@@ -78,7 +78,7 @@ func TestICERestartRefreshesServerTURNCredentials(t *testing.T) {
 
 	peer, err := webrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 		cfg.STUNServers, cfg.ServerTURNURLs(), oldUser, oldPass,
-		0, 0, false, cfg.ICETransportPolicy, "",
+		0, 0, false, cfg.ICETransportPolicy, "", nil,
 	)
 	if err != nil {
 		t.Fatalf("join peer: %v", err)

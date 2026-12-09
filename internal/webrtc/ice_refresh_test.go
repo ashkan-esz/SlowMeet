@@ -9,7 +9,7 @@ func TestRefreshICEServersReplacesCredentialsAndKeepsPolicy(t *testing.T) {
 	stun := []string{"stun:stun.example.com:3478"}
 	turn := []string{"turn:turn.example.com:3478"}
 	peer, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
-		stun, turn, "old-user", "old-password", 0, 0, false, "relay", "",
+		stun, turn, "old-user", "old-password", 0, 0, false, "relay", "", nil,
 	)
 	if err != nil {
 		t.Fatalf("NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP() error = %v", err)
