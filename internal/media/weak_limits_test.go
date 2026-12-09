@@ -17,8 +17,8 @@ import (
 func TestWeakNetworkLimitsConvertToByteBudgets(t *testing.T) {
 	t.Parallel()
 	limits := Limits{MaxVideoBitrate: 100_000, MaxAudioBitrate: 24_000}
-	if got := rateForKind(pion.RTPCodecTypeAudio, limits); got != 3_000 {
-		t.Fatalf("audio byte rate at the 24kbps floor = %d, want 3000", got)
+	if got := rateForKind(pion.RTPCodecTypeAudio, limits); got != 3_000+audioHeaderAllowance {
+		t.Fatalf("audio byte rate at the 24kbps floor = %d, want 3000 plus the %d-byte header allowance", got, audioHeaderAllowance)
 	}
 	if got := rateForKind(pion.RTPCodecTypeVideo, limits); got != 12_500 {
 		t.Fatalf("video byte rate at the 100kbps floor = %d, want 12500", got)

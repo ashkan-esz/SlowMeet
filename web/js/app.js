@@ -130,6 +130,7 @@ const participantCount = document.querySelector("#participant-count");
 const participantCountBadge = document.querySelector("#participant-count-badge");
 const audioOnly = document.querySelector("#audio-only");
 const opusDTXSwitch = document.querySelector("#opus-dtx");
+const musicModeSwitch = document.querySelector("#music-mode");
 let audioOnlyPreference = readStoredValue("meeting.audioOnly") === "true";
 if (audioOnly) audioOnly.checked = audioOnlyPreference;
 const toastRegion = document.querySelector("#toast-region");
@@ -1968,6 +1969,42 @@ opusDTXSwitch?.addEventListener("change", () => {
   if (peer && renegotiationQueue) renegotiateLocalMedia().catch(() => {});
 });
 
+// Every microphone re-capture during a call (a Music mode toggle, a
+// microphone picked in Settings, a toggle that landed during the join
+// capture) runs on one chain: two overlapping replaceLocalDevice("audio")
+// calls could both swap out the same old track and leave a second, unmuted
+// track sending. Each task reads the current device and Music mode choice
+// when it runs, so the last request wins.
+let audioCaptureChain = Promise.resolve();
+function queueAudioCapture(task) {
+  audioCaptureChain = audioCaptureChain.then(task, task).catch(() => {});
+  return audioCaptureChain;
+}
+musicModeSwitch?.addEventListener("change", () => {
+  musicModeStored = String(musicModeSwitch.checked);
+  writeStoredValue("meeting.musicMode", musicModeStored);
+  refreshOpusDTXSwitch();
+  showToast(musicModeSwitch.checked
+    ? "Music mode on. Use headphones so others do not hear an echo."
+    : "Music mode off");
+  // A microphone already captured is re-captured below, so the join-time
+  // check in startWebRTC need not do it again.
+  if (localStream?.getAudioTracks().length) joinCaptureMusicMode = musicModeEffective();
+  const apply = async () => {
+    if (localStream?.getAudioTracks().length) {
+      // A fresh capture with the new constraints, on the same device and
+      // keeping the mute state; replaceTrack keeps the sender's bitrate cap.
+      await replaceLocalDevice("audio", selectedDeviceIDs.audio);
+    } else if (mediaTestStream) {
+      await runDeviceTest();
+    }
+    // Stereo and DTX reach the encoder through the next remote description
+    // (applyRemoteSDPChoices), so a live call renegotiates once now.
+    if (peer && renegotiationQueue) await renegotiateLocalMedia();
+  };
+  queueAudioCapture(apply);
+});
+
 function setSelfViewVisibility(visible, notify = true) {
   selfViewVisible = Boolean(visible);
   meetingViewState.showSelfView = selfViewVisible;
@@ -2397,7 +2434,7 @@ const mutedSpeechWarningRepeatIntervalMs = 10000;
 let hostLimits = {
   maxVideoBitrate: 500000,
   maxVideoFPS: 30,
-  maxAudioBitrate: 96000,
+  maxAudioBitrate: 256000,
   maxVideoQuality: "high",
   // The tallest camera resolution the server allows, and screen share's own
   // ceilings. A screen ceiling of 0 means the server set none: screen share
@@ -2424,8 +2461,19 @@ let simulcastEnabled = false;
 // configuration. See opus-dtx.js for how the choice reaches the encoder.
 let opusDTXStored = readStoredValue("meeting.opusDtx");
 let opusDTXServerDefault = null;
+// Music mode for this participant's outgoing audio: stereo Opus, the
+// microphone captured without voice processing, and DTX forced off (quiet
+// passages of music must not be cut). See music-mode.js.
+let musicModeStored = readStoredValue("meeting.musicMode");
+// The Music mode choice the latest join or reconnect capture was opened with.
+let joinCaptureMusicMode = null;
+
+function musicModeEffective() {
+  return window.SlowMeetMusicMode.isOn(musicModeStored);
+}
 
 function opusDTXEffective() {
+  if (musicModeEffective()) return false;
   return window.SlowMeetOpusDTX.effectivePreference(opusDTXStored, opusDTXServerDefault);
 }
 
@@ -2434,9 +2482,18 @@ function applyOpusDTXChoice(sdp) {
 }
 
 function refreshOpusDTXSwitch() {
-  if (opusDTXSwitch) opusDTXSwitch.checked = opusDTXEffective() === true;
+  if (opusDTXSwitch) {
+    opusDTXSwitch.checked = opusDTXEffective() === true;
+    // Music mode keeps silence suppression off; the switch shows that.
+    opusDTXSwitch.disabled = musicModeEffective();
+  }
 }
 refreshOpusDTXSwitch();
+if (musicModeSwitch) musicModeSwitch.checked = musicModeEffective();
+
+function applyMusicModeChoice(sdp) {
+  return window.SlowMeetMusicMode.applyStereoSend(sdp, musicModeEffective());
+}
 
 // Video codec for this participant's outgoing camera and screen video (see
 // video-codec.js). The server allows a list and names a default, the room can
@@ -2566,7 +2623,15 @@ function applyVideoCodecChoice(sdp) {
 }
 
 function applyRemoteSDPChoices(sdp) {
-  return applyVideoCodecChoice(applyOpusDTXChoice(sdp));
+  return applyVideoCodecChoice(applyMusicModeChoice(applyOpusDTXChoice(sdp)));
+}
+
+// What this browser declares about receiving, applied to every description
+// it creates before it is set: it decodes Opus in stereo (music-mode.js).
+// A description the rewrite leaves unchanged is passed through as it is.
+function applyLocalSDPChoices(description) {
+  const sdp = window.SlowMeetMusicMode.addStereoReceive(description.sdp);
+  return sdp === description.sdp ? description : { type: description.type, sdp };
 }
 
 function videoCodecNoteText() {
@@ -3164,7 +3229,7 @@ function isUnavailableDeviceError(error) {
 function audioCaptureConstraints(deviceID) {
   return {
     audio: {
-      echoCancellation: { ideal: true },
+      ...(musicModeEffective() ? window.SlowMeetMusicMode.captureConstraints() : { echoCancellation: { ideal: true } }),
       ...(deviceID ? { deviceId: { exact: deviceID } } : {})
     }
   };
@@ -3175,7 +3240,8 @@ function audioProcessingSettings(track) {
   return {
     echoCancellation: typeof settings.echoCancellation === "boolean" ? settings.echoCancellation : null,
     noiseSuppression: typeof settings.noiseSuppression === "boolean" ? settings.noiseSuppression : null,
-    autoGainControl: typeof settings.autoGainControl === "boolean" ? settings.autoGainControl : null
+    autoGainControl: typeof settings.autoGainControl === "boolean" ? settings.autoGainControl : null,
+    channelCount: Number.isFinite(settings.channelCount) ? settings.channelCount : null
   };
 }
 
@@ -3353,7 +3419,7 @@ async function runDeviceTest() {
     const audioStream = await navigator.mediaDevices.getUserMedia(audioCaptureConstraints(selectedDeviceIDs.audio))
       .catch((error) => {
         if (!selectedDeviceIDs.audio || !isUnavailableDeviceError(error)) throw error;
-        return navigator.mediaDevices.getUserMedia({ audio: true });
+        return navigator.mediaDevices.getUserMedia(audioCaptureConstraints());
       });
     if (mediaTestStream !== testStream) {
       audioStream.getTracks().forEach((track) => track.stop());
@@ -3392,7 +3458,10 @@ stopMediaTest.addEventListener("click", () => {
   stopDeviceTest();
   deviceTestStatus.textContent = "Device test stopped.";
 });
-settingsMic?.addEventListener("change", () => replaceLocalDevice("audio", settingsMic.value));
+settingsMic?.addEventListener("change", () => {
+  const deviceID = settingsMic.value;
+  queueAudioCapture(() => replaceLocalDevice("audio", deviceID));
+});
 settingsCamera?.addEventListener("change", () => replaceLocalDevice("video", settingsCamera.value));
 settingsSpeaker?.addEventListener("change", () => setSpeakerOutput(settingsSpeaker.value));
 navigator.mediaDevices?.addEventListener?.("devicechange", refreshDeviceSelectors);
@@ -5321,7 +5390,7 @@ async function startWebRTC() {
         throw new Error("stale WebRTC connection");
       }
       if (currentPeer.signalingState !== "stable") return false;
-      const offer = await currentPeer.createOffer();
+      const offer = applyLocalSDPChoices(await currentPeer.createOffer());
       if (!isCurrentWebRTC(generation, currentPeer, currentSocket)) {
         throw new Error("stale WebRTC connection");
       }
@@ -5376,6 +5445,7 @@ async function startWebRTC() {
       return true;
     };
     try {
+      joinCaptureMusicMode = musicModeEffective();
       const audioStream = await getUserMediaWithDeviceFallback(
         "audio",
         selectedDeviceIDs.audio,
@@ -5459,6 +5529,12 @@ async function startWebRTC() {
     statsTimer = setInterval(updateDiagnostics, 1000);
     await renegotiateLocalMedia();
     if (cameraSender && cameraSenderPeer === currentPeer) cameraSenderNegotiated = true;
+    // Music mode toggled while the join capture was open: the switch found no
+    // microphone to re-capture, so the capture still has the old constraints.
+    if (isCurrentWebRTC(generation, currentPeer, currentSocket) &&
+        localStream?.getAudioTracks().length && musicModeEffective() !== joinCaptureMusicMode) {
+      queueAudioCapture(() => replaceLocalDevice("audio", selectedDeviceIDs.audio));
+    }
   } catch (error) {
     showStatus(`Media unavailable: ${error.message}`);
     // A failed media setup leaves a live signaling socket with no peer
@@ -7314,7 +7390,7 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
       `Requested: ${requestedLabel}; effective: ${requested.name} ` +
       `${Math.round(width)}x${Math.round(height)} / ` +
       `${fps} FPS / ${videoQuality.formatDataRate(bitrate)} video / ` +
-      `${videoQuality.formatDataRate(audioBitrate)} audio (${selectedAudioUploadQuality})`;
+      `${videoQuality.formatDataRate(audioBitrate)} ${musicModeEffective() ? "stereo " : ""}audio (${selectedAudioUploadQuality})`;
   }
   // Every profile pass, the ladder's steps included, refreshes what the
   // Bandwidth rows show under Automatic.
@@ -8424,7 +8500,7 @@ function handleWebRTCMessage(message, generation = socketGeneration) {
         currentPeer.addIceCandidate(candidate).catch((error) => {
           console.warn("Dropping unusable queued ICE candidate", error);
         })));
-      const answer = await currentPeer.createAnswer();
+      const answer = applyLocalSDPChoices(await currentPeer.createAnswer());
       await currentPeer.setLocalDescription(answer);
       reconcileCameraSimulcast(currentPeer);
       if (!isCurrentWebRTC(generation, currentPeer, currentSocket)) return;

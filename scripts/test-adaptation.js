@@ -634,7 +634,12 @@ for (const [choice, profileAudio, hostMax, want] of [
   ["best", 24000, 48000, 48000],
   ["bogus", 32000, 96000, 32000],
   [null, 48000, 96000, 48000],
-  ["best", 24000, undefined, 96000]
+  ["best", 24000, undefined, 96000],
+  ["studio", 24000, 256000, 128000],
+  ["max", 24000, 256000, 256000],
+  ["max", 96000, 96000, 96000],
+  ["studio", 24000, 96000, 96000],
+  ["max", 24000, undefined, 256000]
 ]) {
   const got = resolveAudioUploadBitrate(choice, profileAudio, hostMax);
   if (got !== want) {

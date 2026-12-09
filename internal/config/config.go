@@ -191,7 +191,7 @@ func LoadFromEnv() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	maxAudioBitrate, err := envInt("MAX_AUDIO_BITRATE", 96000)
+	maxAudioBitrate, err := envInt("MAX_AUDIO_BITRATE", 256000)
 	if err != nil {
 		return Config{}, err
 	}

@@ -360,8 +360,8 @@ func TestRateForKindConvertsConfiguredBitsToBytes(t *testing.T) {
 	if got := rateForKind(pion.RTPCodecTypeVideo, limits); got != 100_000 {
 		t.Fatalf("video byte rate = %d, want 100000", got)
 	}
-	if got := rateForKind(pion.RTPCodecTypeAudio, limits); got != 12_000 {
-		t.Fatalf("audio byte rate = %d, want 12000", got)
+	if got := rateForKind(pion.RTPCodecTypeAudio, limits); got != 12_000+audioHeaderAllowance {
+		t.Fatalf("audio byte rate = %d, want 12000 plus the %d-byte header allowance", got, audioHeaderAllowance)
 	}
 	if got := rateForKind(pion.RTPCodecTypeVideo, Limits{}); got != 0 {
 		t.Fatalf("zero video limit byte rate = %d, want 0", got)

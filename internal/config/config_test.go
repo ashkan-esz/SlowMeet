@@ -54,7 +54,7 @@ func TestLoadFromEnvAppliesDefaults(t *testing.T) {
 	if cfg.MaxVideoFPS != 60 {
 		t.Fatalf("unexpected maximum FPS: %+v", cfg)
 	}
-	if cfg.MaxAudioBitrate != 96000 {
+	if cfg.MaxAudioBitrate != 256000 {
 		t.Fatalf("unexpected maximum audio bitrate: %+v", cfg)
 	}
 	if cfg.ICEUDPPortMin != 50000 || cfg.ICEUDPPortMax != 50100 {

@@ -524,13 +524,17 @@ function applyServerDefaults(profile, defaults, enabled) {
 
 // Fixed outgoing audio bitrates a participant can pick, independent of the
 // video upload quality. "auto" is not listed: it keeps the audio bitrate the
-// video profile (or the host default) carries.
+// video profile (or the host default) carries. Studio and Max are meant for
+// music, sent in stereo with Music mode (music-mode.js); for speech, Opus is
+// already transparent at Best.
 const audioUploadQualityBitrates = Object.freeze({
   low: 24000,
   standard: 32000,
   good: 48000,
   high: 64000,
-  best: 96000
+  best: 96000,
+  studio: 128000,
+  max: 256000
 });
 
 function isAudioUploadQuality(choice) {

@@ -318,7 +318,7 @@ for (const call of remoteDescriptions) {
   assert.match(call, /sdp: applyRemoteSDPChoices\(message\.sdp\)/,
     "every remote description goes through the codec and DTX choices");
 }
-assert.match(appSource, /function applyRemoteSDPChoices\(sdp\) \{\s*return applyVideoCodecChoice\(applyOpusDTXChoice\(sdp\)\);/);
+assert.match(appSource, /function applyRemoteSDPChoices\(sdp\) \{\s*return applyVideoCodecChoice\(applyMusicModeChoice\(applyOpusDTXChoice\(sdp\)\)\);/);
 assert.match(appSource, /function applyVideoCodecChoice\(sdp\) \{\s*videoCodecDescribed = videoCodecApplied;\s*return window\.SlowMeetVideoCodec\.preferVideoCodec\(sdp, videoCodecApplied\);/);
 assert.match(appSource, /if \(peer && renegotiationQueue && sendingVideo\(\)\) renegotiateLocalMedia\(\)/,
   "a codec change renegotiates only for a participant who is sending video");
