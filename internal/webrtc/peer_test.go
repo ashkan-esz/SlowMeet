@@ -351,7 +351,7 @@ func TestNewPeerDropsRemoteCandidatesThatCannotBeAPeer(t *testing.T) {
 			}
 
 			// The agent adds each candidate on a goroutine of its own (the
-			// forked ice agent.go:995), so wait for the kept ones and then
+			// forked ice agent.go:1002), so wait for the kept ones and then
 			// give a dropped one the same time to show up.
 			remote := func() map[string]bool {
 				seen := map[string]bool{}

@@ -90,15 +90,21 @@ const (
 	// description exists, so a misbehaving client cannot queue without bound.
 	maxPendingCandidates = 512
 
-	// maxRemoteCandidatesPerGeneration bounds the candidates a client trickles
-	// once its remote description is applied. The ICE agent pairs each one
-	// with every local candidate and keeps sending Binding Requests to all of
-	// them until a pair is selected (the forked ice agent.go:808
-	// pingAllCandidates), so an unbounded stream would aim STUN traffic from
-	// the media port at any address the client names. A browser trickles
-	// about 10 to 30 per ICE generation even when multi-homed, dual-stack and
-	// with three TURN transports, and the unbundled first offer of the
-	// default "balanced" bundle policy can double that.
+	// maxRemoteCandidatesPerGeneration refuses trickled candidates past this
+	// many once the remote description is applied, with an error to the
+	// client and one log line per generation. It is only that early refusal.
+	// The bound on the STUN traffic the media port sends (every remote
+	// candidate is paired and probed until a pair is selected) is the ICE
+	// agent's own per-generation budget (third_party/pion-ice
+	// remote_candidate_budget.go). That budget also covers what this counter
+	// cannot: candidates queued before the description and applied after it,
+	// the a=candidate lines of each offer and answer, resolved mDNS names and
+	// peer-reflexive sources. The agent counts after de-duplication, which
+	// the hub cannot do: a browser's renegotiation SDP repeats every
+	// candidate it has already trickled. A browser trickles about 10 to 30 per ICE
+	// generation even when multi-homed, dual-stack and with three TURN
+	// transports, and the unbundled first offer of the default "balanced"
+	// bundle policy can double that; the agent's budget is the same 100.
 	maxRemoteCandidatesPerGeneration = 100
 
 	// Failed meeting-password attempts are throttled per client IP to slow
@@ -2246,8 +2252,9 @@ var errTooManyRemoteCandidates = errors.New("too many ICE candidates")
 // description just applied. A new fragment is an ICE restart: pion detects a
 // browser-initiated one the same way (pion webrtc peerconnection.go:1377,
 // haveRemoteCredentialsChange) and the agent's Restart discards the previous
-// generation's remote candidates (the forked ice agent.go:2154), so the
-// trickle count starts over. The caller holds negotiationMu.
+// generation's remote candidates (the forked ice agent.go:2163), so the
+// trickle count starts over, as does the agent's own candidate budget. The
+// caller holds negotiationMu.
 func (c *client) noteRemoteICEGeneration(sdp string) {
 	ufrag := sdpICEUfrag(sdp)
 	if ufrag == "" || ufrag == c.remoteICEUfrag {

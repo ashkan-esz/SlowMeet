@@ -39,7 +39,7 @@ build: ## Build the application binary
 
 test: ## Run all Go tests with the race detector
 	$(GO) test -race ./...
-	cd third_party/pion-ice && $(GO) test -race -run Legacy .
+	cd third_party/pion-ice && $(GO) test -race -run 'Legacy|RemoteCandidateBudget' .
 
 cover: ## Run Go tests with a coverage report
 	$(GO) test -race -coverprofile=coverage.out ./...
@@ -102,7 +102,7 @@ test-plain-relay-probe: ## Test the plain-relay probe verdict, memory, and suspe
 	$(NODE) scripts/test-plain-relay-probe.js
 
 .PHONY: test-pion-ice-patch
-test-pion-ice-patch: ## Run upstream pion/ice's tests and the make-before-break guards against third_party/pion-ice
+test-pion-ice-patch: ## Run upstream pion/ice's tests and the patch's guard tests against third_party/pion-ice
 	scripts/test-pion-ice-patch.sh
 
 .PHONY: test-relay-rotation-e2e

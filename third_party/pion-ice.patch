@@ -1,6 +1,6 @@
 diff -ruN a/agent.go b/agent.go
---- a/agent.go	2026-12-09 02:56:48.095675666 +0330
-+++ b/agent.go	2026-12-09 02:56:48.276200896 +0330
+--- a/agent.go	2026-12-10 03:03:34.415058547 +0330
++++ b/agent.go	2026-12-10 03:03:34.467542991 +0330
 @@ -129,6 +129,14 @@
  
  	selectedPair atomic.Value // *CandidatePair
@@ -48,7 +48,20 @@ diff -ruN a/agent.go b/agent.go
  	// Signal connected: notify any Connect() calls waiting on onConnected
  	a.onConnectedOnce.Do(func() { close(a.onConnected) })
  
-@@ -2026,6 +2045,10 @@
+@@ -1305,6 +1324,12 @@
+ 		}
+ 	}
+ 
++	// SlowMeet patch: bound the remote candidates of one ICE generation; see
++	// remote_candidate_budget.go.
++	if !a.remoteCandidateBudgetAllows(cand) {
++		return false
++	}
++
+ 	// RFC 8838 §11.4: If a trickled candidate is redundant with an existing
+ 	// peer-reflexive candidate (same transport address), prefer the signaled
+ 	// candidate and replace the peer-reflexive one.
+@@ -2026,6 +2051,10 @@
  	var remoteCandidate Candidate
  	if err := a.loop.Run(local.context(), func(context.Context) {
  		remoteCandidate = a.findRemoteCandidate(local.NetworkType(), remote)
@@ -59,7 +72,7 @@ diff -ruN a/agent.go b/agent.go
  		if remoteCandidate == nil && a.lite && a.remoteLite {
  			// with no connectivity checks, a multi-candidate ICE-lite peer cannot
  			// discover that the the other peer emitted a packet from another
-@@ -2172,6 +2195,9 @@
+@@ -2172,6 +2201,9 @@
  		a.checklist = make([]*CandidatePair, 0)
  		a.pairsByID = make(map[uint64]*CandidatePair)
  		a.pendingBindingRequests = make([]bindingRequest, 0)
@@ -71,7 +84,7 @@ diff -ruN a/agent.go b/agent.go
  		a.setSelector()
 diff -ruN a/legacy_pair.go b/legacy_pair.go
 --- a/legacy_pair.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair.go	2026-12-09 02:56:48.275773657 +0330
++++ b/legacy_pair.go	2026-12-10 03:03:34.467144856 +0330
 @@ -0,0 +1,151 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -226,7 +239,7 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 +}
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair_test.go	2026-12-09 02:56:48.276155300 +0330
++++ b/legacy_pair_test.go	2026-12-10 03:03:34.467168050 +0330
 @@ -0,0 +1,250 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -478,9 +491,286 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +		wg.Wait()
 +	}
 +}
+diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
+--- a/remote_candidate_budget.go	1970-01-01 03:30:00.000000000 +0330
++++ b/remote_candidate_budget.go	2026-12-10 03:03:34.467523194 +0330
+@@ -0,0 +1,77 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++package ice
++
++// Upstream accepts every remote candidate that passes the IP filter and is not
++// an exact duplicate (addRemoteCandidate, agent.go:1314). Each one is paired
++// with every local candidate of its network type, and until a pair is
++// selected both selectors call pingAllCandidates (selection.go:84 and :366,
++// agent.go:815) on every check tick, which sends up to maxBindingRequests+1
++// Binding Requests per pair. The remote decides how long that lasts: it can
++// simply never complete ICE. So one signaling peer could aim STUN traffic
++// from the media port at as many addresses as it can name: in the candidate
++// lines of each offer or answer (pion/webrtc v4.2.23 peerconnection.go:1390
++// adds every one), in trickled candidates, in resolved mDNS names, and as
++// peer-reflexive sources (agent.go:1959).
++//
++// The budget below bounds the remote candidates held in one ICE generation,
++// whichever way they arrived. It is applied after the IP filter and the
++// duplicate check, so a candidate repeated by a renegotiation (a browser's
++// description repeats every candidate it has already trickled for the same
++// ufrag) is still accepted and never takes a second slot. The count is taken
++// from the candidate set itself, so it starts over whenever the set is
++// cleared by deleteAllCandidates: in Restart (agent.go:2208), which starts the
++// next generation, on the move to Failed (agent.go:779), and on Close. The
++// legacy pair's remote candidate is detached from the set before Restart
++// clears it (legacy_pair.go:58), so a make-before-break restart does not
++// charge it to the new generation.
++//
++// Peer-reflexive candidates have a separate, smaller allowance. They come only
++// from Binding Requests that passed the short-term credential check, so their
++// address is the request's source, and a real NAT rebinding must still get
++// its candidate when the signaled budget is used up.
++const (
++	// A browser signals about 10 to 30 candidates per ICE generation, even
++	// multi-homed and dual-stack with three TURN transports; the unbundled
++	// first offer of the "balanced" bundle policy can double that.
++	maxSignaledRemoteCandidates = 100
++	// About one per local socket of the remote behind a NAT, plus rebinding.
++	maxPeerReflexiveRemoteCandidates = 16
++)
++
++// remoteCandidateBudgetAllows (agent loop) reports whether cand, which is not
++// in the remote candidate set yet, fits in the current generation's budget.
++func (a *Agent) remoteCandidateBudgetAllows(cand Candidate) bool {
++	peerReflexive := cand.Type() == CandidateTypePeerReflexive
++	limit := maxSignaledRemoteCandidates
++	if peerReflexive {
++		limit = maxPeerReflexiveRemoteCandidates
++	}
++
++	held := 0
++	for _, set := range a.remoteCandidates {
++		for _, candidate := range set {
++			if (candidate.Type() == CandidateTypePeerReflexive) == peerReflexive {
++				held++
++			}
++		}
++	}
++	if held < limit {
++		return true
++	}
++
++	// Debug, not Warn: the remote controls how many candidates are refused
++	// (about 1,500 per 64 KiB offer), and each would be one log line.
++	a.log.Debugf("Ignoring remote candidate %s: %d %s remote candidates already held in this ICE generation",
++		cand, held, remoteCandidateBudgetClass(peerReflexive))
++
++	return false
++}
++
++func remoteCandidateBudgetClass(peerReflexive bool) string {
++	if peerReflexive {
++		return "peer-reflexive"
++	}
++
++	return "signaled"
++}
+diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
+--- a/remote_candidate_budget_test.go	1970-01-01 03:30:00.000000000 +0330
++++ b/remote_candidate_budget_test.go	2026-12-10 03:03:34.467068814 +0330
+@@ -0,0 +1,192 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++//go:build !js
++
++package ice
++
++// Guard tests for remote_candidate_budget.go. Like legacy_pair_test.go they
++// use no upstream test helpers, so they run in this directory on their own
++// (go test -run 'Legacy|RemoteCandidateBudget' .) and next to upstream's own
++// suite (scripts/test-pion-ice-patch.sh).
++
++import (
++	"testing"
++)
++
++func budgetTestHost(t *testing.T, port int) Candidate {
++	t.Helper()
++	cand, err := NewCandidateHost(&CandidateHostConfig{
++		Network: "udp", Address: "198.51.100.7", Port: port, Component: 1,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	return cand
++}
++
++func budgetTestPrflx(t *testing.T, port int) Candidate {
++	t.Helper()
++	cand, err := NewCandidatePeerReflexive(&CandidatePeerReflexiveConfig{
++		Network: "udp", Address: "198.51.100.7", Port: port, Component: 1,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	return cand
++}
++
++// budgetTestAdd adds each candidate on the agent loop, the way every remote
++// candidate path does, and returns how many were accepted.
++func budgetTestAdd(t *testing.T, agent *Agent, candidates ...Candidate) int {
++	t.Helper()
++	accepted := 0
++	legacyTestOnLoop(t, agent, func() {
++		for _, cand := range candidates {
++			if agent.addRemoteCandidate(cand) {
++				accepted++
++			}
++		}
++	})
++
++	return accepted
++}
++
++// budgetTestHeld returns the remote candidates and candidate pairs the agent
++// holds.
++func budgetTestHeld(t *testing.T, agent *Agent) (candidates, pairs int) {
++	t.Helper()
++	legacyTestOnLoop(t, agent, func() {
++		for _, set := range agent.remoteCandidates {
++			candidates += len(set)
++		}
++		pairs = len(agent.checklist)
++	})
++
++	return candidates, pairs
++}
++
++// budgetTestLocal gives the agent one local candidate, so every accepted
++// remote candidate also creates a pair, as on a gathering agent.
++func budgetTestLocal(t *testing.T, agent *Agent) {
++	t.Helper()
++	local, err := NewCandidateHost(&CandidateHostConfig{
++		Network: "udp", Address: "192.0.2.1", Port: 9, Component: 1,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	legacyTestOnLoop(t, agent, func() {
++		agent.localCandidates[NetworkTypeUDP4] = append(agent.localCandidates[NetworkTypeUDP4], local)
++	})
++}
++
++func budgetTestHosts(t *testing.T, firstPort, count int) []Candidate {
++	t.Helper()
++	candidates := make([]Candidate, 0, count)
++	for i := range count {
++		candidates = append(candidates, budgetTestHost(t, firstPort+i))
++	}
++
++	return candidates
++}
++
++// Every remote candidate is paired and probed with STUN until a pair is
++// selected, so one ICE generation holds a bounded number of them however
++// many the remote signals. Repeats of held candidates are still accepted: a
++// browser's renegotiation answer repeats every candidate it already trickled.
++func TestRemoteCandidateBudgetCapsSignaledCandidates(t *testing.T) {
++	agent := legacyTestAgent(t)
++	budgetTestLocal(t, agent)
++	signaled := budgetTestHosts(t, 10000, maxSignaledRemoteCandidates+50)
++
++	if got := budgetTestAdd(t, agent, signaled...); got != maxSignaledRemoteCandidates {
++		t.Fatalf("accepted %d signaled candidates, want %d", got, maxSignaledRemoteCandidates)
++	}
++	if candidates, pairs := budgetTestHeld(t, agent); candidates != maxSignaledRemoteCandidates ||
++		pairs != maxSignaledRemoteCandidates {
++		t.Fatalf("held %d remote candidates and %d pairs, want %d of each",
++			candidates, pairs, maxSignaledRemoteCandidates)
++	}
++
++	// A renegotiation repeating the held candidates is not refused.
++	repeat := budgetTestHosts(t, 10000, 30)
++	if got := budgetTestAdd(t, agent, repeat...); got != len(repeat) {
++		t.Fatalf("accepted %d of %d repeated candidates, want all", got, len(repeat))
++	}
++	if got := budgetTestAdd(t, agent, budgetTestHost(t, 10000+maxSignaledRemoteCandidates)); got != 0 {
++		t.Fatal("a candidate refused for the budget was accepted when signaled again")
++	}
++
++	// Peer-reflexive candidates have their own allowance, so a NAT rebinding
++	// still gets its candidate once the signaled budget is used up.
++	prflx := make([]Candidate, 0, maxPeerReflexiveRemoteCandidates+4)
++	for i := range maxPeerReflexiveRemoteCandidates + 4 {
++		prflx = append(prflx, budgetTestPrflx(t, 20000+i))
++	}
++	if got := budgetTestAdd(t, agent, prflx...); got != maxPeerReflexiveRemoteCandidates {
++		t.Fatalf("accepted %d peer-reflexive candidates, want %d", got, maxPeerReflexiveRemoteCandidates)
++	}
++	want := maxSignaledRemoteCandidates + maxPeerReflexiveRemoteCandidates
++	if candidates, pairs := budgetTestHeld(t, agent); candidates != want || pairs != want {
++		t.Fatalf("held %d remote candidates and %d pairs, want %d of each", candidates, pairs, want)
++	}
++}
++
++// A signaled candidate that replaces a peer-reflexive one (RFC 8838 11.4)
++// frees the peer-reflexive slot.
++func TestRemoteCandidateBudgetFreesReplacedPeerReflexiveSlot(t *testing.T) {
++	agent := legacyTestAgent(t)
++	prflx := make([]Candidate, 0, maxPeerReflexiveRemoteCandidates)
++	for i := range maxPeerReflexiveRemoteCandidates {
++		prflx = append(prflx, budgetTestPrflx(t, 20000+i))
++	}
++	if got := budgetTestAdd(t, agent, prflx...); got != maxPeerReflexiveRemoteCandidates {
++		t.Fatalf("accepted %d peer-reflexive candidates, want %d", got, maxPeerReflexiveRemoteCandidates)
++	}
++	if got := budgetTestAdd(t, agent, budgetTestPrflx(t, 30000)); got != 0 {
++		t.Fatal("a peer-reflexive candidate past the allowance was accepted")
++	}
++
++	// The signaled candidate for the first peer-reflexive address replaces it.
++	if got := budgetTestAdd(t, agent, budgetTestHost(t, 20000)); got != 1 {
++		t.Fatal("the signaled candidate for a peer-reflexive address was refused")
++	}
++	if got := budgetTestAdd(t, agent, budgetTestPrflx(t, 30000)); got != 1 {
++		t.Fatal("a peer-reflexive candidate was refused after one of the allowance was replaced")
++	}
++}
++
++// The budget is per ICE generation: Restart, which starts the next one, frees
++// it. The legacy pair kept across a make-before-break restart is detached
++// from the candidate set, so it does not use a slot of the new generation.
++func TestRemoteCandidateBudgetStartsOverOnRestart(t *testing.T) {
++	agent := legacyTestAgent(t)
++	pair, _ := legacyTestSelectPair(t, agent, nil)
++	// The selected pair's remote candidate holds one slot.
++	if got := budgetTestAdd(t, agent, budgetTestHosts(t, 10000, maxSignaledRemoteCandidates)...); got !=
++		maxSignaledRemoteCandidates-1 {
++		t.Fatalf("accepted %d signaled candidates next to the selected pair, want %d",
++			got, maxSignaledRemoteCandidates-1)
++	}
++
++	if err := agent.Restart("", ""); err != nil {
++		t.Fatal(err)
++	}
++	if got := agent.legacyPair.Load(); got != pair {
++		t.Fatalf("legacy pair after the restart = %v, want the pair selected before it", got)
++	}
++	if candidates, _ := budgetTestHeld(t, agent); candidates != 0 {
++		t.Fatalf("held %d remote candidates after a restart, want 0", candidates)
++	}
++
++	// The same addresses again, now for the new generation, all fit.
++	if got := budgetTestAdd(t, agent, budgetTestHosts(t, 10000, maxSignaledRemoteCandidates)...); got !=
++		maxSignaledRemoteCandidates {
++		t.Fatalf("accepted %d signaled candidates after a restart, want %d", got, maxSignaledRemoteCandidates)
++	}
++	if got := budgetTestAdd(t, agent, budgetTestHost(t, 10000+maxSignaledRemoteCandidates)); got != 0 {
++		t.Fatal("the new generation accepted a candidate past the budget")
++	}
++}
 diff -ruN a/transport.go b/transport.go
---- a/transport.go	2026-12-09 02:56:48.256026504 +0330
-+++ b/transport.go	2026-12-09 02:56:48.275807270 +0330
+--- a/transport.go	2026-12-10 03:03:34.450663571 +0330
++++ b/transport.go	2026-12-10 03:03:34.467088070 +0330
 @@ -156,6 +156,11 @@
  
  	pair := c.agent.getSelectedPair()
