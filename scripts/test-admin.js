@@ -51,7 +51,7 @@ assert.equal(bitrateFromByteRate('0.1'), 800, 'the payload is rounded to a whole
 assert.ok(Number.isNaN(bitrateFromByteRate('abc')), 'invalid text is left for validation to reject');
 assert.equal(bitrateFromByteRate('-1'), -1, 'a negative rate is left for validation to reject');
 // The audio bitrates the meeting offers are whole numbers of kB/s.
-[[24000, '3'], [32000, '4'], [48000, '6'], [64000, '8'], [96000, '12']].forEach(([bits, text]) => {
+[[24000, '3'], [32000, '4'], [48000, '6'], [64000, '8'], [96000, '12'], [128000, '16'], [256000, '32']].forEach(([bits, text]) => {
   assert.equal(displayByteRate(bits), text);
   assert.equal(bitrateFromByteRate(text), bits);
 });
@@ -62,7 +62,7 @@ assert.equal(bitrateFromField(displayByteRate(64000), 64000), 64000);
 assert.equal(bitrateFromField('12.2', 96450), 97600, "an edited field uses the typed kB/s value");
 // Round trip: server value in bits/s -> shown kB/s -> saved bits/s, unchanged.
 // These are the server defaults, the limits and the page's own initial values.
-[0, 1, 100, 24000, 32000, 48000, 64000, 96000, 96450, 100000, 250000, 500000, 512000, 1000000, 1500000,
+[0, 1, 100, 24000, 32000, 48000, 64000, 96000, 96450, 100000, 128000, 250000, 256000, 500000, 512000, 1000000, 1500000,
   2500000, 3000000, 8000000, 20000000].forEach((bits) => {
   assert.equal(bitrateFromField(displayByteRate(bits), bits), bits, `${bits} bits/s survives load and save`);
 });
@@ -290,7 +290,7 @@ const rateInputs = {
   "default-screen-bitrate": {min: "0", max: "1000", value: 0},
   "max-screen-bitrate": {min: "12.5", max: "1000", value: 3000000},
   "default-audio-bitrate": {min: "0.125", value: 32000},
-  "audio-bitrate": {min: "0.125", value: 96000}
+  "audio-bitrate": {min: "0.125", value: 256000}
 };
 Object.entries(rateInputs).forEach(([id, expected]) => {
   const tag = adminMarkup.match(new RegExp(`<input id="${id}"[^>]*>(<span[^>]*>([^<]*)</span>)?`));

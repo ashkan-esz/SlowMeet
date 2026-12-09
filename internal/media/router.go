@@ -1756,6 +1756,16 @@ func (r *Router) currentLimits() Limits {
 	return r.limits
 }
 
+// audioHeaderAllowance is the RTP overhead, in bytes per second, the audio
+// limiter admits on top of MaxAudioBitrate. Browsers apply the audio ceiling
+// (the sender's maxBitrate) to the Opus payload alone, while the limiter
+// counts whole RTP packets: at 50 packets a second of 20 ms frames, a 12-byte
+// header and up to 28 bytes of extensions (audio level, transport-wide
+// sequence number, mid) each. Without it, a participant sending at exactly
+// the ceiling (Max at a 256 kbps ceiling, Low at the 24 kbps floor) would lose
+// a steady share of its packets once the burst credit ran out.
+const audioHeaderAllowance = 50 * (12 + 28)
+
 func rateForKind(kind pion.RTPCodecType, limits Limits) int {
 	bitrate := limits.MaxVideoBitrate
 	if kind == pion.RTPCodecTypeAudio {
@@ -1765,6 +1775,9 @@ func rateForKind(kind pion.RTPCodecType, limits Limits) int {
 		return 0
 	}
 	bytesPerSecond := bitrate / 8
+	if kind == pion.RTPCodecTypeAudio {
+		return bytesPerSecond + audioHeaderAllowance
+	}
 	if bytesPerSecond == 0 {
 		return 1
 	}

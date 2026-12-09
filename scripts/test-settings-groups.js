@@ -54,7 +54,7 @@ const bandwidthMarkup = indexSource.slice(bandwidthAt, indexSource.indexOf('data
 for (const id of [
   "profile", "camera-quality", "video-codec", "audio-upload-quality",
   "video-fps-cap", "video-bitrate-cap", "screen-fps-cap", "screen-bitrate-cap", "receive-quality",
-  "audio-only", "opus-dtx", "self-view",
+  "audio-only", "opus-dtx", "music-mode", "self-view",
   "video-codec-note",
   "bandwidth-camera-title", "bandwidth-screen-title", "bandwidth-audio-title", "bandwidth-view-title"
 ]) {

@@ -1120,6 +1120,17 @@ html:has(.meeting-shell:not([hidden])) #root {
 .people-list__name { min-width: 0; overflow: hidden; color: var(--lm-text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .people-list__name small, .people-list__state { color: var(--lm-text-dim); font-size: 10px; }
 .people-list__state { flex: 0 0 auto; }
+/* What each participant uploads: one block per stream, the kind and rate on
+   top and the profile below. The block takes the row's full width; the name
+   grows from nothing, so a long name shrinks rather than wrapping the state. */
+.people-list__item { flex-wrap: wrap; row-gap: 6px; }
+.people-list__name { flex: 1 1 0; }
+.people-list__media { display: grid; flex: 1 0 100%; gap: 4px; min-width: 0; }
+.people-list__media[hidden] { display: none; }
+.people-list__stream { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; min-width: 0; padding: 4px 8px; background: var(--lm-surface-2); border-radius: var(--lm-r-sm); font-size: 10px; line-height: 1.4; }
+.people-list__stream-title { color: var(--lm-text); font-weight: 600; }
+.people-list__stream-rate { color: var(--lm-text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.people-list__stream-detail { grid-column: 1 / -1; min-width: 0; overflow: hidden; color: var(--lm-text-dim); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .switch-row small, .setting-note, .chat-message__meta { color: var(--lm-text-dim); }
 .switch-row input:focus-visible + .switch { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
 .switch-row input:checked + .switch { background: var(--lm-accent); }

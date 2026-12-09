@@ -217,8 +217,9 @@
             </section>
             <section class="settings-card-group" aria-labelledby="bandwidth-audio-title"><h4 id="bandwidth-audio-title" class="settings-card-group__title">Audio</h4>
             <div class="settings-card" role="group" aria-labelledby="bandwidth-audio-title">
-            <div class="setting-line"><label for="audio-upload-quality">Upload quality</label><select id="audio-upload-quality" aria-describedby="audio-upload-quality-help" data-picker="row"><option value="auto">Automatic</option><option value="low">Low · 3 kB/s</option><option value="standard">Standard · 4 kB/s</option><option value="good">Good · 6 kB/s</option><option value="high">High · 8 kB/s</option><option value="best">Best · 12 kB/s</option></select></div><p id="audio-upload-quality-help" class="setting-note">Automatic follows the video setting. The host may cap it lower.</p>
+            <div class="setting-line"><label for="audio-upload-quality">Upload quality</label><select id="audio-upload-quality" aria-describedby="audio-upload-quality-help" data-picker="row"><option value="auto">Automatic</option><option value="low">Low · 3 kB/s</option><option value="standard">Standard · 4 kB/s</option><option value="good">Good · 6 kB/s</option><option value="high">High · 8 kB/s</option><option value="best">Best · 12 kB/s</option><option value="studio">Studio · 16 kB/s</option><option value="max">Max · 32 kB/s</option></select></div><p id="audio-upload-quality-help" class="setting-note">Automatic follows the video setting. Studio and Max suit music. The host may cap it lower.</p>
             <label class="switch-row" for="opus-dtx"><span><strong>Silence suppression</strong><small id="opus-dtx-help">Sends almost nothing while you are quiet. Turn off if others hear your voice cutting in and out.</small></span><input id="opus-dtx" type="checkbox" autocomplete="off" aria-describedby="opus-dtx-help"><span class="switch" aria-hidden="true"></span></label>
+            <label class="switch-row" for="music-mode"><span><strong>Music mode</strong><small id="music-mode-help">Stereo, without echo cancelling or noise filtering, so instruments sound natural. Use headphones, and pick Studio or Max above.</small></span><input id="music-mode" type="checkbox" autocomplete="off" aria-describedby="music-mode-help"><span class="switch" aria-hidden="true"></span></label>
             <label class="switch-row" for="audio-only"><span><strong>Protect audio</strong><small id="audio-only-help">Turns off your outgoing camera; active screen sharing stops.</small></span><input id="audio-only" type="checkbox" autocomplete="off" aria-describedby="audio-only-help"><span class="switch" aria-hidden="true"></span></label>
             </div>
             </section>
@@ -343,7 +344,9 @@
   <script defer src="/js/muted-speech-warning.js"></script>
   <script defer src="/js/connection-methods.js"></script>
   <script defer src="/js/opus-dtx.js"></script>
+  <script defer src="/js/music-mode.js"></script>
   <script defer src="/js/video-quality.js"></script>
+  <script defer src="/js/media-profile.js"></script>
   <script defer src="/js/video-codec.js"></script>
   <script defer src="/js/relay-rotation.js"></script>
   <script defer src="/js/plain-relay-probe.js"></script>

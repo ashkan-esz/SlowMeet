@@ -510,10 +510,18 @@ video RTP to the bitrate ceiling and forwards complete frames only; it drops
 whole frames when the FPS ceiling or a full pacing queue requires it.
 Screen-share senders adapt to the configured bitrate and FPS limits, reducing
 frame rate before resolution to preserve text sharpness. `MAX_AUDIO_BITRATE`
-sets the separate audio ceiling.
+sets the separate audio ceiling. Participants choose their own audio upload
+quality up to it: Best (96 kbps) is the most speech needs, Studio (128 kbps)
+and Max (256 kbps) are for music, sent in stereo when the participant turns on
+Music mode, which also captures the microphone without echo cancellation, noise
+suppression or automatic gain control and keeps Opus DTX off. The server's audio
+limiter allows the RTP headers on top of this ceiling, so a stream sent at
+exactly the ceiling is not clipped. Hosts that keep an older `.env` or saved
+configuration with `MAX_AUDIO_BITRATE=96000` must raise it to 256000 to offer
+Studio and Max.
 The built-in `very-good` profile is 720p at 60 FPS and `ultra` is 1080p at
 30 FPS. The starter settings allow both with a 3 Mbps video ceiling, a 60 FPS
-ceiling, and a 96 kbps audio ceiling.
+ceiling, and a 256 kbps audio ceiling.
 
 #### Camera and screen-share defaults and ceilings
 
