@@ -948,6 +948,7 @@ function renderPeopleList() {
     state.textContent = handRaised
       ? `${baseState}, Hand raised${raisedCount > 1 && handOrder > 0 ? ` #${handOrder}` : ""}`
       : baseState;
+    row.classList.toggle("is-hand-raised", handRaised);
     row.append(name, state);
     if (hiddenParticipantIDs.has(participantID)) {
       const showTile = document.createElement("button");

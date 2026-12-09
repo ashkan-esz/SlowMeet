@@ -4883,3 +4883,47 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
 
 /* Persian script needs a little more line height than Latin. */
 .chat-message__body { line-height: 1.55; }
+
+/* Design review, second pass. */
+
+/* The reactions picker lives inside the toolbar, whose stacking context sat
+   below the toast layer, so "You're muted" covered half the emoji on phones.
+   While the picker is open the toolbar rises above toasts. */
+.meeting-toolbar:has(.emoji-picker--toolbar.is-open) { z-index: calc(var(--lm-z-toast) + 1); }
+
+/* A raised hand takes the tile's top-left corner; the status chip moves
+   beside it instead of underneath. */
+#meeting-layout-host .participant-tile.has-raised-hand .participant-state {
+  inset-inline-start: 64px;
+  max-width: calc(100% - 128px);
+}
+
+/* People list: a raised hand stands out instead of trailing as grey text. */
+.people-list__item.is-hand-raised .people-list__state {
+  color: var(--lm-warning);
+  font-weight: 650;
+}
+.people-list__item.is-hand-raised .people-list__state::before {
+  content: "✋" / "";
+  margin-inline-end: 5px;
+}
+
+/* Your own name tag matches everyone else's size in the grid (an old
+   self-view rule shrank it to 10px once others joined). */
+#meeting-layout-host:not([data-debug-density="compact"]) .participant-grid.has-remote .participant-tile.is-local .participant-name { font-size: 13px; }
+#meeting-layout-host:not([data-debug-density="compact"]) .participant-grid.has-remote .participant-tile.is-local[data-camera="off"] .participant-name,
+#meeting-layout-host:not([data-debug-density="compact"]) .participant-grid.has-remote .participant-tile.is-local[data-camera="paused"] .participant-name { font-size: 14px; }
+
+/* "Connection method: Automatic" repeated the picker right below it; it stays
+   for screen readers and scripts, but is no longer shown twice. */
+#connection-preference {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
