@@ -130,7 +130,7 @@ func TestVideoRebaseGuardOnlyWhileNeeded(t *testing.T) {
 		if got := recorder.written(); !slices.Equal(got, []uint16{500, 499}) {
 			t.Fatalf("receiver got %v, want both packets in the source's numbering", got)
 		}
-		if sequences, _ := target.sourceSequences(); sequences.guarded {
+		if sequences, _ := target.sourceSequences(time.Now()); sequences.guarded {
 			t.Fatal("a target that continues no stream guards its first packet")
 		}
 	})
@@ -152,7 +152,7 @@ func TestVideoRebaseGuardOnlyWhileNeeded(t *testing.T) {
 		if got := recorder.written(); len(got) != sent {
 			t.Fatalf("receiver got %d of %d packets of a stream running past half the sequence space", len(got), sent)
 		}
-		if sequences, _ := target.sourceSequences(); sequences.guarded {
+		if sequences, _ := target.sourceSequences(time.Now()); sequences.guarded {
 			t.Fatal("the guard outlived videoRebaseGuardSpan")
 		}
 	})
@@ -180,7 +180,7 @@ func TestRTCPRelayDropsNACKBehindSwappedTargetFirstPacket(t *testing.T) {
 	for _, sequence := range []uint16{newSource - 1, newSource - 2, newSource + 5} {
 		recordTestMailboxLoss(target, sequence)
 	}
-	sequences, sent := target.sourceSequences()
+	sequences, sent := target.sourceSequences(time.Now())
 	if !sent {
 		t.Fatal("a target that wrote a packet reported no numbering")
 	}
@@ -201,5 +201,116 @@ func TestRTCPRelayDropsNACKBehindSwappedTargetFirstPacket(t *testing.T) {
 	}
 	if want := []uint16{newSource + 5}; !slices.Equal(named, want) {
 		t.Fatalf("relayed NACK names source sequences %v, want %v", named, want)
+	}
+}
+
+// backdateVideoRebase moves a swapped target's first write d into the past,
+// as if the target had then got no packets for d.
+func backdateVideoRebase(target *publicationTarget, d time.Duration) {
+	target.videoRebase.firstAt.Add(-int64(d))
+}
+
+// A simulcast layer's target gets no packets while its receiver is on
+// another layer, and the source's numbers run on. When the receiver comes
+// back to the layer once the source is more than half the sequence space
+// past the target's first packet, its packets only look behind the first:
+// no late packet can arrive that long after it. They are written, keyframes
+// included, and the receiver's NACKs for them are relayed. The guard used to
+// end only on a packet 2^14 to 2^15 past the first, so the receiver got no
+// video on the layer until the source's numbers wrapped, minutes later.
+func TestVideoRebaseGuardEndsAfterIdleTarget(t *testing.T) {
+	t.Parallel()
+	// Variables, so the sums below wrap as uint16.
+	oldNewest, first := uint16(100), uint16(1000)
+	resumed := first + 40000
+	target, recorder := newRecordingVideoTarget(t)
+	target.continueVideoFrom(swappedPredecessor(oldNewest), 90000)
+	for i := range uint16(3000) {
+		if err := target.writeVideo(&rtp.Packet{Header: rtp.Header{SequenceNumber: first + i, Timestamp: 5}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The receiver was on another layer for a few minutes.
+	backdateVideoRebase(target, 3*time.Minute)
+	target.lastVideoAt.Add(-int64(3 * time.Minute))
+	for i := range uint16(5000) {
+		if err := target.writeVideo(&rtp.Packet{Header: rtp.Header{SequenceNumber: resumed + i, Timestamp: 7}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(recorder.written()); got != 8000 {
+		t.Fatalf("receiver got %d of 8000 packets, want every packet after its return to the layer", got)
+	}
+	offset := oldNewest + videoRebaseSequenceStep - first
+	if newest, want := uint16(target.lastVideo.Load()>>32), resumed+4999+offset; newest != want {
+		t.Fatalf("recorded newest %d, want %d", newest, want)
+	}
+
+	// The mailbox dropped a packet after the return; the receiver NACKs it.
+	lost := resumed + 6000
+	recordTestMailboxLoss(target, lost)
+	sequences, sent := target.sourceSequences(time.Now())
+	if !sent || sequences.guarded {
+		t.Fatalf("sourceSequences = %+v, %v; want the guard over", sequences, sent)
+	}
+	var scratch rtcpRelayScratch
+	scratch.resendTarget = target
+	scratch.resendNow = time.Now()
+	scratch.sequences = sequences
+	batch := []rtcp.Packet{&rtcp.TransportLayerNack{SenderSSRC: 1, MediaSSRC: 2,
+		Nacks: rtcp.NackPairsFromSequenceNumbers([]uint16{lost + offset})}}
+	routed := scratch.route(batch, 77, scratch.isResendable, nil)
+	if len(routed) != 1 {
+		t.Fatalf("routed %d packets, want the NACK for the dropped packet", len(routed))
+	}
+	if named := routed[0].(*rtcp.TransportLayerNack).Nacks[0].PacketList(); !slices.Equal(named, []uint16{lost}) {
+		t.Fatalf("relayed NACK names source sequences %v, want [%d]", named, lost)
+	}
+}
+
+// relayRTCP ends the guard on the clock as apply does, without waiting for
+// the target to write: a NACK that arrives before the target's next packet
+// is judged as that packet will be.
+func TestVideoRebaseSourceSequencesGuardEndsWithoutPackets(t *testing.T) {
+	t.Parallel()
+	target, _ := newRecordingVideoTarget(t)
+	target.continueVideoFrom(swappedPredecessor(100), 90000)
+	if err := target.writeVideo(&rtp.Packet{Header: rtp.Header{SequenceNumber: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	if sequences, _ := target.sourceSequences(time.Now()); !sequences.guarded {
+		t.Fatal("a freshly swapped target is not guarded")
+	}
+	if sequences, _ := target.sourceSequences(time.Now().Add(videoLateWindow)); sequences.guarded {
+		t.Fatal("the guard outlived videoLateWindow")
+	}
+}
+
+// A target that writes nothing for a while (its receiver on another simulcast
+// layer) comes back to a source that ran 2^15 or more past the newest packet
+// it recorded. Those packets are the newest: a swap then must continue after
+// them, not after the stale one, or its numbers would land on ones the
+// receiver already has. Within videoLateWindow an older packet is still a
+// late one and is not recorded.
+func TestWriteVideoRecordsNewestAfterIdle(t *testing.T) {
+	t.Parallel()
+	target, _ := newRecordingVideoTarget(t)
+	write := func(sequence uint16) {
+		t.Helper()
+		if err := target.writeVideo(&rtp.Packet{Header: rtp.Header{SequenceNumber: sequence}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newest := func() uint16 { return uint16(target.lastVideo.Load() >> 32) }
+	write(100)
+	write(99) // a late packet
+	if got := newest(); got != 100 {
+		t.Fatalf("recorded newest %d after a late packet, want 100", got)
+	}
+	target.lastVideoAt.Add(-int64(videoLateWindow))
+	write(100 + 40000)
+	write(100 + 40001)
+	if got := newest(); got != 100+40001 {
+		t.Fatalf("recorded newest %d after the target came back, want %d", got, 100+40001)
 	}
 }

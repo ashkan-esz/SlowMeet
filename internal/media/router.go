@@ -378,7 +378,8 @@ func (t *publicationTarget) continueAudioFrom(predecessor *publicationTarget, cl
 // (videoRebaseSequenceStep), keeps both working.
 //
 // A packet of the new source behind the first one the target wrote is
-// dropped, not written (apply). Rewritten, the one right behind it would
+// dropped, not written (apply), while one can still arrive late
+// (videoLateWindow). Rewritten, the one right behind it would
 // fill the gap and chain the new encoder's frame onto the old one's after
 // all, and those further behind would repeat numbers the old source already
 // used. Such packets do reach a target after its first one: late packets
@@ -412,9 +413,13 @@ type videoRebase struct {
 	// first is the source sequence number of the first packet rewritten.
 	// While guarded, packets behind it are dropped: set when the stream
 	// continues a predecessor's, cleared once the source is
-	// videoRebaseGuardSpan packets past first.
+	// videoRebaseGuardSpan packets past first or videoLateWindow has passed
+	// since firstAt, whichever comes first.
 	first   uint16
 	guarded bool
+	// firstAt is the lossClock of the first packet's rewrite, stored before
+	// the state that first publishes it.
+	firstAt atomic.Int64
 	// state is sequenceOffset, first and guarded for relayRTCP's goroutine,
 	// with videoRebaseStarted set once the first packet was rewritten
 	// (publish, sourceSequences).
@@ -434,11 +439,14 @@ const (
 	videoRebaseStarted = 1 << 32
 	videoRebaseGuarded = 1 << 33
 	// videoRebaseGuardSpan is how far past its first packet a swapped
-	// target's source must run before packets behind the first are written
-	// again. Late packets are passed on only within videoRepairWindow of
-	// their frame, a few thousand packets at most, so none can be behind the
-	// first by then; past half the sequence space the modular comparison
-	// would read the source's new packets as behind it.
+	// target's source may run before packets behind the first are written
+	// again, unless videoLateWindow ends the guard first. Late packets are
+	// passed on only within videoRepairWindow of their frame, a few thousand
+	// packets at most, so none can be behind the first by then; past half
+	// the sequence space the modular comparison would read the source's new
+	// packets as behind it. The span alone does not bound the guard: a
+	// simulcast layer's target gets no packets while its receiver is on
+	// another layer, and its source's numbers run on meanwhile.
 	videoRebaseGuardSpan = 1 << 14
 	// videoRebaseSequenceStep is the step from the predecessor's newest
 	// sequence number to the new source's first one: one number is left
@@ -461,6 +469,19 @@ const (
 	// responder's buffer takes a step of 2 as in order.
 	videoRebaseSequenceStep = 2
 )
+
+// videoLateWindow bounds how long after a packet went to a target an older
+// packet of the same source can still reach that target. Every path that
+// writes an older packet ends within videoRepairWindow: a late packet or a
+// resend of a missing frame is passed on within it of its frame going out
+// (passOnLatePacket, passOnMissingFrame), and a mailbox drop, recorded no
+// later than that, is repaired within it of the drop (targetVideoLoss). The
+// second is for the pacer and the mailbox. Past the window, order by
+// sequence number says nothing about the target's packets: one that seems
+// behind is the source's numbers having run on while the target got none (a
+// simulcast layer its receiver left and came back to). The window is far
+// shorter than the source takes to run 2^15 packets (6500 a second).
+const videoLateWindow = 2*videoRepairWindow + time.Second
 
 // lastVideoSource is lastAudioSource for video.
 func (rebase *videoRebase) lastVideoSource() *publicationTarget {
@@ -490,6 +511,7 @@ func (rebase *videoRebase) apply(packet *rtp.Packet) *rtp.Packet {
 	if !rebase.started {
 		rebase.started = true
 		rebase.first = packet.SequenceNumber
+		rebase.firstAt.Store(lossClock(time.Now()))
 		if source := rebase.lastVideoSource(); source != nil {
 			last := source.lastVideo.Load()
 			rebase.sequenceOffset = uint16(last>>32) + videoRebaseSequenceStep - packet.SequenceNumber
@@ -505,7 +527,15 @@ func (rebase *videoRebase) apply(packet *rtp.Packet) *rtp.Packet {
 	} else if rebase.guarded {
 		switch ahead := packet.SequenceNumber - rebase.first; {
 		case ahead >= 1<<15:
-			return nil
+			// Behind the first only while a late packet can still arrive:
+			// later the source ran on while the target got nothing, and
+			// this is a new packet (videoLateWindow). The clock is read
+			// only here, so in-order packets do not pay for it.
+			if lossClock(time.Now())-rebase.firstAt.Load() < int64(videoLateWindow) {
+				return nil
+			}
+			rebase.guarded = false
+			rebase.publish()
 		case ahead >= videoRebaseGuardSpan:
 			rebase.guarded = false
 			rebase.publish()
@@ -547,18 +577,22 @@ func (m sourceSequenceMap) source(sequence uint16) (uint16, bool) {
 }
 
 // sourceSequences returns how t's receiver numbering maps back to its
-// publisher's, so the receiver's NACKs can be mapped back. It reports false
-// while a swapped target has written nothing yet: the receiver's NACKs then
-// name the predecessor's packets, which this publisher never sent.
-func (t *publicationTarget) sourceSequences() (sourceSequenceMap, bool) {
+// publisher's at now, so the receiver's NACKs can be mapped back. It reports
+// false while a swapped target has written nothing yet: the receiver's NACKs
+// then name the predecessor's packets, which this publisher never sent. The
+// guard ends at the same time as in apply, whether or not the target has
+// written a packet since (videoLateWindow).
+func (t *publicationTarget) sourceSequences(now time.Time) (sourceSequenceMap, bool) {
 	if t.videoRebase == nil {
 		return sourceSequenceMap{}, true
 	}
 	state := t.videoRebase.state.Load()
+	guarded := state&videoRebaseGuarded != 0 &&
+		lossClock(now)-t.videoRebase.firstAt.Load() < int64(videoLateWindow)
 	return sourceSequenceMap{
 		offset:  uint16(state),
 		first:   uint16(state >> 16),
-		guarded: state&videoRebaseGuarded != 0,
+		guarded: guarded,
 	}, state&videoRebaseStarted != 0
 }
 
@@ -575,17 +609,21 @@ func (t *publicationTarget) writeVideo(packet *rtp.Packet) error {
 	if err := t.track.WriteRTP(packet); err != nil {
 		return err
 	}
-	if t.hasLastVideo.Load() {
+	now := time.Now().UnixNano()
+	if t.hasLastVideo.Load() && now-t.lastVideoAt.Load() < int64(videoLateWindow) {
 		// Late packets and repairs are older than what was already sent; a
 		// swap must continue after the newest one, or its first numbers would
-		// repeat ones the receiver already has.
+		// repeat ones the receiver already has. Past videoLateWindow no
+		// older packet can come, and a packet that seems behind the newest
+		// is the source's numbers having run on while the target got none:
+		// it is the newest.
 		newest := uint16(t.lastVideo.Load() >> 32)
 		if ahead := packet.SequenceNumber - newest; ahead == 0 || ahead >= 1<<15 {
 			return nil
 		}
 	}
 	t.lastVideo.Store(uint64(packet.SequenceNumber)<<32 | uint64(packet.Timestamp))
-	t.lastVideoAt.Store(time.Now().UnixNano())
+	t.lastVideoAt.Store(now)
 	if !t.hasLastVideo.Load() {
 		t.hasLastVideo.Store(true)
 		if t.videoRebase != nil {
@@ -2061,7 +2099,7 @@ func relayRTCP(sender *pion.RTPSender, route *atomic.Pointer[feedbackRoute], rel
 		var resendable func(uint16) bool
 		scratch.sequences = sourceSequenceMap{}
 		if current.videoTarget != nil {
-			sequences, sent := current.videoTarget.sourceSequences()
+			sequences, sent := current.videoTarget.sourceSequences(now)
 			scratch.resendTarget = current.videoTarget
 			scratch.resendNow = now
 			scratch.sequences = sequences

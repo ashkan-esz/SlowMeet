@@ -74,7 +74,7 @@ func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
 			t.Parallel()
 			target := &publicationTarget{}
 			target.continueVideoFrom(tt.predecessor(), 90000)
-			if _, sent := target.sourceSequences(); sent {
+			if _, sent := target.sourceSequences(time.Now()); sent {
 				t.Fatal("a swapped target that wrote nothing reported an offset")
 			}
 			shared := &rtp.Packet{Header: tt.packet}
@@ -86,7 +86,7 @@ func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
 			if shared.SequenceNumber != tt.packet.SequenceNumber || shared.Timestamp != tt.packet.Timestamp {
 				t.Fatal("the packet shared with other receivers was modified")
 			}
-			sequences, sent := target.sourceSequences()
+			sequences, sent := target.sourceSequences(time.Now())
 			if !sent || tt.packet.SequenceNumber+sequences.offset != tt.wantSeq {
 				t.Fatalf("sourceSequences offset = %d, %v, want %d, true", sequences.offset, sent, tt.wantSeq-tt.packet.SequenceNumber)
 			}
@@ -142,7 +142,7 @@ func TestVideoSwapLeavesSequenceGapForSeqOnlyReferenceFinder(t *testing.T) {
 	// The receiver NACKs the skipped number. Even with a mailbox loss on
 	// the target, it maps to no packet the publisher should resend.
 	recordTestMailboxLoss(target, newSource+5)
-	sequences, sent := target.sourceSequences()
+	sequences, sent := target.sourceSequences(time.Now())
 	if !sent {
 		t.Fatal("a target that wrote a packet reported no offset")
 	}
