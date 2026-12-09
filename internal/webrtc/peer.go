@@ -285,13 +285,25 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 	if ipv4Only {
 		settingEngine.SetNetworkTypes([]pion.NetworkType{pion.NetworkTypeUDP4})
 	}
+	// Every remote candidate the agent accepts is paired with each local
+	// candidate and probed with STUN Binding Requests from the media port, so
+	// a client could otherwise aim them at any address. The filter covers
+	// trickled candidates, those inside an offer or answer, resolved mDNS
+	// names and peer-reflexive sources alike (the forked ice agent.go:1307
+	// addRemoteCandidate checks shouldAcceptRemoteCandidate, agent.go:1382,
+	// on every path). A loopback public address is the single-host and netns
+	// test setup, where loopback candidates are the real ones.
+	publicAddress := net.ParseIP(publicIP)
+	allowLoopback := publicAddress != nil && publicAddress.IsLoopback()
+	settingEngine.SetRemoteIPFilter(func(remoteIP net.IP) bool {
+		return acceptRemoteCandidateIP(remoteIP, allowLoopback)
+	})
 	if publicIP != "" && configuration.ICETransportPolicy != pion.ICETransportPolicyRelay {
 		// The 1:1 host-candidate rewrite only applies when the agent gathers
 		// host candidates; under ICETransportPolicyRelay pion rejects the
 		// combination ("address rewrite for host candidate ineffective"), and
 		// a relay-only deployment sources its public address from the TURN
 		// server's relayed candidates instead.
-		publicAddress := net.ParseIP(publicIP)
 		if publicAddress == nil {
 			return nil, fmt.Errorf("ICE public IP must be a valid IP address")
 		}
@@ -358,6 +370,25 @@ func (p *Peer) streamLimitReached(kind string, streams int64) {
 }
 
 // localInterfaceHasIP reports whether ip is assigned to a local interface.
+// acceptRemoteCandidateIP reports whether a remote ICE candidate address can
+// belong to a browser at all. Unspecified, multicast and broadcast addresses
+// are never a unicast peer, and link-local ones (169.254.0.0/16 with the cloud
+// metadata service, fe80::/10) are not reachable across a router; probing
+// them only sends Binding Requests into the server's own network segment.
+// Loopback is this host itself, a peer only when the SFU is advertised there.
+// Private, unique-local and shared (CGNAT) ranges stay allowed: browsers on
+// the server's LAN, TURN relays on private networks and the built-in relay's
+// private relay address (docs/configuration.md) all need them.
+func acceptRemoteCandidateIP(ip net.IP, allowLoopback bool) bool {
+	switch {
+	case ip == nil, ip.IsUnspecified(), ip.IsMulticast(), ip.IsLinkLocalUnicast(), ip.Equal(net.IPv4bcast):
+		return false
+	case ip.IsLoopback():
+		return allowLoopback
+	}
+	return true
+}
+
 func localInterfaceHasIP(ip net.IP) bool {
 	addresses, err := net.InterfaceAddrs()
 	if err != nil {

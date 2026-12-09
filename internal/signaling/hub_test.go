@@ -2524,6 +2524,92 @@ func TestAddOrQueueCandidateCapsPendingQueue(t *testing.T) {
 	}
 }
 
+func TestAddOrQueueCandidateCapsTrickledCandidatesPerICEGeneration(t *testing.T) {
+	t.Parallel()
+	// The restart offer is only queued: no writer drains the connection, so
+	// it needs no socket behind it.
+	c := &client{conn: &websocket.Conn{}, negotiationReady: true}
+	c.outbound = make(chan outFrame, outboundQueueSize)
+	c.writerDone = make(chan struct{})
+	peer := &restartSignalingPeer{}
+	trickle := func(candidate string) error {
+		return addOrQueueCandidate(c, peer, Message{Version: ProtocolVersion, Type: TypeCandidate,
+			Candidate: candidate, SDPMid: stringPointer("0"), SDPMLineIndex: uint16Pointer(0)})
+	}
+	fill := func(generation string) {
+		t.Helper()
+		for i := 0; i < maxRemoteCandidatesPerGeneration; i++ {
+			if err := trickle(fmt.Sprintf("candidate:%s-%d", generation, i)); err != nil {
+				t.Fatalf("%s candidate %d: %v", generation, i, err)
+			}
+		}
+		if err := trickle("candidate:" + generation + "-overflow"); !errors.Is(err, errTooManyRemoteCandidates) {
+			t.Fatalf("%s candidate past the limit: error = %v, want %v", generation, err, errTooManyRemoteCandidates)
+		}
+	}
+
+	if err := applyRemoteAnswer(c, peer, "v=0\r\na=ice-ufrag:first\r\n"); err != nil {
+		t.Fatalf("apply first answer: %v", err)
+	}
+	fill("first")
+	if got := len(peer.candidates); got != maxRemoteCandidatesPerGeneration {
+		t.Fatalf("applied candidates = %d, want %d", got, maxRemoteCandidatesPerGeneration)
+	}
+	// End-of-candidates carries no address and must still reach the peer.
+	if err := trickle(""); err != nil {
+		t.Fatalf("end-of-candidates past the limit: %v", err)
+	}
+
+	// A renegotiation keeps the ICE credentials and so the generation.
+	if err := applyRemoteAnswer(c, peer, "v=0\r\na=ice-ufrag:first\r\n"); err != nil {
+		t.Fatalf("apply renegotiation answer: %v", err)
+	}
+	if err := trickle("candidate:renegotiated"); !errors.Is(err, errTooManyRemoteCandidates) {
+		t.Fatalf("candidate after a renegotiation: error = %v, want the limit kept", err)
+	}
+
+	// A remote description with new credentials (a browser-initiated
+	// restart offer goes through the same note) starts a new generation.
+	if err := applyRemoteAnswer(c, peer, "v=0\r\na=ice-ufrag:second\r\n"); err != nil {
+		t.Fatalf("apply restarted answer: %v", err)
+	}
+	fill("second")
+
+	// A server ICE restart offer starts the next generation even before its
+	// answer (the local restart drops the agent's remote candidates);
+	// candidates wait in the pending queue until then.
+	if err := sendOfferWithPeer(c, peer, true); err != nil {
+		t.Fatalf("send ICE restart offer: %v", err)
+	}
+	if c.remoteCandidates != 0 {
+		t.Fatalf("candidate count after a restart offer = %d, want 0", c.remoteCandidates)
+	}
+	if err := trickle("candidate:third-queued"); err != nil {
+		t.Fatalf("queue restart candidate: %v", err)
+	}
+	c.offerInFlight = false
+	if err := applyRemoteAnswer(c, peer, "v=0\r\na=ice-ufrag:third\r\n"); err != nil {
+		t.Fatalf("apply restart answer: %v", err)
+	}
+	fill("third")
+}
+
+func TestSDPICEUfrag(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ sdp, want string }{
+		"session level":     {sdp: "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\na=ice-ufrag:abcd\r\na=ice-pwd:x\r\n", want: "abcd"},
+		"first media":       {sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=ice-ufrag:one\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=ice-ufrag:two\r\n", want: "one"},
+		"bare newlines":     {sdp: "v=0\na=ice-ufrag:lf\n", want: "lf"},
+		"last line":         {sdp: "v=0\r\na=ice-ufrag:end", want: "end"},
+		"missing":           {sdp: "v=0\r\na=ice-pwd:x\r\n", want: ""},
+		"not at line start": {sdp: "v=0\r\na=x-note:a=ice-ufrag:fake\r\n", want: ""},
+	} {
+		if got := sdpICEUfrag(test.sdp); got != test.want {
+			t.Errorf("%s: sdpICEUfrag = %q, want %q", name, got, test.want)
+		}
+	}
+}
+
 func TestICEFailureTeardownClosesConnectionAndCanBeCancelled(t *testing.T) {
 	oldDelay := iceFailureTeardownDelay
 	iceFailureTeardownDelay = 20 * time.Millisecond
