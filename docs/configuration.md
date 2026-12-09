@@ -349,9 +349,13 @@ gathering and rotation.
 `/metrics` also exports `slowmeet_rtcp_relayed_total{type=...}`,
 `slowmeet_rtcp_relayed_batches_total`, and
 `slowmeet_rtcp_relayed_report_only_batches_total`: the RTCP subscribers send
-the SFU about its tracks. Only keyframe requests (PLI, FIR), NACKs, and REMB
-are forwarded to the publisher; `slowmeet_rtcp_forwarded_batches_total` counts
-those batches. Receiver reports and transport-cc feedback describe the
+the SFU about its tracks. Only keyframe requests (PLI, FIR) and NACKs are
+forwarded to the publisher; `slowmeet_rtcp_forwarded_batches_total` counts
+those batches. REMB is counted (`type="remb"`) and dropped: a publisher applies
+a REMB as a send-rate cap for every receiver, so one subscriber on a poor link
+would lower the stream for the whole room. The SFU no longer negotiates
+`goog-remb`, so browsers do not send it and that count stays at zero.
+Receiver reports and transport-cc feedback describe the
 SFU-to-subscriber leg and are dropped: the SFU sends the publisher its own
 reports and transport-cc feedback for the publisher's leg.
 
