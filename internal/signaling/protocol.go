@@ -42,11 +42,20 @@ const (
 	// (jitter_ms) of the packets the SFU sends it, from its transport-cc
 	// feedback. It replaces the participant's estimate from its inbound
 	// streams, which every sender's uplink trouble leaks into.
-	TypeDownlinkQuality    = "downlink_quality"
-	TypeVideoSubscriptions = "set_video_subscriptions"
-	TypeScreenShare        = "screen_share"
-	TypeScreenState        = "screen_share_state"
-	TypeConfigUpdate       = "config_update"
+	TypeDownlinkQuality = "downlink_quality"
+	// TypePublishStats is sent by the server only: what another participant
+	// uploads (camera, screen share and microphone), each stream's profile
+	// and measured rate, from that participant's own network_state report.
+	// The People panel shows it.
+	TypePublishStats = "publish_stats"
+	// TypePublishStatsSubscription is sent by a client when it opens
+	// (subscribed true) or closes (false) its People panel. Only subscribed
+	// clients are sent publish_stats, so a closed panel costs nothing.
+	TypePublishStatsSubscription = "publish_stats_subscription"
+	TypeVideoSubscriptions       = "set_video_subscriptions"
+	TypeScreenShare              = "screen_share"
+	TypeScreenState              = "screen_share_state"
+	TypeConfigUpdate             = "config_update"
 	// TypeVideoCodecState tells the room which video codecs every current
 	// participant can decode (server to client only).
 	TypeVideoCodecState    = "video_codec_state"
@@ -178,6 +187,11 @@ type Message struct {
 	ChatText            string             `json:"text,omitempty"`
 	Emoji               string             `json:"emoji,omitempty"`
 	ChatHistory         []ChatHistoryEntry `json:"chat_history,omitempty"`
+	// Publish is what the participant uploads: sent in network_state by the
+	// participant itself and relayed to the room in publish_stats.
+	Publish *PublishStats `json:"publish,omitempty"`
+	// Subscribed is a publish_stats_subscription's state.
+	Subscribed *bool `json:"subscribed,omitempty"`
 
 	// flush is an internal sentinel that is never serialized: the writer
 	// goroutine closes it after every queued message before it has been
@@ -341,6 +355,13 @@ func (m Message) Validate() error {
 			m.UplinkLoss10 < -1 || m.UplinkLoss10 > 1000 || m.UplinkJitterMs < -1 || m.UplinkJitterMs > 120000 ||
 			m.AudioUplinkJitterMs < -1 || m.AudioUplinkJitterMs > 120000 {
 			return fmt.Errorf("network state contains invalid values")
+		}
+		if err := m.Publish.validate(); err != nil {
+			return err
+		}
+	case TypePublishStatsSubscription:
+		if m.Subscribed == nil {
+			return fmt.Errorf("publish stats subscription requires subscribed")
 		}
 	case TypeVideoSubscriptions:
 		if m.CameraLayer != "" && m.CameraLayer != "low" && m.CameraLayer != "medium" && m.CameraLayer != "high" {

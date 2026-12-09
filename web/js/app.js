@@ -823,6 +823,86 @@ function updateParticipantTileState(element) {
 }
 
 let peopleListSignature = "";
+// Each People row's upload lines (camera, screen, microphone), refreshed in
+// place by updatePeopleMedia so the per-second rates never rebuild the list.
+const peopleMediaNodes = new Map();
+const peopleMediaKeys = new Map();
+
+function peopleListVisible() {
+  return meetingViewState.openPanel === "people" && meeting.classList.contains("sidebar-open");
+}
+
+// This participant's publish report for the next network_state, or
+// undefined (left out) when nothing worth telling the room changed.
+function takePublishReport(now) {
+  if (!mediaProfile || socket !== publishAdmittedSocket) return undefined;
+  const report = mediaProfile.publishReport(localPublishStats);
+  if (lastSentPublishSocket === socket &&
+    !mediaProfile.publishReportChanged(lastSentPublish, report, now - lastSentPublishAt)) {
+    return undefined;
+  }
+  lastSentPublish = report;
+  lastSentPublishAt = now;
+  lastSentPublishSocket = socket;
+  return report;
+}
+
+// Tells the server whether the People panel is open, so it sends the
+// others' uploads only while they can be seen. A new socket starts closed.
+function syncPublishStatsSubscription() {
+  if (!(socket?.readyState === WebSocket.OPEN && localParticipantID) || socket !== publishAdmittedSocket) return;
+  const open = peopleListVisible();
+  if ((publishStatsSubscribedSocket === socket) === open) return;
+  socket.send(JSON.stringify({ version: 1, type: "publish_stats_subscription", subscribed: open }));
+  publishStatsSubscribedSocket = open ? socket : null;
+  // What was relayed before may be stale; the server sends everyone's
+  // current uploads in reply.
+  if (open) remotePublishStats.clear();
+}
+
+function peopleMediaLine(line) {
+  const item = document.createElement("div");
+  item.className = `people-list__stream people-list__stream--${line.kind}`;
+  const title = document.createElement("span");
+  title.className = "people-list__stream-title";
+  title.textContent = line.title;
+  const rate = document.createElement("span");
+  rate.className = "people-list__stream-rate";
+  const arrow = document.createElement("span");
+  arrow.setAttribute("aria-hidden", "true");
+  arrow.textContent = "↑ ";
+  const spoken = document.createElement("span");
+  spoken.className = "sr-only";
+  spoken.textContent = "uploading ";
+  rate.append(arrow, spoken, line.rate);
+  const detail = document.createElement("span");
+  detail.className = "people-list__stream-detail";
+  detail.textContent = line.detail;
+  item.append(title, rate, detail);
+  return item;
+}
+
+// Fills each People row with what that participant uploads: the local row
+// from this browser's own senders, the others from their relayed reports.
+// Only while the panel is open; opening it calls this again.
+function updatePeopleMedia() {
+  if (!mediaProfile || peopleMediaNodes.size === 0 || !peopleListVisible()) return;
+  const local = localPublishStats ? mediaProfile.normalizePublishStats(mediaProfile.publishReport(localPublishStats)) : null;
+  peopleMediaNodes.forEach((node, participantID) => {
+    const isLocal = participantID === localParticipantID;
+    const element = participantElements.get(participantID);
+    let lines = element?.item.dataset.connection === "left"
+      ? []
+      : mediaProfile.describePublishStats(isLocal ? local : remotePublishStats.get(participantID));
+    // A relayed screen line outlives the share by up to one report.
+    if (!isLocal && screenShareOwner !== participantID) lines = lines.filter((line) => line.kind !== "screen");
+    const key = lines.map((line) => `${line.kind}\u0001${line.detail}\u0001${line.rate}`).join("\u0002");
+    if (peopleMediaKeys.get(participantID) === key) return;
+    peopleMediaKeys.set(participantID, key);
+    node.replaceChildren(...lines.map(peopleMediaLine));
+    node.hidden = lines.length === 0;
+  });
+}
 
 function renderPeopleList() {
   if (!peopleList) return;
@@ -839,6 +919,8 @@ function renderPeopleList() {
   if (signature === peopleListSignature) return;
   peopleListSignature = signature;
   peopleList.replaceChildren();
+  peopleMediaNodes.clear();
+  peopleMediaKeys.clear();
   const raisedCount = raisedHandCount();
   participantElements.forEach((element, participantID) => {
     const row = document.createElement("li");
@@ -877,9 +959,15 @@ function renderPeopleList() {
       showTile.setAttribute("aria-label", `Show ${element.name.textContent} tile`);
       row.append(showTile);
     }
+    const media = document.createElement("div");
+    media.className = "people-list__media";
+    media.hidden = true;
+    row.append(media);
+    peopleMediaNodes.set(participantID, media);
     peopleList.append(row);
   });
   if (peopleCount) peopleCount.textContent = String(participantElements.size);
+  updatePeopleMedia();
 }
 
 function updateParticipantCount() {
@@ -1835,7 +1923,11 @@ function setOpenPanel(panel, trigger = null) {
     section.hidden = section.id === "people-section" ? nextPanel !== "people" : nextPanel !== "settings";
   });
   syncBandwidthRows();
-  if (nextPanel === "people") renderPeopleList();
+  if (nextPanel === "people") {
+    renderPeopleList();
+    updatePeopleMedia();
+  }
+  syncPublishStatsSubscription();
 }
 
 function closeOpenPanel(restoreFocus = true) {
@@ -1844,6 +1936,7 @@ function closeOpenPanel(restoreFocus = true) {
   meetingViewState.openPanel = "none";
   if (chatWasOpen) setChatOpen(false, null, restoreFocus);
   setSidebarOpen(false, null, restoreFocus && sidebarWasOpen && !chatWasOpen);
+  syncPublishStatsSubscription();
 }
 
 function autoGrowChat() {
@@ -2375,6 +2468,7 @@ let cameraSenderLayerState = {};
 // in every profile. Stored values are only normalised here, never lowered to
 // the server's limits: those are not known until /config answers.
 const videoQuality = window.SlowMeetVideoQuality;
+const mediaProfile = window.SlowMeetMediaProfile;
 const { clampCameraLayer } = videoQuality;
 const userVideoCaps = {
   videoFps: videoQuality.normalizeCap("videoFps", readStoredValue("meeting.videoFpsCap")),
@@ -3090,6 +3184,26 @@ const remoteReceiverOwners = new Map();
 const remoteSourceQuality = new Map();
 // How long a sender's source_quality report still speaks for its uplink.
 const remoteSourceQualityMaxAgeMs = 5000;
+// What each remote participant uploads (camera, screen, microphone: profile
+// and rate), as it reported it and the server relayed it (publish_stats),
+// normalized by mediaProfile.normalizePublishStats. The People panel shows
+// it; localPublishStats is the same for this participant, from its own
+// senders, refreshed on every stats tick and reported in network_state.
+const remotePublishStats = new Map();
+let localPublishStats = null;
+// The last publish report sent in network_state, when, and on which socket:
+// a report goes out only when it changed (mediaProfile.publishReportChanged)
+// or the socket is new, so a steady sender adds nothing to its upload.
+let lastSentPublish = null;
+let lastSentPublishAt = 0;
+let lastSentPublishSocket = null;
+// The socket the server was told this participant's People panel is open
+// on; the server sends publish_stats only to open panels.
+let publishStatsSubscribedSocket = null;
+// The socket the server has admitted this participant on (its participant
+// message arrived); the two reports above wait for it, since a message sent
+// before admission is refused.
+let publishAdmittedSocket = null;
 // This participant's own download as the SFU measures it from this browser's
 // transport-cc feedback (downlink_quality): { lossPct, jitterMs, at }, or
 // null before the first one.
@@ -5045,6 +5159,7 @@ function connectSocket(name, password) {
           localParticipantID = participant.id;
           markLocalParticipant(participant.id);
           updateParticipantPagination();
+          publishAdmittedSocket = currentSocket;
           reconnectToken = message.reconnect_token;
           if (wasReconnectResume) {
             wasReconnectResume = false;
@@ -5094,6 +5209,12 @@ function connectSocket(name, password) {
         receivedAt: Date.now()
       });
     }
+    if (message.type === "publish_stats" && message.participant_id) {
+      const stats = mediaProfile?.normalizePublishStats(message.publish);
+      if (stats) remotePublishStats.set(message.participant_id, stats);
+      else remotePublishStats.delete(message.participant_id);
+      updatePeopleMedia();
+    }
     if (message.type === "downlink_quality") {
       const tenths = Number(message.packet_loss10 ?? 0);
       const jitter = Number(message.jitter_ms ?? 0);
@@ -5142,6 +5263,7 @@ function connectSocket(name, password) {
         // The uplink loss the SFU reported for the old session must not discount
         // a peer that rejoins under the same ID (c).
         remoteSourceQuality.delete(leftParticipant.id);
+        remotePublishStats.delete(leftParticipant.id);
         // The per-sender camera cap of the old session must not carry over to
         // a quick rejoin under the same ID.
         delete cameraSenderLayers[leftParticipant.id];
@@ -5222,6 +5344,8 @@ function resetMediaConnection() {
   participantElements.clear();
   remoteTrackMemory?.clear();
   remoteSourceQuality.clear();
+  remotePublishStats.clear();
+  localPublishStats = null;
   serverDownlink = null;
   participantOrder.splice(0);
   pendingHandState = undefined;
@@ -6645,6 +6769,15 @@ async function runDiagnosticsUpdate() {
   };
   values.timestamp = Date.now();
   let sentBytes = 0;
+  // The camera's and the screen share's share of sentBytes, and the frame
+  // each sends (the largest active camera layer), for the People panel.
+  let sentCameraBytes = 0;
+  let sentScreenBytes = 0;
+  let cameraSendFrame = null;
+  let screenSendFrame = null;
+  const screenSenderMid = screenSender
+    ? currentPeer.getTransceivers?.().find((transceiver) => transceiver.sender === screenSender)?.mid ?? null
+    : null;
   // Frames this participant's video encoders have produced, summed over its
   // outgoing video streams; null when a stream is there but does not report
   // the count. Bytes do not say whether video is being sent: resends leave
@@ -6753,6 +6886,17 @@ async function runDiagnosticsUpdate() {
     timestamp = Math.max(timestamp, stat.timestamp || 0);
     if (stat.type === "outbound-rtp" && stat.kind === "video") {
       sentBytes += stat.bytesSent || 0;
+      const fromScreen = isScreenOutboundStat(stat, report, screenSenderMid);
+      if (fromScreen) sentScreenBytes += stat.bytesSent || 0;
+      else sentCameraBytes += stat.bytesSent || 0;
+      if (stat.active !== false && stat.frameWidth > 0 && stat.frameHeight > 0) {
+        const frame = { width: stat.frameWidth, height: stat.frameHeight, fps: stat.framesPerSecond ?? null };
+        if (fromScreen) {
+          if (!screenSendFrame || frame.width > screenSendFrame.width) screenSendFrame = frame;
+        } else if (!cameraSendFrame || frame.width > cameraSendFrame.width) {
+          cameraSendFrame = frame;
+        }
+      }
       if (encodedVideoFrames !== null) {
         encodedVideoFrames = Number.isFinite(stat.framesEncoded) ? encodedVideoFrames + stat.framesEncoded : null;
       }
@@ -6943,8 +7087,27 @@ async function runDiagnosticsUpdate() {
   values.encodedVideoFrames = previousStats && Number.isFinite(previousStats.encodedVideoFrames) && encodedVideoFrames !== null
     ? encodedVideoFrames - previousStats.encodedVideoFrames
     : null;
+  let cameraUploadKbps = null;
+  let screenUploadKbps = null;
+  if (previousStats && timestamp > previousStats.timestamp) {
+    const seconds = (timestamp - previousStats.timestamp) / 1000;
+    const kbps = (bytes, previousBytes) => Number.isFinite(previousBytes)
+      ? Math.max(0, Math.round((bytes - previousBytes) * 8 / seconds / 1000))
+      : null;
+    cameraUploadKbps = kbps(sentCameraBytes, previousStats.sentCameraBytes);
+    screenUploadKbps = kbps(sentScreenBytes, previousStats.sentScreenBytes);
+  }
+  localPublishStats = currentLocalPublishStats({
+    cameraKbps: cameraUploadKbps,
+    screenKbps: screenUploadKbps,
+    audioKbps: values.outboundAudioKbps,
+    cameraFrame: cameraSendFrame,
+    screenFrame: screenSendFrame
+  });
+  syncPublishStatsSubscription();
+  updatePeopleMedia();
   previousStats = {
-    timestamp, sentBytes, encodedVideoFrames, receivedBytes, sentAudioBytes, receivedAudioBytes,
+    timestamp, sentBytes, sentCameraBytes, sentScreenBytes, encodedVideoFrames, receivedBytes, sentAudioBytes, receivedAudioBytes,
     cameraFrameCountsByParticipant,
     packetCounters, videoPlayoutSamples
   };
@@ -7242,7 +7405,8 @@ async function runDiagnosticsUpdate() {
       audio_kbps: values.outboundAudioKbps == null ? -1 : Math.round(Math.max(0, values.outboundAudioKbps)),
       uplink_loss10: uplinkLossPct == null ? -1 : normalizePacketLoss10(uplinkLossPct),
       uplink_jitter_ms: cameraUplinkJitterMs == null ? -1 : Math.min(120000, Math.max(0, Math.round(cameraUplinkJitterMs))),
-      audio_uplink_jitter_ms: audioUplinkJitterMs == null ? -1 : Math.min(120000, Math.max(0, Math.round(audioUplinkJitterMs)))
+      audio_uplink_jitter_ms: audioUplinkJitterMs == null ? -1 : Math.min(120000, Math.max(0, Math.round(audioUplinkJitterMs))),
+      publish: takePublishReport(values.timestamp)
     }));
   }
 }
@@ -7365,6 +7529,11 @@ let senderParameterChain = Promise.resolve();
 // a layer on without its scale and bitrate (B12). 400 kbit/s matches the
 // first offer's encodings, before any profile pass.
 let cameraSimulcastFit = { bitrate: 400000 };
+// The camera profile and audio cap the last profile pass applied, for the
+// People panel. Read on every stats tick, so the tick never re-resolves a
+// profile (resolveVideoProfile can move the adaptation level).
+let lastAppliedCameraProfile = null;
+let lastAppliedAudioBitrate = null;
 
 function applyProfile(name, targetPeer = peer, targetStream = localStream, options = {}) {
   if (!targetPeer) return Promise.resolve();
@@ -7382,6 +7551,17 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
   // start path), and a newer audio upload quality choice made meanwhile must
   // not be overwritten by the one current at that time.
   const audioBitrate = resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate);
+  lastAppliedAudioBitrate = audioBitrate;
+  if (!options.audioOnly && targetStream !== screenStream) {
+    lastAppliedCameraProfile = {
+      name: usesCustomLimits(profile.value) ? "custom" : requested.name,
+      auto: isAdaptiveProfile(),
+      bitrate,
+      fps,
+      width,
+      height
+    };
+  }
   if (effectiveProfile) {
     const requestedLabel = usesCustomLimits(name)
       ? `${name} (step: ${selected?.name === "custom" ? "top" : selected?.name || "unknown"})`
@@ -7472,6 +7652,60 @@ async function applyAudioSenderBitrate(targetPeer, audioBitrate) {
 // effect: the active encoding with the largest frame (the top simulcast
 // layer), from the camera sender alone (the shared stats loop mixes layers
 // and the screen). Skipped while Settings is closed.
+// Whether an outbound video stat belongs to the screen share sender rather
+// than the camera: by the transceiver's mid, or by the sent track when the
+// browser reports no mid.
+function isScreenOutboundStat(stat, report, screenMid) {
+  if (!screenSender) return false;
+  if (screenMid != null && stat.mid != null) return stat.mid === screenMid;
+  const source = stat.mediaSourceId ? report?.get?.(stat.mediaSourceId) : null;
+  return Boolean(source && localScreenTrack && source.trackIdentifier === localScreenTrack.id);
+}
+
+// What this participant uploads right now, for the People panel and the
+// publish report in network_state: each stream it sends with the profile in
+// force and the measured rate (null until two samples exist). The frame
+// sizes are what the encoders send, falling back to the profile's.
+function currentLocalPublishStats({ cameraKbps, screenKbps, audioKbps, cameraFrame, screenFrame }) {
+  const stats = { camera: null, screen: null, audio: null };
+  const cameraSending = Boolean(localCameraTrack && cameraSender) && cameraRequested && !videoSuspended && !audioOnly?.checked;
+  const screenSending = Boolean(screenStream && localScreenTrack && screenSender) && !videoSuspended;
+  const audioTrack = localStream?.getAudioTracks().find((track) => track.readyState === "live" && track.enabled);
+  if (cameraSending) {
+    const applied = lastAppliedCameraProfile;
+    stats.camera = {
+      profile: applied?.name,
+      auto: applied?.auto === true,
+      width: cameraFrame?.width ?? applied?.width,
+      height: cameraFrame?.height ?? applied?.height,
+      fps: cameraFrame?.fps ?? applied?.fps,
+      targetKbps: Number.isFinite(applied?.bitrate) ? applied.bitrate / 1000 : null,
+      kbps: cameraKbps
+    };
+  }
+  if (screenSending) {
+    const adaptation = screenShareAdaptation?.state?.();
+    const budget = adaptation?.maxBitrate;
+    const settings = localScreenTrack.getSettings?.() || {};
+    stats.screen = {
+      width: screenFrame?.width ?? settings.width,
+      height: screenFrame?.height ?? settings.height,
+      fps: screenFrame?.fps ?? adaptation?.frameRate ?? settings.frameRate,
+      targetKbps: Number.isFinite(budget) ? budget / 1000 : null,
+      kbps: screenKbps
+    };
+  }
+  if (audioTrack) {
+    stats.audio = {
+      profile: selectedAudioUploadQuality === "auto" ? "" : selectedAudioUploadQuality,
+      auto: selectedAudioUploadQuality === "auto",
+      targetKbps: Number.isFinite(lastAppliedAudioBitrate) ? lastAppliedAudioBitrate / 1000 : null,
+      kbps: audioKbps
+    };
+  }
+  return stats;
+}
+
 async function updateEffectiveSending() {
   if (!effectiveSending || effectiveSending.offsetParent === null) return;
   const sender = cameraSender;

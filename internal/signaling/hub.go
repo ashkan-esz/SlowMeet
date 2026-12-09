@@ -36,8 +36,10 @@ const (
 	// compressedFrameMinBytes is the smallest outbound frame worth deflating.
 	compressedFrameMinBytes = 1024
 	// outboundQueueSize must hold the worst-case join replay (at the 100
-	// participant cap: ack + chat history + roster + media states + screen
-	// state ≈ 202 messages) with headroom for concurrent room chatter.
+	// participant cap: ack + chat history + roster + media states + source
+	// quality + screen state ≈ 300 messages) with headroom for concurrent
+	// room chatter. A People panel subscription adds one publish_stats per
+	// participant, sent when the panel opens, not at join.
 	outboundQueueSize = 512
 	maxJoinAttempts   = 5
 	// roomFullNoticeInterval bounds how often the room hears about refused
@@ -128,7 +130,11 @@ type client struct {
 	// announced records whether this participant's join was broadcast to the
 	// room; only announced departures broadcast a left event. Written by the
 	// connection's read loop and read by its cleanup path (same goroutine).
-	announced              bool
+	announced bool
+	// wantsPublishStats is whether this client's People panel is open, so it
+	// is sent publish_stats (see setPublishStatsSubscription). Guarded by
+	// Hub.mu.
+	wantsPublishStats      bool
 	intentionalLeave       bool
 	joinAttempts           int
 	admissionExpired       bool // guarded by Hub.mu
@@ -265,6 +271,9 @@ type Hub struct {
 	// sourceQuality is each participant's last reported uplink loss and
 	// jitter, relayed to the room as source_quality (see noteSourceQuality).
 	sourceQuality map[string]*sourceQualityState
+	// publishStats is what the room was last told each participant uploads
+	// (see notePublishStats).
+	publishStats map[string]*publishStatsState
 	// sourceQualityRefresh re-relays the SFU's own measurements on the hub's
 	// clock (refreshSourceQuality). It is created once, lazily, and re-armed
 	// with Reset; sourceQualityRefreshArmed says whether a tick is pending.
@@ -456,6 +465,7 @@ func NewHub(m *meeting.Meeting, cfg *config.Store, logger *slog.Logger) *Hub {
 		activeTokens:  make(map[string]*client),
 		mediaStates:   make(map[string]Message),
 		sourceQuality: make(map[string]*sourceQualityState),
+		publishStats:  make(map[string]*publishStatsState),
 		chatHistory:   make(map[string]*roomChatHistory),
 		metrics:       &metrics.Metrics{},
 		router: media.NewRouter(media.Limits{
@@ -953,6 +963,7 @@ func (h *Hub) forgetMediaState(participantID string) {
 	h.mu.Lock()
 	delete(h.mediaStates, participantID)
 	delete(h.sourceQuality, participantID)
+	delete(h.publishStats, participantID)
 	if _, claimed := h.videoCodecClaims[participantID]; claimed {
 		delete(h.videoCodecClaims, participantID)
 		h.updateRoomVideoCodecsLocked(h.allowedVideoCodecs(), nil)
@@ -1486,7 +1497,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "network state rate limit exceeded", Code: ErrorCodeRoomStateRateLimited})
 				continue
 			}
-			if (msg.Type == TypeHandState || msg.Type == TypeScreenShare) && !c.allowRoomStateSerialized() {
+			if (msg.Type == TypeHandState || msg.Type == TypeScreenShare || msg.Type == TypePublishStatsSubscription) && !c.allowRoomStateSerialized() {
 				// Room-wide state is not self-correcting, so the sender is told
 				// its update did not go through, as with chat.
 				h.Logger.Warn("room_state_rate_limited", "participant_id", c.participant.ID, "msg_type", msg.Type)
@@ -1529,7 +1540,13 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if msg.Type == TypeNetworkState {
 				msg.ParticipantID = c.participant.ID
 				h.metrics.ObserveNetwork(msg.RTTMs, msg.PacketLoss10, msg.JitterMs, msg.VideoKbps, msg.AudioKbps)
-				h.noteSourceQuality(c, msg.UplinkLoss10, msg.UplinkJitterMs, msg.AudioUplinkJitterMs, time.Now())
+				now := time.Now()
+				h.noteSourceQuality(c, msg.UplinkLoss10, msg.UplinkJitterMs, msg.AudioUplinkJitterMs, now)
+				h.notePublishStats(c, msg.Publish, now)
+				continue
+			}
+			if msg.Type == TypePublishStatsSubscription {
+				h.setPublishStatsSubscription(c, *msg.Subscribed)
 				continue
 			}
 			if msg.Type == TypeScreenShare {

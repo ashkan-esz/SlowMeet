@@ -103,6 +103,13 @@ func (h *Hub) admit(c *client, participant meeting.Participant, response Message
 		}
 		_ = c.write(sourceQualityMessage(participantID, quality))
 	}
+	if stats := h.publishStats[participant.ID]; stats != nil && !activeTakeover {
+		// The room dropped this participant's uploads when it heard
+		// participant_left, so the next report must reach open People panels
+		// again even if nothing changed. Joiners hear everyone's uploads
+		// when they open their own panel (setPublishStatsSubscription).
+		stats.relayed = false
+	}
 	screenOwner := ""
 	if h.screenSharer != nil {
 		screenOwner = h.screenSharer.participant.ID
