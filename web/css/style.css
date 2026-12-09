@@ -4961,3 +4961,61 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   color: var(--lm-text);
   background: var(--lm-surface-hover);
 }
+
+/* Design review, fourth pass. */
+
+/* Settings: switch titles (Silence suppression, Music mode, Protect audio)
+   used the dim label colour, so they read as disabled beside the white
+   dropdown labels in the same card. They now match; a switch that really is
+   disabled stays dim. */
+.meeting-sidebar .settings-card > .switch-row strong { color: var(--lm-text); }
+.meeting-sidebar .settings-card > .switch-row:has(input:disabled) strong { color: var(--lm-text-dim); }
+
+/* Phone sidebar (settings / people sheet): a proper bottom sheet and
+   one-step-smaller controls. */
+@media (max-width: 700px) {
+  /* The sheet sits directly on the 56px toolbar row (it left a dark gap at
+     the old 72px), with rounded top corners and a deeper shadow. */
+  .meeting-sidebar {
+    inset-block-end: 56px;
+    max-height: calc(100dvh - 44px - 56px - 16px);
+    padding: 4px 14px 14px;
+    border: 1px solid var(--lm-border);
+    border-block-end: 0;
+    border-radius: 18px 18px 0 0;
+    box-shadow: 0 -16px 40px rgba(0, 0, 0, .5);
+  }
+  /* A darker backdrop, so the half-hidden tile behind the sheet recedes. */
+  .sidebar-backdrop { inset: 44px 0 56px; background: rgba(8, 10, 13, .66); }
+
+  /* Header: the title is enough; the "Room controls" eyebrow goes. */
+  .meeting-sidebar .rail-header { min-height: 0; padding-block: 10px; }
+  .meeting-sidebar .rail-header .eyebrow { display: none; }
+  .meeting-sidebar .rail-header h2 { margin: 0; font-size: 17px; }
+  .meeting-sidebar .rail-header .icon-button { width: 32px; height: 32px; min-height: 32px; }
+
+  /* Quick actions: lighter buttons, a small caption, and only on Settings
+     (the People view lists people, not shortcuts). */
+  .mobile-more-actions { padding-block: 12px 14px; }
+  .mobile-more-actions h3 { margin: 0 0 8px; color: var(--lm-text-dim); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+  .mobile-more-actions .more-action-list { gap: 6px; }
+  .mobile-more-actions .more-action { min-height: 40px; padding: 8px 12px; border-radius: 10px; font-size: 13px; font-weight: 600; }
+  .meeting-sidebar:has(#people-section:not([hidden])) .mobile-more-actions { display: none; }
+
+  /* Group headers and selector rows, one step smaller. */
+  .settings-group__row { min-height: 46px; padding-block: 8px; }
+  .settings-group__row h3 { font-size: 14px; }
+  .settings-group__icon { width: 18px; height: 18px; }
+  .settings-group__hint { font-size: 12.5px; }
+  .settings-card-group__title { font-size: 11px; }
+  .meeting-sidebar .settings-card .setting-line--row > label { min-height: 42px; padding-inline-start: 12px; font-size: 14px; }
+  .picker__button { min-height: 42px; padding-inline: 12px; font-size: 13.5px; }
+  .picker__option { min-height: 40px; font-size: 14px; }
+  .meeting-sidebar .settings-card > .switch-row { padding: 10px 12px; }
+  .meeting-sidebar .settings-card > .switch-row strong { font-size: 14px; }
+  .meeting-sidebar .switch-row small { font-size: 12px; }
+  .connection-metrics-heading__label { font-size: 13px; }
+  .meeting-sidebar .stats-list dt,
+  .meeting-sidebar .stats-list dd { font-size: 12.5px; }
+  .meeting-sidebar .settings-group__body .text-button { min-height: 40px; font-size: 13px; }
+}
