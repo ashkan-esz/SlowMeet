@@ -52,6 +52,7 @@
     return {
       profile: knownProfile(labels, raw.profile) ? raw.profile : '',
       auto: kind !== 'screen' && raw.auto === true,
+      off: kind !== 'screen' && raw.off === true,
       width: video ? boundedInteger(raw.width, 1, maxDimension) : null,
       height: video ? boundedInteger(raw.height, 1, maxDimension) : null,
       fps: video ? boundedInteger(raw.fps, 1, maxFps) : null,
@@ -85,13 +86,17 @@
     return label;
   }
 
-  function rateText(stream) {
+  // The rate, or for a stream set up but not sending what it is instead:
+  // a camera that is off, a microphone that is muted.
+  function rateText(stream, offText) {
+    if (stream.off) return offText;
     return stream.kbps == null ? '—' : formatRate(stream.kbps * 1000);
   }
 
-  // One line per stream a participant uploads, camera then screen then
-  // microphone: { kind, title, detail, rate }. Streams the participant does
-  // not send are left out.
+  // One line per stream a participant has set up, camera then screen then
+  // microphone: { kind, title, detail, rate, off }. A camera or microphone
+  // that is not sending keeps its line, with the profile it would send with
+  // and off set; streams never set up are left out.
   function describePublishStats(stats) {
     if (!stats) return [];
     const lines = [];
@@ -101,16 +106,21 @@
         kind: 'camera',
         title: 'Camera',
         detail: [name, ...videoDetail(stats.camera)].filter(Boolean).join(' · '),
-        rate: rateText(stats.camera)
+        rate: rateText(stats.camera, 'Off'),
+        off: stats.camera.off
       });
     }
     if (stats.screen) {
-      lines.push({ kind: 'screen', title: 'Screen', detail: videoDetail(stats.screen).join(' · '), rate: rateText(stats.screen) });
+      lines.push({
+        kind: 'screen', title: 'Screen', detail: videoDetail(stats.screen).join(' · '), rate: rateText(stats.screen), off: false
+      });
     }
     if (stats.audio) {
       const parts = [profileName(stats.audio, audioProfileLabels)];
       if (stats.audio.targetKbps) parts.push(`max ${formatRate(stats.audio.targetKbps * 1000)}`);
-      lines.push({ kind: 'audio', title: 'Audio', detail: parts.filter(Boolean).join(' · '), rate: rateText(stats.audio) });
+      lines.push({
+        kind: 'audio', title: 'Audio', detail: parts.filter(Boolean).join(' · '), rate: rateText(stats.audio, 'Muted'), off: stats.audio.off
+      });
     }
     return lines;
   }
@@ -129,6 +139,8 @@
     if (knownProfile(labels, stream.profile)) report.profile = stream.profile;
     else if (kind === 'camera') report.profile = 'custom';
     if (kind !== 'screen' && stream.auto) report.auto = true;
+    const off = kind !== 'screen' && stream.off === true;
+    if (off) report.off = true;
     if (video) {
       const width = clamp(stream.width, maxDimension);
       const height = clamp(stream.height, maxDimension);
@@ -139,7 +151,9 @@
     }
     const target = clamp(stream.targetKbps, maxKbps);
     if (target) report.target_kbps = target;
-    report.kbps = Number.isFinite(stream.kbps) && stream.kbps >= 0 ? Math.min(maxKbps, Math.round(stream.kbps)) : -1;
+    // A stream that is off reports no rate: resends and padding can still
+    // leave a muted or stopped sender, and they would only add noise.
+    report.kbps = off ? 0 : Number.isFinite(stream.kbps) && stream.kbps >= 0 ? Math.min(maxKbps, Math.round(stream.kbps)) : -1;
     return report;
   }
 
@@ -171,6 +185,7 @@
     if (!previous !== !next) return true;
     if (!previous) return false;
     return previous.profile !== next.profile || Boolean(previous.auto) !== Boolean(next.auto) ||
+      Boolean(previous.off) !== Boolean(next.off) ||
       previous.width !== next.width || previous.height !== next.height || previous.target_kbps !== next.target_kbps;
   }
 

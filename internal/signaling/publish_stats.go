@@ -14,6 +14,9 @@ type PublishStream struct {
 	// screen share. Auto says the browser picks it from the network.
 	Profile string `json:"profile,omitempty"`
 	Auto    bool   `json:"auto,omitempty"`
+	// Off says the stream is set up but not uploading now (camera off or
+	// paused, microphone muted); the profile is what it would send with.
+	Off bool `json:"off,omitempty"`
 	// Width, Height and FPS are what the encoder sends (video only).
 	Width  int `json:"width,omitempty"`
 	Height int `json:"height,omitempty"`
@@ -25,7 +28,8 @@ type PublishStream struct {
 }
 
 // PublishStats is everything one participant uploads. A nil stream is one
-// the participant does not send.
+// the participant has not set up; a stream it has set up but is not sending
+// now is reported with Off.
 type PublishStats struct {
 	Camera *PublishStream `json:"camera,omitempty"`
 	Screen *PublishStream `json:"screen,omitempty"`
@@ -72,7 +76,7 @@ func (p *PublishStats) validate() error {
 		}
 	}
 	if s := p.Screen; s != nil {
-		if s.Profile != "" || s.Auto {
+		if s.Profile != "" || s.Auto || s.Off {
 			return fmt.Errorf("publish screen carries no profile")
 		}
 		if err := s.validateVideo("screen"); err != nil {
@@ -131,7 +135,7 @@ func publishStreamProfileChanged(previous, next *PublishStream) bool {
 	if previous == nil {
 		return false
 	}
-	return previous.Profile != next.Profile || previous.Auto != next.Auto ||
+	return previous.Profile != next.Profile || previous.Auto != next.Auto || previous.Off != next.Off ||
 		previous.Width != next.Width || previous.Height != next.Height ||
 		previous.TargetKbps != next.TargetKbps
 }

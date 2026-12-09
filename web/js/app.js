@@ -862,7 +862,7 @@ function syncPublishStatsSubscription() {
 
 function peopleMediaLine(line) {
   const item = document.createElement("div");
-  item.className = `people-list__stream people-list__stream--${line.kind}`;
+  item.className = `people-list__stream people-list__stream--${line.kind}${line.off ? " is-off" : ""}`;
   const title = document.createElement("span");
   title.className = "people-list__stream-title";
   title.textContent = line.title;
@@ -874,7 +874,9 @@ function peopleMediaLine(line) {
   const spoken = document.createElement("span");
   spoken.className = "sr-only";
   spoken.textContent = "uploading ";
-  rate.append(arrow, spoken, line.rate);
+  // A camera that is off or a muted microphone says so in place of a rate.
+  if (line.off) rate.append(line.rate);
+  else rate.append(arrow, spoken, line.rate);
   const detail = document.createElement("span");
   detail.className = "people-list__stream-detail";
   detail.textContent = line.detail;
@@ -896,7 +898,7 @@ function updatePeopleMedia() {
       : mediaProfile.describePublishStats(isLocal ? local : remotePublishStats.get(participantID));
     // A relayed screen line outlives the share by up to one report.
     if (!isLocal && screenShareOwner !== participantID) lines = lines.filter((line) => line.kind !== "screen");
-    const key = lines.map((line) => `${line.kind}\u0001${line.detail}\u0001${line.rate}`).join("\u0002");
+    const key = lines.map((line) => `${line.kind}\u0001${line.detail}\u0001${line.rate}\u0001${line.off ? 1 : 0}`).join("\u0002");
     if (peopleMediaKeys.get(participantID) === key) return;
     peopleMediaKeys.set(participantID, key);
     node.replaceChildren(...lines.map(peopleMediaLine));
@@ -7672,16 +7674,21 @@ function currentLocalPublishStats({ cameraKbps, screenKbps, audioKbps, cameraFra
   const cameraSending = Boolean(localCameraTrack && cameraSender) && cameraRequested && !videoSuspended && !audioOnly?.checked;
   const screenSending = Boolean(screenStream && localScreenTrack && screenSender) && !videoSuspended;
   const audioTrack = localStream?.getAudioTracks().find((track) => track.readyState === "live" && track.enabled);
-  if (cameraSending) {
-    const applied = lastAppliedCameraProfile;
+  // The camera and the microphone are always reported once a profile pass
+  // has run: a camera that is off and a muted microphone keep the profile
+  // they would send with, marked off.
+  const applied = lastAppliedCameraProfile;
+  if (applied) {
+    const frame = cameraSending ? cameraFrame : null;
     stats.camera = {
-      profile: applied?.name,
-      auto: applied?.auto === true,
-      width: cameraFrame?.width ?? applied?.width,
-      height: cameraFrame?.height ?? applied?.height,
-      fps: cameraFrame?.fps ?? applied?.fps,
-      targetKbps: Number.isFinite(applied?.bitrate) ? applied.bitrate / 1000 : null,
-      kbps: cameraKbps
+      profile: applied.name,
+      auto: applied.auto === true,
+      off: !cameraSending,
+      width: frame?.width ?? applied.width,
+      height: frame?.height ?? applied.height,
+      fps: frame?.fps ?? applied.fps,
+      targetKbps: Number.isFinite(applied.bitrate) ? applied.bitrate / 1000 : null,
+      kbps: cameraSending ? cameraKbps : 0
     };
   }
   if (screenSending) {
@@ -7696,12 +7703,13 @@ function currentLocalPublishStats({ cameraKbps, screenKbps, audioKbps, cameraFra
       kbps: screenKbps
     };
   }
-  if (audioTrack) {
+  if (applied || audioTrack) {
     stats.audio = {
       profile: selectedAudioUploadQuality === "auto" ? "" : selectedAudioUploadQuality,
       auto: selectedAudioUploadQuality === "auto",
+      off: !audioTrack,
       targetKbps: Number.isFinite(lastAppliedAudioBitrate) ? lastAppliedAudioBitrate / 1000 : null,
-      kbps: audioKbps
+      kbps: audioTrack ? audioKbps : 0
     };
   }
   return stats;

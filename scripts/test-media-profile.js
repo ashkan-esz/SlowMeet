@@ -25,9 +25,9 @@ const relayed = {
   audio: { profile: "good", target_kbps: 48, kbps: 41 }
 };
 assert.deepEqual(describePublishStats(normalizePublishStats(relayed)), [
-  { kind: "camera", title: "Camera", detail: "Automatic (Normal) · 640×360 · 15 FPS · max 50 kB/s", rate: "39 kB/s" },
-  { kind: "screen", title: "Screen", detail: "1920×1080 · 5 FPS · max 150 kB/s", rate: "80 kB/s" },
-  { kind: "audio", title: "Audio", detail: "Good · max 6 kB/s", rate: "5.1 kB/s" }
+  { kind: "camera", title: "Camera", detail: "Automatic (Normal) · 640×360 · 15 FPS · max 50 kB/s", rate: "39 kB/s", off: false },
+  { kind: "screen", title: "Screen", detail: "1920×1080 · 5 FPS · max 150 kB/s", rate: "80 kB/s", off: false },
+  { kind: "audio", title: "Audio", detail: "Good · max 6 kB/s", rate: "5.1 kB/s", off: false }
 ]);
 
 // Fixed profiles, automatic audio, and a rate not measured yet.
@@ -35,16 +35,38 @@ assert.deepEqual(describePublishStats(normalizePublishStats({
   camera: { profile: "very-good", width: 1280, height: 720, fps: 30, target_kbps: 1800, kbps: -1 },
   audio: { auto: true, target_kbps: 32, kbps: 0 }
 })), [
-  { kind: "camera", title: "Camera", detail: "Very good · 1280×720 · 30 FPS · max 225 kB/s", rate: "—" },
-  { kind: "audio", title: "Audio", detail: "Automatic · max 4 kB/s", rate: "0 kB/s" }
+  { kind: "camera", title: "Camera", detail: "Very good · 1280×720 · 30 FPS · max 225 kB/s", rate: "—", off: false },
+  { kind: "audio", title: "Audio", detail: "Automatic · max 4 kB/s", rate: "0 kB/s", off: false }
 ]);
+
+// A camera that is off and a muted microphone keep their profile and say
+// so in place of a rate; a screen share is never off, only absent.
+assert.deepEqual(describePublishStats(normalizePublishStats({
+  camera: { profile: "normal", auto: true, off: true, width: 640, height: 360, fps: 15, target_kbps: 400, kbps: 0 },
+  screen: { off: true, width: 800, height: 600, kbps: 10 },
+  audio: { profile: "good", off: true, target_kbps: 48, kbps: 0 }
+})), [
+  { kind: "camera", title: "Camera", detail: "Automatic (Normal) · 640×360 · 15 FPS · max 50 kB/s", rate: "Off", off: true },
+  { kind: "screen", title: "Screen", detail: "800×600", rate: "1.3 kB/s", off: false },
+  { kind: "audio", title: "Audio", detail: "Good · max 6 kB/s", rate: "Muted", off: true }
+]);
+// The browser reports an off stream with no rate, whatever it measured.
+assert.deepEqual(publishReport({
+  camera: { profile: "slow", auto: true, off: true, width: 360, height: 240, fps: 15, targetKbps: 180, kbps: 42 },
+  screen: { off: true, width: 800, height: 600, kbps: 10 },
+  audio: { profile: "good", off: true, targetKbps: 48, kbps: 7 }
+}), {
+  camera: { profile: "slow", auto: true, off: true, width: 360, height: 240, fps: 15, target_kbps: 180, kbps: 0 },
+  screen: { width: 800, height: 600, kbps: 10 },
+  audio: { profile: "good", off: true, target_kbps: 48, kbps: 0 }
+});
 
 // Streams not sent are left out; nothing at all is no lines.
 assert.deepEqual(describePublishStats(normalizePublishStats({ audio: { profile: "low", kbps: 3 } })), [
-  { kind: "audio", title: "Audio", detail: "Low", rate: "0.4 kB/s" }
+  { kind: "audio", title: "Audio", detail: "Low", rate: "0.4 kB/s", off: false }
 ]);
 assert.deepEqual(describePublishStats(normalizePublishStats({ audio: { profile: "max", target_kbps: 256, kbps: 250 } })), [
-  { kind: "audio", title: "Audio", detail: "Max · max 32 kB/s", rate: "31 kB/s" }
+  { kind: "audio", title: "Audio", detail: "Max · max 32 kB/s", rate: "31 kB/s", off: false }
 ]);
 // Every audio upload quality the picker offers has a name here.
 const { audioUploadQualityBitrates } = require("../web/js/adaptation-policy.js");
@@ -63,10 +85,10 @@ const hostile = normalizePublishStats({
   screen: { profile: "normal", auto: true, width: 800, height: 600 },
   audio: { profile: "__proto__", width: 10, kbps: 2048 }
 });
-assert.deepEqual(hostile.camera, { profile: "", auto: false, width: null, height: null, fps: null, targetKbps: null, kbps: null });
+assert.deepEqual(hostile.camera, { profile: "", auto: false, off: false, width: null, height: null, fps: null, targetKbps: null, kbps: null });
 assert.equal(hostile.screen.profile, "", "a screen carries no profile");
 assert.equal(hostile.screen.auto, false, "a screen is never automatic");
-assert.deepEqual(hostile.audio, { profile: "", auto: false, width: null, height: null, fps: null, targetKbps: null, kbps: null });
+assert.deepEqual(hostile.audio, { profile: "", auto: false, off: false, width: null, height: null, fps: null, targetKbps: null, kbps: null });
 assert.deepEqual(describePublishStats(hostile).map((line) => line.detail), ["", "800×600", ""]);
 
 // The browser's own report is shaped for the server's validation.
@@ -94,7 +116,7 @@ assert.deepEqual(
   describePublishStats(normalizePublishStats(publishReport({
     camera: { profile: "high", auto: false, width: 854, height: 480, fps: 24, targetKbps: 650, kbps: 600 }
   }))),
-  [{ kind: "camera", title: "Camera", detail: "High · 854×480 · 24 FPS · max 81 kB/s", rate: "75 kB/s" }]
+  [{ kind: "camera", title: "Camera", detail: "High · 854×480 · 24 FPS · max 81 kB/s", rate: "75 kB/s", off: false }]
 );
 
 // A report goes out only when it changed enough: a stream starting or
@@ -117,6 +139,8 @@ const changeCases = [
   ["step changes", steady, edited((r) => { r.camera.profile = "slow"; }), 0, true],
   ["size changes", steady, edited((r) => { r.camera.width = 360; }), 0, true],
   ["ceiling changes", steady, edited((r) => { r.audio.target_kbps = 32; }), 0, true],
+  ["camera turns off", steady, edited((r) => { r.camera.off = true; r.camera.kbps = 0; }), 0, true],
+  ["microphone mutes", steady, edited((r) => { r.audio.off = true; r.audio.kbps = 0; }), 0, true],
   ["automatic changes", steady, edited((r) => { delete r.camera.auto; }), 0, true],
   ["large rate change too soon", steady, edited((r) => { r.camera.kbps = 100; }), 4999, false],
   ["large rate change later", steady, edited((r) => { r.camera.kbps = 100; }), 5000, true],
@@ -153,6 +177,9 @@ assert.match(app, /type: "publish_stats_subscription", subscribed: open/);
 const localStats = app.slice(app.indexOf("function currentLocalPublishStats("), app.indexOf("\nasync function updateEffectiveSending()"));
 assert.ok(localStats.length > 0);
 assert.doesNotMatch(localStats, /resolveVideoProfile\(/);
+// The camera and the microphone are reported when they are not sending too.
+assert.match(localStats, /off: !cameraSending/);
+assert.match(localStats, /off: !audioTrack/);
 assert.match(app, /message\.type === "publish_stats"/);
 assert.match(app, /remotePublishStats\.delete\(leftParticipant\.id\)/);
 const renderPeople = app.slice(app.indexOf("function renderPeopleList()"), app.indexOf("\nfunction updateParticipantCount()"));
