@@ -1651,9 +1651,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.videoCodecs = normalizeVideoCodecClaim(msg.VideoCodecs)
 		h.router.SetAllowedVideoCodecs(h.Config.Current().EffectiveVideoCodecs())
 		turnUsername, turnPassword := serverTURNCredentials(cfg, participant.ID, time.Now())
-		c.peer, err = webrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
+		c.peer, err = webrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndAddresses(
 			cfg.STUNServers, cfg.ServerTURNURLs(), turnUsername, turnPassword,
-			cfg.ICEUDPPortMin, cfg.ICEUDPPortMax, cfg.ICEIPv4Only, cfg.ICETransportPolicy, cfg.ICEPublicIP,
+			cfg.ICEUDPPortMin, cfg.ICEUDPPortMax, cfg.ICEIPv4Only, cfg.ICETransportPolicy, cfg.ICEPublicIP, cfg.ICELocalIP(),
 		)
 		if err != nil {
 			// The reclaim already reserved the resumed slot; a hard failure

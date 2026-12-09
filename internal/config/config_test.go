@@ -436,6 +436,30 @@ func TestServerTURNURLsSkipRelaysWhenTheServerIsDirectlyReachable(t *testing.T) 
 	}
 }
 
+// The built-in relay sends media for ICE_PUBLIC_IP to TURN_SERVER_RELAY_IP
+// when this host does not own the public address, so the SFU has to gather
+// there; without the relay the variable means nothing to the SFU.
+func TestICELocalIPFollowsTheBuiltInRelayAddress(t *testing.T) {
+	tests := []struct {
+		name         string
+		builtInRelay bool
+		relayIP      string
+		want         string
+	}{
+		{name: "built-in relay with a relay address", builtInRelay: true, relayIP: "10.0.1.9", want: "10.0.1.9"},
+		{name: "built-in relay choosing its address", builtInRelay: true},
+		{name: "no built-in relay", relayIP: "10.0.1.9"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{ICEPublicIP: "203.0.113.7", TURNServerEnabled: tt.builtInRelay, TURNServerRelayIP: tt.relayIP}
+			if got := cfg.ICELocalIP(); got != tt.want {
+				t.Fatalf("ICELocalIP() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoadFromEnvCameraAndScreenSettings(t *testing.T) {
 	for _, key := range configEnvKeys {
 		t.Setenv(key, "")

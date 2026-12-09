@@ -170,8 +170,12 @@ COMPOSE_FILE=docker-compose.yml:deploy/compose.host-network.yml
 Docker Compose reads `COMPOSE_FILE` from `.env` whenever it runs in that
 directory without `-f`, and `deploy/install.sh` (install, update, removal)
 uses the same list, so later deploys keep the override without extra flags.
-Set `ICE_PUBLIC_IP` to the host's public address so the server gathers only on
-that interface.
+Set `ICE_PUBLIC_IP` to the host's public address so the server does not also
+gather on container bridges and tunnels. When the host owns that address the
+server gathers only on it. Behind cloud 1:1 NAT, where the public address is
+on no interface, it gathers IPv4 only on the address of the route to the
+public one, or on `TURN_SERVER_RELAY_IP` when the built-in relay sets it;
+IPv6 is not filtered then.
 
 The app then binds `HTTP_PUBLISH_ADDRESS:HTTP_PUBLISH_PORT` and the ICE UDP
 range directly on the host; the host firewall must allow the UDP range, and

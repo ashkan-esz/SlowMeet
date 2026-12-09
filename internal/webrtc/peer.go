@@ -15,6 +15,8 @@ import (
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
 	pion "github.com/pion/webrtc/v4"
+
+	"SlowMeet/internal/netroute"
 )
 
 // MaxNacksPerLostPacket is how often the server asks a publisher again for
@@ -105,6 +107,16 @@ func NewPeerWithTURNURLsAndPortRangeAndPolicy(iceServers, turnURLs []string, use
 }
 
 func NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(iceServers, turnURLs []string, username, password string, portMin, portMax int, ipv4Only bool, transportPolicy, publicIP string) (*Peer, error) {
+	return NewPeerWithTURNURLsAndPortRangeAndPolicyAndAddresses(
+		iceServers, turnURLs, username, password, portMin, portMax, ipv4Only, transportPolicy, publicIP, "",
+	)
+}
+
+// NewPeerWithTURNURLsAndPortRangeAndPolicyAndAddresses also takes localIP, the
+// address behind publicIP when publicIP is not one of this host's own (1:1
+// NAT): the peer then gathers IPv4 candidates only there. Empty asks the
+// routing table which address that is (hostGatherFilter).
+func NewPeerWithTURNURLsAndPortRangeAndPolicyAndAddresses(iceServers, turnURLs []string, username, password string, portMin, portMax int, ipv4Only bool, transportPolicy, publicIP, localIP string) (*Peer, error) {
 	configuration := pion.Configuration{}
 	switch transportPolicy {
 	case "", "all":
@@ -115,7 +127,7 @@ func NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(iceServers, turnURLs []
 		return nil, fmt.Errorf("ICE transport policy must be all or relay")
 	}
 	configuration.ICEServers = ICEServersFor(iceServers, turnURLs, username, password)
-	return newPeerWithPortRange(configuration, portMin, portMax, ipv4Only, publicIP)
+	return newPeerWithAddresses(configuration, portMin, portMax, ipv4Only, publicIP, localIP)
 }
 
 // ICEServersFor builds the ICE server list a peer is configured with: one
@@ -246,6 +258,10 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 }
 
 func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int, ipv4Only bool, publicIP string) (*Peer, error) {
+	return newPeerWithAddresses(configuration, portMin, portMax, ipv4Only, publicIP, "")
+}
+
+func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int, ipv4Only bool, publicIP, localIP string) (*Peer, error) {
 	settingEngine := pion.SettingEngine{}
 	setICEAcceptanceWaits(&settingEngine)
 	settingEngine.SetSRTPProtectionProfiles(srtpProfileOrder(hardwareAES)...)
@@ -308,23 +324,19 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 		if publicAddress == nil {
 			return nil, fmt.Errorf("ICE public IP must be a valid IP address")
 		}
+		var localAddress net.IP
+		if localIP != "" {
+			if localAddress = net.ParseIP(localIP); localAddress == nil {
+				return nil, fmt.Errorf("ICE local IP must be a valid IP address")
+			}
+		}
 		settingEngine.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 		settingEngine.SetNAT1To1IPs([]string{publicIP}, pion.ICECandidateTypeHost)
 		if publicAddress.IsLoopback() {
 			settingEngine.SetIncludeLoopbackCandidate(true)
-			settingEngine.SetIPFilter(func(candidateIP net.IP) bool {
-				return candidateIP.IsLoopback()
-			})
-		} else if localInterfaceHasIP(publicAddress) {
-			// The public address is one of this host's own interfaces (host
-			// networking or bare metal). Every other interface (container
-			// bridges, VPN tunnels) would also be advertised under the public
-			// address by the 1:1 rewrite, on ports nothing can reach, and ICE
-			// restarts then stall on those dead pairs. Gather only on the
-			// public interface.
-			settingEngine.SetIPFilter(func(candidateIP net.IP) bool {
-				return candidateIP.Equal(publicAddress)
-			})
+		}
+		if filter := hostGatherFilter(publicAddress, localAddress, localInterfaceHasIP, netroute.SourceIPv4); filter != nil {
+			settingEngine.SetIPFilter(filter)
 		}
 	}
 	// Every read stream the library opens takes its buffer from the guard,
@@ -387,6 +399,52 @@ func acceptRemoteCandidateIP(ip net.IP, allowLoopback bool) bool {
 		return allowLoopback
 	}
 	return true
+}
+
+// hostGatherFilter returns which local addresses the ICE agent gathers on
+// when the SFU is advertised at publicAddress, or nil for every address. The
+// 1:1 rewrite (SetNAT1To1IPs with one address and no local one) is a
+// catch-all: it advertises every gathered address of that family under the
+// public address (third_party/pion-ice/external_ip_mapper.go:26-29,452-457),
+// and the agent gathers on every interface that is up unless this filter
+// says otherwise (third_party/pion-ice/net.go:78-84,112). Container bridges and VPN tunnels then become candidates
+// publicIP:port on sockets nothing can reach, each taking a port of the ICE
+// range, and ICE restarts stall on those dead pairs. So:
+//
+//   - a loopback public address is the single-host and netns test setup:
+//     only loopback;
+//   - a public address on one of this host's interfaces (host networking or
+//     bare metal): only that address;
+//   - otherwise the host is behind 1:1 NAT (cloud elastic and external IPs),
+//     which delivers to the local address behind the public one:
+//     localAddress when given, else the address of the route to the public
+//     one, which is also where the built-in relay translates the public
+//     address to (turnserver.routedLocalIPv4). Only IPv4 is filtered: the
+//     rewrite has no IPv6 mapping then, so IPv6 candidates keep their own
+//     addresses (third_party/pion-ice/gather.go:232). Without a route no
+//     address can be singled out and nothing is filtered.
+//
+// A public IPv6 address that is not local is left unfiltered too: the route
+// lookup is IPv4 only.
+func hostGatherFilter(publicAddress, localAddress net.IP, isLocal func(net.IP) bool, routeSource func(net.IP) net.IP) func(net.IP) bool {
+	switch {
+	case publicAddress.IsLoopback():
+		return func(candidateIP net.IP) bool { return candidateIP.IsLoopback() }
+	case isLocal(publicAddress):
+		return func(candidateIP net.IP) bool { return candidateIP.Equal(publicAddress) }
+	case publicAddress.To4() == nil:
+		return nil
+	}
+	behindNAT := localAddress
+	if behindNAT == nil {
+		behindNAT = routeSource(publicAddress)
+	}
+	if behindNAT == nil {
+		return nil
+	}
+	return func(candidateIP net.IP) bool {
+		return candidateIP.To4() == nil || candidateIP.Equal(behindNAT)
+	}
 }
 
 // localInterfaceHasIP reports whether ip is assigned to a local interface.

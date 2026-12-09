@@ -27,9 +27,12 @@
 #   docker-compose.yml (read-only root, dropped capabilities, non-root user,
 #   resource limits) is unchanged.
 #
-# Set ICE_PUBLIC_IP to the host's public address: the SFU then gathers only on
-# that interface. Without it, container bridges and tunnels on the host are
-# gathered too.
+# Set ICE_PUBLIC_IP to the host's public address. When the host owns that
+# address the SFU gathers only on it. Behind cloud 1:1 NAT (the public address
+# is on no interface) it gathers IPv4 only on the address of the route to the
+# public one (TURN_SERVER_RELAY_IP instead, when the built-in relay has one
+# set), and IPv6 as before. Without ICE_PUBLIC_IP, container bridges and
+# tunnels on the host are gathered too.
 #
 # Requires Docker Compose v2.24 or newer (for `!reset`).
 services:
