@@ -247,6 +247,7 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 
 func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int, ipv4Only bool, publicIP string) (*Peer, error) {
 	settingEngine := pion.SettingEngine{}
+	setICEAcceptanceWaits(&settingEngine)
 	settingEngine.SetSRTPProtectionProfiles(srtpProfileOrder(hardwareAES)...)
 	// The DTLS server's preference picks the SRTP profile. Browsers send the
 	// first offer, which would make the answering SFU the DTLS client and
