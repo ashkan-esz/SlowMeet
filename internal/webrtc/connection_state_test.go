@@ -2,9 +2,11 @@ package webrtc
 
 import (
 	"regexp"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/pion/dtls/v3/pkg/protocol/handshake"
 	pion "github.com/pion/webrtc/v4"
 )
 
@@ -30,6 +32,13 @@ type stateTestPair struct {
 // before negotiation, so no report is missed.
 func connectStateTestPair(t *testing.T, offerSDP func(string) string) *stateTestPair {
 	t.Helper()
+	return connectStateTestPairWithClient(t, offerSDP, pion.SettingEngine{})
+}
+
+// connectStateTestPairWithClient is connectStateTestPair with the client
+// built from clientSettings.
+func connectStateTestPairWithClient(t *testing.T, offerSDP func(string) string, clientSettings pion.SettingEngine) *stateTestPair {
+	t.Helper()
 	server, err := NewPeer(nil)
 	if err != nil {
 		t.Fatalf("create server peer: %v", err)
@@ -40,7 +49,7 @@ func connectStateTestPair(t *testing.T, offerSDP func(string) string) *stateTest
 		pair.states <- observedState{state: state, closedByServer: server.ClosedByServer()}
 	})
 	server.OnDTLSFailure(func(iceConnected bool) { pair.dtlsFailures <- iceConnected })
-	client, err := pion.NewPeerConnection(pion.Configuration{})
+	client, err := pion.NewAPI(pion.WithSettingEngine(clientSettings)).NewPeerConnection(pion.Configuration{})
 	if err != nil {
 		t.Fatalf("create client peer: %v", err)
 	}
@@ -185,5 +194,72 @@ func TestPeerReportsDTLSFailureWhileICEConnected(t *testing.T) {
 	}
 	if !pair.server.DTLSFailed() {
 		t.Fatal("DTLSFailed = false after the handshake failed")
+	}
+}
+
+// Closing the peer while its DTLS handshake is still running breaks the
+// handshake: Close stops the DTLS transport and then ICE, and the handshake
+// then fails and sets the transport to failed (pion/webrtc/v4@v4.2.23
+// peerconnection.go:2869-2875, dtlstransport.go:362-364,605-608). That is
+// this server ending the session, not DTLS failing, so it must not be
+// reported (the hub would log and count it as a connection failure).
+func TestPeerDoesNotReportDTLSFailureWhenServerClosesMidHandshake(t *testing.T) {
+	t.Parallel()
+	// The server answers as the DTLS server and skips the cookie exchange
+	// (newPeerWithPortRange), so the pion client is the DTLS client and its
+	// first ClientHello is the handshake's first message. Holding it keeps
+	// the handshake from getting anywhere.
+	helloHeld := make(chan struct{})
+	release := make(chan struct{})
+	var holdOnce, releaseOnce sync.Once
+	var settings pion.SettingEngine
+	settings.SetDTLSClientHelloMessageHook(func(hello handshake.MessageClientHello) handshake.Message {
+		holdOnce.Do(func() { close(helloHeld) })
+		<-release
+		return &hello
+	})
+	pair := connectStateTestPairWithClient(t, nil, settings)
+	// Registered after the pair's cleanups, so it runs before them and the
+	// client's close is not stuck behind the held hook.
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	select {
+	case <-helloHeld:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the client did not start its DTLS handshake")
+	}
+	// The server's handshake is running once its transport is connecting
+	// (pion/webrtc/v4@v4.2.23 dtlstransport.go:397); it waits there for the
+	// held ClientHello.
+	transport := pair.server.Connection().SCTP().Transport()
+	deadline := time.Now().Add(10 * time.Second)
+	for transport.State() != pion.DTLSTransportStateConnecting {
+		if time.Now().After(deadline) {
+			t.Fatalf("server DTLS transport is %s, not connecting", transport.State())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	_ = pair.server.Close()
+	closed := pair.awaitServerState(t, pion.PeerConnectionStateClosed, pion.PeerConnectionStateConnected)
+	if !closed.closedByServer {
+		t.Fatal("the server's close was not reported as the server's")
+	}
+	// The broken handshake sets the transport to failed. Its state handler
+	// runs under the lock State takes, so once failed shows, the peer has
+	// seen it.
+	deadline = time.Now().Add(10 * time.Second)
+	for transport.State() != pion.DTLSTransportStateFailed {
+		if time.Now().After(deadline) {
+			t.Fatalf("server DTLS transport is %s, not failed after the close broke the handshake", transport.State())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if pair.server.DTLSFailed() {
+		t.Fatal("a handshake the server closed was latched as a DTLS failure")
+	}
+	select {
+	case <-pair.dtlsFailures:
+		t.Fatal("a handshake the server closed was reported as a DTLS failure")
+	case <-time.After(200 * time.Millisecond):
 	}
 }

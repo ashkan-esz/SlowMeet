@@ -380,9 +380,15 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 // lock held (dtlstransport.go:134-139, 605-608), so it only stores and
 // hands the report to a goroutine; the ICE state is an atomic load
 // (peerconnection.go:535).
+//
+// Close during the handshake also fails it: the library stops the DTLS
+// transport and then ICE (peerconnection.go:2869-2875), which breaks the
+// running handshake and sets the transport to failed. That is this server
+// ending the session, so it is neither latched nor reported. Close sets
+// closedByServer before it closes anything.
 func (p *Peer) watchDTLS() {
 	p.connection.SCTP().Transport().OnStateChange(func(state pion.DTLSTransportState) {
-		if state != pion.DTLSTransportStateFailed {
+		if state != pion.DTLSTransportStateFailed || p.closedByServer.Load() {
 			return
 		}
 		iceConnected := false
@@ -402,7 +408,8 @@ func (p *Peer) watchDTLS() {
 // handshake was cut short by an ICE failure, which the ICE state already
 // reports. Neither state handler can be relied on for it: ICE stays
 // connected, and the connection state may skip failed for closed (see
-// watchDTLS). It runs on a goroutine of its own.
+// watchDTLS). It runs on a goroutine of its own. It does not run for a
+// handshake that Close cut short.
 func (p *Peer) OnDTLSFailure(handler func(iceConnected bool)) {
 	p.onDTLSFailure.Store(&handler)
 }

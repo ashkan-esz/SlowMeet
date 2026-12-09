@@ -7,7 +7,10 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/pion/dtls/v3/pkg/protocol/handshake"
 	pion "github.com/pion/webrtc/v4"
+
+	internalwebrtc "SlowMeet/internal/webrtc"
 )
 
 // dtlsTestBrowser is a pion peer connection joined to the hub over a real
@@ -31,6 +34,13 @@ func (b *dtlsTestBrowser) send(msg Message) error {
 // candidates in it), after offerSDP rewrites it when set.
 func joinDTLSTestBrowser(t *testing.T, socketURL string, offerSDP func(string) string) *dtlsTestBrowser {
 	t.Helper()
+	return joinDTLSTestBrowserWith(t, socketURL, offerSDP, pion.SettingEngine{})
+}
+
+// joinDTLSTestBrowserWith is joinDTLSTestBrowser with the browser's peer
+// connection built from settings.
+func joinDTLSTestBrowserWith(t *testing.T, socketURL string, offerSDP func(string) string, settings pion.SettingEngine) *dtlsTestBrowser {
+	t.Helper()
 	p, response, err := dialAndJoin(socketURL, "Avery", "")
 	if err != nil {
 		t.Fatalf("join: %v", err)
@@ -40,7 +50,7 @@ func joinDTLSTestBrowser(t *testing.T, socketURL string, offerSDP func(string) s
 		t.Fatalf("join response = %+v", response)
 	}
 	_ = p.conn.SetReadDeadline(time.Time{})
-	peer, err := pion.NewPeerConnection(pion.Configuration{})
+	peer, err := pion.NewAPI(pion.WithSettingEngine(settings)).NewPeerConnection(pion.Configuration{})
 	if err != nil {
 		t.Fatalf("create browser peer: %v", err)
 	}
@@ -159,5 +169,61 @@ func TestDTLSFailureWithICEConnectedEndsSignalingConnection(t *testing.T) {
 	browser.awaitSignalingClosed(t, 5*time.Second, "the DTLS handshake failed")
 	if failures := hub.metrics.Snapshot().ConnectionFailures; failures != 1 {
 		t.Fatalf("connection failures = %d, want 1", failures)
+	}
+}
+
+// When this server closes a peer connection while its DTLS handshake is
+// still running (a teardown, a superseded peer, the stream guard; every
+// such close goes through Peer.Close), the library stops DTLS and then ICE,
+// and the broken handshake sets the transport to failed with ICE still
+// reported connected. That is not a DTLS failure: it must be neither
+// counted as a connection failure nor logged as webrtc_dtls_failed.
+func TestServerCloseMidDTLSHandshakeIsNotCountedAsFailure(t *testing.T) {
+	hub, socketURL := newFourSeatHub(t, 5*time.Second)
+	// The hub answers as the DTLS server, so the browser's ClientHello is
+	// the handshake's first message. Holding it keeps the hub's handshake
+	// waiting.
+	helloHeld := make(chan struct{})
+	release := make(chan struct{})
+	var holdOnce sync.Once
+	var settings pion.SettingEngine
+	settings.SetDTLSClientHelloMessageHook(func(hello handshake.MessageClientHello) handshake.Message {
+		holdOnce.Do(func() { close(helloHeld) })
+		<-release
+		return &hello
+	})
+	_ = joinDTLSTestBrowserWith(t, socketURL, nil, settings)
+	// Registered after the browser's cleanups, so it runs before them and
+	// the browser's close is not stuck behind the held hook.
+	t.Cleanup(func() { close(release) })
+	select {
+	case <-helloHeld:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the browser did not start its DTLS handshake")
+	}
+	var peer *internalwebrtc.Peer
+	waitWithin(t, 5*time.Second, "hub DTLS handshake", func() bool {
+		hub.mu.RLock()
+		defer hub.mu.RUnlock()
+		for c := range hub.clients {
+			if c.peer != nil {
+				peer = c.peer
+			}
+		}
+		return peer != nil && peer.Connection().SCTP().Transport().State() == pion.DTLSTransportStateConnecting
+	})
+
+	_ = peer.Close()
+	transport := peer.Connection().SCTP().Transport()
+	waitWithin(t, 5*time.Second, "broken handshake", func() bool {
+		return transport.State() == pion.DTLSTransportStateFailed
+	})
+	// The failure report would run on a goroutine of its own.
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if failures := hub.metrics.Snapshot().ConnectionFailures; failures != 0 {
+			t.Fatalf("connection failures = %d, want 0 for a close this server made", failures)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
