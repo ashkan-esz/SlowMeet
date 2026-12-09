@@ -344,7 +344,12 @@ it); recovery and method-switch restarts still do. When `ICE_PUBLIC_IP` is set
 and the policy is not `relay`, the server's own peer connections do not use
 the TURN servers: the server is directly reachable, including from a browser's
 relay, so it would otherwise create unused TURN allocations on every ICE
-gathering and rotation.
+gathering and rotation. With `ICE_PUBLIC_IP` set they do not use
+`STUN_SERVERS` either: the host candidates already carry the public address,
+and STUN would only add a duplicate candidate, one more port from
+`ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` per participant, and a wait on the
+external STUN server on every gathering and rotation. Browsers still receive
+every STUN and TURN server.
 
 `/metrics` also exports `slowmeet_rtcp_relayed_total{type=...}`,
 `slowmeet_rtcp_relayed_batches_total`, and

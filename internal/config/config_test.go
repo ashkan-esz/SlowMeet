@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -431,6 +432,42 @@ func TestServerTURNURLsSkipRelaysWhenTheServerIsDirectlyReachable(t *testing.T) 
 			}
 			if got := cfg.EffectiveTURNURLs(); len(got) != 2 {
 				t.Fatalf("browsers must still get every TURN URL, got %v", got)
+			}
+		})
+	}
+}
+
+func TestServerSTUNURLsSkipSTUNWhenThePublicAddressIsConfigured(t *testing.T) {
+	stun := []string{"stun:stun.example.com:3478", "stun:stun2.example.com:3478"}
+	tests := []struct {
+		name     string
+		policy   string
+		publicIP string
+		stun     []string
+		want     []string
+	}{
+		{name: "public address, host candidates allowed", policy: "all", publicIP: "203.0.113.7", stun: stun, want: nil},
+		{name: "public address, default policy", policy: "", publicIP: "203.0.113.7", stun: stun, want: nil},
+		// pion gathers no srflx candidates under the relay policy.
+		{name: "public address, relay-only deployment", policy: "relay", publicIP: "203.0.113.7", stun: stun, want: nil},
+		{name: "no public address may need STUN", policy: "all", publicIP: "", stun: stun, want: stun},
+		{name: "no STUN configured", policy: "all", publicIP: "", stun: nil, want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{STUNServers: tt.stun, ICETransportPolicy: tt.policy, ICEPublicIP: tt.publicIP}
+			got := cfg.ServerSTUNURLs()
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("ServerSTUNURLs() = %v, want %v", got, tt.want)
+			}
+			if len(got) > 0 {
+				got[0] = "stun:mutated"
+				if cfg.STUNServers[0] == "stun:mutated" {
+					t.Fatal("ServerSTUNURLs() must return a copy of STUNServers")
+				}
+			}
+			if !reflect.DeepEqual(cfg.STUNServers, tt.stun) {
+				t.Fatalf("browsers must still get every STUN URL, got %v", cfg.STUNServers)
 			}
 		})
 	}
