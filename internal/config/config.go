@@ -58,11 +58,15 @@ type Config struct {
 	TURNServerRelayIP string
 	// TURNServerListenIP is the one local address the relay's listeners
 	// bind; empty for every address of the host.
-	TURNServerListenIP       string
-	ICEIPv4Only              bool
-	ICETransportPolicy       string
-	EnabledConnectionMethods []string
-	SimulcastEnabled         bool
+	TURNServerListenIP string
+	// TURNServerAllocationQuota is how many relay allocations the holders of
+	// one credential subject may keep at once; zero selects the default
+	// EffectiveTURNServerAllocationQuota derives.
+	TURNServerAllocationQuota int
+	ICEIPv4Only               bool
+	ICETransportPolicy        string
+	EnabledConnectionMethods  []string
+	SimulcastEnabled          bool
 	// OpusDTXEnabled asks browsers to send discontinuous Opus (a comfort-noise
 	// packet every 400 ms while silent instead of 50 packets per second).
 	OpusDTXEnabled      bool
@@ -259,6 +263,10 @@ func LoadFromEnv() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	turnServerAllocationQuota, err := envInt("TURN_SERVER_ALLOCATION_QUOTA", 0)
+	if err != nil {
+		return Config{}, err
+	}
 	iceIPv4Only, err := envBool("ICE_IPV4_ONLY", true)
 	if err != nil {
 		return Config{}, err
@@ -291,16 +299,17 @@ func LoadFromEnv() (Config, error) {
 		TURNCredentialTTL:     secondsDuration(int64(turnCredentialTTLSeconds)),
 		TURNTCPRotateInterval: secondsDuration(int64(turnTCPRotateSeconds)),
 
-		TURNServerEnabled:      turnServerEnabled,
-		TURNServerPort:         turnServerPort,
-		TURNServerTLSPort:      turnServerTLSPort,
-		TURNServerTLSCertFile:  os.Getenv("TURN_SERVER_TLS_CERT_FILE"),
-		TURNServerTLSKeyFile:   os.Getenv("TURN_SERVER_TLS_KEY_FILE"),
-		TURNServerRealm:        envString("TURN_SERVER_REALM", DefaultTURNServerRealm),
-		TURNServerRelayPortMin: turnServerRelayPortMin,
-		TURNServerRelayPortMax: turnServerRelayPortMax,
-		TURNServerRelayIP:      os.Getenv("TURN_SERVER_RELAY_IP"),
-		TURNServerListenIP:     strings.TrimSpace(os.Getenv("TURN_SERVER_LISTEN_IP")),
+		TURNServerEnabled:         turnServerEnabled,
+		TURNServerPort:            turnServerPort,
+		TURNServerTLSPort:         turnServerTLSPort,
+		TURNServerTLSCertFile:     os.Getenv("TURN_SERVER_TLS_CERT_FILE"),
+		TURNServerTLSKeyFile:      os.Getenv("TURN_SERVER_TLS_KEY_FILE"),
+		TURNServerRealm:           envString("TURN_SERVER_REALM", DefaultTURNServerRealm),
+		TURNServerRelayPortMin:    turnServerRelayPortMin,
+		TURNServerRelayPortMax:    turnServerRelayPortMax,
+		TURNServerRelayIP:         os.Getenv("TURN_SERVER_RELAY_IP"),
+		TURNServerListenIP:        strings.TrimSpace(os.Getenv("TURN_SERVER_LISTEN_IP")),
+		TURNServerAllocationQuota: turnServerAllocationQuota,
 
 		ICEIPv4Only:         iceIPv4Only,
 		ICETransportPolicy:  iceTransportPolicy,
@@ -553,7 +562,29 @@ func (c Config) validateTURNServer() error {
 				"or empty to listen on every address")
 		}
 	}
+	if c.TURNServerAllocationQuota < 0 || c.TURNServerAllocationQuota > 65535 {
+		return fmt.Errorf("TURN_SERVER_ALLOCATION_QUOTA must be 0 (automatic) or between 1 and 65535")
+	}
 	return nil
+}
+
+// minTURNServerAllocationQuota is the smallest default allocation quota, for
+// a server with a single TURN URL and no rotation.
+const minTURNServerAllocationQuota = 32
+
+// EffectiveTURNServerAllocationQuota is how many relay allocations the
+// built-in relay lets the holders of one credential subject keep at once:
+// TURN_SERVER_ALLOCATION_QUOTA when it is set, otherwise three times what one
+// participant holds on a rotating method across every TURN URL, and never
+// less than minTURNServerAllocationQuota. The headroom covers a browser that
+// gathers on several networks, and a reconnect whose earlier UDP allocations
+// have not expired yet (it reuses the same credential).
+func (c Config) EffectiveTURNServerAllocationQuota() int {
+	if c.TURNServerAllocationQuota > 0 {
+		return c.TURNServerAllocationQuota
+	}
+	perParticipant := TURNAllocationsPerParticipant(c.TURNTCPRotateInterval) * len(c.EffectiveTURNURLs())
+	return max(minTURNServerAllocationQuota, 3*perParticipant)
 }
 
 // ParseTURNServerRelayIP parses TURN_SERVER_RELAY_IP, the address the built-in
@@ -664,6 +695,24 @@ func (c Config) TURNCredentials(subject string, now time.Time) (string, string, 
 	mac := hmac.New(sha1.New, []byte(c.TURNSharedSecret))
 	_, _ = mac.Write([]byte(username))
 	return username, base64.StdEncoding.EncodeToString(mac.Sum(nil)), true
+}
+
+// BrowserTURNSubject returns the TURN credential subject for the browser of
+// one admitted session, named by its reconnect token. The built-in relay
+// limits allocations per subject, so the subject has to stay the same for as
+// long as the session does: a new one on every request would let a
+// participant escape the limit by asking for credentials again. It is a keyed
+// hash of the token under the TURN shared secret, so the username, which
+// travels unencrypted over TURN/UDP, gives away neither the token nor who the
+// participant is.
+func (c Config) BrowserTURNSubject(session string) string {
+	mac := hmac.New(sha256.New, []byte(c.TURNSharedSecret))
+	// The label keeps these hashes apart from any other use of the secret.
+	_, _ = mac.Write([]byte("slowmeet browser TURN subject\x00"))
+	_, _ = mac.Write([]byte(session))
+	// 96 bits: collisions between sessions are out of reach, and the
+	// username stays short.
+	return "browser-" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:12])
 }
 
 func videoQualityRank(quality string) int {

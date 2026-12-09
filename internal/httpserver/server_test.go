@@ -142,17 +142,19 @@ func TestMetricsReportTheTURNRelayOnlyWhenItRuns(t *testing.T) {
 		"slowmeet_turn_allocations 0\n",
 		"slowmeet_turn_stream_connections{transport=\"tcp\"} 0\n",
 		"slowmeet_turn_stream_connections{transport=\"tls\"} 0\n",
+		"slowmeet_turn_quota_rejections_total 0\n",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("metrics omit %q for an idle relay:\n%s", want, body)
 		}
 	}
-	stats = TURNStats{Allocations: 7, TCPConnections: 3, TLSConnections: 1024}
+	stats = TURNStats{Allocations: 7, TCPConnections: 3, TLSConnections: 1024, QuotaRejections: 5}
 	body = metrics()
 	for _, want := range []string{
 		"slowmeet_turn_allocations 7\n",
 		"slowmeet_turn_stream_connections{transport=\"tcp\"} 3\n",
 		"slowmeet_turn_stream_connections{transport=\"tls\"} 1024\n",
+		"slowmeet_turn_quota_rejections_total 5\n",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("metrics do not follow the relay, want %q:\n%s", want, body)
@@ -413,6 +415,96 @@ func TestPublicMeetingAdmittedSessionCanRequestTURNCredentials(t *testing.T) {
 	}
 	if got := response.Header.Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("public meeting credentials Cache-Control = %q, want no-store", got)
+	}
+}
+
+// TestTURNCredentialSubjectFollowsTheSession checks that each admitted
+// session gets a TURN subject of its own, the one the built-in relay counts
+// allocations by, and keeps it when it asks for credentials again.
+func TestTURNCredentialSubjectFollowsTheSession(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MaxParticipants = 2
+	cfg.TURNURLs = []string{"turn:turn.example.com:3478?transport=udp"}
+	cfg.TURNSharedSecret = "shared-secret"
+	cfg.TURNCredentialTTL = time.Hour
+	app := New(cfg, NewLogger("error"))
+	server := httptest.NewServer(app)
+	defer server.Close()
+	defer app.Close()
+
+	socketURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	join := func(name string) string {
+		t.Helper()
+		conn, _, err := websocket.DefaultDialer.Dial(socketURL, nil)
+		if err != nil {
+			t.Fatalf("dial as %s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.WriteJSON(signaling.Message{
+			Version: signaling.ProtocolVersion, Type: signaling.TypeJoin, Name: name,
+		}); err != nil {
+			t.Fatalf("join as %s: %v", name, err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var joined signaling.Message
+		if err := conn.ReadJSON(&joined); err != nil {
+			t.Fatalf("read admission of %s: %v", name, err)
+		}
+		if joined.Type != signaling.TypeParticipant || joined.ReconnectToken == "" {
+			t.Fatalf("admission of %s = %+v", name, joined)
+		}
+		return joined.ReconnectToken
+	}
+	username := func(token string) string {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, server.URL+"/ice-config/credentials", nil)
+		if err != nil {
+			t.Fatalf("create credential request: %v", err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("request TURN credentials: %v", err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("credential status = %d", response.StatusCode)
+		}
+		var values struct {
+			ICEServers []struct {
+				Username string `json:"username"`
+			} `json:"ice_servers"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&values); err != nil {
+			t.Fatalf("decode TURN credentials: %v", err)
+		}
+		if len(values.ICEServers) != 1 || values.ICEServers[0].Username == "" {
+			t.Fatalf("no TURN credentials issued: %#v", values.ICEServers)
+		}
+		return values.ICEServers[0].Username
+	}
+	subjectOf := func(username string) string {
+		t.Helper()
+		expiry, subject, ok := strings.Cut(username, ":")
+		if !ok || expiry == "" || subject == "" {
+			t.Fatalf("username %q is not <expiry>:<subject>", username)
+		}
+		return subject
+	}
+
+	alice, bob := join("Alice"), join("Bob")
+	aliceSubject := subjectOf(username(alice))
+	if again := subjectOf(username(alice)); again != aliceSubject {
+		t.Fatalf("one session got the subjects %q and %q", aliceSubject, again)
+	}
+	if want := cfg.BrowserTURNSubject(alice); aliceSubject != want {
+		t.Fatalf("subject = %q, want %q", aliceSubject, want)
+	}
+	if bobSubject := subjectOf(username(bob)); bobSubject == aliceSubject {
+		t.Fatalf("two sessions share the subject %q", bobSubject)
+	}
+	if strings.Contains(aliceSubject, alice) || strings.Contains(aliceSubject, "Alice") {
+		t.Fatalf("subject %q gives away the session or the participant", aliceSubject)
 	}
 }
 

@@ -11,23 +11,24 @@ import (
 func turnServerEnv(t *testing.T, overrides map[string]string) {
 	t.Helper()
 	baseline := map[string]string{
-		"TURN_SERVER_ENABLED":         "true",
-		"TURN_SERVER_PORT":            "",
-		"TURN_SERVER_TLS_PORT":        "",
-		"TURN_SERVER_TLS_CERT_FILE":   "",
-		"TURN_SERVER_TLS_KEY_FILE":    "",
-		"TURN_SERVER_REALM":           "",
-		"TURN_SERVER_RELAY_PORT_MIN":  "",
-		"TURN_SERVER_RELAY_PORT_MAX":  "",
-		"TURN_SERVER_RELAY_IP":        "",
-		"TURN_SHARED_SECRET":          "shared-secret",
-		"TURN_CREDENTIAL_TTL_SECONDS": "",
-		"TURN_URL":                    "",
-		"TURN_URLS":                   "",
-		"ICE_UDP_PORT_MIN":            "",
-		"ICE_UDP_PORT_MAX":            "",
-		"ICE_PUBLIC_IP":               "",
-		"ICE_TRANSPORT_POLICY":        "",
+		"TURN_SERVER_ENABLED":          "true",
+		"TURN_SERVER_PORT":             "",
+		"TURN_SERVER_TLS_PORT":         "",
+		"TURN_SERVER_TLS_CERT_FILE":    "",
+		"TURN_SERVER_TLS_KEY_FILE":     "",
+		"TURN_SERVER_REALM":            "",
+		"TURN_SERVER_RELAY_PORT_MIN":   "",
+		"TURN_SERVER_RELAY_PORT_MAX":   "",
+		"TURN_SERVER_RELAY_IP":         "",
+		"TURN_SERVER_ALLOCATION_QUOTA": "",
+		"TURN_SHARED_SECRET":           "shared-secret",
+		"TURN_CREDENTIAL_TTL_SECONDS":  "",
+		"TURN_URL":                     "",
+		"TURN_URLS":                    "",
+		"ICE_UDP_PORT_MIN":             "",
+		"ICE_UDP_PORT_MAX":             "",
+		"ICE_PUBLIC_IP":                "",
+		"ICE_TRANSPORT_POLICY":         "",
 	}
 	for key, value := range overrides {
 		baseline[key] = value
@@ -154,6 +155,9 @@ func TestLoadFromEnvRejectsInvalidBuiltInRelaySettings(t *testing.T) {
 		{name: "relay IP is the broadcast address", env: map[string]string{"TURN_SERVER_RELAY_IP": "255.255.255.255"}, wantError: "one address of this host"},
 		{name: "enabled flag not boolean", env: map[string]string{"TURN_SERVER_ENABLED": "maybe"}, wantError: "TURN_SERVER_ENABLED"},
 		{name: "port not a number", env: map[string]string{"TURN_SERVER_PORT": "turn"}, wantError: "TURN_SERVER_PORT"},
+		{name: "negative allocation quota", env: map[string]string{"TURN_SERVER_ALLOCATION_QUOTA": "-1"}, wantError: "TURN_SERVER_ALLOCATION_QUOTA"},
+		{name: "allocation quota too high", env: map[string]string{"TURN_SERVER_ALLOCATION_QUOTA": "65536"}, wantError: "TURN_SERVER_ALLOCATION_QUOTA"},
+		{name: "allocation quota not a number", env: map[string]string{"TURN_SERVER_ALLOCATION_QUOTA": "lots"}, wantError: "TURN_SERVER_ALLOCATION_QUOTA"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
