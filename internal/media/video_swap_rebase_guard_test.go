@@ -204,10 +204,80 @@ func TestRTCPRelayDropsNACKBehindSwappedTargetFirstPacket(t *testing.T) {
 	}
 }
 
-// backdateVideoRebase moves a swapped target's first write d into the past,
-// as if the target had then got no packets for d.
-func backdateVideoRebase(target *publicationTarget, d time.Duration) {
-	target.videoRebase.firstAt.Add(-int64(d))
+// backdateLastWrite moves a swapped target's last write d into the past, as
+// if the target had written nothing for d.
+func backdateLastWrite(target *publicationTarget, d time.Duration) {
+	target.videoRebase.lastWriteAt.Add(-int64(d))
+}
+
+// The pacer's FIFO drains at the publication's limit, so at a low limit a
+// large first frame can take longer than videoLateWindow to go out, and the
+// frame's late first packet (P0-1), queued behind it, reaches the target
+// after that. The target wrote all along, so the packet is late, not new: it
+// is dropped, and the receiver's NACK for the gap it would fill is not
+// relayed. The guard used to end videoLateWindow after the target's first
+// write, and the packet landed in the gap.
+func TestVideoRebaseGuardHoldsWhileTargetWrites(t *testing.T) {
+	t.Parallel()
+	// Variables, so the sums below wrap as uint16.
+	oldNewest, first := uint16(100), uint16(1000)
+	target, recorder := newRecordingVideoTarget(t)
+	target.continueVideoFrom(swappedPredecessor(oldNewest), 90000)
+	write := func(sequence uint16) {
+		t.Helper()
+		if err := target.writeVideo(&rtp.Packet{Header: rtp.Header{SequenceNumber: sequence, Timestamp: 5}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(first)
+	// The first packet went out longer than videoLateWindow ago, and the
+	// rest of its frame since, up to now.
+	backdateLastWrite(target, videoLateWindow+time.Second)
+	for i := uint16(1); i < 512; i++ {
+		write(first + i)
+	}
+	write(first - 1) // the frame's late first packet, out of the pacer last
+	write(first - 2)
+
+	gap := oldNewest + videoRebaseSequenceStep - 1
+	got := recorder.written()
+	for _, sequence := range got {
+		if ahead := sequence - oldNewest; ahead <= 1 || ahead >= 1<<15 {
+			t.Fatalf("receiver got %d after the old source's newest %d: it fills the gap or repeats an old number", sequence, oldNewest)
+		}
+	}
+	if len(got) != 512 {
+		t.Fatalf("receiver got %d packets, want the 512 of the first frame and no late one", len(got))
+	}
+	sequences, sent := target.sourceSequences(time.Now())
+	if !sent || !sequences.guarded {
+		t.Fatalf("sourceSequences = %+v, %v; want a busy target guarded", sequences, sent)
+	}
+	recordTestMailboxLoss(target, first-1)
+	var scratch rtcpRelayScratch
+	scratch.resendTarget = target
+	scratch.resendNow = time.Now()
+	scratch.sequences = sequences
+	batch := []rtcp.Packet{&rtcp.TransportLayerNack{SenderSSRC: 1, MediaSSRC: 2,
+		Nacks: rtcp.NackPairsFromSequenceNumbers([]uint16{gap})}}
+	if routed := scratch.route(batch, 77, scratch.isResendable, nil); len(routed) != 0 {
+		t.Fatalf("relayed %v, want no NACK for the gap", routed)
+	}
+
+	// A publisher whose numbers jump half the sequence space is not a late
+	// packet either, but while the target writes it cannot be told from one.
+	// Its packets are dropped only until the target has written nothing for
+	// videoLateWindow: a dropped packet is not a write.
+	jumped := first + 40000
+	write(jumped)
+	if n := len(recorder.written()); n != 512 {
+		t.Fatalf("receiver got %d packets, want the jumped packet dropped while the target writes", n)
+	}
+	backdateLastWrite(target, videoLateWindow)
+	write(jumped + 1)
+	if n := len(recorder.written()); n != 513 {
+		t.Fatalf("receiver got %d packets, want the guard over once the target wrote nothing for videoLateWindow", n)
+	}
 }
 
 // A simulcast layer's target gets no packets while its receiver is on
@@ -231,7 +301,7 @@ func TestVideoRebaseGuardEndsAfterIdleTarget(t *testing.T) {
 		}
 	}
 	// The receiver was on another layer for a few minutes.
-	backdateVideoRebase(target, 3*time.Minute)
+	backdateLastWrite(target, 3*time.Minute)
 	target.lastVideoAt.Add(-int64(3 * time.Minute))
 	for i := range uint16(5000) {
 		if err := target.writeVideo(&rtp.Packet{Header: rtp.Header{SequenceNumber: resumed + i, Timestamp: 7}}); err != nil {
