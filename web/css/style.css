@@ -4927,3 +4927,36 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   white-space: nowrap;
   border: 0;
 }
+
+/* Design review, third pass. */
+
+/* Join page on laptop-height screens: the hero's generous padding pushed the
+   Join button to the bottom edge at 1280x800. Tighter vertical rhythm keeps
+   the whole form, Join included, on the first screen. */
+@media (min-width: 54.01rem) and (max-height: 900px) {
+  .public-page .public-shell { padding-top: 1rem; }
+  .public-page .brand-bar { padding-bottom: 0; }
+  .public-page .welcome-grid { padding-block: 1.75rem 1.5rem; }
+  .public-page .welcome-copy h1 { font-size: clamp(2.8rem, 6.2vw, 4.6rem); line-height: .98; }
+  .public-page .lead { margin-top: 1rem; }
+  .public-page .principle-list { margin-top: 1.25rem; }
+  .public-page .room-roster { margin-top: 1.25rem; }
+  .public-page .join-panel { padding-block: 1.25rem; }
+  .public-page .panel-copy { margin-block: .5rem .75rem; }
+  .public-page .join-panel .form-field { margin-top: .75rem; }
+  .public-page .device-test { margin-top: .9rem; }
+}
+
+/* A tile's connection dot only appears when that person's link is degraded or
+   poor; a green dot on every healthy tile said nothing. */
+.participant-tile[data-quality="good"] .participant-quality { display: none; }
+
+/* While the connection is good, Retry is a quiet secondary action. */
+.connection-popover[data-level="good"] #connection-popover-retry {
+  color: var(--lm-text-muted);
+  background: transparent;
+}
+.connection-popover[data-level="good"] #connection-popover-retry:hover {
+  color: var(--lm-text);
+  background: var(--lm-surface-hover);
+}
