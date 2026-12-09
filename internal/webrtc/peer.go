@@ -362,7 +362,6 @@ func (p *Peer) streamLimitReached(kind string, streams int64) {
 	_ = p.Close()
 }
 
-// localInterfaceHasIP reports whether ip is assigned to a local interface.
 // acceptRemoteCandidateIP reports whether a remote ICE candidate address can
 // belong to a browser at all. Unspecified, multicast and broadcast addresses
 // are never a unicast peer, and link-local ones (169.254.0.0/16 with the cloud
@@ -382,6 +381,7 @@ func acceptRemoteCandidateIP(ip net.IP, allowLoopback bool) bool {
 	return true
 }
 
+// localInterfaceHasIP reports whether ip is assigned to a local interface.
 func localInterfaceHasIP(ip net.IP) bool {
 	addresses, err := net.InterfaceAddrs()
 	if err != nil {
