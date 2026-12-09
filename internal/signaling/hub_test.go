@@ -2658,7 +2658,7 @@ func TestICEFailureTeardownClosesConnectionAndCanBeCancelled(t *testing.T) {
 	// A cancelled teardown must leave the connection open.
 	cancelBrowser, cancelServer := dial(t)
 	c := &client{conn: cancelServer, finished: make(chan struct{})}
-	hub.scheduleICEFailureTeardown(c)
+	hub.scheduleICEFailureTeardown(c, teardownReasonICEFailed)
 	hub.cancelICEFailureTeardown(c)
 	if err := cancelBrowser.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 		t.Fatalf("set read deadline: %v", err)
@@ -2671,7 +2671,7 @@ func TestICEFailureTeardownClosesConnectionAndCanBeCancelled(t *testing.T) {
 	// scenario uses a fresh connection because a timed-out read leaves a
 	// Gorilla connection in a broken state.
 	fireBrowser, fireServer := dial(t)
-	hub.scheduleICEFailureTeardown(&client{conn: fireServer, finished: make(chan struct{})})
+	hub.scheduleICEFailureTeardown(&client{conn: fireServer, finished: make(chan struct{})}, teardownReasonICEFailed)
 	if err := fireBrowser.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatalf("set read deadline: %v", err)
 	}

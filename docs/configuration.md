@@ -592,9 +592,9 @@ what limits it), so a participant can see whether a limit took effect.
 
 `/health` and `/ready` expose service health. `/metrics` exposes
 Prometheus-compatible counters and the latest network samples, including active
-participants, peer connections, reconnects, ICE failures, RTT, packet loss,
-jitter, and reported audio/video bitrate. These are current-state diagnostics,
-not a durable event or audit log.
+participants, peer connections, reconnects, ICE and DTLS connection failures,
+RTT, packet loss, jitter, and reported audio/video bitrate. These are
+current-state diagnostics, not a durable event or audit log.
 
 ### Media encryption cost
 

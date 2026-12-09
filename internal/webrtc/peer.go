@@ -72,6 +72,17 @@ type Peer struct {
 	// built without it.
 	streams       *streamGuard
 	onStreamLimit atomic.Pointer[func(kind string, streams int)]
+	// closedByServer is set by Close before the connection is closed, so a
+	// connection-state handler that sees PeerConnectionStateClosed can tell
+	// a close this server asked for from one the library made on its own
+	// when the participant sent DTLS close_notify.
+	closedByServer atomic.Bool
+	// dtlsFailed latches a failed DTLS handshake. The transport's own state
+	// cannot be read for this afterwards: the library closes the connection
+	// right after a failed handshake (see watchDTLS), which moves it on to
+	// closed.
+	dtlsFailed    atomic.Bool
+	onDTLSFailure atomic.Pointer[func(iceConnected bool)]
 }
 
 func NewPeer(iceServers []string) (*Peer, error) {
@@ -352,7 +363,48 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 	// No packet reaches the guard before the connection is negotiated, so
 	// the handler is in place before it can be called.
 	streams.onExceeded = peer.streamLimitReached
+	peer.watchDTLS()
 	return peer, nil
+}
+
+// watchDTLS latches a DTLS handshake failure and reports it. A failed
+// handshake sets the transport to failed (pion/webrtc/v4@v4.2.23
+// dtlstransport.go:593,608), but the handshake's fatal alert also closes
+// the DTLS endpoint while its close handler is still set (it is cleared
+// only afterwards, dtlstransport.go:349,362; internal/mux/endpoint.go:24-27),
+// and that handler closes the whole peer connection as it does for
+// close_notify (peerconnection.go:3088-3099). So the transport ends up
+// closed and the connection state may go straight to closed (as
+// TestPeerReportsDTLSFailureWhileICEConnected shows). The library does not
+// use the transport's state handler itself. It runs with the transport's
+// lock held (dtlstransport.go:134-139, 605-608), so it only stores and
+// hands the report to a goroutine; the ICE state is an atomic load
+// (peerconnection.go:535).
+func (p *Peer) watchDTLS() {
+	p.connection.SCTP().Transport().OnStateChange(func(state pion.DTLSTransportState) {
+		if state != pion.DTLSTransportStateFailed {
+			return
+		}
+		iceConnected := false
+		switch p.connection.ICEConnectionState() {
+		case pion.ICEConnectionStateConnected, pion.ICEConnectionStateCompleted:
+			iceConnected = true
+		}
+		p.dtlsFailed.Store(true)
+		if handler := p.onDTLSFailure.Load(); handler != nil && *handler != nil {
+			go (*handler)(iceConnected)
+		}
+	})
+}
+
+// OnDTLSFailure sets what runs when the DTLS handshake fails, told whether
+// ICE was connected then: if it was, DTLS itself failed; if not, the
+// handshake was cut short by an ICE failure, which the ICE state already
+// reports. Neither state handler can be relied on for it: ICE stays
+// connected, and the connection state may skip failed for closed (see
+// watchDTLS). It runs on a goroutine of its own.
+func (p *Peer) OnDTLSFailure(handler func(iceConnected bool)) {
+	p.onDTLSFailure.Store(&handler)
 }
 
 // OnStreamLimit sets what runs when the participant has opened more stream
@@ -534,8 +586,40 @@ func (p *Peer) OnICEConnectionStateChange(handler func(pion.ICEConnectionState))
 	p.connection.OnICEConnectionStateChange(handler)
 }
 
+// OnConnectionStateChange sets the handler for the combined ICE and DTLS
+// state. The ICE state alone misses two ends of a session: a DTLS handshake
+// that fails while ICE stays connected turns only this state to failed
+// (pion/webrtc/v4@v4.2.23 peerconnection.go:859, dtlstransport.go:593,608)
+// or closed (see watchDTLS, and OnDTLSFailure to tell which), and a DTLS
+// close_notify from the participant makes the library close the whole
+// connection by itself (peerconnection.go:3088-3099). The library runs the
+// handler on a goroutine of its own (peerconnection.go:552).
+func (p *Peer) OnConnectionStateChange(handler func(pion.PeerConnectionState)) {
+	p.connection.OnConnectionStateChange(handler)
+}
+
+// DTLSFailed reports whether the DTLS handshake of this connection failed.
+// An ICE restart does not run DTLS again, so such a connection carries no
+// media however often ICE reconnects.
+func (p *Peer) DTLSFailed() bool {
+	return p.dtlsFailed.Load()
+}
+
+// ClosedByServer reports whether Close was called on this peer, as opposed
+// to the library closing the connection because the participant sent DTLS
+// close_notify.
+func (p *Peer) ClosedByServer() bool {
+	return p.closedByServer.Load()
+}
+
 func (p *Peer) Close() error {
 	var err error
-	p.closeOnce.Do(func() { err = p.connection.Close() })
+	p.closeOnce.Do(func() {
+		// Set before closing: the library reports the closed state from
+		// inside Close (peerconnection.go:2881), and the handler must
+		// already see that this server asked for it.
+		p.closedByServer.Store(true)
+		err = p.connection.Close()
+	})
 	return err
 }

@@ -154,6 +154,7 @@ type client struct {
 	negotiationReady       bool
 	remoteDescription      bool
 	iceFailureTimer        *time.Timer // guarded by negotiationMu
+	signalingEnded         bool        // guarded by negotiationMu; see endICEFailureTeardown
 	pendingCandidates      []queuedICECandidate
 	pendingLocalCandidates []queuedICECandidate
 	offerInFlight          bool
@@ -1312,23 +1313,38 @@ func sameOrigin(r *http.Request) bool {
 	return err == nil && parsed.Host == r.Host
 }
 
+// Why the media session of a connection is being torn down, as logged with
+// ice_failure_teardown.
+const (
+	teardownReasonICEFailed  = "ice_failed"
+	teardownReasonDTLSFailed = "dtls_failed"
+	teardownReasonDTLSClosed = "dtls_closed"
+)
+
 // scheduleICEFailureTeardown closes the signaling connection after a short
-// grace period when ICE fails terminally. Without this, a failed peer
-// connection keeps its participant, publications, and receiver subscriptions
-// until the WebSocket heartbeat notices, leaving black tiles for up to a
-// minute. Closing the connection routes the participant through the ordinary
-// reconnect flow.
-func (h *Hub) scheduleICEFailureTeardown(c *client) {
+// grace period when the peer connection fails terminally: ICE failed, DTLS
+// failed, or the participant closed the DTLS session. Without this, a failed
+// peer connection keeps its participant, publications, and receiver
+// subscriptions until the WebSocket heartbeat notices, leaving black tiles
+// for up to a minute, or for good when the browser still answers the
+// heartbeat. Closing the connection routes the participant through the
+// ordinary reconnect flow. It reports false when the connection has already
+// ended, so there is nothing to tear down.
+func (h *Hub) scheduleICEFailureTeardown(c *client, reason string) bool {
 	c.negotiationMu.Lock()
 	defer c.negotiationMu.Unlock()
+	if c.signalingEnded {
+		return false
+	}
 	if c.iceFailureTimer != nil {
-		return
+		return true
 	}
 	c.iceFailureTimer = time.AfterFunc(iceFailureTeardownDelay, func() {
 		c.negotiationMu.Lock()
 		c.iceFailureTimer = nil
 		participantID := c.participantID
 		conn := c.conn
+		peer := c.peer
 		c.negotiationMu.Unlock()
 		// timer.Stop loses the race against an already-running callback, so
 		// re-check the live ICE state: a connection that recovered at the same
@@ -1336,9 +1352,15 @@ func (h *Hub) scheduleICEFailureTeardown(c *client) {
 		if conn == nil || h.iceConnectionRecovered(c) {
 			return
 		}
-		h.Logger.Info("ice_failure_teardown", "participant_id", participantID)
+		// The library's close after a failed handshake can be reported
+		// before the failure is (webrtc.Peer.watchDTLS).
+		if reason == teardownReasonDTLSClosed && peer != nil && peer.DTLSFailed() {
+			reason = teardownReasonDTLSFailed
+		}
+		h.Logger.Info("ice_failure_teardown", "participant_id", participantID, "reason", reason)
 		_ = conn.Close()
 	})
+	return true
 }
 
 // streamLimitReached handles a participant that sent on far more stream ids
@@ -1360,12 +1382,21 @@ func (h *Hub) streamLimitReached(c *client, participantID string) func(kind stri
 }
 
 // iceConnectionRecovered reports whether the peer connection has returned to
-// a progressing ICE state since the failure timer was armed.
+// a progressing state since the failure timer was armed. ICE checking or
+// connected counts only while DTLS has not failed and the connection is not
+// closed: after a DTLS failure ICE can still report connected while the
+// connection is failed (pion/webrtc/v4@v4.2.23 peerconnection.go:859) or
+// already closed (see webrtc.Peer.watchDTLS), and neither recovers. The ICE
+// state is read rather than the connection state because the library calls
+// the ICE handler, which cancels the timer, before it updates the
+// connection state (peerconnection.go:918-919): a restart's checking state
+// is already visible here when the cancel loses the race.
 func (h *Hub) iceConnectionRecovered(c *client) bool {
 	c.negotiationMu.Lock()
 	peer := c.peer
 	c.negotiationMu.Unlock()
-	if peer == nil || peer.Connection() == nil {
+	if peer == nil || peer.Connection() == nil || peer.DTLSFailed() ||
+		peer.Connection().ConnectionState() == pion.PeerConnectionStateClosed {
 		return false
 	}
 	switch peer.Connection().ICEConnectionState() {
@@ -1381,6 +1412,21 @@ func (h *Hub) iceConnectionRecovered(c *client) bool {
 func (h *Hub) cancelICEFailureTeardown(c *client) {
 	c.negotiationMu.Lock()
 	defer c.negotiationMu.Unlock()
+	if c.iceFailureTimer != nil {
+		c.iceFailureTimer.Stop()
+		c.iceFailureTimer = nil
+	}
+}
+
+// endICEFailureTeardown stops a pending teardown for a connection that is
+// ending anyway and keeps any later peer failure or close from arming one:
+// the browser closes its old peer connection when it leaves or reconnects,
+// and that close (or a failure of a peer kept for the reconnect grace
+// window) must not be logged as a teardown of a connection already gone.
+func (h *Hub) endICEFailureTeardown(c *client) {
+	c.negotiationMu.Lock()
+	defer c.negotiationMu.Unlock()
+	c.signalingEnded = true
 	if c.iceFailureTimer != nil {
 		c.iceFailureTimer.Stop()
 		c.iceFailureTimer = nil
@@ -1444,7 +1490,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		close(done)
 		conn.Close()
 		<-c.writerDone
-		h.cancelICEFailureTeardown(c)
+		h.endICEFailureTeardown(c)
 		h.mu.Lock()
 		delete(h.clients, c)
 		delete(h.roomMembers, c)
@@ -1671,20 +1717,29 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				SDPMLineIndex: candidate.SDPMLineIndex,
 			})
 		})
+		peer := c.peer
+		// ICE progressing again cancels a pending teardown, unless DTLS has
+		// failed: an ICE restart does not run DTLS again, so the connection
+		// stays without media however often ICE reconnects.
+		cancelUnlessDTLSFailed := func() {
+			if !peer.DTLSFailed() {
+				h.cancelICEFailureTeardown(c)
+			}
+		}
 		c.peer.OnICEConnectionStateChange(func(state pion.ICEConnectionState) {
 			event := "webrtc_state_changed"
 			switch state {
 			case pion.ICEConnectionStateConnected, pion.ICEConnectionStateCompleted:
 				event = "webrtc_connected"
-				h.cancelICEFailureTeardown(c)
+				cancelUnlessDTLSFailed()
 			case pion.ICEConnectionStateChecking:
-				h.cancelICEFailureTeardown(c)
+				cancelUnlessDTLSFailed()
 			case pion.ICEConnectionStateDisconnected:
 				event = "network_degraded"
 			case pion.ICEConnectionStateFailed:
 				event = "webrtc_failed"
 				h.metrics.ConnectionFailed()
-				h.scheduleICEFailureTeardown(c)
+				h.scheduleICEFailureTeardown(c, teardownReasonICEFailed)
 			}
 			// A planned restart (relay rotation, method switch) passes through
 			// checking and back to connected every few seconds; keep those two
@@ -1704,6 +1759,39 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				c.plannedRestart.Store(false)
 			}
 			h.Logger.Log(context.Background(), level, event, "participant_id", participant.ID, "ice_state", state.String())
+		})
+		// The ICE handler above sees neither a DTLS failure (ICE stays
+		// connected) nor a DTLS close_notify from the participant (the
+		// library closes the connection by itself; ICE closed is only
+		// logged). Either way the participant would stay in the room with
+		// dead tiles for as long as its WebSocket stays open.
+		c.peer.OnDTLSFailure(func(iceConnected bool) {
+			// A handshake cut short by an ICE failure is counted and
+			// handled by the ICE handler.
+			if iceConnected {
+				h.Logger.Warn("webrtc_dtls_failed", "participant_id", participant.ID)
+				h.metrics.ConnectionFailed()
+			}
+			h.scheduleICEFailureTeardown(c, teardownReasonDTLSFailed)
+		})
+		c.peer.OnConnectionStateChange(func(state pion.PeerConnectionState) {
+			// Every close this server makes goes through Peer.Close
+			// (teardown, superseded peer, stream guard), and those are
+			// already ending the session. A failed state is either ICE or
+			// DTLS failing, handled above.
+			if state != pion.PeerConnectionStateClosed || peer.ClosedByServer() {
+				return
+			}
+			// Still through the grace period: a leaving browser sends leave
+			// on the WebSocket and closes its peer connection right after,
+			// and close_notify may arrive first. Closing the socket at once
+			// could drop the leave and hold the seat as reconnecting. The
+			// normal close of the socket ends the teardown. The library also
+			// closes the connection after a failed handshake (see
+			// webrtc.Peer.watchDTLS); that one is logged as the failure.
+			if h.scheduleICEFailureTeardown(c, teardownReasonDTLSClosed) && !peer.DTLSFailed() {
+				h.Logger.Info("webrtc_closed_by_participant", "participant_id", participant.ID)
+			}
 		})
 		c.peer.OnCiphersNegotiated(func(srtpCipher, dtlsCipher string) {
 			h.Logger.Info("webrtc_ciphers", "participant_id", participant.ID,
