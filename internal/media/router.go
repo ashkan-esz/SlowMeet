@@ -217,7 +217,19 @@ type audioRebase struct {
 	// predecessor is the target this one replaced. Its last packet is read
 	// when the first packet of the new source arrives, after the swap stopped
 	// the predecessor's writer, so a packet it was still flushing is counted.
-	predecessor     *publicationTarget
+	// It is atomic because a later swap's target walks through this one
+	// (lastAudioSource) while this target's writer may still be flushing a
+	// packet and clearing the link.
+	//
+	// A target that never writes keeps its link, so each swap while it is
+	// idle adds one target to the chain the receiver's next writing target
+	// reads through; they are freed when a target of the chain writes or the
+	// receiver leaves. Audio targets write almost at once; a video target of
+	// an unselected simulcast layer can stay idle for a session, so the chain
+	// grows by one per swap per idle layer. Linking past an idle predecessor
+	// at the swap would bound it, but that predecessor's writer may still be
+	// flushing a packet the receiver gets, so it is not skipped.
+	predecessor     atomic.Pointer[publicationTarget]
 	clockRate       uint32
 	started         bool
 	sequenceOffset  uint16
@@ -244,14 +256,26 @@ const audioRebaseClockRate = 48000
 // that wrote nothing, so a swap in between must not reset the stream. A target
 // drops its link once it has written audio (writeAudio).
 func (rebase *audioRebase) lastAudioSource() *publicationTarget {
-	source := rebase.predecessor
+	source := rebase.predecessor.Load()
 	for source != nil && !source.hasLastAudio.Load() {
 		if source.audioRebase == nil {
 			return nil
 		}
-		source = source.audioRebase.predecessor
+		next := source.audioRebase.predecessor.Load()
+		if next == nil {
+			// The link is set at the swap and cleared only after the target
+			// recorded its first write, so it wrote meanwhile.
+			return source
+		}
+		source = next
 	}
 	return source
+}
+
+func newAudioRebase(predecessor *publicationTarget, clockRate uint32) *audioRebase {
+	rebase := &audioRebase{clockRate: clockRate}
+	rebase.predecessor.Store(predecessor)
+	return rebase
 }
 
 func (rebase *audioRebase) apply(packet *rtp.Packet) *rtp.Packet {
@@ -320,7 +344,7 @@ func (t *publicationTarget) writeAudio(packet *rtp.Packet) error {
 		// From here on the receiver's stream continues from this target, so
 		// the link to the targets it replaced is no longer needed.
 		if t.audioRebase != nil {
-			t.audioRebase.predecessor = nil
+			t.audioRebase.predecessor.Store(nil)
 		}
 	}
 	return nil
@@ -333,7 +357,7 @@ func (t *publicationTarget) continueAudioFrom(predecessor *publicationTarget, cl
 	if t.audio == nil || predecessor == nil {
 		return
 	}
-	t.audioRebase = &audioRebase{predecessor: predecessor, clockRate: clockRate}
+	t.audioRebase = newAudioRebase(predecessor, clockRate)
 }
 
 // videoRebase keeps one receiver's video stream continuous across a
@@ -349,7 +373,9 @@ func (t *publicationTarget) continueAudioFrom(predecessor *publicationTarget, cl
 // (Get, rtpbuffer.go:86-93) until the new numbers pass the old highest, up to
 // 32767 packets later; the sender report keeps the old anchor just as long,
 // because it moves only on in-order packets (report/sender_stream.go:43).
-// Continuing the receiver's numbering keeps both working.
+// Continuing the receiver's numbering, past a one-number gap that keeps the
+// new encoder's frames from chaining onto the old one's
+// (videoRebaseSequenceStep), keeps both working.
 //
 // The receiver's NACKs then name the continued numbers; relayRTCP maps them
 // back with sourceSequenceOffset before it looks them up in the mailbox-loss
@@ -359,7 +385,7 @@ func (t *publicationTarget) continueAudioFrom(predecessor *publicationTarget, cl
 // is rewritten too.
 type videoRebase struct {
 	// predecessor is audioRebase.predecessor for video.
-	predecessor     *publicationTarget
+	predecessor     atomic.Pointer[publicationTarget]
 	clockRate       uint32
 	started         bool
 	sequenceOffset  uint16
@@ -378,18 +404,47 @@ const (
 	videoRebaseFrameTicks = 3000
 	videoRebaseClockRate  = 90000
 	videoRebaseStarted    = 1 << 16
+	// videoRebaseSequenceStep is the step from the predecessor's newest
+	// sequence number to the new source's first one: one number is left
+	// out on purpose. The SFU strips the publisher's header extensions,
+	// dependency descriptor included (egress_extensions.go), so a browser
+	// finds the references of H.264 and AV1 frames by sequence number alone
+	// (libwebrtc's RtpSeqNumOnlyRefFinder), and it chains a delta frame to
+	// the previous frame when its first number follows that frame's last
+	// one. The SFU forwards delta frames to a target before its first
+	// keyframe (a layer start only requests one), so without the gap the new
+	// encoder's delta frames would be decoded against the old encoder's
+	// picture: corruption with no decode error and so no PLI, until the
+	// keyframe. With the gap the browser holds them until a keyframe, as it
+	// does after any loss, and a keyframe decodes at once. The browser's
+	// NACK for the missing number finds nothing in the NACK responder and
+	// maps to the source packet before the first one this target wrote,
+	// which its mailbox did not drop (it drops only when holding earlier
+	// packets, which it would have written first), so it is not relayed.
+	// The responder's buffer takes a step of 2 as in order.
+	videoRebaseSequenceStep = 2
 )
 
 // lastVideoSource is lastAudioSource for video.
 func (rebase *videoRebase) lastVideoSource() *publicationTarget {
-	source := rebase.predecessor
+	source := rebase.predecessor.Load()
 	for source != nil && !source.hasLastVideo.Load() {
 		if source.videoRebase == nil {
 			return nil
 		}
-		source = source.videoRebase.predecessor
+		next := source.videoRebase.predecessor.Load()
+		if next == nil {
+			return source // it wrote meanwhile, as in lastAudioSource
+		}
+		source = next
 	}
 	return source
+}
+
+func newVideoRebase(predecessor *publicationTarget, clockRate uint32) *videoRebase {
+	rebase := &videoRebase{clockRate: clockRate}
+	rebase.predecessor.Store(predecessor)
+	return rebase
 }
 
 func (rebase *videoRebase) apply(packet *rtp.Packet) *rtp.Packet {
@@ -397,7 +452,7 @@ func (rebase *videoRebase) apply(packet *rtp.Packet) *rtp.Packet {
 		rebase.started = true
 		if source := rebase.lastVideoSource(); source != nil {
 			last := source.lastVideo.Load()
-			rebase.sequenceOffset = uint16(last>>32) + 1 - packet.SequenceNumber
+			rebase.sequenceOffset = uint16(last>>32) + videoRebaseSequenceStep - packet.SequenceNumber
 			ticks := rebaseGapTicks(source.lastVideoAt.Load(), time.Now(),
 				rebase.clockRate, videoRebaseClockRate, videoRebaseFrameTicks)
 			rebase.timestampOffset = uint32(last) + ticks - packet.Timestamp
@@ -450,7 +505,7 @@ func (t *publicationTarget) writeVideo(packet *rtp.Packet) error {
 	if !t.hasLastVideo.Load() {
 		t.hasLastVideo.Store(true)
 		if t.videoRebase != nil {
-			t.videoRebase.predecessor = nil
+			t.videoRebase.predecessor.Store(nil)
 		}
 	}
 	return nil
@@ -461,7 +516,7 @@ func (t *publicationTarget) continueVideoFrom(predecessor *publicationTarget, cl
 	if t.audio != nil || predecessor == nil {
 		return
 	}
-	t.videoRebase = &videoRebase{predecessor: predecessor, clockRate: clockRate}
+	t.videoRebase = newVideoRebase(predecessor, clockRate)
 }
 
 const (

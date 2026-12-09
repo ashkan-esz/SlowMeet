@@ -15,7 +15,8 @@ import (
 
 // After a publication swap a receiver keeps its sender, SSRC and NACK
 // responder, so the new source's video continues the receiver's sequence
-// numbers and timestamps, and the target reports the offset its NACKs are
+// numbers and timestamps, one number past the predecessor's newest
+// (videoRebaseSequenceStep), and the target reports the offset its NACKs are
 // mapped back by.
 func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
 	t.Parallel()
@@ -36,7 +37,7 @@ func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
 				return target
 			},
 			packet:  rtp.Header{SequenceNumber: 40000, Timestamp: 77},
-			wantSeq: 0, wantMinTS: 4_000_000_000 + videoRebaseFrameTicks, wantMaxTS: 4_000_000_000 + videoRebaseFrameTicks,
+			wantSeq: 1, wantMinTS: 4_000_000_000 + videoRebaseFrameTicks, wantMaxTS: 4_000_000_000 + videoRebaseFrameTicks,
 		},
 		{
 			name: "timestamp follows a 2 s gap at 90 kHz",
@@ -48,7 +49,7 @@ func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
 				return target
 			},
 			packet:  rtp.Header{SequenceNumber: 50000, Timestamp: 42},
-			wantSeq: 11, wantMinTS: 1000 + 180000, wantMaxTS: 1000 + 180000 + 9000,
+			wantSeq: 12, wantMinTS: 1000 + 180000, wantMaxTS: 1000 + 180000 + 9000,
 		},
 		{
 			name: "continues past a predecessor that sent nothing",
@@ -56,10 +57,10 @@ func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
 				first := &publicationTarget{}
 				first.lastVideo.Store(uint64(300)<<32 | uint64(9000))
 				first.hasLastVideo.Store(true)
-				return &publicationTarget{videoRebase: &videoRebase{predecessor: first}}
+				return &publicationTarget{videoRebase: newVideoRebase(first, 0)}
 			},
 			packet:  rtp.Header{SequenceNumber: 7, Timestamp: 5},
-			wantSeq: 301, wantMinTS: 9000 + videoRebaseFrameTicks, wantMaxTS: 9000 + videoRebaseFrameTicks,
+			wantSeq: 302, wantMinTS: 9000 + videoRebaseFrameTicks, wantMaxTS: 9000 + videoRebaseFrameTicks,
 		},
 		{
 			name:        "no predecessor stream leaves the source numbering",
@@ -98,6 +99,93 @@ func TestVideoRebaseContinuesSwappedStream(t *testing.T) {
 				t.Fatalf("second packet = seq %d ts %d, want the stream to continue", next.SequenceNumber, next.Timestamp)
 			}
 		})
+	}
+}
+
+// A browser finds H.264 and AV1 references by sequence number alone (the
+// SFU strips the dependency descriptor) and chains a delta frame to the
+// previous frame when its first number follows that frame's last one. The
+// new encoder's first packet after a swap must therefore not follow the old
+// encoder's newest, or a delta frame forwarded before the keyframe (a layer
+// start, a lost keyframe) would decode against the old encoder's picture.
+// The receiver's NACK for the skipped number is not relayed to the
+// publisher.
+func TestVideoSwapLeavesSequenceGapForSeqOnlyReferenceFinder(t *testing.T) {
+	t.Parallel()
+	codec := pion.RTPCodecCapability{MimeType: pion.MimeTypeH264, ClockRate: 90000}
+	predecessor := newTestPublicationTarget(newIntegrationTrack(codec, "before"))
+	for sequence := uint16(65533); sequence != 1; sequence++ {
+		if err := predecessor.writeVideo(&rtp.Packet{Header: rtp.Header{
+			SequenceNumber: sequence, Timestamp: 9000, Marker: sequence == 0,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldNewest := uint16(predecessor.lastVideo.Load() >> 32)
+
+	target := newTestPublicationTarget(newIntegrationTrack(codec, "after"))
+	target.continueVideoFrom(predecessor, 90000)
+	const newSource = uint16(31000) // a delta frame's first packet
+	if err := target.writeVideo(&rtp.Packet{Header: rtp.Header{SequenceNumber: newSource, Timestamp: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	first := uint16(target.lastVideo.Load() >> 32)
+	if first == oldNewest+1 {
+		t.Fatalf("the new source's first packet is %d, right after the old source's newest %d: a seq-only reference finder chains it to the old frame",
+			first, oldNewest)
+	}
+	if ahead := first - oldNewest; ahead != videoRebaseSequenceStep {
+		t.Fatalf("the new source's first packet is %d ahead of the old newest, want %d (in order for the NACK responder)",
+			ahead, videoRebaseSequenceStep)
+	}
+
+	// The receiver NACKs the skipped number. Even with a mailbox loss on
+	// the target, it maps to no packet the publisher should resend.
+	recordTestMailboxLoss(target, newSource+5)
+	offset, sent := target.sourceSequenceOffset()
+	if !sent {
+		t.Fatal("a target that wrote a packet reported no offset")
+	}
+	var scratch rtcpRelayScratch
+	scratch.resendTarget = target
+	scratch.resendNow = time.Now()
+	scratch.sequenceOffset = offset
+	batch := []rtcp.Packet{&rtcp.TransportLayerNack{SenderSSRC: 1, MediaSSRC: 2,
+		Nacks: rtcp.NackPairsFromSequenceNumbers([]uint16{oldNewest + 1})}}
+	if routed := scratch.route(batch, 77, scratch.isResendable, nil); len(routed) != 0 {
+		t.Fatalf("the NACK for the skipped number was relayed to the publisher: %v", routed)
+	}
+}
+
+// Two swaps in a row: the middle target's writer may still be flushing its
+// first packet, recording it and clearing its link, while the last target
+// walks through it. The walk must neither race nor lose the stream: it
+// continues from the middle target once that wrote, from the first before.
+func TestVideoRebaseWalksPastTargetWritingConcurrently(t *testing.T) {
+	t.Parallel()
+	codec := pion.RTPCodecCapability{MimeType: pion.MimeTypeVP8, ClockRate: 90000}
+	for range 200 {
+		first := &publicationTarget{}
+		first.lastVideo.Store(uint64(100)<<32 | uint64(9000))
+		first.hasLastVideo.Store(true)
+		middle := newTestPublicationTarget(newIntegrationTrack(codec, "middle"))
+		middle.continueVideoFrom(first, 90000)
+		last := &publicationTarget{}
+		last.continueVideoFrom(middle, 90000)
+
+		written := make(chan error, 1)
+		go func() {
+			written <- middle.writeVideo(&rtp.Packet{Header: rtp.Header{SequenceNumber: 5000, Timestamp: 1}})
+		}()
+		out := last.videoRebase.apply(&rtp.Packet{Header: rtp.Header{SequenceNumber: 20000, Timestamp: 2}})
+		if err := <-written; err != nil {
+			t.Fatal(err)
+		}
+		// first's newest is 100; middle writes 102.
+		if got := out.SequenceNumber; got != 100+videoRebaseSequenceStep && got != 102+videoRebaseSequenceStep {
+			t.Fatalf("last target's first packet = %d, want it to continue from the first (%d) or middle (%d) target",
+				got, 100+videoRebaseSequenceStep, 102+videoRebaseSequenceStep)
+		}
 	}
 }
 
@@ -328,9 +416,9 @@ func TestVideoSwapKeepsReceiverNACKRepair(t *testing.T) {
 		after.write(t, source)
 	}
 	first := awaitSource(newSource+1, "the new source's second packet") - 1
-	if first != lastBefore+1 {
-		t.Fatalf("the new source's first packet reached the viewer as %d after %d, want the viewer's stream to continue",
-			first, lastBefore)
+	if first != lastBefore+videoRebaseSequenceStep {
+		t.Fatalf("the new source's first packet reached the viewer as %d after %d, want %d: the viewer's stream continues past a one-number gap",
+			first, lastBefore, lastBefore+videoRebaseSequenceStep)
 	}
 	// Read past the packet NACKed below, so the next copy of it is a resend.
 	if got := awaitSource(dropped-1, "the new source's packets"); got != first+dropped-1-newSource {
