@@ -1444,12 +1444,21 @@ async function scenarioChatSystemMessages() {
       [...document.querySelectorAll("#chat-messages .chat-message--system")]
         .some((item) => item.textContent.includes("Drew left the room")), null, { timeout: 10000 });
   }
+  // The first join's notice is still in each observer's chat, so the rejoin
+  // is seen only as a new one: count them before Drew comes back.
+  const joinNoticeCount = () =>
+    [...document.querySelectorAll("#chat-messages .chat-message--system")]
+      .filter((item) => item.textContent.includes("Drew joined the room")).length;
+  const noticesBefore = new Map();
+  for (const [role, page] of observers) noticesBefore.set(role, await page.evaluate(joinNoticeCount));
   await join("P4");
   for (const page of pages.values()) await roster(page, names);
   for (const [role, page] of observers) {
-    await page.waitForFunction(() =>
-      [...document.querySelectorAll("#chat-messages .chat-message--system")]
-        .some((item) => item.textContent.includes("Drew joined the room")), null, { timeout: 10000 });
+    await page.waitForFunction((before) => {
+      const count = [...document.querySelectorAll("#chat-messages .chat-message--system")]
+        .filter((item) => item.textContent.includes("Drew joined the room")).length;
+      return count > before;
+    }, noticesBefore.get(role), { timeout: 10000 });
   }
 }
 
