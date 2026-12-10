@@ -204,7 +204,10 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	if late {
 		// A late packet is nearly always a resend the server asked for. The
 		// generator that asks does not read the retransmission stream, so
-		// it is told here, and stops asking for this one (B30).
+		// it is told here, and stops asking for this one (B30). The read
+		// loop (forwardVideo) has already told it of a resend that came on
+		// that stream, late or not; telling it twice does nothing more
+		// (nackReceiveLog.addLate).
 		pub.resendArrived(packet.SequenceNumber)
 		// A track signalled by rid has its retransmission SSRC from its
 		// first resend on (wakeOnRTX).

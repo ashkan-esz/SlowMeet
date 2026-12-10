@@ -2452,7 +2452,7 @@ func (r *Router) forwardVideo(pub *publication) {
 	default:
 	}
 	for {
-		packet, err := readIngressPacket(pub)
+		packet, resent, err := readIngressPacket(pub)
 		if err != nil {
 			select {
 			case <-pub.stoppedChannel():
@@ -2484,6 +2484,23 @@ func (r *Router) forwardVideo(pub *publication) {
 			return
 		}
 		readErrors.consecutive = 0
+		if resent {
+			// The generator that asked for this packet does not read the
+			// retransmission stream: the library binds it with no feedback
+			// (pion/webrtc/v4@v4.2.23 rtpreceiver.go:249-255), and a resend
+			// does not pass the media stream's reader
+			// (track_remote.go:153-160). queueVideoPacket tells it only of a
+			// packet it finds late, and a resend for the frame still in
+			// assembly (an early packet of a paced keyframe, or a marker
+			// resent within a frame interval) is not late, so the packet
+			// stayed missing and was asked for, and resent, again. Told on
+			// every resend, it stops asking, and the resend's quick time
+			// counts toward the early retry.
+			pub.resendArrived(packet.SequenceNumber)
+			// A track signalled by rid has its retransmission SSRC from its
+			// first resend on.
+			pub.wakeOnRTX()
+		}
 		if payloadType := uint8(packet.PayloadType); payloadType != pub.payloadType {
 			if r.handleIngressCodecChange(pub, payloadType) {
 				return
@@ -2574,7 +2591,7 @@ func (r *Router) forwardAudio(pub *publication) {
 	var readErrors ingressReadErrors
 	countReadError := func() { r.audioDrops.ReadErrors.Add(1) }
 	for {
-		packet, err := readIngressPacket(pub)
+		packet, _, err := readIngressPacket(pub)
 		if err != nil {
 			if readErrors.skip(pub, err, countReadError) {
 				continue
@@ -2667,12 +2684,32 @@ func readTimedOut(err error) bool {
 // decoder copies the bytes into owned storage before parsing. A packet that
 // does not parse returns its parse error; the read loops skip it
 // (ingressReadErrors).
-func readIngressPacket(pub *publication) (*rtp.Packet, error) {
-	n, _, err := pub.remote.Read(pub.readBuf)
+//
+// resent reports whether the packet is a resend that came on the track's
+// retransmission stream (isRTXResend).
+func readIngressPacket(pub *publication) (packet *rtp.Packet, resent bool, err error) {
+	n, attributes, err := pub.remote.Read(pub.readBuf)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return decodeIngressPacket(pub.readBuf[:n])
+	packet, err = decodeIngressPacket(pub.readBuf[:n])
+	return packet, isRTXResend(attributes), err
+}
+
+// isRTXResend reports whether a packet the track returned came on its
+// retransmission stream. The library's repair reader rewrites such a packet
+// into the media stream's form and marks it with the retransmission SSRC,
+// payload type and sequence number (pion/webrtc/v4@v4.2.23
+// rtpreceiver.go:733-738); a bandwidth probe is skipped before that
+// (rtpreceiver.go:726-731), so only real resends carry the mark. The track
+// returns the packet with that map (track_remote.go:153-160), the one the
+// repair stream's chain returned for this packet alone, read with nil
+// attributes (rtpreceiver.go:685). Looking it up costs no allocation. A
+// reader in that chain that handed the same map to every read would make
+// this lookup race the repair reader's goroutine, so the inbound RTP
+// attributes must not be reused across reads.
+func isRTXResend(attributes interceptor.Attributes) bool {
+	return attributes.Get(pion.AttributeRtxSsrc) != nil
 }
 
 // ingressSmallWire and ingressLargeWire are the wire capacities of the two
