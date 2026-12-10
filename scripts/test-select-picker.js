@@ -76,8 +76,8 @@ const found = {};
 for (const match of sidebarSource.matchAll(/<select id="([^"]+)"([^>]*)>/g)) {
   found[match[1]] = /data-picker="([^"]+)"/.exec(match[2])?.[1] || "";
 }
-assert.deepEqual(found, Object.fromEntries(sidebarSelects.map((id) => [id, "row"])),
-  "each sidebar select must be shown as a row, in this order");
+assert.deepEqual(Object.keys(found), sidebarSelects, "the sidebar selects must appear in this order");
+assert.deepEqual(Object.values(found), sidebarSelects.map(() => "row"), "each sidebar select must be shown as a row");
 // A row's help note is found through the select's aria-describedby, so each
 // note a select names has to exist.
 for (const match of sidebarSource.matchAll(/<select id="([^"]+)"[^>]*aria-describedby="([^"]+)"/g)) {
