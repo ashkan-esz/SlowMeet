@@ -2,6 +2,7 @@ package webrtc
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"sort"
 	"strings"
@@ -533,3 +534,78 @@ func TestNewPeerDropsRemoteCandidatesThatCannotBeAPeer(t *testing.T) {
 }
 
 func uint16Pointer(value uint16) *uint16 { return &value }
+
+// Every SFU peer runs its ICE agent with mDNS disabled, not only one built
+// with ICE_PUBLIC_IP under the "all" policy. pion's default (QueryOnly) opens
+// mDNS sockets in each agent and starts a multicast query for every remote
+// "<uuid>.local" candidate; disabled, the forked agent drops such a candidate
+// at once with a warning (third_party/pion-ice/agent.go:1032-1035), which is
+// what this test observes. The agent's own report of failing to open the mDNS
+// sockets (mdns.go:89-114) also counts as a failure: it means mDNS was asked
+// for and only the host's network turned it off.
+func TestPeerDisablesMulticastDNSInEveryConfiguration(t *testing.T) {
+	t.Parallel()
+	const mdnsCandidate = "candidate:1 1 udp 2130706431 0f2c6a3e-5b1d-4f7a-9c2e-8d4b6a1e3f70.local 50000 typ host"
+	tests := []struct {
+		name     string
+		publicIP string
+		policy   string
+	}{
+		{name: "no public IP", publicIP: "", policy: "all"},
+		{name: "no public IP relay only", publicIP: "", policy: "relay"},
+		{name: "public IP", publicIP: "127.0.0.1", policy: "all"},
+		{name: "public IP relay only", publicIP: "203.0.113.7", policy: "relay"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			output := &lockedBuffer{}
+			logger := slog.New(slog.NewJSONHandler(output, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			sfu, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
+				nil, nil, "", "", 0, 0, true, test.policy, test.publicIP, logger,
+			)
+			if err != nil {
+				t.Fatalf("create SFU peer: %v", err)
+			}
+			defer sfu.Close()
+			browser, err := pion.NewPeerConnection(pion.Configuration{})
+			if err != nil {
+				t.Fatalf("create browser peer: %v", err)
+			}
+			defer browser.Close()
+			if _, err := browser.AddTransceiverFromKind(pion.RTPCodecTypeAudio); err != nil {
+				t.Fatalf("add audio transceiver: %v", err)
+			}
+			offer, err := browser.CreateOffer(nil)
+			if err != nil {
+				t.Fatalf("create offer: %v", err)
+			}
+			if err := sfu.SetRemoteOffer(offer.SDP); err != nil {
+				t.Fatalf("set remote offer: %v", err)
+			}
+			if _, err := sfu.CreateAnswer(); err != nil {
+				t.Fatalf("create answer: %v", err)
+			}
+			if err := sfu.AddICECandidate(mdnsCandidate, nil, uint16Pointer(0)); err != nil {
+				t.Fatalf("add mDNS candidate: %v", err)
+			}
+
+			// The agent opens its mDNS sockets when it is created and
+			// decides about the candidate inside AddRemoteCandidate, before
+			// AddICECandidate returns, so both records are already written.
+			dropped := false
+			for _, record := range output.records(t) {
+				message, _ := record["message"].(string)
+				switch {
+				case strings.HasPrefix(message, "Remote mDNS candidate added, but mDNS is disabled"):
+					dropped = true
+				case strings.Contains(message, "Failed to enable mDNS"):
+					t.Errorf("agent tried to open mDNS sockets: %v", record)
+				}
+			}
+			if !dropped {
+				t.Fatalf("remote .local candidate was not dropped as mDNS disabled; got %v", output.records(t))
+			}
+		})
+	}
+}

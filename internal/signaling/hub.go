@@ -98,10 +98,11 @@ const (
 	// agent's own per-generation budget (third_party/pion-ice
 	// remote_candidate_budget.go). That budget also covers what this counter
 	// cannot: candidates queued before the description and applied after it,
-	// the a=candidate lines of each offer and answer, resolved mDNS names and
-	// peer-reflexive sources. The agent counts after de-duplication, which
-	// the hub cannot do: a browser's renegotiation SDP repeats every
-	// candidate it has already trickled. A browser trickles about 10 to 30 per ICE
+	// the a=candidate lines of each offer and answer, and peer-reflexive
+	// sources (mDNS names are not resolved: webrtc.Peer disables mDNS). The
+	// agent counts after de-duplication, which the hub cannot do: a
+	// browser's renegotiation SDP repeats every candidate it has already
+	// trickled. A browser trickles about 10 to 30 per ICE
 	// generation even when multi-homed, dual-stack and with three TURN
 	// transports, and the unbundled first offer of the default "balanced"
 	// bundle policy can double that; the agent's budget is the same 100.

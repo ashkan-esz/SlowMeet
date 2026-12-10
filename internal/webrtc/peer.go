@@ -325,8 +325,8 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// Every remote candidate the agent accepts is paired with each local
 	// candidate and probed with STUN Binding Requests from the media port, so
 	// a client could otherwise aim them at any address. The filter covers
-	// trickled candidates, those inside an offer or answer, resolved mDNS
-	// names and peer-reflexive sources alike (the forked ice agent.go:1314
+	// trickled candidates, those inside an offer or answer and peer-reflexive
+	// sources alike (the forked ice agent.go:1314
 	// addRemoteCandidate checks shouldAcceptRemoteCandidate, agent.go:1395,
 	// on every path). The filter limits which addresses; how many is bounded
 	// per ICE generation by the agent's candidate budget on the same path
@@ -338,6 +338,20 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	settingEngine.SetRemoteIPFilter(func(remoteIP net.IP) bool {
 		return acceptRemoteCandidateIP(remoteIP, allowLoopback)
 	})
+	// mDNS is off for every peer, whatever ICE_PUBLIC_IP and the transport
+	// policy. pion's default is QueryOnly (webrtc/v4@v4.2.23
+	// icegatherer.go:237-243, the forked ice agent.go:447-450): each agent
+	// then opens its own udp4 and udp6 sockets on the mDNS port
+	// (third_party/pion-ice/mdns.go:42-147), and every remote "<uuid>.local"
+	// host candidate a client sends starts a goroutine that multicasts a
+	// query on the server's LAN and waits up to the STUN gather timeout for
+	// an answer (agent.go:1031-1087). Such a name resolves only on the
+	// browser's own LAN, and a browser that does share the server's LAN still
+	// connects directly: its checks arrive from its real address and are
+	// learned as peer-reflexive candidates, which ice_acceptance.go accepts
+	// without a wait. With mDNS disabled the agent opens no socket and drops
+	// a .local candidate at once with a warning (agent.go:1032-1035).
+	settingEngine.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	if publicIP != "" && configuration.ICETransportPolicy != pion.ICETransportPolicyRelay {
 		// The 1:1 host-candidate rewrite only applies when the agent gathers
 		// host candidates; under ICETransportPolicyRelay pion rejects the
@@ -353,7 +367,6 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 				return nil, fmt.Errorf("ICE local IP must be a valid IP address")
 			}
 		}
-		settingEngine.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 		settingEngine.SetNAT1To1IPs([]string{publicIP}, pion.ICECandidateTypeHost)
 		if publicAddress.IsLoopback() {
 			settingEngine.SetIncludeLoopbackCandidate(true)
