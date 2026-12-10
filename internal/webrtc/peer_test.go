@@ -539,10 +539,11 @@ func uint16Pointer(value uint16) *uint16 { return &value }
 // with ICE_PUBLIC_IP under the "all" policy. pion's default (QueryOnly) opens
 // mDNS sockets in each agent and starts a multicast query for every remote
 // "<uuid>.local" candidate; disabled, the forked agent drops such a candidate
-// at once with a warning (third_party/pion-ice/agent.go:1032-1035), which is
-// what this test observes. The agent's own report of failing to open the mDNS
-// sockets (mdns.go:89-114) also counts as a failure: it means mDNS was asked
-// for and only the host's network turned it off.
+// at once with a warning (third_party/pion-ice/agent.go:1032-1035), logged
+// at debug (pionFormatRules), which is what this test observes. The agent's
+// own report of failing to open the mDNS sockets (mdns.go:89-114) also
+// counts as a failure: it means mDNS was asked for and only the host's
+// network turned it off.
 func TestPeerDisablesMulticastDNSInEveryConfiguration(t *testing.T) {
 	t.Parallel()
 	const mdnsCandidate = "candidate:1 1 udp 2130706431 0f2c6a3e-5b1d-4f7a-9c2e-8d4b6a1e3f70.local 50000 typ host"
@@ -599,6 +600,11 @@ func TestPeerDisablesMulticastDNSInEveryConfiguration(t *testing.T) {
 				switch {
 				case strings.HasPrefix(message, "Remote mDNS candidate added, but mDNS is disabled"):
 					dropped = true
+					// Browsers send such a candidate routinely; it is
+					// demoted from pion's warning (pionFormatRules).
+					if record["level"] != "DEBUG" {
+						t.Errorf("dropped mDNS candidate logged at %v, want DEBUG: %v", record["level"], record)
+					}
 				case strings.Contains(message, "Failed to enable mDNS"):
 					t.Errorf("agent tried to open mDNS sockets: %v", record)
 				}

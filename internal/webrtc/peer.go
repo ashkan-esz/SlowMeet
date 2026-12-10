@@ -370,7 +370,8 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// connects directly: its checks arrive from its real address and are
 	// learned as peer-reflexive candidates, which ice_acceptance.go accepts
 	// without a wait. With mDNS disabled the agent opens no socket and drops
-	// a .local candidate at once with a warning (agent.go:1032-1035).
+	// a .local candidate at once with a warning (agent.go:1032-1035), which
+	// pionFormatRules logs at debug: browsers send one routinely.
 	settingEngine.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	if publicIP != "" && configuration.ICETransportPolicy != pion.ICETransportPolicyRelay {
 		// The 1:1 host-candidate rewrite only applies when the agent gathers

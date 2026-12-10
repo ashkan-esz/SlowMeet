@@ -139,6 +139,10 @@ var pionFormatRules = map[string]pionFormatRule{
 	// The ICE agent's first check, before any remote candidate arrived
 	// (agent.go:819).
 	"Failed to ping without candidate pairs. Connection is not possible yet.": {routine: pionAlways},
+	// A browser's "<uuid>.local" host candidate, which the agent drops
+	// because every SFU peer runs with mDNS disabled (agent.go:1033).
+	// Browsers that hide their local addresses send one with every offer.
+	"Remote mDNS candidate added, but mDNS is disabled: (%s)": {routine: pionAlways},
 	// Checks the browser still sends with the old ufrag during an ICE
 	// restart (agent.go:1907).
 	"Discard request with wrong username from (%s), %v": {routine: pionAlways},

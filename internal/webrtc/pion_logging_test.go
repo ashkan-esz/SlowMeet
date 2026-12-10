@@ -267,6 +267,9 @@ func TestPionLoggerDemotesRoutineWarnings(t *testing.T) {
 		{"unhandled RTCP", func(l logging.LeveledLogger) {
 			l.Warnf("Incoming unhandled RTCP ssrc(%d), OnTrack will not be fired", 7)
 		}, "DEBUG"},
+		{"browser mDNS candidate with mDNS disabled", func(l logging.LeveledLogger) {
+			l.Warnf("Remote mDNS candidate added, but mDNS is disabled: (%s)", "0f2c6a3e-5b1d-4f7a-9c2e-8d4b6a1e3f70.local")
+		}, "DEBUG"},
 		{"old ufrag during restart", func(l logging.LeveledLogger) {
 			l.Warnf("Discard request with wrong username from (%s), %v", "127.0.0.1:5000", errors.New("username mismatch"))
 		}, "DEBUG"},
