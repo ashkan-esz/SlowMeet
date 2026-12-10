@@ -6196,6 +6196,7 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
     return;
   }
 
+  connectedUIPeer = null;
   setConnection("", "Connecting");
   status.textContent = restartRequested ? "Restarting media..." : "Connecting media...";
 }

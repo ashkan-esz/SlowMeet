@@ -22,8 +22,8 @@ const slice = (source, startMarker, endMarker) => {
     "\nfunction ");
   assert.match(updatePeerConnectionUI, /if \(connectedUIChanged\) \{\s*setConnection\("good", "Connected"\);\s*setParticipantConnectionState\("connected"\);\s*\}/,
     "the connected branch must skip setConnection and tile reset when the connected UI is already applied");
-  assert.equal((updatePeerConnectionUI.match(/connectedUIPeer = null;/g) || []).length, 2,
-    "the failed and disconnected transitions must clear the applied connected UI");
+  assert.equal((updatePeerConnectionUI.match(/connectedUIPeer = null;/g) || []).length, 3,
+    "the failed, disconnected and connecting transitions must clear the applied connected UI");
 }
 
 // Audio-only keeps the camera off on purpose. The video recovery tick must not
