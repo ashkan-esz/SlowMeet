@@ -1324,6 +1324,12 @@ func (a *Agent) addRemoteCandidate(cand Candidate) bool { //nolint:cyclop
 		}
 	}
 
+	// SlowMeet patch: bound the remote candidates of one ICE generation; see
+	// remote_candidate_budget.go.
+	if !a.remoteCandidateBudgetAllows(cand) {
+		return false
+	}
+
 	// RFC 8838 §11.4: If a trickled candidate is redundant with an existing
 	// peer-reflexive candidate (same transport address), prefer the signaled
 	// candidate and replace the peer-reflexive one.
@@ -1391,15 +1397,18 @@ func (a *Agent) shouldAcceptRemoteCandidate(cand Candidate) bool {
 		return true
 	}
 
+	// SlowMeet patch: Debug, not Warn, like the budget refusal in
+	// remote_candidate_budget.go. The remote controls how many candidates are
+	// refused here (about 1,500 per 64 KiB offer), and each would be a line.
 	ipAddr, _, _, err := parseAddr(cand.addr())
 	if err != nil {
-		a.log.Warnf("Ignoring remote candidate with unparsable address %q: %v", cand.addr(), err)
+		a.log.Debugf("Ignoring remote candidate with unparsable address %q: %v", cand.addr(), err)
 
 		return false
 	}
 
 	if !a.remoteIPFilter(ipAddr.AsSlice()) {
-		a.log.Warnf("Ignoring remote candidate filtered by remote IP policy: %s", cand)
+		a.log.Debugf("Ignoring remote candidate filtered by remote IP policy: %s", cand)
 
 		return false
 	}

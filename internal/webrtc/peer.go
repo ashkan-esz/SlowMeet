@@ -301,10 +301,13 @@ func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 	// candidate and probed with STUN Binding Requests from the media port, so
 	// a client could otherwise aim them at any address. The filter covers
 	// trickled candidates, those inside an offer or answer, resolved mDNS
-	// names and peer-reflexive sources alike (the forked ice agent.go:1307
-	// addRemoteCandidate checks shouldAcceptRemoteCandidate, agent.go:1382,
-	// on every path). A loopback public address is the single-host and netns
-	// test setup, where loopback candidates are the real ones.
+	// names and peer-reflexive sources alike (the forked ice agent.go:1314
+	// addRemoteCandidate checks shouldAcceptRemoteCandidate, agent.go:1395,
+	// on every path). The filter limits which addresses; how many is bounded
+	// per ICE generation by the agent's candidate budget on the same path
+	// (third_party/pion-ice/remote_candidate_budget.go). A loopback public
+	// address is the single-host and netns test setup, where loopback
+	// candidates are the real ones.
 	publicAddress := net.ParseIP(publicIP)
 	allowLoopback := publicAddress != nil && publicAddress.IsLoopback()
 	settingEngine.SetRemoteIPFilter(func(remoteIP net.IP) bool {
