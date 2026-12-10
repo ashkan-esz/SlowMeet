@@ -588,6 +588,13 @@ assert.match(appSource, /enableAudio\.hidden = !blocked \|\| remoteAudioElements
   "Enable remote audio must be hidden only when audio is not blocked");
 assert.doesNotMatch(appSource, /enableAudio\.hidden = blocked \|\| remoteAudioElements\.size === 0;/);
 
+// Automatic screen rows must resolve the screen profile even when nothing is
+// shared: an undefined screenStream would otherwise fall back to localStream
+// and resolve the camera's values.
+assert.match(appSource, /resolveVideoProfile\(profile\.value, screenStream, \{ forScreen: true \}\)/,
+  "the Automatic screen rows must pass forScreen explicitly");
+assert.match(appSource, /function resolveVideoProfile\(name, targetStream = localStream, \{ forScreen = targetStream === screenStream \} = \{\}\)/);
+
 
 checkSpeakerOutputSinks().then(() => {
   console.log("Media fix checks passed (pass 4)");

@@ -4215,7 +4215,7 @@ function syncAutomaticRowValues() {
   refreshUploadEstimates();
   // Screen share and audio have an Automatic of their own, whatever the
   // upload quality. A row left on it shows what that comes to now.
-  const screen = resolveVideoProfile(profile.value, screenStream);
+  const screen = resolveVideoProfile(profile.value, screenStream, { forScreen: true });
   const sending = camera || resolveVideoProfile(profile.value, localStream || {});
   const own = videoQuality.automaticChoiceLabels({
     screenFps: userVideoCaps.screenFps === "auto" ? screen?.fps : null,
@@ -7722,8 +7722,9 @@ function refreshCameraConstraints() {
   cameraConstraints = cameraConstraintsForQuality(selectedCameraQuality, customCaptureFps());
 }
 
-function resolveVideoProfile(name, targetStream = localStream) {
-  const forScreen = targetStream === screenStream;
+// forScreen must be passed explicitly when no screen is shared: screenStream is
+// undefined then, and an undefined targetStream falls back to localStream.
+function resolveVideoProfile(name, targetStream = localStream, { forScreen = targetStream === screenStream } = {}) {
   let selected;
   if (usesCustomLimits(name)) {
     // The ladder shrinks when a ceiling, the camera quality or a server limit
