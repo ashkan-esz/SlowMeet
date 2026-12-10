@@ -1218,6 +1218,27 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 	// ReplaceTrack; it needs a keyframe without any negotiation.
 	var migrated *publication
 	r.mu.Lock()
+	if registered := r.peers[sourceID]; registered != source {
+		// The track belongs to a peer that is no longer this participant's
+		// registered peer: it left (Unregister runs before the hub closes the
+		// peer) or it resumed onto a new peer while the superseded one stays
+		// open for supersededCloseDelay. Pion fires OnTrack only once the
+		// first RTP packet of a track has been read (startReceiver's peek,
+		// pion/webrtc v4.2.23 peerconnection.go:1684-1698, and simulcast RIDs
+		// in handleIncomingSSRC, :2242) and runs the handler on a fresh
+		// goroutine (:513-522), so the callback can land after either event.
+		// Taking it would replace the registered peer's live publication
+		// under the same key, and that peer's track never fires OnTrack again;
+		// or it would publish a ghost for a participant who left, costing the
+		// room two renegotiations before its read ends. Legitimate tracks
+		// always pass: the hub registers the peer before any negotiation can
+		// make it fire OnTrack.
+		r.mu.Unlock()
+		slog.Default().Debug("media_publish_stale_peer",
+			"source_id", sourceID, "role", role, "layer", layer,
+			"superseded", registered != nil)
+		return
+	}
 	// The limiter is built from the limits under r.mu, as codec republishing
 	// does, so a concurrent SetLimits either lands before this read or updates
 	// the publication once it is in r.pubs.
