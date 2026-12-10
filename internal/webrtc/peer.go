@@ -281,7 +281,10 @@ const (
 	// sctpMaxReceiveBufferSize caps an SCTP association's receive buffer.
 	sctpMaxReceiveBufferSize = 64 * 1024
 	// sctpMaxMessageSize is the largest data channel message the server
-	// advertises (a=max-message-size) and its per-channel read buffer.
+	// advertises (a=max-message-size) and accepts: a channel's read buffer
+	// starts at 64 KiB whatever this is and grows only for a message below
+	// it (webrtc/v4@v4.2.23 datachannel.go:411-418), so it bounds that
+	// growth without shrinking the starting buffer.
 	sctpMaxMessageSize = 16 * 1024
 )
 
@@ -327,8 +330,10 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// SlowMeet carries no data channels to the SFU, and the signaling hub
 	// refuses every offer and answer with an application section before it
 	// reaches the peer. Should an SCTP association start anyway, these keep
-	// what it can make the server hold small: pion's defaults are a 1 MiB
-	// association receive buffer and a 64 KiB read buffer per data channel.
+	// what it can make the server hold small: the association's receive
+	// buffer is 64 KiB instead of pion's 1 MiB, and the advertised
+	// a=max-message-size is 16 KiB instead of 64 KiB, which also stops a
+	// data channel's read buffer from growing past its first 64 KiB.
 	settingEngine.SetSCTPMaxReceiveBufferSize(sctpMaxReceiveBufferSize)
 	settingEngine.SetSCTPMaxMessageSize(sctpMaxMessageSize)
 	if portMin != 0 || portMax != 0 {

@@ -269,7 +269,12 @@ The path type is in the server log now: every participant connection logs
 the browser), `protocol` (`udp`/`tcp`), `family` (`ipv4`/`ipv6`) and
 `relayed` (either end is a TURN relay candidate). No addresses are logged.
 A remote `prflx` was learned from the browser's checks before its candidate
-was signaled, so it can still be the browser's relay. The line is at info for
+was signaled, so it can still be the browser's relay. A `prflx` line is
+usually followed by a second `webrtc_path` line with the signaled type once
+that candidate arrives: the ICE agent replaces the `prflx` in the selected
+pair with it (RFC 8838, section 11.4; `replaceRemoteInPairs` in
+`third_party/pion-ice/agent.go`). Read the latest line for that participant.
+The line is at info for
 the first path and whenever the kind of path changes (a connection method
 switch included), and at debug for the pair each relay rotation selects and
 for any other ICE restart onto the same kind of path (`LOG_LEVEL=debug` shows

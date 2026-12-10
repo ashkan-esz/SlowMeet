@@ -179,16 +179,20 @@ What to expect from it:
   connection slot and the relay port; with the kernel's defaults that took
   ten to fifteen minutes. ICE gives a path up after 30 seconds, so a call on
   such a connection has already moved to new ones.
-- **Media does not pile up on a slow TCP downlink.** On TURN over TCP and
-  TLS the relay lets at most 16 KiB wait unsent in a connection's send buffer
-  (`TCP_NOTSENT_LOWAT`, Linux only). Left to the kernel's defaults that
-  buffer grows to several megabytes, and on a downlink slower than the media
-  sent over it every packet arrives seconds late. Instead, the relay stops
-  reading that allocation's relay socket while the connection is full, and
-  what does not fit in the socket's receive buffer (about 200 KB) is dropped
-  there, so late media is lost instead of delaying everything behind it.
-  Data already sent and awaiting acknowledgement is not limited, so a
-  connection that keeps up loses no throughput.
+- **Media piles up less on a slow TCP downlink.** On TURN over TCP and TLS
+  the relay sets a 16 KiB unsent low-water mark on each connection
+  (`TCP_NOTSENT_LOWAT`, Linux only): once more than that waits unsent, the
+  kernel stops accepting writes until it drains. This is a low-water mark,
+  not a hard bound; a write already under way can take the unsent data past
+  it. Left to the kernel's defaults the send buffer grows to several
+  megabytes, and on a downlink slower than the media sent over it every
+  packet arrives seconds late. With the mark, the relay stops reading that
+  allocation's relay socket while the connection is full, so the backlog is
+  bounded by that UDP socket's receive buffer (about 200 KB of kernel
+  memory) instead of several megabytes; what does not fit there is dropped,
+  so late media is lost instead of delaying everything behind it. Data
+  already sent and awaiting acknowledgement is not limited, so a connection
+  that keeps up loses no throughput.
 - **Stream data is checked before it is processed.** On TURN over TCP and TLS
   the relay reads each frame's type and length itself and hands the TURN
   library whole frames only. A connection that sends anything other than a

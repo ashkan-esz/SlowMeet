@@ -49,8 +49,11 @@ type downlinkMeter struct {
 	fate       [downlinkRingSize]uint8
 	fateSeq    [downlinkRingSize]uint16
 	fateWindow [downlinkRingSize]uint32
-	// The last feedback, to skip one compound packet delivered to several
-	// senders' RTCP readers.
+	// The last feedback, to skip it should it be delivered twice. A
+	// defensive guard against duplicate delivery: srtp/v3@v3.1.3 hands each
+	// sub-packet of a compound RTCP packet only to the streams whose SSRCs
+	// it names, and a transport-cc packet names one, so the library does
+	// not deliver one feedback to several senders' RTCP readers.
 	seenFeedback   bool
 	lastFbCount    uint8
 	lastFbBase     uint16

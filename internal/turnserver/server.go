@@ -421,8 +421,10 @@ func listenUDPOn(addresses []net.IP, port int, logger *slog.Logger) (_ []net.Pac
 // call has not already moved to new connections.
 const streamUserTimeout = 60 * time.Second
 
-// streamNotSentLowat is how many bytes the relay may queue, not yet sent, on
-// a TURN-over-TCP or TURN-over-TLS connection (TCP_NOTSENT_LOWAT, Linux only).
+// streamNotSentLowat is the unsent low-water mark of a TURN-over-TCP or
+// TURN-over-TLS connection (TCP_NOTSENT_LOWAT, Linux only): once more bytes
+// than this wait unsent, the kernel stops accepting writes. It is not a hard
+// bound; a write already under way can take the unsent data past it.
 //
 // The TURN library forwards what arrives on an allocation's relay socket by
 // writing it to the client's connection from the goroutine that reads that
@@ -430,10 +432,11 @@ const streamUserTimeout = 60 * time.Second
 // limit the kernel accepts those writes into a send buffer it grows towards
 // net.ipv4.tcp_wmem's maximum (about 4 MB), and on a downlink slower than the
 // media sent over it, seconds of media wait there: every packet arrives late
-// instead of some never arriving. With the limit the write waits instead, the
-// relay stops reading that allocation's socket, and what does not fit in
-// that socket's receive buffer (about 200 KB) is dropped there: late media is
-// lost instead of delaying everything behind it. Only bytes not yet sent
+// instead of some never arriving. With the mark the write waits instead and
+// the relay stops reading that allocation's socket, so the backlog is bounded
+// by that UDP socket's receive buffer (about 200 KB of kernel memory) rather
+// than several megabytes, and what does not fit there is dropped: late media
+// is lost instead of delaying everything behind it. Only bytes not yet sent
 // count, so the data in flight, which the congestion window governs, is not
 // limited; 16 KiB is about a dozen full-size packets, which the relay tops up
 // as soon as the kernel sends some, so a connection that keeps up is never
