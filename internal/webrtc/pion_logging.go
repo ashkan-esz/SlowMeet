@@ -2,12 +2,21 @@ package webrtc
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/pion/dtls/v3"
+	ice "github.com/pion/ice/v4"
 	"github.com/pion/logging"
+	pion "github.com/pion/webrtc/v4"
 )
 
 // pionLoggerFactory routes what pion logs for one SFU peer (the ICE agent,
@@ -22,8 +31,11 @@ import (
 //
 // pion's warnings and errors are logged at warn level; most are about what a
 // browser sent, or a network the server cannot change, rather than a fault
-// of the server. Its info and debug messages are logged at debug level, and
-// its trace messages, several of them per packet, are dropped.
+// of the server. Those pion logs in the normal life of every peer, mostly
+// a close racing a read or a connect (see pionFormatRules), are logged at
+// debug level instead. Its info and debug
+// messages are logged at debug level, and its trace messages, several of
+// them per packet, are dropped.
 //
 // Some warnings repeat for every packet or candidate of a misbehaving client:
 // an unhandled SSRC (peerconnection.go:2319), every remote candidate the
@@ -38,10 +50,13 @@ type pionLoggerFactory struct {
 
 	mu    sync.Mutex
 	gates map[pionLogKey]*pionLogGate
+	// keys counts the gates of each level, without the shared one past
+	// pionLogKeysPerLevel, so debug messages cannot use up the warnings'.
+	keys map[slog.Level]int
 }
 
-// pionLogKey identifies what is rate limited: one format string (or message)
-// of one scope at one slog level.
+// pionLogKey identifies what is rate limited: one format string (or the
+// start of a message logged without one) of one scope at one slog level.
 type pionLogKey struct {
 	level  slog.Level
 	scope  string
@@ -66,13 +81,182 @@ const (
 	// not.
 	pionDebugWindow    = time.Second
 	pionDebugPerWindow = 20
-	// pionLogKeysPerPeer bounds the gates one peer keeps. pion has far fewer
-	// format strings than this; the rest share one gate per level.
-	pionLogKeysPerPeer = 256
+	// pionLogKeysPerLevel bounds the gates one peer keeps for each level.
+	// pion has far fewer format strings than this; the rest of a level
+	// share one gate.
+	pionLogKeysPerLevel = 256
+	// pionMessageKeyLength bounds the part of a message logged without a
+	// format that keys its gate.
+	pionMessageKeyLength = 48
 )
 
 // pionLibraryLogEvent is the slog message of every record from pion.
 const pionLibraryLogEvent = "webrtc_library"
+
+// pionRedacted replaces a credential in a pion message.
+const pionRedacted = "[redacted]"
+
+// pionFormatRule adjusts the records pion logs with one format string.
+type pionFormatRule struct {
+	// routine reports whether a warning with these arguments is part of a
+	// peer's normal life, such as a close racing a read: it is logged at
+	// debug level. It must not format the arguments.
+	routine func(args []any) bool
+	// redact returns the arguments to format in place of ones that carry a
+	// credential. It runs only for a record that is logged.
+	redact func(args []any) []any
+}
+
+// pionFormatRules holds the format strings pion (webrtc/v4@v4.2.23, the
+// forked pion/ice, srtp@v3.1.3) logs that need more than the level mapping.
+// Each warning listed was logged at warn level in a normal session (go test
+// -v of internal/webrtc, internal/signaling and internal/media) although
+// nothing was wrong. A warning whose error comes from a peer or connection
+// being closed is routine whatever its format (pionArgsHaveClosingError).
+var pionFormatRules = map[string]pionFormatRule{
+	// A peer closing while its SRTP sessions wait for a stream
+	// (peerconnection.go:2278 and 2343): "stream is already closed".
+	"Failed to accept RTP %v":  {routine: pionAlways},
+	"Failed to accept RTCP %v": {routine: pionAlways},
+	// A packet arriving before DTLS finished (peerconnection.go:2264-2336).
+	"undeclaredMediaProcessor failed to open SrtpSession: %v":  {routine: pionAlways},
+	"undeclaredMediaProcessor failed to open SrtcpSession: %v": {routine: pionAlways},
+	// A packet arriving before its DTLS or SRTP endpoint is set up, which
+	// pion queues for it (internal/mux/mux.go:177). One it drops because
+	// the queue is full stays a warning.
+	"Warning: mux: no endpoint for packet starting with %d, adding to queue size(%d)": {routine: pionAlways},
+	// A receiver report about an SSRC the SDP does not list yet or any
+	// more (peerconnection.go:2347), sent around every renegotiation. An
+	// unhandled RTP SSRC stays a warning.
+	"Incoming unhandled RTCP ssrc(%d), OnTrack will not be fired": {routine: pionAlways},
+	// An unhandled RTP SSRC (peerconnection.go:2319), a warning, except
+	// when pion could not add a transceiver for it because the peer closed:
+	// peerconnection.go:1995 formats that error without wrapping it.
+	"Incoming unhandled RTP ssrc(%d), OnTrack will not be fired. %v": {routine: pionArgErrorEndsWith(1, ": "+pion.ErrConnectionClosed.Error())},
+	// A receiver started as its peer closes: OpenReadStream on a closed
+	// SRTP session (peerconnection.go:1668, srtp session_srtp.go:93-99).
+	"RTPReceiver Receive failed %s": {routine: pionArgErrorEndsWith(0, "failed to cast child")},
+	// The ICE agent's first check, before any remote candidate arrived
+	// (agent.go:819).
+	"Failed to ping without candidate pairs. Connection is not possible yet.": {routine: pionAlways},
+	// Checks the browser still sends with the old ufrag during an ICE
+	// restart (agent.go:1907).
+	"Discard request with wrong username from (%s), %v": {routine: pionAlways},
+	// ICE_PUBLIC_IP maps IPv4 only, so every IPv6 host address has no
+	// external address (gather.go:228 and 1364).
+	"Address rewrite mapping is enabled but no external IP is found for %s":     {routine: pionArgIsIPv6(0)},
+	"Address rewrite mapping is enabled but no external IP is found for %s: %v": {routine: pionArgIsIPv6(0)},
+	// A candidate's read loop woken by its close, which sets a deadline
+	// (candidate_base.go:305 and 455).
+	"Failed to read from candidate %s: %v": {routine: pionArgIsTimeout(1)},
+	// The remote ICE password (agent.go:660) lets whoever reads the log
+	// send authenticated checks for the rest of the session.
+	"Started agent: isControlling? %t, remoteUfrag: %q, remotePwd: %q": {redact: pionRedactArg(2)},
+}
+
+func pionAlways([]any) bool { return true }
+
+// pionArgIsIPv6 matches when argument index is an IPv6 address.
+func pionArgIsIPv6(index int) func([]any) bool {
+	return func(args []any) bool {
+		if index >= len(args) {
+			return false
+		}
+		var addr netip.Addr
+		switch value := args[index].(type) {
+		case string:
+			parsed, err := netip.ParseAddr(value)
+			if err != nil {
+				return false
+			}
+			addr = parsed
+		case netip.Addr:
+			addr = value
+		case net.IP:
+			parsed, ok := netip.AddrFromSlice(value)
+			if !ok {
+				return false
+			}
+			addr = parsed
+		default:
+			return false
+		}
+		return addr.Is6() && !addr.Is4In6()
+	}
+}
+
+// pionArgIsTimeout matches when argument index is an error from a deadline
+// that expired.
+func pionArgIsTimeout(index int) func([]any) bool {
+	return func(args []any) bool {
+		if index >= len(args) {
+			return false
+		}
+		err, ok := args[index].(error)
+		if !ok {
+			return false
+		}
+		var netErr net.Error
+		return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
+	}
+}
+
+// pionArgErrorEndsWith matches when argument index is an error whose text
+// ends with suffix, for an error pion does not export.
+func pionArgErrorEndsWith(index int, suffix string) func([]any) bool {
+	return func(args []any) bool {
+		if index >= len(args) {
+			return false
+		}
+		err, ok := args[index].(error)
+		return ok && strings.HasSuffix(err.Error(), suffix)
+	}
+}
+
+// pionArgsHaveClosingError reports whether an argument is an error from a
+// peer, agent or connection that was closed, or from work its close
+// cancelled: a close racing what pion was doing.
+func pionArgsHaveClosingError(args []any) bool {
+	for _, arg := range args {
+		err, ok := arg.(error)
+		if !ok {
+			continue
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, ice.ErrClosed) ||
+			errors.Is(err, ice.ErrCanceledByCaller) || errors.Is(err, dtls.ErrConnClosed) ||
+			errors.Is(err, pion.ErrConnectionClosed) {
+			return true
+		}
+	}
+	return false
+}
+
+// pionRedactArg replaces argument index; the format's verb for it must
+// print a string.
+func pionRedactArg(index int) func([]any) []any {
+	return func(args []any) []any {
+		redacted := append([]any(nil), args...)
+		if index < len(redacted) {
+			redacted[index] = pionRedacted
+		}
+		return redacted
+	}
+}
+
+// pionMessageKey is what keys the gate of a message logged without a
+// format: its text up to the first digit, at most pionMessageKeyLength
+// bytes. Such messages are often an error's text with values in it, such as
+// an SRTP decrypt failure's ssrc and index (srtp@v3.1.3 session.go:162,
+// errors.go:60); keyed whole, each packet would get a gate of its own.
+func pionMessageKey(message string) string {
+	for i := 0; i < len(message); i++ {
+		if (message[i] >= '0' && message[i] <= '9') || i == pionMessageKeyLength {
+			return message[:i]
+		}
+	}
+	return message
+}
 
 // newPionLoggerFactory returns the factory for one peer. A nil logger uses
 // slog.Default(), which main sets to the application's logger.
@@ -80,7 +264,12 @@ func newPionLoggerFactory(logger *slog.Logger) *pionLoggerFactory {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &pionLoggerFactory{logger: logger, now: time.Now, gates: make(map[pionLogKey]*pionLogGate)}
+	return &pionLoggerFactory{
+		logger: logger,
+		now:    time.Now,
+		gates:  make(map[pionLogKey]*pionLogGate),
+		keys:   make(map[slog.Level]int),
+	}
 }
 
 func (f *pionLoggerFactory) NewLogger(scope string) logging.LeveledLogger {
@@ -95,11 +284,13 @@ func (f *pionLoggerFactory) admit(key pionLogKey, window time.Duration, limit in
 	defer f.mu.Unlock()
 	gate := f.gates[key]
 	if gate == nil {
-		if len(f.gates) >= pionLogKeysPerPeer {
-			// Messages logged without a format can embed values; past the
-			// bound they share one gate per level instead of growing the map.
+		if f.keys[key.level] >= pionLogKeysPerLevel {
+			// Past the bound the level's other keys share one gate
+			// instead of growing the map.
 			key = pionLogKey{level: key.level}
 			gate = f.gates[key]
+		} else {
+			f.keys[key.level]++
 		}
 		if gate == nil {
 			gate = &pionLogGate{}
@@ -127,6 +318,10 @@ type pionLogger struct {
 
 func (l pionLogger) log(level slog.Level, pionLevel, format string, args []any, formatted bool) {
 	factory := l.factory
+	rule := pionFormatRules[format]
+	if level >= slog.LevelWarn && ((rule.routine != nil && rule.routine(args)) || pionArgsHaveClosingError(args)) {
+		level = slog.LevelDebug
+	}
 	if !factory.logger.Enabled(context.Background(), level) {
 		return
 	}
@@ -134,12 +329,19 @@ func (l pionLogger) log(level slog.Level, pionLevel, format string, args []any, 
 	if level >= slog.LevelWarn {
 		window, limit = pionWarningWindow, pionWarningsPerWindow
 	}
-	ok, suppressed := factory.admit(pionLogKey{level: level, scope: l.scope, format: format}, window, limit)
+	key := format
+	if !formatted {
+		key = pionMessageKey(format)
+	}
+	ok, suppressed := factory.admit(pionLogKey{level: level, scope: l.scope, format: key}, window, limit)
 	if !ok {
 		return
 	}
 	message := format
 	if formatted {
+		if rule.redact != nil {
+			args = rule.redact(args)
+		}
 		message = fmt.Sprintf(format, args...)
 	}
 	attrs := []slog.Attr{

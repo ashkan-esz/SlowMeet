@@ -2,18 +2,27 @@ package webrtc
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/pion/dtls/v3"
+	"github.com/pion/dtls/v3/pkg/protocol"
+	ice "github.com/pion/ice/v4"
 	"github.com/pion/logging"
 	pion "github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/rtcerr"
 )
 
 // lockedBuffer collects log output written from pion's goroutines.
@@ -168,18 +177,266 @@ func TestPionLoggerRateLimitsRepeatedMessages(t *testing.T) {
 func TestPionLoggerBoundsDistinctMessages(t *testing.T) {
 	factory, output, _ := newTestPionFactory(slog.LevelDebug)
 	logger := factory.NewLogger("ortc")
-	// Messages logged without a format can embed values, so each is a new key.
-	for i := 0; i < 4*pionLogKeysPerPeer; i++ {
-		logger.Warn(fmt.Sprintf("error %d", i))
+	// Every format is a new key; past the bound they share one gate.
+	for i := 0; i < 4*pionLogKeysPerLevel; i++ {
+		logger.Warnf(fmt.Sprintf("error %d", i))
 	}
 	factory.mu.Lock()
 	keys := len(factory.gates)
 	factory.mu.Unlock()
-	if keys > pionLogKeysPerPeer+1 {
-		t.Fatalf("%d gates kept, want at most %d", keys, pionLogKeysPerPeer+1)
+	if keys > pionLogKeysPerLevel+1 {
+		t.Fatalf("%d gates kept, want at most %d", keys, pionLogKeysPerLevel+1)
 	}
-	if got := len(output.records(t)); got > pionLogKeysPerPeer+1 {
+	if got := len(output.records(t)); got > pionLogKeysPerLevel+1 {
 		t.Fatalf("logged %d records past the bound", got)
+	}
+}
+
+// Debug messages with many formats must not use up the keys of warnings:
+// past a shared bound, every new warning would share one gate, and all but
+// the first in a minute would be lost.
+func TestPionLoggerKeepsAKeyBudgetPerLevel(t *testing.T) {
+	factory, output, _ := newTestPionFactory(slog.LevelDebug)
+	logger := factory.NewLogger("ice")
+	for i := 0; i < 2*pionLogKeysPerLevel; i++ {
+		logger.Debugf(fmt.Sprintf("debug format %d", i))
+	}
+	before := len(output.records(t))
+	logger.Warnf("Failed to listen %s %s", "udp4", "127.0.0.1")
+	logger.Warnf("Ignoring remote candidate filtered by remote IP policy: %s", "x")
+	records := output.records(t)
+	if got := len(records) - before; got != 2 {
+		t.Fatalf("logged %d of 2 distinct warnings after many debug formats: %v", got, records[before:])
+	}
+}
+
+// pion logs some errors with their text as the message, without a format;
+// an SRTP decrypt failure (srtp@v3.1.3 session.go:162) carries the packet's
+// ssrc and index, so each packet's text differs. They must share a gate.
+func TestPionLoggerKeysUnformattedMessagesByTheirStart(t *testing.T) {
+	factory, output, _ := newTestPionFactory(slog.LevelDebug)
+	logger := factory.NewLogger("srtp")
+	for i := 0; i < 5*pionDebugPerWindow; i++ {
+		logger.Info(fmt.Sprintf("srtp ssrc=%d index=%d: duplicated packet", 1000+i, 70000+i))
+	}
+	if got := len(output.records(t)); got != pionDebugPerWindow {
+		t.Fatalf("logged %d per-packet debug records in one window, want %d", got, pionDebugPerWindow)
+	}
+	// Messages that differ before their first digit keep gates of their own.
+	logger.Info("srtp: failed to verify auth tag")
+	if got := len(output.records(t)); got != pionDebugPerWindow+1 {
+		t.Fatalf("another message shared the gate: %d records", got)
+	}
+}
+
+// timeoutError is a net.Error that timed out, like the TURN client's read
+// deadline error.
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+
+// Warnings pion logs in the normal life of every peer are logged at debug
+// level, so a normal session writes no warning; the same formats with
+// another cause, and real warnings, stay warnings.
+func TestPionLoggerDemotesRoutineWarnings(t *testing.T) {
+	closedRead := &net.OpError{Op: "read", Net: "udp", Err: net.ErrClosed}
+	deadline := &net.OpError{Op: "read", Net: "udp", Err: os.ErrDeadlineExceeded}
+	refused := &net.OpError{Op: "read", Net: "udp", Err: syscall.ECONNREFUSED}
+	tests := []struct {
+		name      string
+		log       func(logging.LeveledLogger)
+		wantLevel string
+	}{
+		{"accept RTP after close", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to accept RTP %v", errors.New("stream is already closed"))
+		}, "DEBUG"},
+		{"accept RTCP after close", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to accept RTCP %v", errors.New("stream is already closed"))
+		}, "DEBUG"},
+		{"ping before candidates", func(l logging.LeveledLogger) {
+			l.Warn("Failed to ping without candidate pairs. Connection is not possible yet.")
+		}, "DEBUG"},
+		{"SRTP before DTLS", func(l logging.LeveledLogger) {
+			l.Warnf("undeclaredMediaProcessor failed to open SrtpSession: %v", errors.New("the DTLS transport has not started yet"))
+		}, "DEBUG"},
+		{"SRTCP before DTLS", func(l logging.LeveledLogger) {
+			l.Warnf("undeclaredMediaProcessor failed to open SrtcpSession: %v", errors.New("the DTLS transport has not started yet"))
+		}, "DEBUG"},
+		{"unhandled RTCP", func(l logging.LeveledLogger) {
+			l.Warnf("Incoming unhandled RTCP ssrc(%d), OnTrack will not be fired", 7)
+		}, "DEBUG"},
+		{"old ufrag during restart", func(l logging.LeveledLogger) {
+			l.Warnf("Discard request with wrong username from (%s), %v", "127.0.0.1:5000", errors.New("username mismatch"))
+		}, "DEBUG"},
+		{"IPv6 host without mapping", func(l logging.LeveledLogger) {
+			l.Warnf("Address rewrite mapping is enabled but no external IP is found for %s", "fe80::1%eth0")
+		}, "DEBUG"},
+		{"IPv6 srflx without mapping", func(l logging.LeveledLogger) {
+			l.Warnf("Address rewrite mapping is enabled but no external IP is found for %s: %v", "2001:db8::1", errors.New("no mapping"))
+		}, "DEBUG"},
+		{"IPv4 without mapping", func(l logging.LeveledLogger) {
+			l.Warnf("Address rewrite mapping is enabled but no external IP is found for %s", "10.0.0.2")
+		}, "WARN"},
+		{"connect cancelled by close", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to start manager: %s", fmt.Errorf("start: %w", ice.ErrCanceledByCaller))
+		}, "DEBUG"},
+		{"handshake ended by close", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to start manager: %s", &protocol.HandshakeError{Err: io.EOF})
+		}, "DEBUG"},
+		{"handshake failed", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to start manager: %s", &protocol.HandshakeError{Err: errors.New("remote certificate does not match any fingerprint")})
+		}, "WARN"},
+		{"handshake timed out", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to start manager: %s", &protocol.HandshakeError{Err: timeoutError{}})
+		}, "WARN"},
+		{"SCTP write after DTLS close", func(l logging.LeveledLogger) {
+			l.Warnf("[%s] failed to write packets on netConn: %v", "0xc0", dtls.ErrConnClosed)
+		}, "DEBUG"},
+		{"SCTP write failed", func(l logging.LeveledLogger) {
+			l.Warnf("[%s] failed to write packets on netConn: %v", "0xc0", refused)
+		}, "WARN"},
+		{"candidate read woken by close", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to read from candidate %s: %v", "udp4 host 10.0.0.2:5000", deadline)
+		}, "DEBUG"},
+		{"relay candidate read woken by close", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to read from candidate %s: %v", "udp4 relay 10.0.0.2:5000", &net.OpError{Op: "read", Net: "udp", Err: timeoutError{}})
+		}, "DEBUG"},
+		{"candidate read after close", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to read from candidate %s: %v", "udp4 host 10.0.0.2:5000", closedRead)
+		}, "DEBUG"},
+		{"agent closed while adding a candidate", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to add remote candidate %s: %v", "10.0.0.3", ice.ErrClosed)
+		}, "DEBUG"},
+		{"handshake ended by a closed pipe", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to start manager: %s", &protocol.HandshakeError{Err: &protocol.FatalError{Err: io.ErrClosedPipe}})
+		}, "DEBUG"},
+		{"candidate gathered as the agent closes", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to append to localCandidates and run onCandidateHdlr: %v", context.Canceled)
+		}, "DEBUG"},
+		{"unhandled RTP as the peer closes", func(l logging.LeveledLogger) {
+			l.Errorf("Incoming unhandled RTP ssrc(%d), OnTrack will not be fired. %v", 7,
+				fmt.Errorf("%w: %d: %s", errors.New("could not add transceiver for remote SSRC"), 7,
+					&rtcerr.InvalidStateError{Err: pion.ErrConnectionClosed}))
+		}, "DEBUG"},
+		{"packet queued for its endpoint", func(l logging.LeveledLogger) {
+			l.Warnf("Warning: mux: no endpoint for packet starting with %d, adding to queue size(%d)", 22, 0)
+		}, "DEBUG"},
+		{"packet dropped without an endpoint", func(l logging.LeveledLogger) {
+			l.Warnf("Warning: mux: no endpoint for packet starting with %d, not adding to queue size(%d)", 22, 100)
+		}, "WARN"},
+		{"receiver started on a closed session", func(l logging.LeveledLogger) {
+			l.Warnf("RTPReceiver Receive failed %s", errors.New("failed to cast child"))
+		}, "DEBUG"},
+		{"receiver failed", func(l logging.LeveledLogger) {
+			l.Warnf("RTPReceiver Receive failed %s", errors.New("DTLSTransport must not be nil"))
+		}, "WARN"},
+		{"candidate read failed", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to read from candidate %s: %v", "udp4 host 10.0.0.2:5000", refused)
+		}, "WARN"},
+		{"unhandled RTP stays a warning", func(l logging.LeveledLogger) {
+			l.Errorf("Incoming unhandled RTP ssrc(%d), OnTrack will not be fired. %v", 7, errors.New("explicit SSRC"))
+		}, "WARN"},
+		{"port exhaustion stays a warning", func(l logging.LeveledLogger) {
+			l.Warnf("Failed to listen %s %s", "udp4", "127.0.0.1")
+		}, "WARN"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			debug, debugOutput, _ := newTestPionFactory(slog.LevelDebug)
+			test.log(debug.NewLogger("pc"))
+			records := debugOutput.records(t)
+			if len(records) != 1 || records[0]["level"] != test.wantLevel {
+				t.Fatalf("logged %v, want one %s record", records, test.wantLevel)
+			}
+			if records[0]["pion_level"] == "debug" || records[0]["pion_level"] == "info" {
+				t.Fatalf("pion_level = %v, want pion's own warn or error", records[0]["pion_level"])
+			}
+			info, infoOutput, _ := newTestPionFactory(slog.LevelInfo)
+			test.log(info.NewLogger("pc"))
+			if got := len(infoOutput.records(t)); (test.wantLevel == "WARN") != (got == 1) {
+				t.Fatalf("logged %d records at the default level for a %s record", got, test.wantLevel)
+			}
+		})
+	}
+}
+
+// The ICE agent logs the remote password when it starts (the forked pion/ice
+// agent.go:660); it must not reach the application log.
+func TestPionLoggerRedactsTheRemoteICEPassword(t *testing.T) {
+	factory, output, _ := newTestPionFactory(slog.LevelDebug)
+	factory.NewLogger("ice").Debugf("Started agent: isControlling? %t, remoteUfrag: %q, remotePwd: %q",
+		true, "rUfr", "s3cretRemotePassword0123")
+	records := output.records(t)
+	if len(records) != 1 {
+		t.Fatalf("logged %d records, want 1", len(records))
+	}
+	message, _ := records[0]["message"].(string)
+	if strings.Contains(message, "s3cretRemotePassword0123") {
+		t.Fatalf("remote ICE password logged: %q", message)
+	}
+	if want := `Started agent: isControlling? true, remoteUfrag: "rUfr", remotePwd: "[redacted]"`; message != want {
+		t.Fatalf("message = %q, want %q", message, want)
+	}
+}
+
+// TestPeerNeverLogsTheRemoteICEPassword connects an SFU peer logging at
+// debug level to a client and checks that the client's ice-pwd appears in
+// no record.
+func TestPeerNeverLogsTheRemoteICEPassword(t *testing.T) {
+	output := &lockedBuffer{}
+	logger := slog.New(slog.NewJSONHandler(output, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	server, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
+		nil, nil, "", "", 0, 0, true, "all", "", logger.With("participant_id", "participant-8"),
+	)
+	if err != nil {
+		t.Fatalf("server peer: %v", err)
+	}
+	defer server.Close()
+	client, err := pion.NewPeerConnection(pion.Configuration{})
+	if err != nil {
+		t.Fatalf("client peer: %v", err)
+	}
+	defer client.Close()
+	if _, err := server.Connection().AddTransceiverFromKind(pion.RTPCodecTypeAudio); err != nil {
+		t.Fatalf("add audio transceiver: %v", err)
+	}
+	serverOffers(t, server, client)
+
+	var password string
+	for _, line := range strings.Split(client.LocalDescription().SDP, "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "a=ice-pwd:"); ok {
+			password = value
+			break
+		}
+	}
+	if len(password) < 22 {
+		t.Fatalf("client answer has no ice-pwd: %q", password)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		started := false
+		for _, record := range output.records(t) {
+			message, _ := record["message"].(string)
+			if strings.HasPrefix(message, "Started agent:") {
+				started = true
+			}
+		}
+		if started {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the ICE agent's start was not logged")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	output.mu.Lock()
+	logged := output.buf.String()
+	output.mu.Unlock()
+	if strings.Contains(logged, password) {
+		t.Fatalf("remote ICE password %q logged:\n%s", password, logged)
 	}
 }
 
