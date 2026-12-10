@@ -2392,7 +2392,7 @@ func (c *client) noteRemoteICEGeneration(sdp string) {
 	if ufrag == "" || ufrag == c.remoteICEUfrag {
 		return
 	}
-	c.remoteICEUfrag = ufrag
+	c.remoteICEUfrag = strings.Clone(ufrag)
 	c.remoteCandidates = 0
 }
 
