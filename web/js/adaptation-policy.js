@@ -605,10 +605,10 @@ function isBelowBitrate(value, threshold) {
 // given report object never changes, so it is memoized per report object.
 const selectedCandidatePairCache = new WeakMap();
 
-function selectedCandidatePair(report) {
+function selectedCandidatePair(report, entries) {
   const cacheable = report !== null && typeof report === "object";
   if (cacheable && selectedCandidatePairCache.has(report)) return selectedCandidatePairCache.get(report);
-  const selected = findSelectedCandidatePair(report);
+  const selected = findSelectedCandidatePair(report, entries);
   if (cacheable) selectedCandidatePairCache.set(report, selected);
   return selected;
 }
@@ -631,7 +631,7 @@ function succeededPairById(report, lookup, id) {
   return found;
 }
 
-function findSelectedCandidatePair(report) {
+function findSelectedCandidatePair(report, entries) {
   // One pass: the first selected-or-nominated succeeded pair (fallback), and the
   // selectedCandidatePairId of the transports in order. The first transport and
   // any further ones are kept in scalars so no per-report Map or array is built
@@ -640,7 +640,7 @@ function findSelectedCandidatePair(report) {
   let fallback = null;
   let firstTransportPairId = null;
   let moreTransportPairIds = null;
-  for (const stat of statsEntries(report)) {
+  for (const stat of entries || statsEntries(report)) {
     if (stat.type === "candidate-pair") {
       if (stat.state !== "succeeded") continue;
       if (fallback === null && (stat.selected === true || stat.nominated === true)) fallback = stat;

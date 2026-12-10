@@ -7116,7 +7116,7 @@ async function runDiagnosticsUpdate() {
     stats.receivedPackets += deltas.received;
     participantStats.set(participantID, stats);
   };
-  const selectedPair = selectedCandidatePair(report);
+  const selectedPair = selectedCandidatePair(report, reportStats);
   values.rttMs = selectedCandidatePairRTT(report);
   values.availableOutgoingKbps = Number.isFinite(selectedPair?.availableOutgoingBitrate)
     ? Math.round(selectedPair.availableOutgoingBitrate / 1000)

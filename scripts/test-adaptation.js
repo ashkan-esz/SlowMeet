@@ -1249,7 +1249,7 @@ if (videoDirectionStart < 0 || videoDirectionEnd < 0 ||
     !appSource.includes("updateVideoTransceiverDirection(videoTransceiver);")) {
   throw new Error("incoming-video and offer-collision direction updates must preserve a shared camera sender");
 }
-if (!appSource.includes("const selectedPair = selectedCandidatePair(report);") ||
+if (!appSource.includes("const selectedPair = selectedCandidatePair(report, reportStats);") ||
     !appSource.includes("values.rttMs = selectedCandidatePairRTT(report);") ||
     appSource.includes("!selectedCandidatePair")) {
   throw new Error("connection metrics must derive RTT and capacity from selected ICE pair stats only");
