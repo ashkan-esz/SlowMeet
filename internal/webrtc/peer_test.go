@@ -609,3 +609,38 @@ func TestPeerDisablesMulticastDNSInEveryConfiguration(t *testing.T) {
 		})
 	}
 }
+
+// TestPeerCapsSCTPMessageSize checks that the server peer's SCTP limits are
+// in force: answering an offer with a data channel, it advertises
+// sctpMaxMessageSize instead of pion's 64 KiB default.
+func TestPeerCapsSCTPMessageSize(t *testing.T) {
+	t.Parallel()
+	server, err := NewPeer(nil)
+	if err != nil {
+		t.Fatalf("create server peer: %v", err)
+	}
+	defer server.Close()
+	browser, err := pion.NewPeerConnection(pion.Configuration{})
+	if err != nil {
+		t.Fatalf("create browser peer: %v", err)
+	}
+	defer browser.Close()
+	if _, err := browser.CreateDataChannel("probe", nil); err != nil {
+		t.Fatalf("create data channel: %v", err)
+	}
+	offer, err := browser.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("create offer: %v", err)
+	}
+	if err := server.SetRemoteOffer(offer.SDP); err != nil {
+		t.Fatalf("set remote offer: %v", err)
+	}
+	answer, err := server.CreateAnswer()
+	if err != nil {
+		t.Fatalf("create answer: %v", err)
+	}
+	want := fmt.Sprintf("a=max-message-size:%d", sctpMaxMessageSize)
+	if !strings.Contains(answer, want) {
+		t.Fatalf("answer does not advertise %q:\n%s", want, answer)
+	}
+}

@@ -272,6 +272,16 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	return mediaEngine, registry, downlink, nacks, nil
 }
 
+// SCTP limits for the server peer (see newPeerWithAddresses). Both are far
+// above what the data channels in this repository's tests send.
+const (
+	// sctpMaxReceiveBufferSize caps an SCTP association's receive buffer.
+	sctpMaxReceiveBufferSize = 64 * 1024
+	// sctpMaxMessageSize is the largest data channel message the server
+	// advertises (a=max-message-size) and its per-channel read buffer.
+	sctpMaxMessageSize = 16 * 1024
+)
+
 func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int, ipv4Only bool, publicIP string) (*Peer, error) {
 	return newPeerWithAddresses(configuration, portMin, portMax, ipv4Only, publicIP, "", nil)
 }
@@ -311,6 +321,13 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// each renegotiation switched off a layer the publisher had enabled since
 	// (B12 in docs/network-testing.md).
 	settingEngine.SetIgnoreRidPauseForRecv(true)
+	// SlowMeet carries no data channels to the SFU, and the signaling hub
+	// refuses every offer and answer with an application section before it
+	// reaches the peer. Should an SCTP association start anyway, these keep
+	// what it can make the server hold small: pion's defaults are a 1 MiB
+	// association receive buffer and a 64 KiB read buffer per data channel.
+	settingEngine.SetSCTPMaxReceiveBufferSize(sctpMaxReceiveBufferSize)
+	settingEngine.SetSCTPMaxMessageSize(sctpMaxMessageSize)
 	if portMin != 0 || portMax != 0 {
 		if portMin < 1 || portMin > 65535 || portMax < 1 || portMax > 65535 || portMin > portMax {
 			return nil, fmt.Errorf("ICE UDP port range must be between 1 and 65535 with minimum <= maximum")

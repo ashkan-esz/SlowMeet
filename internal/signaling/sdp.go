@@ -1,6 +1,54 @@
 package signaling
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/pion/sdp/v3"
+)
+
+// errApplicationSection is the reason sent back for an offer or answer with
+// a data channel section.
+var errApplicationSection = errors.New("description has a data channel (m=application) section, which this server does not accept")
+
+// rejectApplicationSection returns an error for a browser offer or answer
+// that has an m=application section. The SFU only forwards RTP, and
+// SlowMeet's client never opens a data channel on its server peer (its one
+// data channel is the browser-to-browser relay probe in web/js/app.js). Pion
+// starts an SCTP association for any remote description with an application
+// section whose port is not zero (pion/webrtc/v4@v4.2.23
+// peerconnection.go:3128-3133, startSCTP at peerconnection.go:1936); that
+// association, its buffers and the data channels the remote opens on it are
+// state a client could make the server hold for nothing.
+//
+// Both remote description types reach that start. A browser offer does
+// through SetRemoteOffer. So does an answer to a server renegotiation offer:
+// pion does not check that an answer's media sections match the local offer,
+// and on a renegotiation it is the offerer for it queues startRTP with the
+// answer (peerconnection.go:1398-1406), so an answer that appends an
+// application section starts SCTP although the server never offered one.
+// The hub checks every remote description with this before pion sees it.
+// A port-zero section is refused too: it is no use to SlowMeet either, and
+// refusing every application section keeps the rule simple.
+//
+// Pion recognises the section by the exact media name "application"
+// (constants.go:35, sdp.go:1117), so this does too. A description that does
+// not parse is refused here; pion's SetRemoteDescription parses it with the
+// same UnmarshalString (peerconnection.go:1247, sessiondescription.go:51) and
+// would refuse it anyway.
+func rejectApplicationSection(description string) error {
+	var desc sdp.SessionDescription
+	if err := desc.UnmarshalString(description); err != nil {
+		return fmt.Errorf("parse session description: %w", err)
+	}
+	for _, media := range desc.MediaDescriptions {
+		if media.MediaName.Media == "application" {
+			return errApplicationSection
+		}
+	}
+	return nil
+}
 
 // enableOpusDTX adds usedtx=1 to the Opus format parameters of an SDP the
 // server sends to a browser. A browser applies the remote description's Opus

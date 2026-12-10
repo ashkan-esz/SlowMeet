@@ -2147,6 +2147,14 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "offer rate limit exceeded", Code: ErrorCodeOfferRateLimited})
 			return
 		}
+		// Checked after the rate limit, which bounds the parsing, and before
+		// the negotiation lock, which the parse does not need. A refused
+		// offer never reaches pion, so the peer's descriptions are untouched
+		// and the browser can offer again.
+		if err := rejectApplicationSection(msg.SDP); err != nil {
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error(), Code: ErrorCodeOfferRejected})
+			return
+		}
 		c.negotiationMu.Lock()
 		if c.offerInFlight {
 			// The server is the impolite offerer. The browser's polite
@@ -2203,7 +2211,14 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "no offer in flight"})
 			return
 		}
-		err := applyRemoteAnswer(c, c.peer, msg.SDP)
+		// Pion would start SCTP for an answer that appends an application
+		// section to a renegotiation offer, so the answer is checked like a
+		// browser offer. A refused answer never reaches pion and takes the
+		// same error path as one pion refuses.
+		err := rejectApplicationSection(msg.SDP)
+		if err == nil {
+			err = applyRemoteAnswer(c, c.peer, msg.SDP)
+		}
 		// The media-section scan walks the full SDP; compute it only when the
 		// debug record will actually be emitted.
 		if h.Logger.Enabled(context.Background(), slog.LevelDebug) {
