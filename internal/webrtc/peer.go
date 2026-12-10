@@ -543,6 +543,11 @@ func acceptRemoteCandidateIP(ip net.IP, allowLoopback bool) bool {
 //
 // A public IPv6 address that is not local is left unfiltered too: the route
 // lookup is IPv4 only.
+//
+// The filter sees addresses, not interfaces: on a host where two interfaces
+// carry the kept address (a VPN tunnel reusing a container bridge's), the
+// agent opens a socket on it for each. Both are bound to the same address
+// and reachable alike, so that costs a port and a candidate, not a dead pair.
 func hostGatherFilter(publicAddress, localAddress net.IP, isLocal func(net.IP) bool, routeSource func(net.IP) net.IP) func(net.IP) bool {
 	switch {
 	case publicAddress.IsLoopback():
