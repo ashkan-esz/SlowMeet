@@ -32,8 +32,10 @@ type wirePath struct {
 	cand       Candidate
 	dropIn     atomic.Bool // drop everything pion sends here (downlink dead)
 	dropOut    atomic.Bool // browser stops sending here (uplink dead)
+	noAnswer   atomic.Bool // browser keeps sending here but ignores pion's checks
 	media      atomic.Int64
 	gotChecks  atomic.Int64
+	gotUseCand atomic.Int64 // pion's checks with USE-CANDIDATE (pion controlling)
 	gotSuccess atomic.Int64
 }
 
@@ -44,6 +46,7 @@ type wireBrowser struct {
 	agentUfrag string
 	agentPwd   string
 	tieBreaker uint64
+	controlled bool // pion is controlling: ICE-CONTROLLED, no USE-CANDIDATE
 	direct     *wirePath
 	relay      *wirePath
 	wg         sync.WaitGroup
@@ -66,28 +69,41 @@ func (b *wireBrowser) serve(path *wirePath) {
 		if err != nil {
 			return
 		}
+		raw := append([]byte(nil), buf[:n]...)
+		msg := &stun.Message{Raw: raw}
+		isCheck := stun.IsMessage(raw) && msg.Decode() == nil && msg.Type == stun.BindingRequest
+		if isCheck {
+			// A check for someone else (a stale datagram from an earlier
+			// test's agent on a reused port) is ignored, as a browser does.
+			var username stun.Username
+			if username.GetFrom(msg) != nil || username.String() != wireBrowserUfrag+":"+b.agentUfrag {
+				continue
+			}
+			// Counted as sent by pion, delivered or not.
+			path.gotChecks.Add(1)
+			if msg.Contains(stun.AttrUseCandidate) {
+				path.gotUseCand.Add(1)
+			}
+		}
 		if path.dropIn.Load() {
 			continue
 		}
-		raw := append([]byte(nil), buf[:n]...)
 		if !stun.IsMessage(raw) {
 			path.media.Add(1)
 
 			continue
 		}
-		msg := &stun.Message{Raw: raw}
-		if msg.Decode() != nil {
+		if !isCheck && msg.Decode() != nil {
 			continue
 		}
 		switch msg.Type {
 		case stun.BindingRequest:
 			if stun.MessageIntegrity([]byte(wireBrowserPwd)).Check(msg) != nil {
-				b.t.Errorf("pion check with bad integrity")
+				b.t.Errorf("pion check with bad integrity from %s", from)
 
 				continue
 			}
-			path.gotChecks.Add(1)
-			if path.dropOut.Load() {
+			if path.dropOut.Load() || path.noAnswer.Load() {
 				continue
 			}
 			udp := from.(*net.UDPAddr) //nolint:forcetypeassert
@@ -115,7 +131,11 @@ func (b *wireBrowser) check(path *wirePath, useCandidate bool) {
 		stun.BindingRequest, stun.TransactionID,
 		stun.NewUsername(b.agentUfrag + ":" + wireBrowserUfrag),
 		PriorityAttr(path.cand.Priority()),
-		AttrControlling(b.tieBreaker), // the browser offered: it is controlling
+	}
+	if b.controlled {
+		setters = append(setters, AttrControlled(b.tieBreaker))
+	} else {
+		setters = append(setters, AttrControlling(b.tieBreaker)) // the browser offered
 	}
 	if useCandidate {
 		setters = append(setters, UseCandidate())
@@ -140,6 +160,15 @@ func (b *wireBrowser) sendMedia(path *wirePath) {
 // offer) with one local host candidate and the browser's direct and relay
 // candidates, with keepalive as configured.
 func newWireSetup(t *testing.T, keepalive time.Duration) (*wireBrowser, *Conn) {
+	t.Helper()
+
+	return newWireSetupRole(t, keepalive, false)
+}
+
+// newWireSetupRole is newWireSetup with the SFU controlling when controlling
+// is set, as after an ICE restart the SFU offered; the browser is then
+// controlled and never nominates.
+func newWireSetupRole(t *testing.T, keepalive time.Duration, controlling bool) (*wireBrowser, *Conn) {
 	t.Helper()
 	checkInterval := 20 * time.Millisecond
 	agent, err := NewAgent(&AgentConfig{
@@ -169,6 +198,7 @@ func newWireSetup(t *testing.T, keepalive time.Duration) (*wireBrowser, *Conn) {
 	browser := &wireBrowser{
 		t: t, agent: agent, agentAddr: agentAddr, agentUfrag: ufrag, agentPwd: pwd,
 		tieBreaker: math.MaxUint64 - 7,
+		controlled: controlling,
 		direct:     newWirePath(t, false),
 		relay:      newWirePath(t, true),
 	}
@@ -188,7 +218,7 @@ func newWireSetup(t *testing.T, keepalive time.Duration) (*wireBrowser, *Conn) {
 		local.start(agent, conn, initialized)
 		agent.localCandidates[NetworkTypeUDP4] = append(agent.localCandidates[NetworkTypeUDP4], local)
 	})
-	if err := agent.startConnectivityChecks(false, wireBrowserUfrag, wireBrowserPwd); err != nil {
+	if err := agent.startConnectivityChecks(controlling, wireBrowserUfrag, wireBrowserPwd); err != nil {
 		t.Fatal(err)
 	}
 	legacyTestOnLoop(t, agent, func() {

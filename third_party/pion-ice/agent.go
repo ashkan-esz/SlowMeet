@@ -137,8 +137,9 @@ type Agent struct {
 	legacyPairTimerMu  sync.Mutex // guards legacyPairRelease
 	legacyPairDeadline time.Time  // agent loop only
 
-	// SlowMeet patch: see nomination_follow.go.
-	nominationFollow nominationFollowState
+	// SlowMeet patch: see nomination_follow.go and controlling_failover.go.
+	nominationFollow    nominationFollowState
+	controllingFailover controllingFailoverState
 
 	urls                   []*stun.URI
 	networkTypes           []NetworkType
@@ -558,6 +559,7 @@ func newAgentWithConfig(agent *Agent, opts ...AgentOption) (*Agent, error) {
 		// candidate's OnClose releases its TURN client) and stops the timer.
 		agent.releaseLegacyPair()
 		agent.stopNominationFollowTimer() // SlowMeet patch
+		agent.resetControllingFailover()  // SlowMeet patch
 		agent.deleteAllCandidates()
 		agent.startedFn()
 
@@ -2205,6 +2207,7 @@ func (a *Agent) Restart(ufrag, pwd string) error { //nolint:cyclop
 		// SlowMeet patch: keep the selected pair alive as the legacy pair
 		// before the candidates are torn down.
 		a.retainSelectedPairAsLegacy()
+		a.resetControllingFailover() // the old session's pairs
 		a.setSelectedPair(nil)
 		a.deleteAllCandidates()
 		a.setSelector()

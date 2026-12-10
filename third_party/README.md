@@ -4,9 +4,10 @@
 
 `go.mod` replaces `github.com/pion/ice/v4` with this directory. It is the
 upstream v4.4.7 source (non-test Go files, `go.mod`, `go.sum`, `LICENSE`)
-plus `pion-ice.patch`, which makes two changes and adds their guard tests
+plus `pion-ice.patch`, which makes three changes and adds their guard tests
 (`legacy_pair_test.go`, `nomination_follow_test.go`,
-`nomination_follow_wire_test.go`). No exported API changes.
+`nomination_follow_wire_test.go`, `controlling_failover_test.go`). No
+exported API changes.
 
 ### 1. Make-before-break restarts (`legacy_pair.go`)
 
@@ -54,7 +55,7 @@ browser's first offer until the first ICE restart the SFU offers (for every
 call that never restarts, such as a direct call on "Automatic"). See the next
 section for after that.
 
-### ICE role after an SFU-offered restart (not patched)
+### 3. Failover while controlling (`controlling_failover.go`)
 
 pion/webrtc picks the ICE role once: answering the browser's first offer, the
 SFU is controlled, and it stays so when it later offers an ICE restart.
@@ -63,11 +64,39 @@ and its checks then carry an ICE-CONTROLLED tiebreaker of 0, so the role
 conflict always makes the SFU controlling, for the rest of the call. Lowering
 pion's tiebreaker cannot change that (measured in `make
 test-relay-rotation-e2e`: every participant's SFU agent switched to
-controlling at its first rotation). A controlling SFU nominates after pion's
-acceptance waits (shortened in `internal/webrtc/ice_acceptance.go`) and never
-renominates, so it does not leave a selected pair that died on its own; the
-browser's recovery restart and the next rotation cover that case. The
-conflict is logged at Debug with both tiebreakers.
+controlling at its first rotation). The conflict is logged at Debug with both
+tiebreakers.
+
+A controlling agent upstream never leaves its selected pair: without
+renomination nothing moves it, and the controlled browser cannot. The patch
+moves it when the selected pair has stopped answering pion's keepalives
+(the same consent window as change 2) to the highest-priority other pair the
+browser still uses (a check or data from it within that window):
+
+- the selected pair gets one more check of its own and counts as dead only if
+  that check goes unanswered for a grace period (three of its RTTs, at least
+  a check interval, at most 1 s), so after a stall of the whole link (a
+  Wi-Fi roam) the recovered pair stays selected;
+- the other pair must answer too: pion nominates it with a USE-CANDIDATE
+  check and switches on the response. A pair checked for a whole consent
+  window without answering is passed over for one window, so the next one
+  gets its turn. These checks go out at most once per check interval;
+- a failover to a lower-priority pair is undone: pion checks the pair it
+  left once per keepalive and moves back once that pair has answered every
+  check for two consent windows (8 s), so a path that came back, or whose
+  keepalive answers were only lost for a moment, is used again without
+  flapping on one that answers intermittently.
+
+Measured against a fake browser on real sockets at pion's default 2 s
+keepalive, the downlink is on the relay 2-4 s after the direct path dies,
+instead of staying on the dead path until the agent fails 30 s later. Not
+yet measured with a real browser: the failover needs the browser to keep
+checking or sending on another pair. libwebrtc (Chrome, Edge, Safari) checks
+its backup connections, but may drop one that has received nothing for a
+while; Firefox probably does not check them. Where there is no such evidence
+the patch does nothing and the browser's recovery restart takes over, as
+before. A controlling SFU also nominates after pion's acceptance waits,
+shortened in `internal/webrtc/ice_acceptance.go`.
 
 ### Limits
 
@@ -84,10 +113,16 @@ conflict is logged at Debug with both tiebreakers.
 
 ### What guards it
 
-- `pion-ice/legacy_pair_test.go`, `pion-ice/nomination_follow_test.go` and
-  `pion-ice/nomination_follow_wire_test.go` (part of the patch) cover a
+- `pion-ice/legacy_pair_test.go`, `pion-ice/nomination_follow_test.go`,
+  `pion-ice/nomination_follow_wire_test.go` and
+  `pion-ice/controlling_failover_test.go` (part of the patch) cover a
   restart during a restart, inbound data on the legacy pair before any was
-  cached, the drain, the release on close and on failure, and following,
+  cached, the drain, the release on close and on failure, the controlling
+  failover (consent needed on both sides, the selected pair's grace period, a
+  recovered whole-link stall, failback after the hold time, passing over a
+  pair that does not answer, rate of checks, no flapping, media-only,
+  single-check and peer-reflexive triggers, Restart during a check), and
+  following,
   verifying, remembering and not flapping between nominations, the last
   against a fake browser on real sockets whose paths are cut. `make test`
   runs them. `make
@@ -108,8 +143,11 @@ conflict is logged at Debug with both tiebreakers.
    `NewAgent`, `updateConnectionState`, `handleRoleConflict`'s log line,
    `Restart`, `setSelectedPair`, `validateNonSTUNTraffic` in `agent.go`; the
    controlled selector's `shouldSwitchSelectedPair` and
-   `HandleSuccessResponse` in `selection.go`; `Conn.Write` in `transport.go`;
-   `legacy_pair.go`, `nomination_follow.go` and their tests are new files).
+   `HandleSuccessResponse`, and the controlling selector's
+   `ContactCandidates`, `HandleBindingRequest` and `HandleSuccessResponse` in
+   `selection.go`; `Conn.Write` in `transport.go`; `legacy_pair.go`,
+   `nomination_follow.go`, `controlling_failover.go` and their tests are new
+   files).
 3. Regenerate `pion-ice.patch` from a pristine copy
    (`diff -ruN a b > pion-ice.patch`), update the version in the heading
    above (`make test-pion-ice-patch` reads it), then run
@@ -117,5 +155,6 @@ conflict is logged at Debug with both tiebreakers.
    `make test-pion-ice-patch`, `go test ./internal/webrtc/` and
    `make test-relay-rotation-e2e`.
 
-If upstream gains make-before-break restarts or consent-based nomination
-following, drop the matching part of the patch and keep its tests.
+If upstream gains make-before-break restarts, consent-based nomination
+following or failover while controlling, drop the matching part of the patch
+and keep its tests.

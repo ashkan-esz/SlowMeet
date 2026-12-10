@@ -68,6 +68,8 @@ func (s *controllingSelector) ContactCandidates() {
 			}
 
 			s.checkForAutomaticRenomination()
+			s.maybeFailover() // SlowMeet patch: see controlling_failover.go
+			s.maybeFailback() // SlowMeet patch
 		}
 	case s.nominatedPair != nil:
 		s.nominatePair(s.nominatedPair)
@@ -120,10 +122,12 @@ func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local,
 	if pair == nil {
 		pair = s.agent.addPair(local, remote)
 		pair.UpdateRequestReceived()
+		s.maybeFailover() // SlowMeet patch: see controlling_failover.go
 
 		return
 	}
 	pair.UpdateRequestReceived()
+	s.maybeFailover() // SlowMeet patch: see controlling_failover.go
 
 	if pair.state == CandidatePairStateSucceeded && s.nominatedPair == nil && s.agent.getSelectedPair() == nil {
 		bestPair := s.agent.getBestAvailableCandidatePair()
@@ -209,6 +213,8 @@ func (s *controllingSelector) HandleSuccessResponse(
 			s.agent.setSelectedPair(pair)
 		} else if selectedPair == nil {
 			s.agent.setSelectedPair(pair)
+		} else {
+			s.failoverOnResponse(pair) // SlowMeet patch: see controlling_failover.go
 		}
 	}
 
