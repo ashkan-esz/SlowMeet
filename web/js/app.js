@@ -7971,7 +7971,7 @@ function currentLocalPublishStats({ cameraKbps, screenKbps, audioKbps, cameraFra
 }
 
 async function updateEffectiveSending() {
-  if (!effectiveSending || effectiveSending.offsetParent === null) return;
+  if (!effectiveSending || !meeting.classList.contains("sidebar-open") || effectiveSending.offsetParent === null) return;
   const sender = cameraSender;
   const track = sender?.track;
   if (!track || track.readyState !== "live" || !track.enabled) {
