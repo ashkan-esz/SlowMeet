@@ -2462,6 +2462,28 @@ const connectionMetrics = {
   incomingScreenFps: null,
   reconnects: 0
 };
+// Meeting-scoped metrics: the reconnect count and the last meeting's format and
+// rate samples must not show in the next meeting joined from the same tab.
+function resetMeetingConnectionMetrics() {
+  Object.assign(connectionMetrics, {
+    reconnects: 0,
+    incomingCameraResolution: null,
+    incomingCameraFps: null,
+    incomingScreenResolution: null,
+    incomingScreenFps: null,
+    rttMs: null,
+    jitterMs: null,
+    packetLossPct: null,
+    incomingVideoKbps: null,
+    outgoingVideoKbps: null,
+    incomingAudioKbps: null,
+    outgoingAudioKbps: null,
+    availableOutgoingKbps: null,
+    icePath: null,
+    lastSampleAt: null
+  });
+  updateConnectionMetrics({});
+}
 let adaptationLevel = 2;
 let poorSamples = 0;
 let goodSamples = 0;
@@ -9246,6 +9268,7 @@ leave.addEventListener("click", () => {
   remoteTrackMemory?.clear();
   clearInterval(statsTimer);
   stopRelayRotation();
+  resetMeetingConnectionMetrics();
   if (socket?.readyState === WebSocket.OPEN && localParticipantID) {
     socket.send(JSON.stringify({
       version: 1, type: "leave", participant_id: localParticipantID
