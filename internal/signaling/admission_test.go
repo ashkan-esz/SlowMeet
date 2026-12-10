@@ -77,7 +77,7 @@ func TestRoomMessageDropsUnrelatedFields(t *testing.T) {
 	c := &client{participant: meeting.Participant{ID: "real", Name: "author"}}
 	on := true
 	for _, kind := range []string{TypeChat, TypeReaction, TypeMediaState} {
-		incoming := Message{Version: 999, Type: kind, ParticipantID: "spoof", Name: "spoof", Password: "secret", ReconnectToken: "token", SDP: "sdp", Candidate: "candidate", ChatText: " text ", Emoji: "👍", AudioEnabled: &on, VideoEnabled: &on, VideoPaused: &on}
+		incoming := Message{Version: 999, Type: kind, ParticipantID: "spoof", Name: "spoof", Password: "secret", ReconnectToken: "token", SDP: "sdp", Candidate: "candidate", ChatText: " text ", Emoji: "👍", AudioEnabled: &on, VideoEnabled: &on, VideoPaused: &on, VideoFacing: VideoFacingEnvironment}
 		want := Message{Version: ProtocolVersion, Type: kind, ParticipantID: "real"}
 		switch kind {
 		case TypeChat:
@@ -86,6 +86,7 @@ func TestRoomMessageDropsUnrelatedFields(t *testing.T) {
 			want.Name, want.Emoji = "author", "👍"
 		case TypeMediaState:
 			want.AudioEnabled, want.VideoEnabled, want.VideoPaused = &on, &on, &on
+			want.VideoFacing = VideoFacingEnvironment
 		}
 		if got := roomMessage(c, incoming); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: got %+v, want %+v", kind, got, want)

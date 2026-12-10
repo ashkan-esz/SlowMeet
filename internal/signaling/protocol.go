@@ -76,6 +76,14 @@ var approvedReactionEmojis = map[string]struct{}{
 	"👏": {}, "🙌": {}, "🔥": {}, "💯": {}, "😢": {}, "🤔": {},
 }
 
+// Which way a participant's camera faces, carried in media_state's
+// video_facing so viewers mirror a front camera and show a back camera as it
+// is. Empty when the camera does not report a direction (desktop webcams).
+const (
+	VideoFacingUser        = "user"
+	VideoFacingEnvironment = "environment"
+)
+
 // Planned ICE restarts, as opposed to recovery from a failed path: a relay
 // rotation onto fresh TURN connections, or a connection-method switch.
 const (
@@ -141,6 +149,7 @@ type Message struct {
 	AudioEnabled       *bool                `json:"audio_enabled,omitempty"`
 	VideoEnabled       *bool                `json:"video_enabled,omitempty"`
 	VideoPaused        *bool                `json:"video_paused,omitempty"`
+	VideoFacing        string               `json:"video_facing,omitempty"`
 	HandRaised         *bool                `json:"hand_raised,omitempty"`
 	HandOrder          int                  `json:"hand_order,omitempty"`
 	MaxVideoBitrate    int                  `json:"max_video_bitrate,omitempty"`
@@ -343,6 +352,11 @@ func (m Message) Validate() error {
 	case TypeMediaState:
 		if m.ParticipantID == "" || (m.AudioEnabled == nil && m.VideoEnabled == nil) {
 			return fmt.Errorf("media state requires participant_id and a state")
+		}
+		switch m.VideoFacing {
+		case "", VideoFacingUser, VideoFacingEnvironment:
+		default:
+			return fmt.Errorf("media state video_facing is invalid")
 		}
 	case TypeHandState:
 		if m.ParticipantID == "" || m.HandRaised == nil {

@@ -54,6 +54,33 @@ func TestValidateMediaStateRequiresParticipantAndState(t *testing.T) {
 	}
 }
 
+func TestValidateMediaStateVideoFacing(t *testing.T) {
+	t.Parallel()
+	enabled := true
+	for _, tc := range []struct {
+		facing string
+		valid  bool
+	}{
+		{"", true},
+		{VideoFacingUser, true},
+		{VideoFacingEnvironment, true},
+		{"left", false},
+		{"Environment", false},
+		{"user ", false},
+	} {
+		err := (Message{
+			Version: ProtocolVersion, Type: TypeMediaState,
+			ParticipantID: "participant-1", VideoEnabled: &enabled, VideoFacing: tc.facing,
+		}).Validate()
+		if tc.valid && err != nil {
+			t.Errorf("video_facing %q rejected: %v", tc.facing, err)
+		}
+		if !tc.valid && err == nil {
+			t.Errorf("video_facing %q accepted", tc.facing)
+		}
+	}
+}
+
 func TestMediaStateCarriesVideoPaused(t *testing.T) {
 	t.Parallel()
 	videoEnabled := false

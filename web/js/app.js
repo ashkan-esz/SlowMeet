@@ -21,6 +21,7 @@ const pinnedFilmstrip = document.querySelector("#pinned-filmstrip");
 const layoutParking = document.querySelector("#layout-parking");
 const mic = document.querySelector("#mic");
 const camera = document.querySelector("#camera");
+const flipCameraButton = document.querySelector("#flip-camera");
 const raiseHand = document.querySelector("#raise-hand");
 const receiveVideo = document.querySelector("#receive-video");
 const screen = document.querySelector("#screen");
@@ -348,6 +349,7 @@ function setCameraPending(pending) {
   camera.classList.toggle("control-button--pending", pending);
   if (pending) camera.setAttribute("aria-busy", "true");
   else camera.removeAttribute("aria-busy");
+  updateFlipCameraButton();
 }
 
 function mediaAccessMessage(kind, error) {
@@ -495,6 +497,15 @@ const mobileLayoutQuery = typeof window.matchMedia === "function"
 // CSS order swap), so focus and screen-reader order match what is on screen.
 const phoneToolbarQuery = typeof window.matchMedia === "function"
   ? window.matchMedia("(max-width: 700px)") : undefined;
+
+// Front/back camera switch. The phone toolbar has no room left, so the button
+// sits in the header, and only on touch devices with more than one camera
+// while the camera is on: a desktop picks its camera in Settings.
+const cameraFlip = window.SlowMeetCameraFlip;
+const touchPrimaryQuery = typeof window.matchMedia === "function"
+  ? window.matchMedia("(pointer: coarse)") : undefined;
+let videoInputCount = 0;
+let cameraFlipOperation;
 const raiseHandHome = raiseHand ? { parent: raiseHand.parentElement, next: raiseHand.nextElementSibling } : undefined;
 
 function placeRaiseHandForViewport() {
@@ -3337,9 +3348,14 @@ function setSelectedDevice(kind, deviceID) {
 async function refreshDeviceSelectors() {
   if (!navigator.mediaDevices?.enumerateDevices) return;
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  const videoInputs = devices.filter((device) => device.kind === "videoinput");
   setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "System default", selectedDeviceIDs.audio);
-  setDeviceOptions(settingsCamera, devices.filter((device) => device.kind === "videoinput"), "System default", selectedDeviceIDs.video);
+  setDeviceOptions(settingsCamera, videoInputs, "System default", selectedDeviceIDs.video);
   setDeviceOptions(settingsSpeaker, devices.filter((device) => device.kind === "audiooutput"), "System default", selectedDeviceIDs.speaker);
+  // Before camera permission a browser lists at most one placeholder camera,
+  // so the count is re-read once the camera starts (enableCameraOnce).
+  videoInputCount = videoInputs.length;
+  updateFlipCameraButton();
 }
 
 function isUnavailableDeviceError(error) {
@@ -3485,6 +3501,175 @@ async function replaceLocalDevice(kind, deviceID) {
   }
 }
 
+function localCameraFacing() {
+  return cameraFlip.cameraFacing(localCameraTrack?.getSettings?.().facingMode);
+}
+
+function updateFlipCameraButton() {
+  if (!flipCameraButton) return;
+  const flipping = Boolean(cameraFlipOperation);
+  const cameraLive = Boolean(localCameraTrack && localCameraTrack.readyState === "live");
+  const sharing = Boolean(screenShareStartPromise || screenStream || screenShareStopPromise);
+  // A flip in progress keeps the button up even while the old camera is
+  // released, so it does not blink out under the user's finger.
+  const visible = flipping || (Boolean(touchPrimaryQuery?.matches) && videoInputCount > 1 &&
+    !meeting.hidden && Boolean(peer) && cameraLive && cameraRequested && !audioOnly?.checked && !sharing);
+  if (flipCameraButton.hidden === visible) flipCameraButton.hidden = !visible;
+  const busy = flipping || Boolean(cameraOperation);
+  flipCameraButton.classList.toggle("is-pending", flipping);
+  if (busy) flipCameraButton.setAttribute("aria-busy", "true");
+  else flipCameraButton.removeAttribute("aria-busy");
+  const label = cameraFlip.flipLabel(localCameraFacing());
+  if (flipCameraButton.getAttribute("aria-label") !== label) {
+    flipCameraButton.setAttribute("aria-label", label);
+    flipCameraButton.title = label;
+  }
+}
+
+// Switches between the front and back cameras. Camera on/off requests made
+// meanwhile wait for it (requestCameraState), and a flip is ignored while one
+// of those runs, so the two never replace the capture under each other.
+function flipCamera() {
+  if (cameraFlipOperation || cameraOperation) return cameraFlipOperation || cameraOperation;
+  const operation = flipCameraOnce()
+    .catch((error) => { showToast(mediaAccessMessage("video", error)); })
+    .finally(() => {
+      if (cameraFlipOperation === operation) cameraFlipOperation = undefined;
+      updateFlipCameraButton();
+    });
+  cameraFlipOperation = operation;
+  updateFlipCameraButton();
+  return operation;
+}
+
+async function flipCameraOnce() {
+  const previousTrack = localCameraTrack;
+  const previousStream = localCameraStream;
+  const targetPeer = peer;
+  const targetLocalStream = localStream;
+  if (!navigator.mediaDevices?.getUserMedia || !previousTrack || previousTrack.readyState !== "live" ||
+      !targetPeer || !targetLocalStream || !cameraRequested) return;
+  const previousSettings = previousTrack.getSettings?.() || {};
+  const devices = navigator.mediaDevices.enumerateDevices
+    ? await navigator.mediaDevices.enumerateDevices().catch(() => []) : [];
+  const candidates = cameraFlip.flipCandidates({
+    facing: previousSettings.facingMode,
+    deviceId: previousSettings.deviceId,
+    deviceIds: devices.filter((device) => device.kind === "videoinput").map((device) => device.deviceId)
+  });
+  if (!candidates.length) {
+    showToast("No other camera was found.");
+    return;
+  }
+  // sameCall: the capture being replaced is still this call's camera.
+  // stillCurrent adds that the camera is still wanted and no share is
+  // starting. Until the old camera is released a flip gives up as soon as
+  // stillCurrent fails, leaving the old camera untouched; once released, the
+  // old track is dead, so for the same call a capture must still be put in
+  // its place (parked when the camera is no longer wanted) or the camera
+  // turned off, never left on the stopped track.
+  const sameCall = () => peer === targetPeer && localStream === targetLocalStream &&
+    localCameraTrack === previousTrack && !meeting.hidden;
+  const stillCurrent = () => sameCall() && cameraRequested &&
+    !(screenShareStartPromise || screenStream || screenShareStopPromise);
+  const capture = (selector) => navigator.mediaDevices.getUserMedia({ video: { ...cameraConstraints, ...selector } });
+  let released = false;
+  let stream;
+  let lastError;
+  for (const candidate of candidates) {
+    if (!stillCurrent()) {
+      if (!released) return;
+      break;
+    }
+    try {
+      stream = await capture(candidate);
+    } catch (error) {
+      lastError = error;
+      if (!released && cameraFlip.isCameraBusyError(error) && stillCurrent()) {
+        // Many Android phones open one camera at a time: free the current
+        // one and ask again. The picture freezes for the moment this takes.
+        released = true;
+        previousTrack.stop();
+        try {
+          stream = await capture(candidate);
+        } catch (retryError) {
+          lastError = retryError;
+        }
+      }
+    }
+    if (stream) break;
+  }
+  const canAdopt = released ? sameCall : stillCurrent;
+  if (stream && await adoptFlippedCamera(stream, previousTrack, previousStream, targetPeer, targetLocalStream, canAdopt)) {
+    return;
+  }
+  if (!released || !sameCall()) {
+    if (stream) return;
+    throw lastError || new Error("camera is unavailable");
+  }
+  // The old camera was given up for a switch that failed: reopen it, or turn
+  // the camera off if even that fails, so the tile is never left on a dead
+  // capture.
+  const restore = previousSettings.deviceId
+    ? { deviceId: { exact: previousSettings.deviceId } }
+    : (cameraFlip.cameraFacing(previousSettings.facingMode)
+      ? { facingMode: { exact: previousSettings.facingMode } } : {});
+  const restored = await capture(restore).catch(() => undefined);
+  const reopened = restored &&
+    await adoptFlippedCamera(restored, previousTrack, previousStream, targetPeer, targetLocalStream, sameCall);
+  // force: the camera may already count as off (Protect audio turned on
+  // meanwhile), and the dead track must still be detached.
+  if (!reopened && sameCall()) void requestCameraState(false, { force: true });
+  throw lastError || new Error("camera is unavailable");
+}
+
+// Ends of the local camera that the app did not cause (the OS took the camera
+// back, the device was unplugged) refresh the controls, so the flip button
+// does not stay up over a dead capture. track.stop() fires no "ended".
+function watchLocalCameraEnded(track) {
+  track?.addEventListener?.("ended", () => {
+    if (track === localCameraTrack) setLocalMediaControls();
+  }, { once: true });
+}
+
+// Puts a newly opened camera in place of previousTrack: on the sender, in the
+// local tile and in localStream, then stops the old capture. Returns false and
+// discards the capture when canAdopt() says the call moved on while it opened.
+async function adoptFlippedCamera(stream, previousTrack, previousStream, targetPeer, targetLocalStream, canAdopt) {
+  const track = stream.getVideoTracks()[0];
+  if (!track || !canAdopt()) {
+    stream.getTracks().forEach((streamTrack) => streamTrack.stop());
+    return false;
+  }
+  watchLocalCameraEnded(track);
+  track.enabled = cameraRequested && !videoSuspended && !audioOnly?.checked;
+  localCameraStream = stream;
+  localCameraTrack = track;
+  cameraTrack = track;
+  targetLocalStream.removeTrack(previousTrack);
+  targetLocalStream.addTrack(track);
+  const local = participantElements.get(localParticipantID);
+  if (local) local.cameraVideo.srcObject = stream;
+  setLocalVideoMirror(true);
+  const sender = cameraSender && cameraSenderPeer === targetPeer ? cameraSender : undefined;
+  try {
+    if (sender) await sender.replaceTrack(track);
+  } finally {
+    previousTrack.stop();
+    for (const streamTrack of previousStream?.getTracks() || []) {
+      if (streamTrack !== track) streamTrack.stop();
+    }
+  }
+  // The next camera start (and the next visit) opens the camera now in use.
+  const deviceId = track.getSettings?.().deviceId;
+  if (deviceId) setSelectedDevice("video", deviceId);
+  setLocalMediaControls();
+  sendMediaState();
+  await applyProfile(profile.value, targetPeer, targetLocalStream, { userInitiated: true });
+  void refreshDeviceSelectors();
+  return true;
+}
+
 async function runDeviceTest() {
   stopDeviceTest();
   deviceTest?.classList.add("device-test--active");
@@ -3622,6 +3807,7 @@ function setLocalMediaControls() {
     settingsPreview.srcObject = localStream || null;
     settingsPreview.hidden = !videoAvailable;
   }
+  updateFlipCameraButton();
   renderPeopleList();
 }
 
@@ -3697,6 +3883,11 @@ async function enableCameraOnce({ negotiate = true, markRequested = true } = {})
       stream.getTracks().forEach((streamTrack) => streamTrack.stop());
       throw new Error("media connection changed");
     }
+    watchLocalCameraEnded(track);
+    // Camera permission is now granted, so the browser lists every camera
+    // (before, at most a placeholder): this decides whether the flip button
+    // shows and fills in the Settings camera names.
+    void refreshDeviceSelectors();
   }
   const captureProfileName = profile.value;
   const captureProfile = resolveVideoProfile(captureProfileName, stream);
@@ -3847,7 +4038,9 @@ function requestCameraState(target, { force = false } = {}) {
   if (cameraOperation) return cameraOperation;
 
   let operation;
-  operation = Promise.resolve().then(async () => {
+  // A front/back switch in progress finishes first (it never rejects), so
+  // turning the camera off cannot race the capture it is putting in place.
+  operation = (cameraFlipOperation || Promise.resolve()).then(async () => {
     let forceNextOperation = force;
     try {
       setCameraPending(true);
@@ -4035,10 +4228,13 @@ for (const details of settingsGroupDetails) {
 meetingSidebar.addEventListener("change", syncBandwidthRows);
 syncBandwidthGroupHint();
 
+// A back camera is never mirrored, for the sender or anyone watching, so text
+// held up to it reads correctly (camera-flip.js shouldMirror).
 function setLocalVideoMirror(enabled) {
   const local = participantElements.get(localParticipantID);
   if (!local) return;
-  local.video.classList.toggle("local-camera-preview", enabled);
+  local.video.classList.toggle("local-camera-preview",
+    enabled && cameraFlip.shouldMirror(localCameraFacing()));
   local.video.classList.remove("remote-camera-preview");
 }
 
@@ -4047,14 +4243,11 @@ function updateVideoOrientation(participantID) {
   const element = participantElements.get(participantID);
   if (!element) return;
   const isScreenShare = participantID === screenShareOwner;
-  element.video.classList.toggle(
-    "local-camera-preview",
-    participantID === localParticipantID && !isScreenShare
-  );
-  element.video.classList.toggle(
-    "remote-camera-preview",
-    participantID !== localParticipantID && !isScreenShare
-  );
+  const isLocal = participantID === localParticipantID;
+  const mirror = !isScreenShare &&
+    cameraFlip.shouldMirror(isLocal ? localCameraFacing() : element.cameraFacing);
+  element.video.classList.toggle("local-camera-preview", isLocal && mirror);
+  element.video.classList.toggle("remote-camera-preview", !isLocal && mirror);
 }
 
 function ensureAudioContext() {
@@ -4477,7 +4670,9 @@ function setParticipantConnectionState(state) {
         participant_id: participantID,
         audio_enabled: element.item.dataset.mic !== "off",
         video_enabled: element.item.dataset.camera === "on",
-        video_paused: element.item.dataset.camera === "paused"
+        video_paused: element.item.dataset.camera === "paused",
+        // Replayed from the tile, so a back camera stays unmirrored.
+        video_facing: element.cameraFacing
       });
     } else {
       updateParticipantAriaLabel(element);
@@ -8238,6 +8433,13 @@ function updateMediaState(message) {
   const audioOn = message.audio_enabled !== false;
   const videoOn = message.video_enabled !== false;
   const videoPaused = !videoOn && message.video_paused === true;
+  if (message.participant_id !== localParticipantID) {
+    const facing = cameraFlip.cameraFacing(message.video_facing);
+    if (element.cameraFacing !== facing) {
+      element.cameraFacing = facing;
+      updateVideoOrientation(message.participant_id);
+    }
+  }
   element.item.dataset.mic = audioOn ? "on" : "off";
   element.item.dataset.camera = videoOn ? "on" : (videoPaused ? "paused" : "off");
   if (!videoOn) setVideoStalled(element, false);
@@ -8269,9 +8471,13 @@ function sendMediaState() {
   const videoEnabled = !audioOnly?.checked && videoTrack?.enabled === true &&
     cameraRequested && !videoSuspended;
   const videoPaused = !audioOnly?.checked && videoSuspendedAutomatically;
+  const videoFacing = localCameraFacing();
   const message = {
     version: 1, type: "media_state", participant_id: localParticipantID,
-    audio_enabled: audioEnabled, video_enabled: videoEnabled, video_paused: videoPaused
+    audio_enabled: audioEnabled, video_enabled: videoEnabled, video_paused: videoPaused,
+    // Lets everyone else show a back camera unmirrored. Omitted when the
+    // camera does not say which way it faces (desktop webcams).
+    ...(videoFacing ? { video_facing: videoFacing } : {})
   };
   updateMediaState(message);
   if (socket?.readyState === WebSocket.OPEN && localParticipantID) {
@@ -8866,6 +9072,12 @@ raiseHand?.addEventListener("click", () => {
   const local = participantElements.get(localParticipantID);
   sendHandState(local?.item.dataset.handRaised !== "true");
 });
+
+flipCameraButton?.addEventListener("click", () => {
+  audioContext?.resume().catch(() => {});
+  void flipCamera();
+});
+touchPrimaryQuery?.addEventListener?.("change", updateFlipCameraButton);
 
 camera.addEventListener("click", async () => {
   audioContext?.resume().catch(() => {});

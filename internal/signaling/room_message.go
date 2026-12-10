@@ -12,6 +12,7 @@ func roomMessage(c *client, incoming Message) Message {
 		m.AudioEnabled = incoming.AudioEnabled
 		m.VideoEnabled = incoming.VideoEnabled
 		m.VideoPaused = incoming.VideoPaused
+		m.VideoFacing = incoming.VideoFacing
 	case TypeChat:
 		m.Name = c.participant.Name
 		m.ChatText = strings.TrimSpace(incoming.ChatText)
