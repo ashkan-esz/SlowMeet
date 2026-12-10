@@ -321,6 +321,10 @@ assert.match(adminSource, /option\.disabled = !videoCodecFields\[option\.value\]
 assert.match(adminSource, /addEventListener\("change", syncDefaultCodecOptions\)/);
 assert.match(adminMarkup, /removed 30 minutes after the room becomes empty/);
 assert.ok(!adminMarkup.includes('Authenticate to view'));
+// Every aria-describedby on the room page must point at an element that exists.
+for (const [, id] of appMarkup.matchAll(/aria-describedby="([^"]+)"/g)) {
+  assert.match(appMarkup, new RegExp(`id="${id}"`), `aria-describedby="${id}" points at a missing element`);
+}
 // Each 10 s refresh passes through the transient "Checking service" text. Only a settled
 // state that differs from the last recorded one may reach the activity log.
 assert.match(adminSource, /let lastRecordedServiceState = ""/, 'the last recorded service state is tracked');
