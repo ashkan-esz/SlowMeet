@@ -62,7 +62,7 @@ tidy: ## Synchronize Go module dependencies
 	$(GO) mod tidy
 
 test-js: ## Run all JavaScript checks
-	$(MAKE) test-js-syntax test-admin test-protocol test-connection-methods test-login-url test-opus-dtx test-music-mode test-video-quality test-video-codec test-relay-rotation test-plain-relay-probe test-path-memory test-settings-groups test-select-picker test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-video-fit test-camera-flip test-participant-identity test-media-profile test-connection-history test-media-fixes test-error-routing
+	$(MAKE) test-js-syntax test-admin test-protocol test-connection-methods test-login-url test-opus-dtx test-music-mode test-video-quality test-video-codec test-relay-rotation test-plain-relay-probe test-path-memory test-settings-groups test-select-picker test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-video-fit test-camera-flip test-participant-identity test-media-profile test-connection-history test-media-fixes test-error-routing test-connection-ui-fixes
 
 test-js-syntax: ## Syntax-check every browser JavaScript file
 	@status=0; \
