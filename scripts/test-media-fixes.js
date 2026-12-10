@@ -582,6 +582,12 @@ assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.priority = "high";/,
 assert.doesNotMatch(audioSenderLoop, /encodings\[0\]\.networkPriority\s*=/,
   "the audio sender path must not set networkPriority (B33: it raised audio loss on a full link from 10 % to 18 %)");
 
+// The Enable remote audio button must hide only after every play() succeeds,
+// and stay visible while any remote audio is still blocked.
+assert.match(appSource, /enableAudio\.hidden = !blocked \|\| remoteAudioElements\.size === 0;/,
+  "Enable remote audio must be hidden only when audio is not blocked");
+assert.doesNotMatch(appSource, /enableAudio\.hidden = blocked \|\| remoteAudioElements\.size === 0;/);
+
 
 checkSpeakerOutputSinks().then(() => {
   console.log("Media fix checks passed (pass 4)");

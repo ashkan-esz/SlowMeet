@@ -4928,7 +4928,7 @@ enableAudio.addEventListener("click", async () => {
       blocked = true;
     }
   }
-  enableAudio.hidden = blocked || remoteAudioElements.size === 0;
+  enableAudio.hidden = !blocked || remoteAudioElements.size === 0;
   if (!blocked) showStatus("Remote audio enabled.", statusConfirmationOptions);
 });
 fetch("/config").then((response) => response.json()).then((config) => {
