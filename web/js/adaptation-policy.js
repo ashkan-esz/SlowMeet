@@ -669,6 +669,25 @@ function selectedCandidatePairRTT(report) {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
 }
 
+// A relay rotation (an ICE restart every few seconds on TURN/TCP or TURN/TLS)
+// moves media onto a fresh candidate pair whose currentRoundTripTime stays
+// unset until that pair's first connectivity-check response, about a second
+// later. Media keeps flowing, so the path's round-trip time has not gone
+// away: hold the last measured value across that short gap instead of
+// blinking the readout to a bare "Connected". A gap longer than holdMs, or a
+// peer that is no longer connected, drops the held value.
+const pathRTTHoldMs = 5000;
+
+function holdPathRTT(previous, rttMs, nowMs, connected, holdMs = pathRTTHoldMs) {
+  if (Number.isFinite(rttMs) && rttMs >= 0) {
+    return { state: { rttMs, atMs: nowMs }, rttMs };
+  }
+  if (!connected || !previous || !Number.isFinite(nowMs) || nowMs - previous.atMs > holdMs) {
+    return { state: null, rttMs: null };
+  }
+  return { state: previous, rttMs: previous.rttMs };
+}
+
 function sampleMinimumJitterBufferTarget(previous, stat) {
   const emittedCount = stat?.jitterBufferEmittedCount;
   const minimumDelay = stat?.jitterBufferMinimumDelay;
@@ -1219,6 +1238,7 @@ if (typeof module !== "undefined") {
     isBelowBitrate,
     selectedCandidatePair,
     selectedCandidatePairRTT,
+    holdPathRTT,
     sampleMinimumJitterBufferTarget,
     setVideoJitterBufferTarget,
     pruneStaleSamples,
