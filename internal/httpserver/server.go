@@ -287,6 +287,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		buf = appendMetric(buf, "slowmeet_audio_queue_overflow_drops_total", audioDrops.QueueOverflow)
 		buf = appendMetric(buf, "slowmeet_audio_queue_expired_drops_total", audioDrops.QueueExpired)
 		buf = appendMetric(buf, "slowmeet_audio_write_failures_total", audioDrops.WriteFailures)
+		buf = appendMetric(buf, "slowmeet_audio_read_errors_total", audioDrops.ReadErrors)
 		videoCodecs := hub.VideoCodecs()
 		buf = appendMetric(buf, "slowmeet_video_codec_switches_total", videoCodecs.Switches)
 		buf = appendMetric(buf, "slowmeet_video_subscriptions_withheld", videoCodecs.Withheld)
@@ -307,10 +308,12 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		buf = appendMetric(buf, "slowmeet_video_keyframes_total", videoDrops.KeyFrames)
 		buf = appendMetric(buf, "slowmeet_video_frame_queue_peak_frames", videoDrops.FrameQueuePeak)
 		buf = appendMetric(buf, "slowmeet_video_frame_wait_max_ms", videoDrops.FrameWaitMax.Milliseconds())
+		buf = appendMetric(buf, "slowmeet_video_read_errors_total", videoDrops.ReadErrors)
 		relayed := hub.RTCPRelay()
 		buf = appendMetric(buf, "slowmeet_rtcp_relayed_batches_total", relayed.Batches)
 		buf = appendMetric(buf, "slowmeet_rtcp_forwarded_batches_total", relayed.ForwardedBatches)
 		buf = appendMetric(buf, "slowmeet_rtcp_relayed_report_only_batches_total", relayed.ReportOnlyBatches)
+		buf = appendMetric(buf, "slowmeet_rtcp_read_errors_total", relayed.ReadErrors)
 		for _, entry := range []struct {
 			kind  string
 			count uint64

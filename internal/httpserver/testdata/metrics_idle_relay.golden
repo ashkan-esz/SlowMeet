@@ -14,6 +14,7 @@ slowmeet_audio_admission_drops_total 0
 slowmeet_audio_queue_overflow_drops_total 0
 slowmeet_audio_queue_expired_drops_total 0
 slowmeet_audio_write_failures_total 0
+slowmeet_audio_read_errors_total 0
 slowmeet_video_codec_switches_total 0
 slowmeet_video_subscriptions_withheld 0
 slowmeet_video_publications{codec="av1"} 0
@@ -29,9 +30,11 @@ slowmeet_video_mailbox_peak_packets 0
 slowmeet_video_keyframes_total 0
 slowmeet_video_frame_queue_peak_frames 0
 slowmeet_video_frame_wait_max_ms 0
+slowmeet_video_read_errors_total 0
 slowmeet_rtcp_relayed_batches_total 0
 slowmeet_rtcp_forwarded_batches_total 0
 slowmeet_rtcp_relayed_report_only_batches_total 0
+slowmeet_rtcp_read_errors_total 0
 slowmeet_rtcp_relayed_total{type="pli"} 0
 slowmeet_rtcp_relayed_total{type="fir"} 0
 slowmeet_rtcp_relayed_total{type="nack"} 0

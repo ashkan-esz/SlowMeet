@@ -9,6 +9,10 @@ type AudioDrops struct {
 	QueueOverflow atomic.Uint64
 	QueueExpired  atomic.Uint64
 	WriteFailures atomic.Uint64
+	// ReadErrors counts reads of a publisher's audio track that failed
+	// without the track having closed, such as a packet that does not parse.
+	// Each one is a packet the SFU skipped.
+	ReadErrors atomic.Uint64
 }
 
 type AudioDropSnapshot struct {
@@ -16,6 +20,7 @@ type AudioDropSnapshot struct {
 	QueueOverflow uint64
 	QueueExpired  uint64
 	WriteFailures uint64
+	ReadErrors    uint64
 }
 
 func (m *AudioDrops) Snapshot() AudioDropSnapshot {
@@ -24,5 +29,6 @@ func (m *AudioDrops) Snapshot() AudioDropSnapshot {
 		QueueOverflow: m.QueueOverflow.Load(),
 		QueueExpired:  m.QueueExpired.Load(),
 		WriteFailures: m.WriteFailures.Load(),
+		ReadErrors:    m.ReadErrors.Load(),
 	}
 }

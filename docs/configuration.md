@@ -363,6 +363,26 @@ would lower the stream for the whole room. The SFU no longer negotiates
 Receiver reports and transport-cc feedback describe the
 SFU-to-subscriber leg and are dropped: the SFU sends the publisher its own
 reports and transport-cc feedback for the publisher's leg.
+`slowmeet_rtcp_read_errors_total` counts subscriber RTCP batches the SFU
+could not read, such as one that does not parse. The batch is skipped and the
+sender's RTCP keeps being read, so NACK answers, keyframe-request relay and
+transport-cc metering for that track go on; the first such error per sender
+is logged as `media_rtcp_read_error`. A sender whose reads fail 1000 times in
+a row stops reading its RTCP (`media_rtcp_relay_stopped`). The counter can
+also count a few failed reads while a sender is torn down: if the sender's
+SRTCP session closes before its first read, every read until the sender stops
+fails with an error that is not a closure, so a burst there with no other
+symptom is not a bad batch from the subscriber.
+
+`slowmeet_audio_read_errors_total` and `slowmeet_video_read_errors_total`
+count publisher packets the SFU read but could not use, such as one that does
+not parse. The packet is skipped and the publication goes on; before, one such
+packet ended the publication and froze the tile until the publisher
+reconnected. The first per publication is logged as
+`media_ingress_read_error`. A packet with a payload type the SFU did not
+negotiate is skipped without being counted. The publication still ends when
+its track closes, and is kept for a resume as before, or after 1000 failed
+reads in a row.
 
 `OPUS_DTX_ENABLED=true` (the default) adds `usedtx=1` to the Opus parameters in
 every SDP the server sends, so browsers send discontinuous audio: a

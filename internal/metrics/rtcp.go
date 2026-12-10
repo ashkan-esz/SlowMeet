@@ -26,10 +26,14 @@ type RTCPRelay struct {
 	Other            atomic.Uint64
 	// ReportOnlyBatches counts batches with no PLI, FIR, or NACK.
 	ReportOnlyBatches atomic.Uint64
+	// ReadErrors counts reads of a sender's RTCP that failed without the
+	// sender having closed, such as a batch that does not parse. Each one is
+	// a batch the relay skipped; it is not in Batches.
+	ReadErrors atomic.Uint64
 }
 
 type RTCPRelaySnapshot struct {
-	Batches, ForwardedBatches, PLI, FIR, NACK, ReceiverReport, SenderReport, TransportCC, REMB, Other, ReportOnlyBatches uint64
+	Batches, ForwardedBatches, PLI, FIR, NACK, ReceiverReport, SenderReport, TransportCC, REMB, Other, ReportOnlyBatches, ReadErrors uint64
 }
 
 // Observe counts one batch received from a subscriber.
@@ -69,6 +73,6 @@ func (m *RTCPRelay) Snapshot() RTCPRelaySnapshot {
 		Batches: m.Batches.Load(), ForwardedBatches: m.ForwardedBatches.Load(), PLI: m.PLI.Load(), FIR: m.FIR.Load(), NACK: m.NACK.Load(),
 		ReceiverReport: m.ReceiverReport.Load(), SenderReport: m.SenderReport.Load(),
 		TransportCC: m.TransportCC.Load(), REMB: m.REMB.Load(), Other: m.Other.Load(),
-		ReportOnlyBatches: m.ReportOnlyBatches.Load(),
+		ReportOnlyBatches: m.ReportOnlyBatches.Load(), ReadErrors: m.ReadErrors.Load(),
 	}
 }
