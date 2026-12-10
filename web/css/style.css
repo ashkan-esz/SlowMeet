@@ -5019,3 +5019,44 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
   .meeting-sidebar .stats-list dd { font-size: 12.5px; }
   .meeting-sidebar .settings-group__body .text-button { min-height: 40px; font-size: 13px; }
 }
+
+/* Mobile UX pass. */
+@media (max-width: 700px) and (orientation: portrait) {
+  /* Three people on a phone: tiles were locked to 16:9 at full width, so on
+     short screens (360x640) they overflowed their rows and overlapped, and on
+     taller ones each row wasted ~28px. They now fill their row, like the
+     two-person layout already does. */
+  .meeting-layout-host[data-layout-mode="grid"] > .participant-grid[data-count="3"] > .participant-tile,
+  .meeting-layout-host[data-layout-mode="grid"] > .participant-grid[data-count="3"] > .participant-tile.is-local {
+    height: 100% !important;
+    max-height: 100% !important;
+    aspect-ratio: auto !important;
+  }
+}
+
+@media (max-width: 700px) {
+  /* The muted-while-speaking warning is one compact line on phones, so it
+     covers less of the tile beneath it. */
+  .toast.toast--muted-speech { gap: 10px; min-width: 0; padding: 6px 6px 6px 8px; border-radius: 12px; }
+  .toast--muted-speech .toast__icon { width: 30px; height: 30px; }
+  .toast--muted-speech .toast__icon svg { width: 16px; height: 16px; }
+  .toast--muted-speech .toast__text { display: none; }
+  .toast--muted-speech .toast__action { min-height: 30px; padding: 0 12px; }
+
+  /* Chat header matches the sidebar sheet: just the title. */
+  .chat-rail .rail-header .eyebrow { display: none; }
+  .chat-rail .rail-header h2 { margin: 0; font-size: 17px; }
+}
+
+@media (max-width: 700px) {
+  /* The sidebar is a flex column; with the header's min-height relaxed, a long
+     panel squeezed the header to a sliver and the title overlapped the
+     content. Header and sections keep their height; the sheet scrolls. */
+  .meeting-sidebar > *,
+  .chat-rail > .rail-header { flex-shrink: 0; }
+}
+
+@media (max-width: 700px) {
+  /* Chat header: title and close button on one centred line. */
+  .chat-rail .rail-header { align-items: center; padding-block: 10px; }
+}
