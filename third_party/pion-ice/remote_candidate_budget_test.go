@@ -6,11 +6,17 @@ package ice
 
 // Guard tests for remote_candidate_budget.go. Like legacy_pair_test.go they
 // use no upstream test helpers, so they run in this directory on their own
-// (go test -run 'Legacy|RemoteCandidateBudget' .) and next to upstream's own
+// (go test -run 'Legacy|RemoteCandidate' .) and next to upstream's own
 // suite (scripts/test-pion-ice-patch.sh).
 
 import (
+	"fmt"
+	"net"
+	"strings"
+	"sync"
 	"testing"
+
+	"github.com/pion/logging"
 )
 
 func budgetTestHost(t *testing.T, port int) Candidate {
@@ -188,5 +194,108 @@ func TestRemoteCandidateBudgetStartsOverOnRestart(t *testing.T) {
 	}
 	if got := budgetTestAdd(t, agent, budgetTestHost(t, 10000+maxSignaledRemoteCandidates)); got != 0 {
 		t.Fatal("the new generation accepted a candidate past the budget")
+	}
+}
+
+// budgetTestLog records the agent's log lines by level.
+type budgetTestLog struct {
+	mu    sync.Mutex
+	lines map[string][]string
+}
+
+func (l *budgetTestLog) NewLogger(string) logging.LeveledLogger { return l }
+
+func (l *budgetTestLog) record(level, format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lines == nil {
+		l.lines = make(map[string][]string)
+	}
+	l.lines[level] = append(l.lines[level], fmt.Sprintf(format, args...))
+}
+
+// count returns how many lines at level contain substr.
+func (l *budgetTestLog) count(level, substr string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, line := range l.lines[level] {
+		if strings.Contains(line, substr) {
+			n++
+		}
+	}
+
+	return n
+}
+
+func (l *budgetTestLog) Trace(msg string)                  { l.record("trace", "%s", msg) }
+func (l *budgetTestLog) Tracef(format string, args ...any) { l.record("trace", format, args...) }
+func (l *budgetTestLog) Debug(msg string)                  { l.record("debug", "%s", msg) }
+func (l *budgetTestLog) Debugf(format string, args ...any) { l.record("debug", format, args...) }
+func (l *budgetTestLog) Info(msg string)                   { l.record("info", "%s", msg) }
+func (l *budgetTestLog) Infof(format string, args ...any)  { l.record("info", format, args...) }
+func (l *budgetTestLog) Warn(msg string)                   { l.record("warn", "%s", msg) }
+func (l *budgetTestLog) Warnf(format string, args ...any)  { l.record("warn", format, args...) }
+func (l *budgetTestLog) Error(msg string)                  { l.record("error", "%s", msg) }
+func (l *budgetTestLog) Errorf(format string, args ...any) { l.record("error", format, args...) }
+
+// The remote decides how many of its candidates are refused, by the remote IP
+// filter, as unparsable or for the budget: about 1,500 in one 64 KiB offer. A
+// refusal is therefore logged at debug only, never once per candidate at warn.
+func TestRemoteCandidateRefusalsLogOnlyAtDebug(t *testing.T) {
+	_, refusedNet, err := net.ParseCIDR("203.0.113.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &budgetTestLog{}
+	agent, err := NewAgent(&AgentConfig{
+		NetworkTypes:     []NetworkType{NetworkTypeUDP4},
+		MulticastDNSMode: MulticastDNSModeDisabled,
+		LoggerFactory:    log,
+		RemoteIPFilter:   func(ip net.IP) bool { return !refusedNet.Contains(ip) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agent.Close() })
+	budgetTestLocal(t, agent)
+
+	const filteredCount = 50
+	refused := make([]Candidate, 0, filteredCount+1)
+	for i := range filteredCount {
+		cand, err := NewCandidateHost(&CandidateHostConfig{
+			Network: "udp", Address: "203.0.113.9", Port: 10000 + i, Component: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused = append(refused, cand)
+	}
+	// A host name the agent does not resolve has no IP for the filter.
+	unparsable, err := NewCandidateHost(&CandidateHostConfig{
+		Network: "udp", Address: "remote.invalid", Port: 9, Component: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused = append(refused, unparsable)
+	if got := budgetTestAdd(t, agent, refused...); got != 0 {
+		t.Fatalf("accepted %d candidates the remote IP filter refuses, want 0", got)
+	}
+
+	const overBudget = 20
+	signaled := budgetTestHosts(t, 10000, maxSignaledRemoteCandidates+overBudget)
+	if got := budgetTestAdd(t, agent, signaled...); got != maxSignaledRemoteCandidates {
+		t.Fatalf("accepted %d signaled candidates, want %d", got, maxSignaledRemoteCandidates)
+	}
+
+	const refusal = "Ignoring remote candidate"
+	for _, level := range []string{"info", "warn", "error"} {
+		if got := log.count(level, refusal); got != 0 {
+			t.Errorf("logged %d candidate refusals at %s, want 0", got, level)
+		}
+	}
+	if got, want := log.count("debug", refusal), filteredCount+1+overBudget; got != want {
+		t.Errorf("logged %d candidate refusals at debug, want %d", got, want)
 	}
 }

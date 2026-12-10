@@ -60,6 +60,12 @@ generation. Past the budget a candidate is dropped (logged at debug only).
 See the comment at the top of `pion-ice/remote_candidate_budget.go`. The
 SlowMeet hub keeps its own trickle limit only to tell the client early.
 
+For the same reason the patch also logs upstream's other two refusals in
+`shouldAcceptRemoteCandidate` (a candidate the remote IP filter refuses, and
+one with an address the filter cannot read, such as an unresolved host name)
+at debug instead of warn: the remote decides how many there are, and at warn
+one offer full of link-local or multicast addresses was about 1,500 lines.
+
 ### What guards the patch
 
 - `pion-ice/legacy_pair_test.go` (part of the patch) covers a restart during a
@@ -68,9 +74,10 @@ SlowMeet hub keeps its own trickle limit only to tell the client early.
   with upstream's own test suite, taken from the Go module cache, against the
   patched tree (about two minutes with the race detector).
 - `pion-ice/remote_candidate_budget_test.go` (part of the patch) covers the
-  signaled and peer-reflexive limits, repeated candidates, and the fresh
-  budget after a restart that keeps a legacy pair. `make test` runs both
-  guard files (`-run 'Legacy|RemoteCandidateBudget'`).
+  signaled and peer-reflexive limits, repeated candidates, the fresh
+  budget after a restart that keeps a legacy pair, and that refused remote
+  candidates are logged at debug only. `make test` runs both
+  guard files (`-run 'Legacy|RemoteCandidate'`).
 - `internal/webrtc/remote_candidate_budget_test.go` drives the budget through
   pion/webrtc: candidates inside offers and trickled after them, a
   browser-initiated restart, and same-ufrag renegotiations.
@@ -93,7 +100,8 @@ kept every rotation on the legacy pair for over 2 s.
 2. From `third_party/`, run `patch -p1 -d pion-ice < pion-ice.patch` and
    resolve any rejects (the loop teardown in `NewAgent`,
    `updateConnectionState`, `Restart`, `setSelectedPair`,
-   `validateNonSTUNTraffic`, `addRemoteCandidate` in `agent.go`; `Conn.Write`
+   `validateNonSTUNTraffic`, `addRemoteCandidate`,
+   `shouldAcceptRemoteCandidate` in `agent.go`; `Conn.Write`
    in `transport.go`; `legacy_pair.go`, `legacy_pair_test.go`,
    `remote_candidate_budget.go` and `remote_candidate_budget_test.go` are new
    files).

@@ -1397,15 +1397,18 @@ func (a *Agent) shouldAcceptRemoteCandidate(cand Candidate) bool {
 		return true
 	}
 
+	// SlowMeet patch: Debug, not Warn, like the budget refusal in
+	// remote_candidate_budget.go. The remote controls how many candidates are
+	// refused here (about 1,500 per 64 KiB offer), and each would be a line.
 	ipAddr, _, _, err := parseAddr(cand.addr())
 	if err != nil {
-		a.log.Warnf("Ignoring remote candidate with unparsable address %q: %v", cand.addr(), err)
+		a.log.Debugf("Ignoring remote candidate with unparsable address %q: %v", cand.addr(), err)
 
 		return false
 	}
 
 	if !a.remoteIPFilter(ipAddr.AsSlice()) {
-		a.log.Warnf("Ignoring remote candidate filtered by remote IP policy: %s", cand)
+		a.log.Debugf("Ignoring remote candidate filtered by remote IP policy: %s", cand)
 
 		return false
 	}
