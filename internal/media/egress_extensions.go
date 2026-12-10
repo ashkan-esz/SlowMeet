@@ -1,6 +1,8 @@
 package media
 
 import (
+	"time"
+
 	"github.com/pion/rtp"
 	"github.com/pion/sdp/v3"
 	pion "github.com/pion/webrtc/v4"
@@ -29,6 +31,22 @@ type egressHeaderExtensions struct {
 	peer   *webrtc.Peer
 	sender *pion.RTPSender
 
+	// transceiver is the receiver transceiver that owns sender, found once
+	// when the target is created. Its mid is read per packet until it
+	// appears: RTPTransceiver.Mid is an atomic.Value load (pion/webrtc
+	// v4.2.23 rtptransceiver.go:262), whereas finding the transceiver means
+	// GetTransceivers, which takes the receiver connection's exclusive pc.mu
+	// (peerconnection.go:2470). A new sender has no mid until the receiver's
+	// next CreateOffer assigns one (peerconnection.go:760-776), and that offer
+	// waits behind any offer in flight; until then every packet to every new
+	// target of that receiver used to take pc.mu and walk all its
+	// transceivers, up to ~200 writers contending with the CreateOffer that
+	// holds pc.mu for its whole SDP build (peerconnection.go:727-728).
+	transceiver *pion.RTPTransceiver
+	// lastLookup throttles the GetTransceivers fallback for a sender whose
+	// transceiver was not found at creation (removed concurrently).
+	lastLookup time.Time
+
 	resolved bool
 	midID    uint8
 	mid      []byte
@@ -48,22 +66,62 @@ func newEgressHeaderExtensions(peer *webrtc.Peer, sender *pion.RTPSender) *egres
 	if peer == nil || sender == nil {
 		return nil
 	}
-	return &egressHeaderExtensions{peer: peer, sender: sender}
+	e := &egressHeaderExtensions{peer: peer, sender: sender}
+	// Both callers run right after AddTrack or ReplaceTrack returned this
+	// sender, so its transceiver is already attached: AddTrack sets it under
+	// pc.mu before returning (peerconnection.go:2480-2512) and ReplaceTrack
+	// keeps the sender on its transceiver. It stays there until RemoveTrack
+	// (rtptransceiver.go:378-380), after which the target is stopped.
+	e.lookupTransceiver()
+	return e
 }
 
+// lookupTransceiver finds the transceiver whose sender is e.sender. It takes
+// the receiver connection's pc.mu, so it runs once at creation and, only if
+// that missed, at most once per egressTransceiverRetry from resolve.
+func (e *egressHeaderExtensions) lookupTransceiver() {
+	connection := e.peer.Connection()
+	if connection == nil {
+		return
+	}
+	for _, transceiver := range connection.GetTransceivers() {
+		if transceiver.Sender() == e.sender {
+			e.transceiver = transceiver
+			return
+		}
+	}
+}
+
+// egressTransceiverRetry bounds how often a target whose transceiver was not
+// found at creation looks for it again on the per-packet path.
+const egressTransceiverRetry = 50 * time.Millisecond
+
 // resolve finds the receiver transceiver's mid and the mid extension's ID on
-// the receiver's connection, once both are negotiated.
+// the receiver's connection, once both are negotiated. Before then it costs
+// two atomic loads per packet and takes no lock.
 func (e *egressHeaderExtensions) resolve() {
 	if e == nil || e.resolved {
 		return
 	}
-	mid := ""
-	for _, transceiver := range e.peer.Connection().GetTransceivers() {
-		if transceiver.Sender() == e.sender {
-			mid = transceiver.Mid()
-			break
+	if e.transceiver == nil {
+		now := time.Now()
+		if now.Sub(e.lastLookup) < egressTransceiverRetry {
+			return
+		}
+		e.lastLookup = now
+		e.lookupTransceiver()
+		if e.transceiver == nil {
+			return
 		}
 	}
+	// The sender check keeps the old scan's meaning: a sender that RemoveTrack
+	// took off this transceiver (which a later AddTrack may reuse) never
+	// resolves to that transceiver's mid. Sender is an atomic load too
+	// (rtptransceiver.go:215).
+	if e.transceiver.Sender() != e.sender {
+		return
+	}
+	mid := e.transceiver.Mid()
 	if mid == "" {
 		return
 	}
