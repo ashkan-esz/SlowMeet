@@ -673,3 +673,12 @@ ensure_nginx_ipv6_listeners \
     || fail 'HTTP-only Nginx IPv6 migration aborted because no 443 ssl block exists'
 assert_contains "$NGINX_SITE" '    listen [::]:80;'
 assert_not_contains "$NGINX_SITE" 'listen 443'
+
+# A fresh Nginx install with HTTPS disabled must run the same existing-vhost
+# and managed-file check as the HTTPS path before it writes the site. The
+# top-level install flow cannot be sourced, so check its branch structure.
+nginx_branch=$(awk '/^elif \[\[ "\$https_required" == yes \]\]; then$/ && !seen { seen=1; f=1 } f { print } f && /^fi$/ { exit }' "$INSTALLER")
+printf '%s\n' "$nginx_branch" | grep -q '^    write_nginx_acme_site$' \
+    || fail 'the Nginx HTTPS branch no longer calls write_nginx_acme_site'
+printf '%s\n' "$nginx_branch" | grep -q '^    assert_nginx_domain_available$' \
+    || fail 'the HTTP-only Nginx fresh install does not check for an existing vhost before writing its site'

@@ -2914,6 +2914,10 @@ if [[ "$proxy_mode" == caddy ]]; then
     activate_caddy_site bootstrap
 elif [[ "$https_required" == yes ]]; then
     write_nginx_acme_site
+else
+    # The HTTPS path checks inside write_nginx_acme_site; the HTTP-only path
+    # must refuse an existing vhost or unmanaged site file too.
+    assert_nginx_domain_available
 fi
 
 if [[ "$https_required" == yes && ( "$caddy_tls_mode" != xray || "$proxy_mode" == nginx ) ]]; then
