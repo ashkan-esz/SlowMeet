@@ -4935,13 +4935,26 @@ function resetSpeakerDetection() {
     audioContext = undefined;
   }
 }
+// The latest stats sample, kept by reference so Copy diagnostics is never
+// stale even while the settings dump is not being rendered.
+let latestDiagnosticValues = null;
+// The dump is read only from the open Diagnostics group in the open settings
+// panel. A collapsed group or a closed sidebar means nobody can see it.
+function diagnosticsDumpVisible() {
+  return meetingViewState.openPanel === "settings" &&
+    meeting.classList.contains("sidebar-open") &&
+    diagnostics.closest("details")?.open === true &&
+    !diagnostics.closest("[hidden]");
+}
 function diagnosticCopyPayload() {
-  let current = diagnostics.textContent || "";
-  try {
-    current = JSON.parse(current);
-  } catch (_) {}
+  const current = latestDiagnosticValues ?? (diagnostics.textContent || "");
   return JSON.stringify({ current, recentSamples: connectionDiagnosticHistory }, null, 2);
 }
+diagnostics.closest("details")?.addEventListener("toggle", () => {
+  if (latestDiagnosticValues && diagnosticsDumpVisible()) {
+    diagnostics.textContent = JSON.stringify(latestDiagnosticValues, null, 2);
+  }
+});
 
 copyDiagnostics.addEventListener("click", async () => {
   try {
@@ -7699,7 +7712,8 @@ async function runDiagnosticsUpdate() {
   // The pretty-printed diagnostics dump is only consumed by the settings
   // panel; skip the serialization when it cannot be seen. The network_state
   // report below always runs because adaptation depends on it.
-  if (!diagnostics.hidden && !diagnostics.closest("[hidden]")) {
+  latestDiagnosticValues = values;
+  if (diagnosticsDumpVisible()) {
     diagnostics.textContent = JSON.stringify(values, null, 2);
   }
   if (socket?.readyState === WebSocket.OPEN && localParticipantID) {
@@ -9383,6 +9397,7 @@ leave.addEventListener("click", () => {
   pendingConnectionLevel = "";
   pendingConnectionSamples = 0;
   connectionDiagnosticHistory.splice(0);
+  latestDiagnosticValues = null;
   diagnostics.textContent = "Waiting for media statistics…";
   if (settingsPreview) {
     settingsPreview.srcObject = null;
