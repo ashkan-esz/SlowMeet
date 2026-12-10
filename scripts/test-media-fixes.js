@@ -594,6 +594,12 @@ assert.doesNotMatch(appSource, /enableAudio\.hidden = blocked \|\| remoteAudioEl
 assert.match(appSource, /resolveVideoProfile\(profile\.value, screenStream, \{ forScreen: true \}\)/,
   "the Automatic screen rows must pass forScreen explicitly");
 
+// Turning Protect audio off must lift the audio-only pause even when the camera
+// was not on: setVideoSending(cameraRequested) left videoSuspended set (item 4).
+assert.doesNotMatch(appSource, /setVideoSending\(cameraRequested\)/,
+  "unchecking Protect audio must not pass cameraRequested as the suspension state");
+assert.match(appSource, /Lift the audio-only pause whatever the camera state/);
+
 // Camera device switches must share one chain; a direct replaceLocalDevice
 // call lets overlapping switches leave an ended camera track in localStream (item 24).
 assert.match(appSource, /queueVideoCapture\(\(\) => replaceLocalDevice\("video", deviceID\)\)/);

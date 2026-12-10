@@ -2057,7 +2057,11 @@ audioOnly?.addEventListener("change", () => {
     showToast("Video paused to protect audio");
   } else {
     cameraRequested = cameraBeforeAudioOnly && selectedCameraQuality !== "off";
-    setVideoSending(cameraRequested).catch(() => {});
+    // Lift the audio-only pause whatever the camera state: cameraRequested
+    // still keeps the camera track and its encoding off when it was not on.
+    // Passing cameraRequested here left videoSuspended set, so a camera turned
+    // on later captured but never sent.
+    setVideoSending(true).catch(() => {});
   }
   // The share control's disabled state depends on audio-only; refresh it so
   // the button reflects the guard instead of silently ignoring clicks.
