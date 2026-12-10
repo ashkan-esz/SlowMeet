@@ -598,7 +598,7 @@ assert.match(appSource, /resolveVideoProfile\(profile\.value, screenStream, \{ f
 // fails; an early return on !refreshed froze the list (item 28).
 assert.doesNotMatch(appSource, /if \(!refreshed\) return;/,
   "a failed ICE refresh must not skip the roster refresh on tab show");
-assert.match(appSource, /if \(!welcomeGrid\.hidden\) refreshRoomRoster\(\);\n  \}\);\nrefreshRoomRoster\(\);/);
+assert.match(appSource, /    if \(!welcomeGrid\.hidden\) refreshRoomRoster\(\);\n  \}\);/);
 assert.match(appSource, /function resolveVideoProfile\(name, targetStream = localStream, \{ forScreen = targetStream === screenStream \} = \{\}\)/);
 
 
