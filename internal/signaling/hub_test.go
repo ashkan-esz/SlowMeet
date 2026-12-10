@@ -588,6 +588,9 @@ func TestCompletedNegotiationsRequestCameraKeyFrames(t *testing.T) {
 
 	hub := NewHub(meeting.New(2), config.NewStore(config.Config{}), slog.Default())
 	hub.router.Register("receiver", receiverPeer, nil)
+	// The router only takes tracks from a participant's registered peer, and
+	// the hub registers a peer before negotiating it, as this does.
+	hub.router.Register("publisher", publisherIngress, nil)
 	t.Cleanup(func() {
 		hub.router.Unregister("receiver")
 		hub.router.Unregister("publisher")
