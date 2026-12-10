@@ -4641,6 +4641,7 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
   let badArmer;
   let sampler;
   let capSampling = null;
+  let impairedGainRun = null;
   let restoreQuality = null;
   installRoomQdisc({ include });
   try {
@@ -4729,7 +4730,7 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     // leaving the sampling rejection unhandled.
     capSampling?.catch(() => {});
     sampler = startAdaptationSampler(fastRoles);
-    const impairedGainRun = simulcast
+    impairedGainRun = simulcast
       ? Promise.all(pairs.map(([observer, sender]) => tileVideoFrameGain(observers[observer], peerIDOn[observer][sender], 30000)))
       : null;
     // Read after the audio loop; this keeps an earlier failure from leaving the
@@ -4880,6 +4881,8 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     // Wait for the 30 s cap sampling so it cannot run into the next scenario
     // when an assertion above throws; a sampling rejection is handled here.
     if (capSampling) await capSampling.catch(() => {});
+    // The same for the 30 s frame-gain sampling of the simulcast run.
+    if (impairedGainRun) await impairedGainRun.catch(() => {});
     if (badArmer) badArmer.stopped = true;
     if (armer) armer.stopped = true;
     clearRoomProfiles();
