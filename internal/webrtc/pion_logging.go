@@ -38,9 +38,9 @@ import (
 // them per packet, are dropped.
 //
 // Some warnings repeat for every packet or candidate of a misbehaving client:
-// an unhandled SSRC (peerconnection.go:2319), every remote candidate the
-// remote IP filter rejects (the forked pion/ice agent.go:1402), SRTP
-// replay or decrypt failures. Each format string of each scope is therefore
+// an unhandled SSRC (peerconnection.go:2319), SRTP replay or decrypt
+// failures. (The forked pion/ice logs refused remote candidates at debug,
+// third_party/README.md, so only the debug gate sees them.) Each format string of each scope is therefore
 // let through a few times per window, per peer; what is held back is counted
 // and reported as "suppressed" on the next record that passes. A record whose
 // level is disabled costs one Enabled check: the message is not formatted.

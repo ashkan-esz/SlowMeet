@@ -724,10 +724,6 @@ func writePublicConfig(w http.ResponseWriter, cfg config.Config) {
 	_ = json.NewEncoder(w).Encode(newPublicConfigBody(cfg))
 }
 
-// writePublicConfigWithFields writes the public configuration plus extra
-// top-level fields, such as the persistence flag on admin saves. The extra
-// keys are dynamic, so this path stays a map; keep its keys in step with
-// publicConfigBody.
 // warnAboutICEPortRange logs when ICE_UDP_PORT_MIN-ICE_UDP_PORT_MAX is
 // smaller than a full room can need (config.ICEUDPPortsNeeded). Without a
 // free port pion/ice logs only a warning and skips the candidate, so a
@@ -739,11 +735,15 @@ func warnAboutICEPortRange(logger *slog.Logger, cfg config.Config) {
 	}
 	logger.Warn("ice_udp_port_range_small",
 		"ice_udp_ports", ports, "max_participants", cfg.MaxParticipants,
-		"stun_servers", len(cfg.STUNServers), "needed", needed,
+		"stun_servers", len(cfg.ServerSTUNURLs()), "needed", needed,
 		"hint", "a full room reconnecting or restarting ICE can need more ports than "+
 			"ICE_UDP_PORT_MIN-ICE_UDP_PORT_MAX holds; widen the range or lower MAX_PARTICIPANTS")
 }
 
+// writePublicConfigWithFields writes the public configuration plus extra
+// top-level fields, such as the persistence flag on admin saves. The extra
+// keys are dynamic, so this path stays a map; keep its keys in step with
+// publicConfigBody.
 func writePublicConfigWithFields(w http.ResponseWriter, cfg config.Config, extra map[string]any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")

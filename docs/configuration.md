@@ -425,7 +425,7 @@ route is found nothing is filtered. Allow the configured
 firewalls.
 
 Each participant's SFU peer binds at least one port of that range, plus one
-per `STUN_SERVERS` URL, and can hold twice that for a few seconds while it
+per `STUN_SERVERS` URL when `ICE_PUBLIC_IP` is not set, and can hold twice that for a few seconds while it
 reconnects or restarts ICE. The server logs `ice_udp_port_range_small` at
 startup, and after an admin save, when the range is smaller than twice
 `MAX_PARTICIPANTS` times that; it still starts and saves. A peer that finds

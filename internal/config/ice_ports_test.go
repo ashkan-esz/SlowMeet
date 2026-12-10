@@ -19,6 +19,8 @@ func TestICEUDPPortsNeeded(t *testing.T) {
 			200, 200, false},
 		{"a STUN URL adds a socket per peer", Config{ICEUDPPortMin: 50000, ICEUDPPortMax: 50100, MaxParticipants: 30,
 			STUNServers: []string{"stun:stun.example.org:3478"}}, 101, 120, true},
+		{"the SFU skips STUN when ICE_PUBLIC_IP is set", Config{ICEUDPPortMin: 50000, ICEUDPPortMax: 50100, MaxParticipants: 30,
+			STUNServers: []string{"stun:stun.example.org:3478"}, ICEPublicIP: "203.0.113.7"}, 101, 60, false},
 		{"relay-only binds outside the range", Config{ICEUDPPortMin: 50000, ICEUDPPortMax: 50000, MaxParticipants: 100,
 			ICETransportPolicy: "relay"}, 1, 0, false},
 	}

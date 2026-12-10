@@ -577,7 +577,7 @@ func (c Config) validateTURNServer() error {
 // gather.go:1097, not with listenUDPInPortRange).
 //
 // Each SFU peer binds at least one host socket in the range
-// (gatherCandidatesLocal, gather.go:474) and one more per STUN URL for its
+// (gatherCandidatesLocal, gather.go:474) and one more per ServerSTUNURLs URL for its
 // server-reflexive candidate (gatherCandidatesSrflx, gather.go:905); a host
 // with several gathered addresses (no ICE_PUBLIC_IP, IPv6 as well) binds
 // more. A participant can hold two peers' worth for a while: a resumed
@@ -595,7 +595,9 @@ func (c Config) ICEUDPPortsNeeded() (ports, needed int) {
 	if c.ICETransportPolicy == "relay" {
 		return ports, 0
 	}
-	socketsPerPeer := 1 + len(c.STUNServers)
+	// The SFU's own peers gather server-reflexive candidates only from
+	// ServerSTUNURLs, which is empty when ICE_PUBLIC_IP is set.
+	socketsPerPeer := 1 + len(c.ServerSTUNURLs())
 	return ports, 2 * c.MaxParticipants * socketsPerPeer
 }
 
