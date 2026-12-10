@@ -131,8 +131,10 @@ capture_cpu() {
   # UDP sockets in the configured ICE range, from inside the container. The
   # deployment may have moved the range (e.g. 50000-50100 -> something else to
   # dodge path policing); read the bounds from the container env when present.
-  ice_min="${ICE_UDP_PORT_MIN:-50000}"
-  ice_max="${ICE_UDP_PORT_MAX:-50100}"
+  ice_min="${ICE_UDP_PORT_MIN:-$(env_value ICE_UDP_PORT_MIN)}"
+  ice_min="${ice_min:-50000}"
+  ice_max="${ICE_UDP_PORT_MAX:-$(env_value ICE_UDP_PORT_MAX)}"
+  ice_max="${ice_max:-50100}"
   docker exec "$CONTAINER" sh -c 'cat /proc/net/udp /proc/net/udp6 2>/dev/null' 2>/dev/null \
     | awk -v min="$ice_min" -v max="$ice_max" '
         # mawk (the Debian/Ubuntu default awk) has no strtonum, so parse the hex port here.
