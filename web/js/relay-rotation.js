@@ -33,13 +33,13 @@
   // "tls" for a TURN relay over TCP/TLS (else null); url is the TURN server
   // URL of the selected relay candidate (else null). The pair's check state is
   // deliberately ignored: see offRelayGraceMs.
-  function selectedRelayInfo(report) {
+  function selectedRelayInfo(report, entries) {
     const info = relayInfoScratch;
     info.protocol = null;
     info.url = null;
     let pair = null;
     let fallback = null;
-    for (const stat of report?.values?.() || []) {
+    for (const stat of entries || report?.values?.() || []) {
       if (stat.type === "transport") {
         if (!stat.selectedCandidatePairId) continue;
         const resolved = report.get(stat.selectedCandidatePairId);

@@ -6486,7 +6486,7 @@ async function checkRelayRotation() {
       if (!isCurrentWebRTC(generation, targetPeer, targetSocket)) return;
       // One pass over the report; the result is a shared scratch object, so
       // copy its fields out before the next call.
-      const relayInfo = window.SlowMeetRelayRotation.selectedRelayInfo(report);
+      const relayInfo = window.SlowMeetRelayRotation.selectedRelayInfo(report, shared && report === shared.report ? shared.entries : undefined);
       relayProtocol = relayInfo.protocol;
       relayServerURL = relayInfo.url;
       rttMs = selectedCandidatePairRTT(report);
@@ -6996,6 +6996,7 @@ async function runDiagnosticsUpdate() {
   // Chrome builds a fresh object for every stat on each walk of an RTCStatsReport,
   // so the report is walked once and the passes below reuse its entries.
   const reportStats = [...report.values()];
+  if (lastDiagnosticsStats && lastDiagnosticsStats.report === report) lastDiagnosticsStats.entries = reportStats;
   audioUplinkJitterMs = audioUplinkJitterFromReport(reportStats);
   const values = {
     rttMs: null,
