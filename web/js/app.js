@@ -3787,7 +3787,18 @@ settingsMic?.addEventListener("change", () => {
   const deviceID = settingsMic.value;
   queueAudioCapture(() => replaceLocalDevice("audio", deviceID));
 });
-settingsCamera?.addEventListener("change", () => replaceLocalDevice("video", settingsCamera.value));
+// Camera switches run one at a time, as microphone switches do: overlapping
+// replaceLocalDevice("video") calls each read the same previous track and
+// leave an ended camera track in localStream. The last pick still wins.
+let videoCaptureChain = Promise.resolve();
+function queueVideoCapture(task) {
+  videoCaptureChain = videoCaptureChain.then(task, task).catch(() => {});
+  return videoCaptureChain;
+}
+settingsCamera?.addEventListener("change", () => {
+  const deviceID = settingsCamera.value;
+  queueVideoCapture(() => replaceLocalDevice("video", deviceID));
+});
 settingsSpeaker?.addEventListener("change", () => setSpeakerOutput(settingsSpeaker.value));
 navigator.mediaDevices?.addEventListener?.("devicechange", refreshDeviceSelectors);
 void refreshDeviceSelectors();

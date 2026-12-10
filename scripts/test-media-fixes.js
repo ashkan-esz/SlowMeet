@@ -594,6 +594,11 @@ assert.doesNotMatch(appSource, /enableAudio\.hidden = blocked \|\| remoteAudioEl
 assert.match(appSource, /resolveVideoProfile\(profile\.value, screenStream, \{ forScreen: true \}\)/,
   "the Automatic screen rows must pass forScreen explicitly");
 
+// Camera device switches must share one chain; a direct replaceLocalDevice
+// call lets overlapping switches leave an ended camera track in localStream (item 24).
+assert.match(appSource, /queueVideoCapture\(\(\) => replaceLocalDevice\("video", deviceID\)\)/);
+assert.doesNotMatch(appSource, /addEventListener\("change", \(\) => replaceLocalDevice\("video"/);
+
 // The join-page roster must be re-armed on show even when the ICE refresh
 // fails; an early return on !refreshed froze the list (item 28).
 assert.doesNotMatch(appSource, /if \(!refreshed\) return;/,
