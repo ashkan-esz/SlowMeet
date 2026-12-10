@@ -918,7 +918,7 @@ function updatePeopleMedia() {
 }
 
 function renderPeopleList() {
-  if (!peopleList) return;
+  if (!peopleList || !peopleListVisible()) return;
   // The list rebuilds from hot paths (media state, connection state, hands);
   // skip the DOM rebuild when nothing it renders has changed.
   let signature = "";
