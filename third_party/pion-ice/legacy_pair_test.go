@@ -217,7 +217,14 @@ func TestLegacyPairReleasedOnFailed(t *testing.T) {
 // stops (not at legacyPairMaxLifetime).
 func TestLegacyPairDrainsAfterRemoteStops(t *testing.T) {
 	agent := legacyTestAgent(t)
-	pair, peer := legacyTestSelectPair(t, agent, nil)
+	// A relay pair, so the release is observable through its OnClose: the
+	// pointer swap alone would pass while the candidates stay open.
+	var onCloseCalls atomic.Int32
+	pair, peer := legacyTestSelectPair(t, agent, func() error {
+		onCloseCalls.Add(1)
+
+		return nil
+	})
 	if err := agent.Restart("", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -235,12 +242,15 @@ func TestLegacyPairDrainsAfterRemoteStops(t *testing.T) {
 	if agent.legacyPair.Load() != pair {
 		t.Fatal("legacy pair released while the remote was still sending on it")
 	}
-	for agent.legacyPair.Load() != nil && time.Since(stopAt) < 3*time.Second {
+	for (agent.legacyPair.Load() != nil || onCloseCalls.Load() == 0) && time.Since(stopAt) < 3*time.Second {
 		time.Sleep(5 * time.Millisecond)
 	}
 	// Wide bounds: the regression this guards is a release at 10 s.
 	if waited := time.Since(stopAt); waited < 300*time.Millisecond || waited > 2*time.Second {
 		t.Fatalf("legacy pair released %v after the remote stopped, want about %v", waited, legacyPairDrainTimeout)
+	}
+	if got := onCloseCalls.Load(); got != 1 {
+		t.Fatalf("legacy relay OnClose ran %d times after release, want 1: its candidates were not closed", got)
 	}
 }
 

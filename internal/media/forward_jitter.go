@@ -21,6 +21,7 @@ import (
 // be read from any goroutine.
 type forwardJitter struct {
 	started       bool
+	lastSeq       uint16 // sequence number of the last packet measured in order
 	lastTimestamp uint32
 	lastArrival   time.Time
 	jitter        float64 // seconds, RFC 3550 estimate
@@ -40,6 +41,22 @@ type forwardJitter struct {
 	lastObserved atomic.Int64
 }
 
+// observePacket is observe for a video packet the pacer forwards, with its
+// sequence number. A packet that is not newer in sequence than the last one
+// measured is a late resend (or a duplicate). It carries the RTP timestamp of
+// an older frame, so measured against the arrival of the newer packets it adds
+// a sample about one RTT wide that no receiver counts: libwebrtc's
+// StreamStatistician returns before it updates jitter for an out-of-order
+// packet. Such a packet still shows the layer is live, and nothing else.
+func (j *forwardJitter) observePacket(sequence uint16, timestamp uint32, clockRate uint32, now time.Time) {
+	if j.started && int16(sequence-j.lastSeq) <= 0 {
+		j.lastObserved.Store(now.UnixNano())
+		return
+	}
+	j.lastSeq = sequence
+	j.observe(timestamp, clockRate, now)
+}
+
 // observe records one packet forwarded to the publication's receivers, with
 // its RTP timestamp and the codec's clock rate.
 func (j *forwardJitter) observe(timestamp uint32, clockRate uint32, now time.Time) {
@@ -57,10 +74,19 @@ func (j *forwardJitter) observe(timestamp uint32, clockRate uint32, now time.Tim
 	// signed timestamp difference survives the 32-bit wrap.
 	difference := now.Sub(j.lastArrival).Seconds() -
 		float64(int32(timestamp-j.lastTimestamp))/float64(clockRate)
+	// Nothing was forwarded for forwardStaleAfter: the window that is closing
+	// describes the stream from before that gap, and publishing it now would
+	// report a minutes-old figure as current (forwardLoss.observe does the
+	// same for its windows).
+	stale := now.Sub(j.lastArrival) >= forwardStaleAfter
 	j.lastTimestamp, j.lastArrival = timestamp, now
 	j.jitter += (math.Abs(difference) - j.jitter) / 16
 	if now.Sub(j.windowStart) >= forwardLossWindow {
-		j.closeWindow()
+		if stale {
+			j.result.Store(0)
+		} else {
+			j.closeWindow()
+		}
 		j.windowStart, j.partialAt = now, now
 		j.windowMax = j.jitter
 		j.windowPackets = 1
