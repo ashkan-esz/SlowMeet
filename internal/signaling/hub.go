@@ -203,7 +203,9 @@ type client struct {
 	// webrtc_path line (see icePathLog). It is separate from plannedRestart
 	// because pion reports the state and the selected pair on two goroutines
 	// (third_party/pion-ice/agent.go:809-812), so the connected state may
-	// clear plannedRestart before the pair handler runs.
+	// clear plannedRestart before the pair handler runs. A selection that
+	// only swaps in the signaled candidate for a prflx remote leaves it set
+	// (see icePathLog.selected).
 	pathRotation                  atomic.Bool
 	activeScreenMediaStreamID     string
 	activeScreenMediaTrackID      string
@@ -1784,8 +1786,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// icePathLog); no addresses, which the server does not log for
 		// participants.
 		var pathLog icePathLog
-		c.peer.OnSelectedCandidatePairChange(func(path webrtc.ICEPath) {
-			level := pathLog.level(path, c.pathRotation.Swap(false))
+		c.peer.OnSelectedCandidatePairChange(func(path webrtc.ICEPath, prflxReplaced bool) {
+			level := pathLog.selected(path, prflxReplaced, &c.pathRotation)
 			h.Logger.Log(context.Background(), level, "webrtc_path", "participant_id", participant.ID,
 				"local_type", path.LocalType, "remote_type", path.RemoteType,
 				"protocol", path.Protocol, "family", path.Family, "relayed", path.Relayed())

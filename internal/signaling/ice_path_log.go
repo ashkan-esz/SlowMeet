@@ -3,6 +3,7 @@ package signaling
 import (
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"SlowMeet/internal/webrtc"
 )
@@ -39,4 +40,20 @@ func (l *icePathLog) level(path webrtc.ICEPath, afterRotation bool) slog.Level {
 	}
 	l.logged, l.last = true, path
 	return slog.LevelInfo
+}
+
+// selected returns the level to log a selection at. rotation is the
+// client's pathRotation flag, set while a relay rotation waits for its new
+// pair; the selection takes it, unless prflxReplaced says it only replaced
+// the peer-reflexive remote of the current pair with its signaled candidate
+// (see webrtc.Peer.OnSelectedCandidatePairChange). Such a replacement
+// belongs to an earlier selection and can land after the rotation was
+// requested but before its own pair is selected; taking the flag then would
+// log the rotation's selection at info.
+func (l *icePathLog) selected(path webrtc.ICEPath, prflxReplaced bool, rotation *atomic.Bool) slog.Level {
+	afterRotation := false
+	if !prflxReplaced {
+		afterRotation = rotation.Swap(false)
+	}
+	return l.level(path, afterRotation)
 }
