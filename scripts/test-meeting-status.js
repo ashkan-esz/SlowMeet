@@ -51,13 +51,15 @@ assert.equal(meetingStatus.hidden, true, "clear should hide the banner mid-meeti
 
 // A confirmation shown with a duration dismisses itself; the banner has no
 // close control, so without this it would stay up for the rest of the call.
-function createTimedRouter() {
+function createTimedRouter(inMeeting = () => true) {
   const timers = new Map();
   let nextTimer = 1;
   const banner = { textContent: "", hidden: true };
+  const joinStatus = { textContent: "" };
   const timed = createMeetingStatusRouter({
+    joinStatus,
     meetingStatus: banner,
-    isInMeeting: () => true,
+    isInMeeting: inMeeting,
     setTimeout: (callback, delay) => {
       const id = nextTimer++;
       timers.set(id, { callback, delay });
@@ -70,7 +72,7 @@ function createTimedRouter() {
     timers.clear();
     pending.forEach(([, timer]) => timer.callback());
   };
-  return { timed, banner, timers, fire };
+  return { timed, banner, joinStatus, timers, fire };
 }
 
 let timedRouter = createTimedRouter();
@@ -97,10 +99,12 @@ timedRouter.timed.clear();
 assert.equal(timedRouter.timers.size, 0, "clear should cancel a pending dismissal");
 
 // A duration is ignored before the meeting starts: the join form keeps its line.
-inMeeting = false;
-({ router, joinStatus, meetingStatus } = createRouter(() => inMeeting));
-router.show("pre-join confirmation", { duration: 1 });
-assert.equal(joinStatus.textContent, "pre-join confirmation");
+// The timers are injected, so a dismissal scheduled before the meeting
+// starts shows up in timers.size instead of firing unseen on a real clock.
+const preJoin = createTimedRouter(() => false);
+preJoin.timed.show("pre-join confirmation", { duration: 1 });
+assert.equal(preJoin.joinStatus.textContent, "pre-join confirmation");
+assert.equal(preJoin.timers.size, 0, "a duration before the meeting starts should schedule no dismissal");
 
 // clear(kind) retires only a message shown with that kind.
 timedRouter = createTimedRouter();
