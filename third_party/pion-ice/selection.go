@@ -68,8 +68,9 @@ func (s *controllingSelector) ContactCandidates() {
 			}
 
 			s.checkForAutomaticRenomination()
-			s.maybeFailover() // SlowMeet patch: see controlling_failover.go
-			s.maybeFailback() // SlowMeet patch
+			s.maybeFailover()              // SlowMeet patch: see controlling_failover.go
+			s.maybeFailback()              // SlowMeet patch
+			s.agent.maybeBackupKeepalive() // SlowMeet patch: see backup_keepalive.go
 		}
 	case s.nominatedPair != nil:
 		s.nominatePair(s.nominatedPair)
@@ -377,6 +378,7 @@ func (s *controlledSelector) ContactCandidates() {
 		if s.agent.validateSelectedPair() {
 			s.log.Trace("Checking keepalive")
 			s.agent.checkKeepalive()
+			s.agent.maybeBackupKeepalive() // SlowMeet patch: see backup_keepalive.go
 		}
 	} else {
 		s.agent.pingAllCandidates()

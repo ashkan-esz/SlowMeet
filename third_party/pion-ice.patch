@@ -1,7 +1,7 @@
 diff -ruN a/agent.go b/agent.go
---- a/agent.go	2026-12-11 00:37:24.589120562 +0330
-+++ b/agent.go	2026-12-11 00:37:24.460566387 +0330
-@@ -129,6 +129,18 @@
+--- a/agent.go	2026-12-11 00:51:55.114875584 +0330
++++ b/agent.go	2026-12-11 00:51:55.289180072 +0330
+@@ -129,6 +129,19 @@
  
  	selectedPair atomic.Value // *CandidatePair
  
@@ -16,11 +16,12 @@ diff -ruN a/agent.go b/agent.go
 +	// SlowMeet patch: see nomination_follow.go and controlling_failover.go.
 +	nominationFollow    nominationFollowState
 +	controllingFailover controllingFailoverState
++	backupKeepalive     backupKeepaliveState // see backup_keepalive.go
 +
  	urls                   []*stun.URI
  	networkTypes           []NetworkType
  	turnTransportProtocols []NetworkType
-@@ -541,6 +553,13 @@
+@@ -541,6 +554,13 @@
  		}
  
  		agent.removeUfragFromMux()
@@ -34,7 +35,7 @@ diff -ruN a/agent.go b/agent.go
  		agent.deleteAllCandidates()
  		agent.startedFn()
  
-@@ -761,6 +780,8 @@
+@@ -761,6 +781,8 @@
  			a.pairsByID = make(map[uint64]*CandidatePair)
  			a.pendingBindingRequests = make([]bindingRequest, 0)
  			a.setSelectedPair(nil)
@@ -43,7 +44,7 @@ diff -ruN a/agent.go b/agent.go
  			a.deleteAllCandidates()
  		}
  
-@@ -783,6 +804,10 @@
+@@ -783,6 +805,10 @@
  	a.selectedPair.Store(pair)
  	a.log.Tracef("Set selected candidate pair: %s", pair)
  
@@ -54,7 +55,7 @@ diff -ruN a/agent.go b/agent.go
  	// Signal connected: notify any Connect() calls waiting on onConnected
  	a.onConnectedOnce.Do(func() { close(a.onConnected) })
  
-@@ -1305,6 +1330,12 @@
+@@ -1305,6 +1331,12 @@
  		}
  	}
  
@@ -67,7 +68,7 @@ diff -ruN a/agent.go b/agent.go
  	// RFC 8838 §11.4: If a trickled candidate is redundant with an existing
  	// peer-reflexive candidate (same transport address), prefer the signaled
  	// candidate and replace the peer-reflexive one.
-@@ -1372,15 +1403,18 @@
+@@ -1372,15 +1404,18 @@
  		return true
  	}
  
@@ -88,7 +89,7 @@ diff -ruN a/agent.go b/agent.go
  
  		return false
  	}
-@@ -1782,7 +1816,10 @@
+@@ -1782,7 +1817,10 @@
  
  func (a *Agent) handleRoleConflict(msg *stun.Message, local, remote Candidate, remoteTieBreaker *AttrControl) {
  	localIsGreaterOrEqual := a.tieBreaker >= remoteTieBreaker.Tiebreaker
@@ -100,7 +101,7 @@ diff -ruN a/agent.go b/agent.go
  
  	// https://datatracker.ietf.org/doc/html/rfc8445#section-7.3.1.1
  	//  An agent MUST examine the Binding request for either the ICE-
-@@ -2026,6 +2063,10 @@
+@@ -2026,6 +2064,10 @@
  	var remoteCandidate Candidate
  	if err := a.loop.Run(local.context(), func(context.Context) {
  		remoteCandidate = a.findRemoteCandidate(local.NetworkType(), remote)
@@ -111,7 +112,7 @@ diff -ruN a/agent.go b/agent.go
  		if remoteCandidate == nil && a.lite && a.remoteLite {
  			// with no connectivity checks, a multi-candidate ICE-lite peer cannot
  			// discover that the the other peer emitted a packet from another
-@@ -2172,6 +2213,10 @@
+@@ -2172,6 +2214,11 @@
  		a.checklist = make([]*CandidatePair, 0)
  		a.pairsByID = make(map[uint64]*CandidatePair)
  		a.pendingBindingRequests = make([]bindingRequest, 0)
@@ -119,13 +120,213 @@ diff -ruN a/agent.go b/agent.go
 +		// before the candidates are torn down.
 +		a.retainSelectedPairAsLegacy()
 +		a.resetControllingFailover() // the old session's pairs
++		a.backupKeepalive = backupKeepaliveState{}
  		a.setSelectedPair(nil)
  		a.deleteAllCandidates()
  		a.setSelector()
+diff -ruN a/backup_keepalive.go b/backup_keepalive.go
+--- a/backup_keepalive.go	1970-01-01 03:30:00.000000000 +0330
++++ b/backup_keepalive.go	2026-12-11 00:51:55.290323402 +0330
+@@ -0,0 +1,77 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++package ice
++
++import "time"
++
++// Upstream sends keepalives only on the selected pair. A browser (libwebrtc)
++// drops a candidate pair it has not received anything on for about 30 s, so
++// half a minute into a call on the direct path its relay connection is gone,
++// although its TURN allocation is still there. When the direct path then
++// died there was nothing for the browser to move to and nothing for
++// nomination_follow.go or controlling_failover.go to switch to: recovery
++// waited for the browser's ICE restart (17 s in the e2e test).
++//
++// Here the agent also checks one backup pair every backupKeepaliveInterval:
++// the highest-priority pair on the other kind of path than the selected one
++// (relayed if the selected pair is direct, direct if it is relayed). The
++// browser's connection on that pair keeps receiving, so it is kept, and its
++// TURN permission for us stays refreshed; the answer keeps the pair's
++// consent fresh, so a switch to it needs no further check. The checks carry
++// no USE-CANDIDATE: nothing is nominated or selected by them.
++
++// backupKeepaliveInterval stays well under libwebrtc's 30 s.
++const backupKeepaliveInterval = 10 * time.Second
++
++// backupKeepaliveState is when the last backup check went out, and to which
++// pair (agent loop only).
++type backupKeepaliveState struct {
++	lastAt   time.Time
++	lastPair *CandidatePair
++}
++
++func pairIsRelayed(pair *CandidatePair) bool {
++	return pair.Local.Type() == CandidateTypeRelay || pair.Remote.Type() == CandidateTypeRelay
++}
++
++// backupPair (agent loop) returns the highest-priority usable pair on the
++// other kind of path than selected, or nil.
++func (a *Agent) backupPair(selected *CandidatePair) *CandidatePair {
++	var best *CandidatePair
++	for _, pair := range a.checklist {
++		if pair == selected || pair.state == CandidatePairStateFailed || pairIsRelayed(pair) == pairIsRelayed(selected) {
++			continue
++		}
++		if best == nil || pair.priority() > best.priority() {
++			best = pair
++		}
++	}
++
++	return best
++}
++
++// maybeBackupKeepalive (agent loop) runs on every connectivity tick while a
++// pair is selected, for either role.
++func (a *Agent) maybeBackupKeepalive() {
++	if a.lite || a.keepaliveInterval <= 0 {
++		return
++	}
++	selected := a.getSelectedPair()
++	if selected == nil {
++		return
++	}
++	pair := a.backupPair(selected)
++	if pair == nil {
++		return // none yet (the remote's relay candidate may still be on its way)
++	}
++	now := time.Now()
++	state := &a.backupKeepalive
++	// A pair checked for the first time is checked at once: libwebrtc drops
++	// a pruned connection that never received anything about 10 s after
++	// creating it, so the first check must not wait a whole interval.
++	if pair == state.lastPair && now.Sub(state.lastAt) < backupKeepaliveInterval {
++		return
++	}
++	state.lastAt, state.lastPair = now, pair
++	a.getSelector().PingCandidate(pair.Local, pair.Remote)
++}
+diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
+--- a/backup_keepalive_test.go	1970-01-01 03:30:00.000000000 +0330
++++ b/backup_keepalive_test.go	2026-12-11 00:51:55.290349531 +0330
+@@ -0,0 +1,114 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++//go:build !js
++
++package ice
++
++// Guard tests for backup_keepalive.go, on the setup of
++// nomination_follow_test.go (direct pair selected, relay pair succeeded).
++
++import (
++	"testing"
++	"time"
++
++	"github.com/pion/stun/v4"
++)
++
++// backupTestCheck returns whether a plain check (no USE-CANDIDATE) arrived.
++func backupTestCheck(t *testing.T, setup *followTestSetup, onRelay bool, wait time.Duration) bool {
++	t.Helper()
++	peer := setup.directPeer
++	if onRelay {
++		peer = setup.relayPeer
++	}
++	req, _ := followTestReadCheck(peer, wait)
++	if req != nil && req.Contains(stun.AttrUseCandidate) {
++		t.Fatal("a backup check nominated its pair")
++	}
++
++	return req != nil
++}
++
++// The relay pair is checked while the direct pair is selected, once per
++// interval, without nominating it, and answering it refreshes its consent.
++func TestBackupKeepaliveChecksRelayPairWhileDirectSelected(t *testing.T) {
++	setup := newFollowTestSetup(t, nil)
++	followTestAge(setup.relay, 10*time.Second)
++	legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
++	req, from := followTestReadCheck(setup.relayPeer, time.Second)
++	if req == nil {
++		t.Fatal("no check on the relay pair")
++	}
++	if req.Contains(stun.AttrUseCandidate) {
++		t.Fatal("the backup check nominated the relay pair")
++	}
++	if backupTestCheck(t, setup, false, 100*time.Millisecond) {
++		t.Fatal("the backup check went to the selected direct pair")
++	}
++	followTestAnswer(t, setup.relayPeer, req, from)
++	deadline := time.Now().Add(time.Second)
++	for !setup.agent.pairConsentFresh(setup.relay, time.Now()) && time.Now().Before(deadline) {
++		time.Sleep(5 * time.Millisecond)
++	}
++	if !setup.agent.pairConsentFresh(setup.relay, time.Now()) {
++		t.Fatal("the answer did not refresh the relay pair's consent")
++	}
++	if got := setup.selected(); got != setup.direct {
++		t.Fatalf("the backup check changed the selection to %v", got)
++	}
++
++	legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
++	if backupTestCheck(t, setup, true, 100*time.Millisecond) {
++		t.Fatal("a second backup check within the interval")
++	}
++	legacyTestOnLoop(t, setup.agent, func() {
++		setup.agent.backupKeepalive.lastAt = time.Now().Add(-backupKeepaliveInterval - time.Millisecond)
++		setup.agent.maybeBackupKeepalive()
++	})
++	if !backupTestCheck(t, setup, true, time.Second) {
++		t.Fatal("no backup check after the interval")
++	}
++}
++
++// A backup pair that appears later (the remote's relay candidate arrives
++// after the selection) is checked at once, not an interval later.
++func TestBackupKeepaliveChecksNewPairAtOnce(t *testing.T) {
++	setup := newFollowTestSetup(t, nil)
++	legacyTestOnLoop(t, setup.agent, func() {
++		setup.relay.state = CandidatePairStateFailed // no backup yet
++		setup.agent.maybeBackupKeepalive()
++	})
++	if backupTestCheck(t, setup, true, 100*time.Millisecond) {
++		t.Fatal("checked a failed pair")
++	}
++	legacyTestOnLoop(t, setup.agent, func() {
++		setup.relay.state = CandidatePairStateWaiting // the relay pair is there now
++		setup.agent.maybeBackupKeepalive()
++	})
++	if !backupTestCheck(t, setup, true, time.Second) {
++		t.Fatal("a backup pair that appeared later was not checked at once")
++	}
++}
++
++// With the relay pair selected, the backup is the direct pair.
++func TestBackupKeepaliveChecksDirectPairWhileRelaySelected(t *testing.T) {
++	setup := newFollowTestSetup(t, nil)
++	legacyTestOnLoop(t, setup.agent, func() {
++		setup.agent.setSelectedPair(setup.relay)
++		setup.agent.maybeBackupKeepalive()
++	})
++	if !backupTestCheck(t, setup, false, time.Second) {
++		t.Fatal("no check on the direct pair while the relay pair is selected")
++	}
++}
++
++// Lite agents send no checks.
++func TestBackupKeepaliveLiteAgentSendsNothing(t *testing.T) {
++	setup := newFollowTestSetup(t, &AgentConfig{
++		Lite: true, CandidateTypes: []CandidateType{CandidateTypeHost},
++	})
++	legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
++	if backupTestCheck(t, setup, true, 200*time.Millisecond) {
++		t.Fatal("a lite agent sent a backup check")
++	}
++}
 diff -ruN a/controlling_failover.go b/controlling_failover.go
 --- a/controlling_failover.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover.go	2026-12-11 00:37:24.460276244 +0330
-@@ -0,0 +1,310 @@
++++ b/controlling_failover.go	2026-12-11 00:51:55.289564712 +0330
+@@ -0,0 +1,311 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
 +package ice
@@ -136,9 +337,10 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +	"time"
 +)
 +
-+// After the SFU offers an ICE restart its agent is the controlling one for
-+// the rest of the call (the browser answers the restart as controlled, see
-+// ../README.md). Upstream a controlling agent never leaves its selected pair:
++// After the SFU offers an ICE restart its agent is often the controlling one
++// for the rest of the call (the browser answers the restart as controlled and
++// the tiebreakers decide, see ../README.md). Upstream a controlling agent
++// never leaves its selected pair:
 +// without renomination nothing moves it, and the controlled browser cannot.
 +// When that pair's path died the downlink stayed on it until the agent
 +// failed, 30 s later, even when the browser had already moved its own
@@ -438,7 +640,7 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +}
 diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 --- a/controlling_failover_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover_test.go	2026-12-11 00:37:24.460311289 +0330
++++ b/controlling_failover_test.go	2026-12-11 00:51:55.289549934 +0330
 @@ -0,0 +1,646 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1088,7 +1290,7 @@ diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 +}
 diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 --- a/duplicate_local_address_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/duplicate_local_address_test.go	2026-12-11 00:37:24.460351995 +0330
++++ b/duplicate_local_address_test.go	2026-12-11 00:51:55.289723058 +0330
 @@ -0,0 +1,143 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1235,7 +1437,7 @@ diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 +}
 diff -ruN a/legacy_pair.go b/legacy_pair.go
 --- a/legacy_pair.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair.go	2026-12-11 00:37:24.459981312 +0330
++++ b/legacy_pair.go	2026-12-11 00:51:55.292661487 +0330
 @@ -0,0 +1,151 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1390,7 +1592,7 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 +}
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair_test.go	2026-12-11 00:37:24.460045181 +0330
++++ b/legacy_pair_test.go	2026-12-11 00:51:55.298981303 +0330
 @@ -0,0 +1,282 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1675,8 +1877,8 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	}
 +}
 diff -ruN a/net.go b/net.go
---- a/net.go	2026-12-11 00:37:24.536749840 +0330
-+++ b/net.go	2026-12-11 00:37:24.460075077 +0330
+--- a/net.go	2026-12-11 00:51:55.221546178 +0330
++++ b/net.go	2026-12-11 00:51:55.289929264 +0330
 @@ -76,6 +76,14 @@
  		}
  	}
@@ -1705,7 +1907,7 @@ diff -ruN a/net.go b/net.go
  
 diff -ruN a/nomination_follow.go b/nomination_follow.go
 --- a/nomination_follow.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow.go	2026-12-11 00:37:24.460128758 +0330
++++ b/nomination_follow.go	2026-12-11 00:51:55.299189042 +0330
 @@ -0,0 +1,154 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1863,7 +2065,7 @@ diff -ruN a/nomination_follow.go b/nomination_follow.go
 +}
 diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 --- a/nomination_follow_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_test.go	2026-12-11 00:37:24.460164745 +0330
++++ b/nomination_follow_test.go	2026-12-11 00:51:55.299513900 +0330
 @@ -0,0 +1,326 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2193,7 +2395,7 @@ diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 +}
 diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 --- a/nomination_follow_wire_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_wire_test.go	2026-12-11 00:37:24.460222012 +0330
++++ b/nomination_follow_wire_test.go	2026-12-11 00:51:55.288167984 +0330
 @@ -0,0 +1,493 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2690,7 +2892,7 @@ diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 +}
 diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 --- a/remote_candidate_budget.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget.go	2026-12-11 00:37:24.460295710 +0330
++++ b/remote_candidate_budget.go	2026-12-11 00:51:55.289940836 +0330
 @@ -0,0 +1,77 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2771,7 +2973,7 @@ diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 +}
 diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 --- a/remote_candidate_budget_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget_test.go	2026-12-11 00:37:24.460325886 +0330
++++ b/remote_candidate_budget_test.go	2026-12-11 00:51:55.290263750 +0330
 @@ -0,0 +1,301 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3075,18 +3277,19 @@ diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 +	}
 +}
 diff -ruN a/selection.go b/selection.go
---- a/selection.go	2026-12-11 00:37:24.501816518 +0330
-+++ b/selection.go	2026-12-11 00:37:24.460365130 +0330
-@@ -68,6 +68,8 @@
+--- a/selection.go	2026-12-11 00:51:55.240106330 +0330
++++ b/selection.go	2026-12-11 00:51:55.289152771 +0330
+@@ -68,6 +68,9 @@
  			}
  
  			s.checkForAutomaticRenomination()
-+			s.maybeFailover() // SlowMeet patch: see controlling_failover.go
-+			s.maybeFailback() // SlowMeet patch
++			s.maybeFailover()              // SlowMeet patch: see controlling_failover.go
++			s.maybeFailback()              // SlowMeet patch
++			s.agent.maybeBackupKeepalive() // SlowMeet patch: see backup_keepalive.go
  		}
  	case s.nominatedPair != nil:
  		s.nominatePair(s.nominatedPair)
-@@ -120,10 +122,12 @@
+@@ -120,10 +123,12 @@
  	if pair == nil {
  		pair = s.agent.addPair(local, remote)
  		pair.UpdateRequestReceived()
@@ -3099,7 +3302,7 @@ diff -ruN a/selection.go b/selection.go
  
  	if pair.state == CandidatePairStateSucceeded && s.nominatedPair == nil && s.agent.getSelectedPair() == nil {
  		bestPair := s.agent.getBestAvailableCandidatePair()
-@@ -209,6 +213,8 @@
+@@ -209,6 +214,8 @@
  			s.agent.setSelectedPair(pair)
  		} else if selectedPair == nil {
  			s.agent.setSelectedPair(pair)
@@ -3108,7 +3311,7 @@ diff -ruN a/selection.go b/selection.go
  		}
  	}
  
-@@ -352,8 +358,18 @@
+@@ -352,8 +359,18 @@
  
  	// Standard ICE nomination without renomination - apply priority rules
  	// Only switch if we don't check priority, OR new pair has strictly higher priority
@@ -3129,7 +3332,15 @@ diff -ruN a/selection.go b/selection.go
  }
  
  func (s *controlledSelector) ContactCandidates() {
-@@ -432,9 +448,14 @@
+@@ -361,6 +378,7 @@
+ 		if s.agent.validateSelectedPair() {
+ 			s.log.Trace("Checking keepalive")
+ 			s.agent.checkKeepalive()
++			s.agent.maybeBackupKeepalive() // SlowMeet patch: see backup_keepalive.go
+ 		}
+ 	} else {
+ 		s.agent.pingAllCandidates()
+@@ -432,9 +450,14 @@
  	pair.state = CandidatePairStateSucceeded
  	s.log.Tracef("Found valid candidate pair: %s", pair)
  	if pair.nominateOnBindingSuccess {
@@ -3146,8 +3357,8 @@ diff -ruN a/selection.go b/selection.go
  		} else if selectedPair != pair {
  			s.log.Tracef("Ignore nominate new pair %s, already nominated pair %s", pair, selectedPair)
 diff -ruN a/transport.go b/transport.go
---- a/transport.go	2026-12-11 00:37:24.630155922 +0330
-+++ b/transport.go	2026-12-11 00:37:24.459968648 +0330
+--- a/transport.go	2026-12-11 00:51:55.267948081 +0330
++++ b/transport.go	2026-12-11 00:51:55.293227777 +0330
 @@ -156,6 +156,11 @@
  
  	pair := c.agent.getSelectedPair()

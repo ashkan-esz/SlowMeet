@@ -140,6 +140,7 @@ type Agent struct {
 	// SlowMeet patch: see nomination_follow.go and controlling_failover.go.
 	nominationFollow    nominationFollowState
 	controllingFailover controllingFailoverState
+	backupKeepalive     backupKeepaliveState // see backup_keepalive.go
 
 	urls                   []*stun.URI
 	networkTypes           []NetworkType
@@ -2217,6 +2218,7 @@ func (a *Agent) Restart(ufrag, pwd string) error { //nolint:cyclop
 		// before the candidates are torn down.
 		a.retainSelectedPairAsLegacy()
 		a.resetControllingFailover() // the old session's pairs
+		a.backupKeepalive = backupKeepaliveState{}
 		a.setSelectedPair(nil)
 		a.deleteAllCandidates()
 		a.setSelector()

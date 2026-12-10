@@ -39,7 +39,7 @@ build: ## Build the application binary
 
 test: ## Run all Go tests with the race detector
 	$(GO) test -race ./...
-	cd third_party/pion-ice && $(GO) test -race -run 'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover' .
+	cd third_party/pion-ice && $(GO) test -race -run 'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive' .
 
 cover: ## Run Go tests with a coverage report
 	$(GO) test -race -coverprofile=coverage.out ./...
@@ -104,6 +104,10 @@ test-plain-relay-probe: ## Test the plain-relay probe verdict, memory, and suspe
 .PHONY: test-pion-ice-patch
 test-pion-ice-patch: ## Run upstream pion/ice's tests and the patch's guard tests against third_party/pion-ice
 	scripts/test-pion-ice-patch.sh
+
+.PHONY: test-controlling-failover-e2e
+test-controlling-failover-e2e: ## Cut a direct UDP path in Chromium (private netns) and check the SFU moves to the relay by itself
+	./scripts/test-controlling-failover-e2e-netns.sh
 
 .PHONY: test-relay-rotation-e2e
 test-relay-rotation-e2e: ## Verify rotating TURN methods, in-place method switching, and the Automatic relay handoff in Chromium

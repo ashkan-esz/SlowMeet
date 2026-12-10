@@ -8,9 +8,10 @@ import (
 	"time"
 )
 
-// After the SFU offers an ICE restart its agent is the controlling one for
-// the rest of the call (the browser answers the restart as controlled, see
-// ../README.md). Upstream a controlling agent never leaves its selected pair:
+// After the SFU offers an ICE restart its agent is often the controlling one
+// for the rest of the call (the browser answers the restart as controlled and
+// the tiebreakers decide, see ../README.md). Upstream a controlling agent
+// never leaves its selected pair:
 // without renomination nothing moves it, and the controlled browser cannot.
 // When that pair's path died the downlink stayed on it until the agent
 // failed, 30 s later, even when the browser had already moved its own

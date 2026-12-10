@@ -10,9 +10,10 @@ import (
 //
 // pion/webrtc keeps the controlled role it took answering the browser's first
 // offer when the SFU later offers an ICE restart; Chrome answers that restart
-// as controlled too, with an ICE-CONTROLLED tiebreaker of 0, so the role
-// conflict makes the SFU the controlling agent from its first offered restart
-// to the end of the call (third_party/README.md). pion's defaults then hold
+// as controlled too, and the role conflict makes the SFU the controlling agent
+// on relay calls (Chrome's relay checks carry a tiebreaker of 0) and in about
+// half of the direct ones, to the end of the call (third_party/README.md).
+// pion's defaults then hold
 // nomination for 500 ms (srflx), 1 s (prflx) and 2 s (relay) after a restart
 // even when the pair succeeded within milliseconds, which kept each relay
 // rotation on the old path for over 2 s and added the same time to the

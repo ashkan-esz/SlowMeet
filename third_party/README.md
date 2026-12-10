@@ -4,11 +4,11 @@
 
 `go.mod` replaces `github.com/pion/ice/v4` with this directory. It is the
 upstream v4.4.7 source (non-test Go files, `go.mod`, `go.sum`, `LICENSE`)
-plus `pion-ice.patch`, which makes five changes and adds their guard tests
+plus `pion-ice.patch`, which makes six changes and adds their guard tests
 (`legacy_pair_test.go`, `nomination_follow_test.go`,
 `nomination_follow_wire_test.go`, `controlling_failover_test.go`,
-`remote_candidate_budget_test.go`, `duplicate_local_address_test.go`). No
-exported API changes.
+`remote_candidate_budget_test.go`, `duplicate_local_address_test.go`,
+`backup_keepalive_test.go`). No exported API changes.
 
 ### 1. Make-before-break restarts (`legacy_pair.go`)
 
@@ -64,22 +64,26 @@ check recently (consent, RFC 7675), sending a check first when it has not:
 
 Lite agents and agents without keepalives keep the upstream rule.
 
-This applies while the SFU's agent is controlled, which it is from the
-browser's first offer until the first ICE restart the SFU offers (for every
-call that never restarts, such as a direct call on "Automatic"). See the next
-section for after that.
+This applies while the SFU's agent is controlled: from the browser's first
+offer, and after an SFU-offered restart in the calls where the browser takes
+control (next section). Measured with real Chromium (`make
+test-controlling-failover-e2e`): with the direct UDP path cut, the downlink
+was on the relay 6.2 s later and the uplink 3.8 s later, with no ICE restart
+from the app.
 
 ### 3. Failover while controlling (`controlling_failover.go`)
 
 pion/webrtc picks the ICE role once: answering the browser's first offer, the
 SFU is controlled, and it stays so when it later offers an ICE restart.
 Chrome answers that restart as controlled (the restart's offerer controls),
-and its checks then carry an ICE-CONTROLLED tiebreaker of 0, so the role
-conflict always makes the SFU controlling, for the rest of the call. Lowering
-pion's tiebreaker cannot change that (measured in `make
-test-relay-rotation-e2e`: every participant's SFU agent switched to
-controlling at its first rotation). The conflict is logged at Debug with both
-tiebreakers.
+so both are controlled and the role conflict is settled by the tiebreakers.
+In the e2e runs Chrome's checks carried a tiebreaker of 0 on relay-only calls
+(`make test-relay-rotation-e2e`: every SFU agent became controlling at its
+first rotation) and a random 64-bit one on direct calls (a coin flip per
+participant; also seen when a participant joins a meeting already in
+progress). So after an SFU-offered restart the SFU is controlling on relay
+calls and in about half of the direct ones, for the rest of the call. The
+conflict is logged at Debug with both tiebreakers.
 
 A controlling agent upstream never leaves its selected pair: without
 renomination nothing moves it, and the controlled browser cannot. The patch
@@ -101,17 +105,16 @@ browser still uses (a check or data from it within that window):
   keepalive answers were only lost for a moment, is used again without
   flapping on one that answers intermittently.
 
-Measured against a fake browser on real sockets at pion's default 2 s
-keepalive, the downlink is on the relay 2-4 s after the direct path dies,
-instead of staying on the dead path until the agent fails 30 s later. Not
-yet measured with a real browser: the failover needs the browser to keep
-checking or sending on another pair. libwebrtc (Chrome, Edge, Safari) checks
-its backup connections, but may drop one that has received nothing for a
-while; Firefox probably does not check them. Where there is no such evidence
-the patch does nothing and the browser's recovery restart takes over, as
-before. A controlling SFU also nominates after pion's acceptance waits,
-shortened in `internal/webrtc/ice_acceptance.go`: pion's default 2 s relay
-acceptance wait used to keep every rotation on the legacy pair for over 2 s.
+Measured with real Chromium (`make test-controlling-failover-e2e`, direct
+UDP path cut): the downlink and uplink were on the relay 2.5-3.5 s later,
+with no ICE restart from the app, instead of staying on the dead path until
+the agent fails 30 s later. The failover needs the browser to still have a
+connection on another pair; change 6 keeps it. Where there is none (Firefox
+probably does not check its backup connections) the patch does nothing and
+the browser's recovery restart takes over, as before. A controlling SFU also
+nominates after pion's acceptance waits, shortened in
+`internal/webrtc/ice_acceptance.go`: pion's default 2 s relay acceptance wait
+used to keep every rotation on the legacy pair for over 2 s.
 
 ### 4. Remote candidate budget (`remote_candidate_budget.go`)
 
@@ -160,11 +163,29 @@ filter, the network monitor and `NewMultiUDPMuxFromPort` see the same
 de-duplicated list. Restarts are unaffected: the legacy pair is detached from
 the candidate set before the restarted session gathers afresh.
 
+### 6. Keeping the browser's backup path alive (`backup_keepalive.go`)
+
+Upstream sends keepalives only on the selected pair. Chromium drops a
+candidate pair it has received nothing on (about 10 s after creating it if
+it never received anything, 30 s after the last receipt otherwise), so half
+a minute into a call on the direct path its relay connection was gone,
+although its TURN allocation was still there. When the direct path then died
+there was nothing for changes 2 and 3 to switch to: the e2e test measured
+11-17 s until the app's recovery restart. The patch sends one plain check (no
+USE-CANDIDATE) every 10 s on the highest-priority pair on the other kind of
+path than the selected one (relayed while on a direct pair, direct while on a
+relay), and at once when such a pair first appears. The browser's
+connection keeps receiving, so it is kept and its TURN permission stays
+refreshed, and the answer keeps the pair's consent fresh. One STUN check per
+10 s per participant; lite agents send none.
+
 ### What guards the patch
 
 - `pion-ice/legacy_pair_test.go`, `pion-ice/nomination_follow_test.go`,
-  `pion-ice/nomination_follow_wire_test.go` and
-  `pion-ice/controlling_failover_test.go` (part of the patch) cover a
+  `pion-ice/nomination_follow_wire_test.go`,
+  `pion-ice/controlling_failover_test.go` and
+  `pion-ice/backup_keepalive_test.go` (part of the patch) cover the backup
+  keepalive (pair choice, rate, no nomination, a pair that appears later), a
   restart during a restart, inbound data on the legacy pair before any was
   cached, the drain, the release on close and on failure, the controlling
   failover (consent needed on both sides, the selected pair's grace period, a
@@ -181,8 +202,8 @@ the candidate set before the restarted session gathers afresh.
   IPv4 and a global IPv6 address on two interfaces, link-local IPv6 on both,
   the interface list, and that gathering opens one host candidate on a shared
   address.
-- `make test` runs all six guard files (`-run
-  'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover'`).
+- `make test` runs all seven guard files (`-run
+  'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive'`).
   `make test-pion-ice-patch` runs them together with upstream's own test
   suite, taken from the Go module cache, against the patched tree (about two
   minutes with the race detector).
@@ -196,6 +217,15 @@ the candidate set before the restarted session gathers afresh.
   (the stream goes silent for the whole restart) and passes with the patch.
 - `make test-relay-rotation-e2e` asserts no audio or video pause across
   rotations and across a direct-to-relay switch in Chromium.
+- `make test-controlling-failover-e2e` gives two Chromium participants an
+  SFU-offered restart each, then drops all UDP of each one's direct path in a
+  private network namespace, and asserts the SFU moves the downlink to the
+  relay by itself (changes 2 and 3, whichever role the tiebreakers gave it,
+  with change 6 keeping the relay connection) before the app restarts ICE.
+  `FAILOVER_E2E_WAIT_SECONDS=60` cuts the first path a minute after the
+  restarts. Chromium in the namespace sometimes gathers no relay candidate
+  for a peer at all (no TCP or relay phase, no error, same configuration as
+  the other peer); such a participant is reported as skipped.
 
 ### Upgrading pion/ice
 
@@ -208,10 +238,11 @@ the candidate set before the restarted session gathers afresh.
    `addRemoteCandidate`, `shouldAcceptRemoteCandidate` in `agent.go`; the
    controlled selector's `shouldSwitchSelectedPair` and
    `HandleSuccessResponse`, and the controlling selector's
-   `ContactCandidates`, `HandleBindingRequest` and `HandleSuccessResponse` in
-   `selection.go`; `Conn.Write` in `transport.go`; `localInterfaces` in
-   `net.go`; `legacy_pair.go`, `nomination_follow.go`,
-   `controlling_failover.go`, `remote_candidate_budget.go`, their tests and
+   `ContactCandidates`, `HandleBindingRequest` and `HandleSuccessResponse`,
+   and the controlled selector's `ContactCandidates`, in `selection.go`;
+   `Conn.Write` in `transport.go`; `localInterfaces` in `net.go`;
+   `legacy_pair.go`, `nomination_follow.go`, `controlling_failover.go`,
+   `remote_candidate_budget.go`, `backup_keepalive.go`, their tests and
    `duplicate_local_address_test.go` are new files).
 3. Regenerate `pion-ice.patch` from a pristine copy
    (`diff -ruN a b > pion-ice.patch`), update the version in the heading
@@ -221,7 +252,7 @@ the candidate set before the restarted session gathers afresh.
    `make test-relay-rotation-e2e`.
 
 If upstream gains make-before-break restarts, consent-based nomination
-following, failover while controlling, a remote candidate limit or one socket
-per local address, drop the matching part of the patch and keep its tests
-(and the `internal/webrtc` tests). Once it gains all five, drop the replace
-and this directory.
+following, failover while controlling, a remote candidate limit, one socket
+per local address or backup-pair keepalives, drop the matching part of the
+patch and keep its tests (and the `internal/webrtc` tests). Once it gains all
+six, drop the replace and this directory.

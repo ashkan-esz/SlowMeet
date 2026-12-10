@@ -5,7 +5,8 @@ set -Eeuo pipefail
 # third_party/pion-ice (see third_party/README.md), together with the patch's
 # guard tests (legacy_pair_test.go, nomination_follow_test.go,
 # nomination_follow_wire_test.go, controlling_failover_test.go,
-# remote_candidate_budget_test.go, duplicate_local_address_test.go). The
+# remote_candidate_budget_test.go, duplicate_local_address_test.go,
+# backup_keepalive_test.go). The
 # patched copy is vendored without upstream's tests, so they are taken from
 # the Go module cache for the same upstream version and run in a temporary
 # copy; nothing in the repo changes.
