@@ -365,9 +365,16 @@ func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratc
 	missing := s.log.missing(scratch)
 	// A packet that is no longer missing (it came, or the log moved past
 	// it) is forgotten, so the count cannot grow without end.
-	for sequence := range s.asked {
-		if !containsSequence(missing, sequence) {
-			delete(s.asked, sequence)
+	if len(s.asked) > 0 {
+		first := s.log.lastConsecutive + 1
+		var span uint16
+		if len(missing) > 0 {
+			span = missing[len(missing)-1] - first + 1
+		}
+		for sequence := range s.asked {
+			if len(missing) == 0 || sequence-first >= span || s.log.has(sequence) {
+				delete(s.asked, sequence)
+			}
 		}
 	}
 	count := 0
@@ -402,15 +409,6 @@ func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratc
 		MediaSSRC:  ssrc,
 		Nacks:      rtcp.NackPairsFromSequenceNumbers(missing[:count]),
 	}
-}
-
-func containsSequence(sequences []uint16, sequence uint16) bool {
-	for _, candidate := range sequences {
-		if candidate == sequence {
-			return true
-		}
-	}
-	return false
 }
 
 // nackReceiveLog remembers which of the latest nackLogSize sequence numbers
