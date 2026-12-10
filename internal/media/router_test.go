@@ -1658,6 +1658,41 @@ func BenchmarkRouterForwardPacket(b *testing.B) {
 	}
 }
 
+// A packet is taken as a resend only by the mark the library's repair reader
+// puts on it: the attributes of a packet on the media stream, which hold the
+// parsed header and nothing of the kind, do not make it one. The lookup is
+// made on every video packet, so it must not allocate.
+func TestIsRTXResendOnlyByTheRepairReadersMark(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun refuses a parallel test.
+	media := interceptor.Attributes{}
+	if _, err := media.GetRTPHeader([]byte{0x80, 0x60, 0x00, 0x01, 0, 0, 0, 1, 0, 0, 0, 2}); err != nil {
+		t.Fatal(err)
+	}
+	resend := interceptor.Attributes{}
+	resend.Set(pion.AttributeRtxPayloadType, uint8(97))
+	resend.Set(pion.AttributeRtxSequenceNumber, uint16(5))
+	resend.Set(pion.AttributeRtxSsrc, uint32(1234))
+	for _, test := range []struct {
+		name       string
+		attributes interceptor.Attributes
+		want       bool
+	}{
+		{"no attributes", nil, false},
+		{"media stream packet", media, false},
+		{"resend", resend, true},
+	} {
+		if got := isRTXResend(test.attributes); got != test.want {
+			t.Errorf("%s: isRTXResend = %v, want %v", test.name, got, test.want)
+		}
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		_ = isRTXResend(media)
+		_ = isRTXResend(resend)
+	}); allocs != 0 {
+		t.Fatalf("isRTXResend allocates %v times per call pair, want 0", allocs)
+	}
+}
+
 // TestDecodeIngressPacketClonesAliasedBytes pins the ingress contract:
 // Unmarshal aliases the reused read buffer for the payload AND the header
 // extension payloads, so the returned packet must be a deep copy — the next

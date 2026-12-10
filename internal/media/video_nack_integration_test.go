@@ -495,6 +495,95 @@ func TestIngressStopsAskingOnceTheResendArrived(t *testing.T) {
 	}
 }
 
+// The server told its generator of a resend only when it found the packet
+// late. The resend of an early packet of a keyframe whose last packets are
+// still coming joins the frame in assembly and is not late, so the generator
+// kept the packet missing and asked for it again every retry until the
+// limit, and the publisher resent it each time. Here the keyframe's marker
+// never comes while the generator looks, as on a paced keyframe on a slow
+// uplink: the resend must still stop the requests.
+func TestIngressStopsAskingForAResendThatJoinsTheFrameInAssembly(t *testing.T) {
+	parallelPeerTest(t)
+	probe := &nackIntegrationProbe{
+		dropped: make(chan uint16, 1),
+		nacked:  make(chan uint16, 1),
+		resent:  make(chan uint16, 1),
+	}
+	router := NewRouter()
+	sourceClient := newNackIntegrationPeer(t, probe)
+	sourceIngress := newIntegrationWrapperPeer(t)
+	t.Cleanup(func() {
+		router.Unregister("source")
+		_ = sourceClient.Close()
+		_ = sourceIngress.Close()
+	})
+	if _, err := sourceIngress.Connection().AddTransceiverFromKind(
+		pion.RTPCodecTypeVideo,
+		pion.RTPTransceiverInit{Direction: pion.RTPTransceiverDirectionRecvonly},
+	); err != nil {
+		t.Fatalf("add ingress video transceiver: %v", err)
+	}
+	router.Register("source", sourceIngress, nil)
+	sourceIngress.OnTrack(func(track *pion.TrackRemote, _ *pion.RTPReceiver) {
+		router.Publish("source", SourceRoleCamera, sourceIngress, track)
+	})
+	sourceTrack := newIntegrationTrack(pion.RTPCodecCapability{
+		MimeType:  pion.MimeTypeVP8,
+		ClockRate: 90_000,
+	}, "source-video")
+	sourceSender, err := sourceClient.AddTrack(sourceTrack)
+	if err != nil {
+		t.Fatalf("add source camera track: %v", err)
+	}
+	go func() {
+		for {
+			if _, _, err := sourceSender.ReadRTCP(); err != nil {
+				return
+			}
+		}
+	}()
+	negotiateIntegrationPeers(t, sourceClient, sourceIngress.Connection())
+	waitIntegrationPeerConnected(t, sourceClient, "publisher")
+	waitIntegrationPeerConnected(t, sourceIngress.Connection(), "ingress")
+
+	write := func(sequence uint16, timestamp uint32, payload []byte, marker bool) {
+		t.Helper()
+		packet := &rtp.Packet{
+			Header:  rtp.Header{Version: 2, SequenceNumber: sequence, Timestamp: timestamp, Marker: marker},
+			Payload: payload,
+		}
+		if err := sourceTrack.WriteRTP(packet); err != nil {
+			t.Fatalf("write source RTP sequence %d: %v", sequence, err)
+		}
+	}
+	// VP8: 0x10 starts a partition, and a frame whose first byte has its
+	// low bit clear is a keyframe; 0x00 goes on with it.
+	keyFrameStart := []byte{0x10, 0x00}
+	keyFrameMore := []byte{0x00, 0x01}
+	write(99, 179_000, keyFrameStart, true)
+	waitIntegrationPublicationCount(t, router, 1)
+	// A keyframe: 101 is lost on the publisher's way out, 102 shows the
+	// server the hole, and the marker is not sent while the test watches.
+	write(100, 180_000, keyFrameStart, false)
+	write(101, 180_000, keyFrameMore, false)
+	write(102, 180_000, keyFrameMore, false)
+
+	ctx, cancel := context.WithTimeout(context.Background(), routerIntegrationTimeout)
+	defer cancel()
+	awaitNackProbeSequence(t, ctx, probe.dropped, nackIntegrationLostSequence, "injected packet loss")
+	awaitNackProbeSequence(t, ctx, probe.nacked, nackIntegrationLostSequence, "first NACK")
+	awaitNackProbeSequence(t, ctx, probe.resent, nackIntegrationLostSequence, "resend")
+
+	// The resend crosses one loopback hop; the generator asks again no
+	// sooner than nackRetry (100 ms) after its first request, and every
+	// nackRetry after that until internalwebrtc.MaxNacksPerLostPacket.
+	time.Sleep(450 * time.Millisecond)
+	if got := probe.nackCount.Load(); got != 1 {
+		t.Fatalf("the publisher was asked for the lost keyframe packet %d times, %d of them after its resend had arrived",
+			got, got-1)
+	}
+}
+
 // awaitTheLostFrameAtTheReceiver reads the receiver's track until the frame
 // lost on the way up arrives. Two seconds is the server's own window for
 // passing a late packet on.
