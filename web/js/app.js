@@ -2057,7 +2057,11 @@ audioOnly?.addEventListener("change", () => {
     showToast("Video paused to protect audio");
   } else {
     cameraRequested = cameraBeforeAudioOnly && selectedCameraQuality !== "off";
-    setVideoSending(cameraRequested).catch(() => {});
+    // Lift the audio-only pause whatever the camera state: cameraRequested
+    // still keeps the camera track and its encoding off when it was not on.
+    // Passing cameraRequested here left videoSuspended set, so a camera turned
+    // on later captured but never sent.
+    setVideoSending(true).catch(() => {});
   }
   // The share control's disabled state depends on audio-only; refresh it so
   // the button reflects the guard instead of silently ignoring clicks.
@@ -3787,7 +3791,18 @@ settingsMic?.addEventListener("change", () => {
   const deviceID = settingsMic.value;
   queueAudioCapture(() => replaceLocalDevice("audio", deviceID));
 });
-settingsCamera?.addEventListener("change", () => replaceLocalDevice("video", settingsCamera.value));
+// Camera switches run one at a time, as microphone switches do: overlapping
+// replaceLocalDevice("video") calls each read the same previous track and
+// leave an ended camera track in localStream. The last pick still wins.
+let videoCaptureChain = Promise.resolve();
+function queueVideoCapture(task) {
+  videoCaptureChain = videoCaptureChain.then(task, task).catch(() => {});
+  return videoCaptureChain;
+}
+settingsCamera?.addEventListener("change", () => {
+  const deviceID = settingsCamera.value;
+  queueVideoCapture(() => replaceLocalDevice("video", deviceID));
+});
 settingsSpeaker?.addEventListener("change", () => setSpeakerOutput(settingsSpeaker.value));
 navigator.mediaDevices?.addEventListener?.("devicechange", refreshDeviceSelectors);
 void refreshDeviceSelectors();
@@ -4215,7 +4230,7 @@ function syncAutomaticRowValues() {
   refreshUploadEstimates();
   // Screen share and audio have an Automatic of their own, whatever the
   // upload quality. A row left on it shows what that comes to now.
-  const screen = resolveVideoProfile(profile.value, screenStream);
+  const screen = resolveVideoProfile(profile.value, screenStream, { forScreen: true });
   const sending = camera || resolveVideoProfile(profile.value, localStream || {});
   const own = videoQuality.automaticChoiceLabels({
     screenFps: userVideoCaps.screenFps === "auto" ? screen?.fps : null,
@@ -4928,7 +4943,7 @@ enableAudio.addEventListener("click", async () => {
       blocked = true;
     }
   }
-  enableAudio.hidden = blocked || remoteAudioElements.size === 0;
+  enableAudio.hidden = !blocked || remoteAudioElements.size === 0;
   if (!blocked) showStatus("Remote audio enabled.", statusConfirmationOptions);
 });
 fetch("/config").then((response) => response.json()).then((config) => {
@@ -5115,8 +5130,9 @@ document.addEventListener("visibilitychange", () => {
   const activeMethod = connectionMethod;
   const sessionToken = meeting.hidden ? undefined : reconnectToken;
   refreshICEConfig(sessionToken).then((refreshed) => {
-    if (!refreshed) return;
-    if (!meeting.hidden && !connectionMethodOptions.get(activeMethod)?.enabled) {
+    // The roster timer was stopped on hide, so it is re-armed here even when
+    // the ICE refresh failed or was superseded; otherwise it stays frozen.
+    if (refreshed && !meeting.hidden && !connectionMethodOptions.get(activeMethod)?.enabled) {
       connectionMethod = activeMethod;
       selectConnectionMethod("auto");
     }
@@ -7723,8 +7739,9 @@ function refreshCameraConstraints() {
   cameraConstraints = cameraConstraintsForQuality(selectedCameraQuality, customCaptureFps());
 }
 
-function resolveVideoProfile(name, targetStream = localStream) {
-  const forScreen = targetStream === screenStream;
+// forScreen must be passed explicitly when no screen is shared: screenStream is
+// undefined then, and an undefined targetStream falls back to localStream.
+function resolveVideoProfile(name, targetStream = localStream, { forScreen = targetStream === screenStream } = {}) {
   let selected;
   if (usesCustomLimits(name)) {
     // The ladder shrinks when a ceiling, the camera quality or a server limit

@@ -582,6 +582,36 @@ assert.match(audioSenderLoop, /parameters\.encodings\[0\]\.priority = "high";/,
 assert.doesNotMatch(audioSenderLoop, /encodings\[0\]\.networkPriority\s*=/,
   "the audio sender path must not set networkPriority (B33: it raised audio loss on a full link from 10 % to 18 %)");
 
+// The Enable remote audio button must hide only after every play() succeeds,
+// and stay visible while any remote audio is still blocked.
+assert.match(appSource, /enableAudio\.hidden = !blocked \|\| remoteAudioElements\.size === 0;/,
+  "Enable remote audio must be hidden only when audio is not blocked");
+assert.doesNotMatch(appSource, /enableAudio\.hidden = blocked \|\| remoteAudioElements\.size === 0;/);
+
+// Automatic screen rows must resolve the screen profile even when nothing is
+// shared: an undefined screenStream would otherwise fall back to localStream
+// and resolve the camera's values.
+assert.match(appSource, /resolveVideoProfile\(profile\.value, screenStream, \{ forScreen: true \}\)/,
+  "the Automatic screen rows must pass forScreen explicitly");
+
+// Turning Protect audio off must lift the audio-only pause even when the camera
+// was not on: setVideoSending(cameraRequested) left videoSuspended set (item 4).
+assert.doesNotMatch(appSource, /setVideoSending\(cameraRequested\)/,
+  "unchecking Protect audio must not pass cameraRequested as the suspension state");
+assert.match(appSource, /Lift the audio-only pause whatever the camera state/);
+
+// Camera device switches must share one chain; a direct replaceLocalDevice
+// call lets overlapping switches leave an ended camera track in localStream (item 24).
+assert.match(appSource, /queueVideoCapture\(\(\) => replaceLocalDevice\("video", deviceID\)\)/);
+assert.doesNotMatch(appSource, /addEventListener\("change", \(\) => replaceLocalDevice\("video"/);
+
+// The join-page roster must be re-armed on show even when the ICE refresh
+// fails; an early return on !refreshed froze the list (item 28).
+assert.doesNotMatch(appSource, /if \(!refreshed\) return;/,
+  "a failed ICE refresh must not skip the roster refresh on tab show");
+assert.match(appSource, /    if \(!welcomeGrid\.hidden\) refreshRoomRoster\(\);\n  \}\);/);
+assert.match(appSource, /function resolveVideoProfile\(name, targetStream = localStream, \{ forScreen = targetStream === screenStream \} = \{\}\)/);
+
 
 checkSpeakerOutputSinks().then(() => {
   console.log("Media fix checks passed (pass 4)");
