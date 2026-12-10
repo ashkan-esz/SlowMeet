@@ -6076,9 +6076,18 @@ function connectionMethodFailureMessage() {
   return `The ${label} connection failed. Retry or choose another method in Settings.`;
 }
 
+// The peer whose connected-side UI (tile connection state, quality reset,
+// "Connected" chip) is already applied. A rotation's ICE restart answer
+// reaches the connected branch on a peer that never left "connected"; those
+// side effects must not run again, or every remote quality badge is blanked
+// and a measured fair or poor chip is overwritten each restart.
+let connectedUIPeer = null;
+
 function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
   if (!isCurrentWebRTC(generation, targetPeer, targetSocket) || targetPeer.connectionState === "closed") return;
   if (isPeerConnectionConnected(targetPeer)) {
+    const connectedUIChanged = connectedUIPeer !== targetPeer;
+    connectedUIPeer = targetPeer;
     clearTimeout(directPathWatchdogTimer);
     directPathWatchdogTimer = undefined;
     hidePathFallbackBanner();
@@ -6096,14 +6105,17 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
     restartRequested = false;
     iceRestartAttempts = 0;
     reconnectAttempts = 0;
-    setConnection("good", "Connected");
-    setParticipantConnectionState("connected");
+    if (connectedUIChanged) {
+      setConnection("good", "Connected");
+      setParticipantConnectionState("connected");
+    }
     status.textContent = "Connected";
     statusRouter?.clear("recovery");
     return;
   }
 
   if (targetPeer.connectionState === "failed" || targetPeer.iceConnectionState === "failed") {
+    connectedUIPeer = null;
     clearTimeout(iceDisconnectRestartTimer);
     iceDisconnectRestartTimer = undefined;
     noteDirectLedDisconnectEpisode(targetPeer, targetSocket, generation);
@@ -6121,6 +6133,7 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
   }
 
   if (targetPeer.connectionState === "disconnected" || targetPeer.iceConnectionState === "disconnected") {
+    connectedUIPeer = null;
     setConnection("fair", "Reconnecting");
     setParticipantConnectionState("disconnected");
     status.textContent = restartRequested ? "Restarting media..." : "Reconnecting media...";
