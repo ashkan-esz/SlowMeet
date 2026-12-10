@@ -263,9 +263,24 @@ read-only and safe during a live call; archive the directory the same way.
 
 ## Client-side capture (browser)
 
+The path type is in the server log now: every participant connection logs
+`webrtc_path` when ICE selects a candidate pair, with `local_type` and
+`remote_type` (`host`, `srflx`, `prflx`, `relay`; local is the SFU, remote is
+the browser), `protocol` (`udp`/`tcp`), `family` (`ipv4`/`ipv6`) and
+`relayed` (either end is a TURN relay candidate). No addresses are logged.
+A remote `prflx` was learned from the browser's checks before its candidate
+was signaled, so it can still be the browser's relay. The line is at info for
+the first path and whenever the kind of path changes (a connection method
+switch included), and at debug for the pair each relay rotation selects and
+for any other ICE restart onto the same kind of path (`LOG_LEVEL=debug` shows
+those too). The capture script keeps
+`webrtc_path` and `webrtc_closed_by_participant` in its filtered timeline.
+
 During the same repro:
 
-1. Open `chrome://webrtc-internals`, click **Create Dump**, then download the
+1. Only when the server log is not enough (byte counts, the browser's own
+   view of the pair, or a browser-side TURN relay protocol), open
+   `chrome://webrtc-internals`, click **Create Dump**, then download the
    dump file. Key fields: `type: icecandidatepair` / `selected-candidate-pair`
    (`localCandidateType` — `host`/`srflx` vs `relay` tells us whether media is
    going through TURN), `bytesSent/Received` deltas, ICE state timeline.
@@ -278,7 +293,7 @@ During the same repro:
 |---|---|
 | Server logs show `network_degraded`/`webrtc_failed` at the same ~10s cadence as the client | Real consent failure on the SFU↔client path — check `summary` throttling delta and the selected candidate pair |
 | `nr_throttled`/`throttled_usec` climbs steeply during the repro | 0.75-core quota starvation — raise `SLOWMEET_CPUS` (the Nov 12 trial at 1.0 eliminated throttling) |
-| Selected candidate pair is `relay` | Everything goes through coturn (0.20 CPU) — direct path is broken (firewall/`ICE_PUBLIC_IP`/STUN reachability) or coturn is saturated |
+| Selected candidate pair is `relay` (`webrtc_path` with `relayed=true`) | Everything goes through coturn (0.20 CPU) — direct path is broken (firewall/`ICE_PUBLIC_IP`/STUN reachability) or coturn is saturated |
 | Server ICE stays connected while clients flap | Signaling/client side — check `invalid_message`, `ice_restart_rate_limited`, `video_subscriptions_rate_limited` warnings (added Nov 13) |
 | `media_publication_read_stopped` / `media_publication_replaced_track` bursts | Router teardown/swap churn — code fix + regression test |
 

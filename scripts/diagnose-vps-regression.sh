@@ -46,7 +46,7 @@ HTTP_PORT="${HTTP_PORT:-8080}"
 ADMIN_PASSWORD="${SLOWMEET_ADMIN_PASSWORD:-}"
 BASELINE_DIR="${SLOWMEET_DIAG_BASELINE_DIR:-}"
 DURATION="${2:-180}"
-EVENT_RE='webrtc_state_changed|webrtc_connected|network_degraded|webrtc_failed|ice_failure_teardown|participant_joined|participant_left|participant_disconnected|participant_reconnect_expired|media_publication_read_stopped|media_publication_replaced_track|ice_candidate_write_failed|video_keyframe_request_failed|sdp_offer_sent|sdp_answer_received|level=(ERROR|WARN)'
+EVENT_RE='webrtc_state_changed|webrtc_connected|webrtc_path|webrtc_closed_by_participant|network_degraded|webrtc_failed|ice_failure_teardown|participant_joined|participant_left|participant_disconnected|participant_reconnect_expired|media_publication_read_stopped|media_publication_replaced_track|ice_candidate_write_failed|video_keyframe_request_failed|sdp_offer_sent|sdp_answer_received|level=(ERROR|WARN)'
 
 # localhost curls must bypass any ambient HTTP proxy (proxy env breaks 127.0.0.1).
 export no_proxy="localhost,127.0.0.1" NO_PROXY="localhost,127.0.0.1"
@@ -146,7 +146,8 @@ capture_logs_recent() {
   docker logs -t --since "${LOG_HOURS:-6}h" "$CONTAINER" 2>&1 \
     | grep -E "$EVENT_RE" >"$OUT/logs-recent-filtered.txt" || true
   wc -l "$OUT/logs-recent-filtered.txt"
-  for ev in webrtc_failed network_degraded webrtc_connected ice_failure_teardown \
+  for ev in webrtc_failed network_degraded webrtc_connected webrtc_path \
+            webrtc_closed_by_participant ice_failure_teardown \
             participant_reconnect_expired participant_disconnected \
             media_publication_read_stopped media_publication_replaced_track; do
     printf '%-40s %s\n' "$ev" "$(grep -c "$ev" "$OUT/logs-recent-filtered.txt" || true)"

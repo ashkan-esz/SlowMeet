@@ -197,7 +197,14 @@ type client struct {
 	// plannedRestart is set while a browser-requested rotate/switch restart
 	// is in progress; it only lowers the log level of the resulting ICE state
 	// transitions.
-	plannedRestart                atomic.Bool
+	plannedRestart atomic.Bool
+	// pathRotation is set while a browser-requested relay rotation waits for
+	// its new candidate pair; it only lowers the log level of the resulting
+	// webrtc_path line (see icePathLog). It is separate from plannedRestart
+	// because pion reports the state and the selected pair on two goroutines
+	// (third_party/pion-ice/agent.go:809-812), so the connected state may
+	// clear plannedRestart before the pair handler runs.
+	pathRotation                  atomic.Bool
 	activeScreenMediaStreamID     string
 	activeScreenMediaTrackID      string
 	reactionWindowStart           time.Time
@@ -1765,8 +1772,23 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			default:
 				c.plannedRestart.Store(false)
+				// A rotation that lost its path selects no pair to consume
+				// the flag; the next selection is not part of it.
+				c.pathRotation.Store(false)
 			}
 			h.Logger.Log(context.Background(), level, event, "participant_id", participant.ID, "ice_state", state.String())
+		})
+		// The kind of path (direct or through a TURN relay, UDP or TCP) is
+		// otherwise only visible in the browser's webrtc-internals. Logged
+		// once per selected pair, and at info only when it changed (see
+		// icePathLog); no addresses, which the server does not log for
+		// participants.
+		var pathLog icePathLog
+		c.peer.OnSelectedCandidatePairChange(func(path webrtc.ICEPath) {
+			level := pathLog.level(path, c.pathRotation.Swap(false))
+			h.Logger.Log(context.Background(), level, "webrtc_path", "participant_id", participant.ID,
+				"local_type", path.LocalType, "remote_type", path.RemoteType,
+				"protocol", path.Protocol, "family", path.Family, "relayed", path.Relayed())
 		})
 		// The ICE handler above sees neither a DTLS failure (ICE stays
 		// connected) nor a DTLS close_notify from the participant (the
@@ -2286,6 +2308,7 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 		}
 		h.metrics.ICERestartRequested(msg.Reason)
 		c.plannedRestart.Store(msg.Reason != "")
+		c.pathRotation.Store(msg.Reason == ICERestartReasonRotate)
 		if msg.Reason != ICERestartReasonRotate {
 			c.negotiationMu.Lock()
 			c.noteOfferNeedsKeyFramesLocked()
@@ -2295,6 +2318,8 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 			h.Logger.Debug("ice_restart_planned", "participant_id", c.participant.ID, "reason", msg.Reason)
 		}
 		if err := h.sendOffer(c, true); err != nil {
+			// No restart, so no rotated pair will consume the flag.
+			c.pathRotation.Store(false)
 			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error()})
 		}
 	}
