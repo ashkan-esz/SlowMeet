@@ -373,10 +373,10 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// candidate and probed with STUN Binding Requests from the media port, so
 	// a client could otherwise aim them at any address. The filter covers
 	// trickled candidates, those inside an offer or answer and peer-reflexive
-	// sources alike (the forked ice agent.go:1314
-	// addRemoteCandidate checks shouldAcceptRemoteCandidate, agent.go:1395,
-	// on every path). The filter limits which addresses; how many is bounded
-	// per ICE generation by the agent's candidate budget on the same path
+	// sources alike (in the forked ice agent.go, addRemoteCandidate checks
+	// shouldAcceptRemoteCandidate on every path). The filter limits which
+	// addresses; how many is bounded per ICE generation by the agent's
+	// candidate budget on the same path
 	// (third_party/pion-ice/remote_candidate_budget.go). A loopback public
 	// address is the single-host and netns test setup, where loopback
 	// candidates are the real ones.
@@ -387,18 +387,20 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	})
 	// mDNS is off for every peer, whatever ICE_PUBLIC_IP and the transport
 	// policy. pion's default is QueryOnly (webrtc/v4@v4.2.23
-	// icegatherer.go:237-243, the forked ice agent.go:447-450): each agent
-	// then opens its own udp4 and udp6 sockets on the mDNS port
-	// (third_party/pion-ice/mdns.go:42-147), and every remote "<uuid>.local"
-	// host candidate a client sends starts a goroutine that multicasts a
-	// query on the server's LAN and waits up to the STUN gather timeout for
-	// an answer (agent.go:1031-1087). Such a name resolves only on the
+	// icegatherer.go:237-243, the forked ice agent.go setupMDNSConfig): each
+	// agent then opens its own udp4 and udp6 sockets on the mDNS port
+	// (third_party/pion-ice mdns.go, createMulticastDNS), and every remote
+	// "<uuid>.local" host candidate a client sends starts a goroutine that
+	// multicasts a query on the server's LAN and waits up to the STUN gather
+	// timeout for an answer (agent.go addRemoteMulticastCandidate and
+	// resolveAndAddMulticastCandidate). Such a name resolves only on the
 	// browser's own LAN, and a browser that does share the server's LAN still
 	// connects directly: its checks arrive from its real address and are
 	// learned as peer-reflexive candidates, which ice_acceptance.go accepts
 	// without a wait. With mDNS disabled the agent opens no socket and drops
-	// a .local candidate at once with a warning (agent.go:1032-1035), which
-	// pionFormatRules logs at debug: browsers send one routinely.
+	// a .local candidate at once with a warning (agent.go
+	// addRemoteMulticastCandidate), which pionFormatRules logs at debug:
+	// browsers send one routinely.
 	settingEngine.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	if publicIP != "" && configuration.ICETransportPolicy != pion.ICETransportPolicyRelay {
 		// The 1:1 host-candidate rewrite only applies when the agent gathers
@@ -545,9 +547,11 @@ func acceptRemoteCandidateIP(ip net.IP, allowLoopback bool) bool {
 // when the SFU is advertised at publicAddress, or nil for every address. The
 // 1:1 rewrite (SetNAT1To1IPs with one address and no local one) is a
 // catch-all: it advertises every gathered address of that family under the
-// public address (third_party/pion-ice/external_ip_mapper.go:26-29,452-457),
-// and the agent gathers on every interface that is up unless this filter
-// says otherwise (third_party/pion-ice/net.go localInterfaces). Container bridges and VPN tunnels then become candidates
+// public address (third_party/pion-ice external_ip_mapper.go,
+// AddressRewriteRule.Local and evaluateRewriteRules), and the agent gathers
+// on every interface that is up unless this filter says otherwise
+// (third_party/pion-ice/net.go localInterfaces). Container bridges and VPN
+// tunnels then become candidates
 // publicIP:port on sockets nothing can reach, each taking a port of the ICE
 // range, and ICE restarts stall on those dead pairs. So:
 //
@@ -565,8 +569,9 @@ func acceptRemoteCandidateIP(ip net.IP, allowLoopback bool) bool {
 //     a loopback public address), so keeping only it would leave no IPv4
 //     host candidate at all. Only IPv4 is filtered: the
 //     rewrite has no IPv6 mapping then, so IPv6 candidates keep their own
-//     addresses (third_party/pion-ice/gather.go:232). Without a route no
-//     address can be singled out and nothing is filtered.
+//     addresses (third_party/pion-ice gather.go,
+//     applyHostAddressRewrite). Without a route no address can be singled
+//     out and nothing is filtered.
 //
 // A public IPv6 address that is not local is left unfiltered too: the route
 // lookup is IPv4 only.

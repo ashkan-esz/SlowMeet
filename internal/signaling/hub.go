@@ -202,10 +202,10 @@ type client struct {
 	// its new candidate pair; it only lowers the log level of the resulting
 	// webrtc_path line (see icePathLog). It is separate from plannedRestart
 	// because pion reports the state and the selected pair on two goroutines
-	// (third_party/pion-ice/agent.go:809-812), so the connected state may
-	// clear plannedRestart before the pair handler runs. A selection that
-	// only swaps in the signaled candidate for a prflx remote leaves it set
-	// (see icePathLog.selected).
+	// (third_party/pion-ice agent.go, setSelectedPair), so the connected
+	// state may clear plannedRestart before the pair handler runs. A
+	// selection that only swaps in the signaled candidate for a prflx remote
+	// leaves it set (see icePathLog.selected).
 	pathRotation                  atomic.Bool
 	activeScreenMediaStreamID     string
 	activeScreenMediaTrackID      string
@@ -2384,7 +2384,7 @@ var errTooManyRemoteCandidates = errors.New("too many ICE candidates")
 // description just applied. A new fragment is an ICE restart: pion detects a
 // browser-initiated one the same way (pion webrtc peerconnection.go:1377,
 // haveRemoteCredentialsChange) and the agent's Restart discards the previous
-// generation's remote candidates (the forked ice agent.go:2163), so the
+// generation's remote candidates (the forked ice agent.go Restart), so the
 // trickle count starts over, as does the agent's own candidate budget. The
 // caller holds negotiationMu.
 func (c *client) noteRemoteICEGeneration(sdp string) {

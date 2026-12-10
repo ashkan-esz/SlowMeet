@@ -502,8 +502,8 @@ func TestNewPeerDropsRemoteCandidatesThatCannotBeAPeer(t *testing.T) {
 			}
 
 			// The agent adds each candidate on a goroutine of its own (the
-			// forked ice agent.go:1002), so wait for the kept ones and then
-			// give a dropped one the same time to show up.
+			// forked ice agent.go AddRemoteCandidate), so wait for the kept
+			// ones and then give a dropped one the same time to show up.
 			remote := func() map[string]bool {
 				seen := map[string]bool{}
 				for _, stat := range sfu.Connection().GetStats() {
@@ -546,11 +546,11 @@ func uint16Pointer(value uint16) *uint16 { return &value }
 // with ICE_PUBLIC_IP under the "all" policy. pion's default (QueryOnly) opens
 // mDNS sockets in each agent and starts a multicast query for every remote
 // "<uuid>.local" candidate; disabled, the forked agent drops such a candidate
-// at once with a warning (third_party/pion-ice/agent.go:1032-1035), logged
-// at debug (pionFormatRules), which is what this test observes. The agent's
-// own report of failing to open the mDNS sockets (mdns.go:89-114) also
-// counts as a failure: it means mDNS was asked for and only the host's
-// network turned it off.
+// at once with a warning (third_party/pion-ice agent.go,
+// addRemoteMulticastCandidate), logged at debug (pionFormatRules), which is
+// what this test observes. The agent's own report of failing to open the mDNS
+// sockets (mdns.go createMulticastDNS) also counts as a failure: it means
+// mDNS was asked for and only the host's network turned it off.
 func TestPeerDisablesMulticastDNSInEveryConfiguration(t *testing.T) {
 	t.Parallel()
 	const mdnsCandidate = "candidate:1 1 udp 2130706431 0f2c6a3e-5b1d-4f7a-9c2e-8d4b6a1e3f70.local 50000 typ host"

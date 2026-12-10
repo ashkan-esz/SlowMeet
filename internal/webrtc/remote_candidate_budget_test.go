@@ -45,7 +45,7 @@ func remoteCandidateCount(peer *Peer) int {
 // waitForRemoteCandidates waits until the agent holds at least want remote
 // candidates, then gives any surplus the same time to show up, and returns
 // the count. The agent adds each candidate on a goroutine of its own (the
-// forked ice agent.go:1002 in AddRemoteCandidate).
+// forked ice agent.go, AddRemoteCandidate).
 func waitForRemoteCandidates(t *testing.T, peer *Peer, want int) int {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

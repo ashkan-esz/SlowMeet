@@ -366,7 +366,7 @@ func TestPionLoggerDemotesRoutineWarnings(t *testing.T) {
 }
 
 // The ICE agent logs the remote password when it starts (the forked pion/ice
-// agent.go:660); it must not reach the application log.
+// agent.go startConnectivityChecks); it must not reach the application log.
 func TestPionLoggerRedactsTheRemoteICEPassword(t *testing.T) {
 	factory, output, _ := newTestPionFactory(slog.LevelDebug)
 	factory.NewLogger("ice").Debugf("Started agent: isControlling? %t, remoteUfrag: %q, remotePwd: %q",
@@ -477,8 +477,8 @@ func TestPionLoggerDoesNotFormatSuppressedMessages(t *testing.T) {
 
 // TestPeerLogsICEPortExhaustionWithParticipant builds a peer whose ICE port
 // range is a single port already in use. pion/ice reports that only with a
-// warning (the forked gather.go:480), which pion's default logger factory
-// drops; the participant's logger must get it.
+// warning (the forked gather.go gatherCandidatesLocal), which pion's default
+// logger factory drops; the participant's logger must get it.
 func TestPeerLogsICEPortExhaustionWithParticipant(t *testing.T) {
 	occupied, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

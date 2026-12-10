@@ -57,9 +57,9 @@ func newICEPath(pair *pion.ICECandidatePair) ICEPath {
 	path.RemoteType = pair.Remote.Typ.String()
 	path.Protocol = pair.Local.Protocol.String()
 	// pion/ice only pairs candidates of one network type, udp4 with udp4 and
-	// tcp6 with tcp6 (third_party/pion-ice/agent.go:1354), so the local
-	// address names the family of the pair; the remote one is the fallback
-	// for a local address that does not parse.
+	// tcp6 with tcp6 (third_party/pion-ice agent.go, addRemoteCandidate and
+	// addCandidate), so the local address names the family of the pair; the
+	// remote one is the fallback for a local address that does not parse.
 	path.Family = iceAddressFamily(pair.Local.Address)
 	if path.Family == "unknown" {
 		path.Family = iceAddressFamily(pair.Remote.Address)
@@ -92,12 +92,13 @@ func replacesPrflxRemote(prev, next *pion.ICECandidatePair) bool {
 // OnSelectedCandidatePairChange sets what runs each time ICE selects a
 // candidate pair: on the first connection and again on every ICE restart
 // and renomination. The patched pion/ice keeps one agent across restarts
-// (third_party/pion-ice/agent.go:2166) and announces every selection
-// (agent.go:812), and pion/webrtc forwards each one to this handler
-// (pion/webrtc/v4@v4.2.23 icetransport.go:132-141, 280-288), so registering
-// once covers the whole connection. The library calls it one selection at a
-// time on its own goroutine (third_party/pion-ice/agent_handlers.go:159), so
-// the handler should only log or store, not block.
+// (third_party/pion-ice agent.go, Agent.Restart) and announces every
+// selection (agent.go setSelectedPair), and pion/webrtc forwards each one to
+// this handler (pion/webrtc/v4@v4.2.23 icetransport.go:132-141, 280-288), so
+// registering once covers the whole connection. The library calls it one
+// selection at a time on its own goroutine (third_party/pion-ice
+// agent_handlers.go, handlerNotifier.EnqueueSelectedCandidatePair), so the
+// handler should only log or store, not block.
 //
 // prflxReplaced says the selection only replaced the peer-reflexive remote
 // candidate of the previous one with its signaled candidate (see

@@ -573,12 +573,12 @@ func (c Config) validateTURNServer() error {
 // range does not limit the SFU: no range is set (0/0, any port), or the
 // relay-only policy, under which the SFU gathers only relay candidates and
 // their sockets bind outside the range (the forked pion/ice gather.go
-// gatherCandidatesRelay binds with net.ListenPacket on port 0 at
-// gather.go:1097, not with listenUDPInPortRange).
+// gatherCandidatesRelay binds with net.ListenPacket on port 0, not with
+// listenUDPInPortRange).
 //
-// Each SFU peer binds at least one host socket in the range
-// (gatherCandidatesLocal, gather.go:474) and one more per ServerSTUNURLs URL for its
-// server-reflexive candidate (gatherCandidatesSrflx, gather.go:905); a host
+// Each SFU peer binds at least one host socket in the range (gather.go
+// gatherCandidatesLocal) and one more per ServerSTUNURLs URL for its
+// server-reflexive candidate (gather.go gatherCandidatesSrflx); a host
 // with several gathered addresses (no ICE_PUBLIC_IP, IPv6 as well) binds
 // more. A participant can hold two peers' worth for a while: a resumed
 // participant's superseded peer stays open for a few seconds after the new
@@ -687,14 +687,15 @@ func (c Config) ServerTURNURLs() []string {
 // server-reflexive candidates from. It is none when ICE_PUBLIC_IP is set: the
 // host candidates already carry that address (peer.go maps it with
 // SetNAT1To1IPs for host candidates only), and a host-only mapping does not
-// stop srflx gathering (third_party/pion-ice/gather.go:326-337). For every
-// STUN URL, local address and gathering, so on every ICE restart and relay
-// rotation, pion-ice would open another socket from the ICE port range, wait
-// up to 5 s on a STUN transaction to the external server, and keep that
-// socket for a srflx candidate that duplicates the public address on another
-// port (gather.go:870-960, agent_config.go:49). Under the relay policy pion
-// gathers relay candidates only (pion/webrtc icegatherer.go:216-217), so the
-// list is unused there either way. A server without a public address may sit
+// stop srflx gathering (third_party/pion-ice gather.go,
+// gatherServerReflexiveCandidates). For every STUN URL, local address and
+// gathering, so on every ICE restart and relay rotation, pion-ice would open
+// another socket from the ICE port range, wait up to 5 s on a STUN
+// transaction to the external server, and keep that socket for a srflx
+// candidate that duplicates the public address on another port (gather.go
+// gatherCandidatesSrflx, agent_config.go defaultSTUNGatherTimeout). Under the
+// relay policy pion gathers relay candidates only (pion/webrtc
+// icegatherer.go:216-217), so the list is unused there either way. A server without a public address may sit
 // behind NAT and keeps the list. Browsers always get every STUN URL from
 // /ice-config.
 func (c Config) ServerSTUNURLs() []string {

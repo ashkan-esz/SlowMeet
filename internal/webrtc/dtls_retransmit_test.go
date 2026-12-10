@@ -56,7 +56,7 @@ type serverHelloDroppingConn struct {
 }
 
 // ReadFrom is what the ICE candidates read with (third_party/pion-ice
-// candidate_base.go:322).
+// candidate_base.go, candidateBase.readPacket).
 func (c *serverHelloDroppingConn) ReadFrom(buf []byte) (int, net.Addr, error) {
 	for {
 		n, addr, err := c.UDPConn.ReadFrom(buf)

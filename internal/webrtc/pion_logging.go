@@ -26,8 +26,9 @@ import (
 // writes unstructured text to stderr at error level only, configurable only
 // through PION_LOG_* (logging@v0.2.4 logger.go:189-221): the ICE agent's
 // only report of an exhausted ICE_UDP_PORT_MIN-MAX range, a Warnf
-// ("Failed to listen %s %s", the forked pion/ice gather.go:480), never
-// appeared, and the errors that did could not be tied to a participant.
+// ("Failed to listen %s %s", the forked pion/ice gather.go
+// gatherCandidatesLocal), never appeared, and the errors that did could not
+// be tied to a participant.
 //
 // pion's warnings and errors are logged at warn level; most are about what a
 // browser sent, or a network the server cannot change, rather than a fault
@@ -137,24 +138,27 @@ var pionFormatRules = map[string]pionFormatRule{
 	// SRTP session (peerconnection.go:1668, srtp session_srtp.go:93-99).
 	"RTPReceiver Receive failed %s": {routine: pionArgErrorEndsWith(0, "failed to cast child")},
 	// The ICE agent's first check, before any remote candidate arrived
-	// (agent.go:819).
+	// (agent.go pingAllCandidates).
 	"Failed to ping without candidate pairs. Connection is not possible yet.": {routine: pionAlways},
 	// A browser's "<uuid>.local" host candidate, which the agent drops
-	// because every SFU peer runs with mDNS disabled (agent.go:1033).
-	// Browsers that hide their local addresses send one with every offer.
+	// because every SFU peer runs with mDNS disabled (agent.go
+	// addRemoteMulticastCandidate). Browsers that hide their local addresses
+	// send one with every offer.
 	"Remote mDNS candidate added, but mDNS is disabled: (%s)": {routine: pionAlways},
 	// Checks the browser still sends with the old ufrag during an ICE
-	// restart (agent.go:1907).
+	// restart (agent.go handleInboundRequest).
 	"Discard request with wrong username from (%s), %v": {routine: pionAlways},
 	// ICE_PUBLIC_IP maps IPv4 only, so every IPv6 host address has no
-	// external address (gather.go:228 and 1364).
+	// external address (gather.go applyHostAddressRewrite and
+	// resolveSrflxAddresses).
 	"Address rewrite mapping is enabled but no external IP is found for %s":     {routine: pionArgIsIPv6(0)},
 	"Address rewrite mapping is enabled but no external IP is found for %s: %v": {routine: pionArgIsIPv6(0)},
 	// A candidate's read loop woken by its close, which sets a deadline
-	// (candidate_base.go:305 and 455).
+	// (candidate_base.go recvLoop and abortIO).
 	"Failed to read from candidate %s: %v": {routine: pionArgIsTimeout(1)},
-	// The remote ICE password (agent.go:660) lets whoever reads the log
-	// send authenticated checks for the rest of the session.
+	// The remote ICE password (agent.go startConnectivityChecks) lets
+	// whoever reads the log send authenticated checks for the rest of the
+	// session.
 	"Started agent: isControlling? %t, remoteUfrag: %q, remotePwd: %q": {redact: pionRedactArg(2)},
 }
 

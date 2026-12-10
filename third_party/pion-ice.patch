@@ -1,6 +1,6 @@
 diff -ruN a/agent.go b/agent.go
---- a/agent.go	2026-12-10 21:30:18.592524047 +0330
-+++ b/agent.go	2026-12-10 21:30:18.593905144 +0330
+--- a/agent.go	2026-12-11 00:37:24.589120562 +0330
++++ b/agent.go	2026-12-11 00:37:24.460566387 +0330
 @@ -129,6 +129,18 @@
  
  	selectedPair atomic.Value // *CandidatePair
@@ -124,7 +124,7 @@ diff -ruN a/agent.go b/agent.go
  		a.setSelector()
 diff -ruN a/controlling_failover.go b/controlling_failover.go
 --- a/controlling_failover.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover.go	2026-12-10 21:30:18.594559656 +0330
++++ b/controlling_failover.go	2026-12-11 00:37:24.460276244 +0330
 @@ -0,0 +1,310 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -438,7 +438,7 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +}
 diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 --- a/controlling_failover_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover_test.go	2026-12-10 21:30:18.594572911 +0330
++++ b/controlling_failover_test.go	2026-12-11 00:37:24.460311289 +0330
 @@ -0,0 +1,646 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1088,7 +1088,7 @@ diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 +}
 diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 --- a/duplicate_local_address_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/duplicate_local_address_test.go	2026-12-10 21:30:18.594079617 +0330
++++ b/duplicate_local_address_test.go	2026-12-11 00:37:24.460351995 +0330
 @@ -0,0 +1,143 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1235,7 +1235,7 @@ diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 +}
 diff -ruN a/legacy_pair.go b/legacy_pair.go
 --- a/legacy_pair.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair.go	2026-12-10 21:30:18.594313340 +0330
++++ b/legacy_pair.go	2026-12-11 00:37:24.459981312 +0330
 @@ -0,0 +1,151 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1390,7 +1390,7 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 +}
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair_test.go	2026-12-10 21:30:18.594322988 +0330
++++ b/legacy_pair_test.go	2026-12-11 00:37:24.460045181 +0330
 @@ -0,0 +1,282 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1675,8 +1675,8 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	}
 +}
 diff -ruN a/net.go b/net.go
---- a/net.go	2026-12-10 21:30:18.592470027 +0330
-+++ b/net.go	2026-12-10 21:30:18.594339939 +0330
+--- a/net.go	2026-12-11 00:37:24.536749840 +0330
++++ b/net.go	2026-12-11 00:37:24.460075077 +0330
 @@ -76,6 +76,14 @@
  		}
  	}
@@ -1705,7 +1705,7 @@ diff -ruN a/net.go b/net.go
  
 diff -ruN a/nomination_follow.go b/nomination_follow.go
 --- a/nomination_follow.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow.go	2026-12-10 21:30:18.594586135 +0330
++++ b/nomination_follow.go	2026-12-11 00:37:24.460128758 +0330
 @@ -0,0 +1,154 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1863,7 +1863,7 @@ diff -ruN a/nomination_follow.go b/nomination_follow.go
 +}
 diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 --- a/nomination_follow_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_test.go	2026-12-10 21:30:18.594598738 +0330
++++ b/nomination_follow_test.go	2026-12-11 00:37:24.460164745 +0330
 @@ -0,0 +1,326 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2193,7 +2193,7 @@ diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 +}
 diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 --- a/nomination_follow_wire_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_wire_test.go	2026-12-10 21:30:18.594611572 +0330
++++ b/nomination_follow_wire_test.go	2026-12-11 00:37:24.460222012 +0330
 @@ -0,0 +1,493 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2690,23 +2690,23 @@ diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 +}
 diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 --- a/remote_candidate_budget.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget.go	2026-12-10 21:30:18.593827200 +0330
++++ b/remote_candidate_budget.go	2026-12-11 00:37:24.460295710 +0330
 @@ -0,0 +1,77 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
 +package ice
 +
 +// Upstream accepts every remote candidate that passes the IP filter and is not
-+// an exact duplicate (addRemoteCandidate, agent.go:1320). Each one is paired
-+// with every local candidate of its network type, and until a pair is
-+// selected both selectors call pingAllCandidates (selection.go:86 and :382,
-+// agent.go:821) on every check tick, which sends up to maxBindingRequests+1
++// an exact duplicate (agent.go addRemoteCandidate). Each one is paired with
++// every local candidate of its network type, and until a pair is selected
++// both selectors' ContactCandidates (selection.go) call pingAllCandidates
++// (agent.go) on every check tick, which sends up to maxBindingRequests+1
 +// Binding Requests per pair. The remote decides how long that lasts: it can
 +// simply never complete ICE. So one signaling peer could aim STUN traffic
 +// from the media port at as many addresses as it can name: in the candidate
 +// lines of each offer or answer (pion/webrtc v4.2.23 peerconnection.go:1390
 +// adds every one), in trickled candidates, in resolved mDNS names, and as
-+// peer-reflexive sources (agent.go:1968).
++// peer-reflexive sources (agent.go handleInboundRequest).
 +//
 +// The budget below bounds the remote candidates held in one ICE generation,
 +// whichever way they arrived. It is applied after the IP filter and the
@@ -2714,11 +2714,11 @@ diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 +// description repeats every candidate it has already trickled for the same
 +// ufrag) is still accepted and never takes a second slot. The count is taken
 +// from the candidate set itself, so it starts over whenever the set is
-+// cleared by deleteAllCandidates: in Restart (agent.go:2221), which starts the
-+// next generation, on the move to Failed (agent.go:785), and on Close. The
++// cleared by deleteAllCandidates: in Restart, which starts the next
++// generation, on the move to Failed (updateConnectionState), and on Close. The
 +// legacy pair's remote candidate is detached from the set before Restart
-+// clears it (legacy_pair.go:58), so a make-before-break restart does not
-+// charge it to the new generation.
++// clears it (legacy_pair.go retainSelectedPairAsLegacy), so a
++// make-before-break restart does not charge it to the new generation.
 +//
 +// Peer-reflexive candidates have a separate, smaller allowance. They come only
 +// from Binding Requests that passed the short-term credential check, so their
@@ -2771,7 +2771,7 @@ diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 +}
 diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 --- a/remote_candidate_budget_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget_test.go	2026-12-10 21:30:18.594376066 +0330
++++ b/remote_candidate_budget_test.go	2026-12-11 00:37:24.460325886 +0330
 @@ -0,0 +1,301 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3075,8 +3075,8 @@ diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 +	}
 +}
 diff -ruN a/selection.go b/selection.go
---- a/selection.go	2026-12-10 21:30:18.592396370 +0330
-+++ b/selection.go	2026-12-10 21:30:18.594405982 +0330
+--- a/selection.go	2026-12-11 00:37:24.501816518 +0330
++++ b/selection.go	2026-12-11 00:37:24.460365130 +0330
 @@ -68,6 +68,8 @@
  			}
  
@@ -3146,8 +3146,8 @@ diff -ruN a/selection.go b/selection.go
  		} else if selectedPair != pair {
  			s.log.Tracef("Ignore nominate new pair %s, already nominated pair %s", pair, selectedPair)
 diff -ruN a/transport.go b/transport.go
---- a/transport.go	2026-12-10 21:30:18.592611689 +0330
-+++ b/transport.go	2026-12-10 21:30:18.594487783 +0330
+--- a/transport.go	2026-12-11 00:37:24.630155922 +0330
++++ b/transport.go	2026-12-11 00:37:24.459968648 +0330
 @@ -156,6 +156,11 @@
  
  	pair := c.agent.getSelectedPair()

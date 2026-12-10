@@ -28,6 +28,19 @@ A restart issued before the previous one selected a pair keeps the current
 legacy pair. The legacy pair is released when the agent fails or closes; a
 legacy relay candidate is then closed in full, so its TURN client goes too.
 
+### Make-before-break limits
+
+- **No ICE mux.** `Restart` removes the old ufrag from a UDP/TCP mux before
+  the legacy pair is retained, so with `SettingEngine.SetICEUDPMux` the legacy
+  pair becomes send-only and with `SetICETCPMux` it is closed. SlowMeet sets
+  neither. Adopting a mux needs the old ufrag's removal moved to
+  `releaseLegacyPair`, plus a mux variant of the guard tests.
+- **Ports.** Without a mux each restart holds the legacy pair's UDP port until
+  the legacy pair is released (from 500 ms after the new pair is selected, at
+  most 10 s after the restart), so a participant on a rotating method can use
+  two ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range
+  for that.
+
 ### 2. Following the browser's nomination (`nomination_follow.go`)
 
 A controlled agent upstream only follows a nomination of a higher-priority
@@ -97,20 +110,8 @@ its backup connections, but may drop one that has received nothing for a
 while; Firefox probably does not check them. Where there is no such evidence
 the patch does nothing and the browser's recovery restart takes over, as
 before. A controlling SFU also nominates after pion's acceptance waits,
-shortened in `internal/webrtc/ice_acceptance.go`.
-
-### Make-before-break limits
-
-- **No ICE mux.** `Restart` removes the old ufrag from a UDP/TCP mux before
-  the legacy pair is retained, so with `SettingEngine.SetICEUDPMux` the legacy
-  pair becomes send-only and with `SetICETCPMux` it is closed. SlowMeet sets
-  neither. Adopting a mux needs the old ufrag's removal moved to
-  `releaseLegacyPair`, plus a mux variant of the guard tests.
-- **Ports.** Without a mux each restart holds the legacy pair's UDP port until
-  the legacy pair is released (from 500 ms after the new pair is selected, at
-  most 10 s after the restart), so a participant on a rotating method can use
-  two ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range
-  for that.
+shortened in `internal/webrtc/ice_acceptance.go`: pion's default 2 s relay
+acceptance wait used to keep every rotation on the legacy pair for over 2 s.
 
 ### 4. Remote candidate budget (`remote_candidate_budget.go`)
 
