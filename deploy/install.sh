@@ -2464,7 +2464,11 @@ ensure_nginx_ipv6_listeners() (
     backup=$(mktemp "$(dirname "$NGINX_SITE")/.slowmeet-nginx-backup.XXXXXX")
     mode=$(stat -c '%a' "$NGINX_SITE")
     cp -p -- "$NGINX_SITE" "$backup"
-    if ! awk -v domain="$domain" '
+    # An HTTP-only site has no 443 ssl server block, so only require the HTTPS
+    # listener migration when TLS is enabled (matches write_nginx_site).
+    local need_https=yes
+    [[ "${caddy_tls_mode:-direct}" != http-only ]] || need_https=no
+    if ! awk -v domain="$domain" -v need_https="$need_https" '
         function brace_delta(line, clean, opens, closes) {
             clean = line
             sub(/#.*/, "", clean)
@@ -2527,7 +2531,7 @@ ensure_nginx_ipv6_listeners() (
         }
         END {
             if (in_server) process_server()
-            if (!matched_domain || (!added_http && !target_http6) || (!added_https && !target_https6)) exit 1
+            if (!matched_domain || (!added_http && !target_http6) || (need_https == "yes" && !added_https && !target_https6)) exit 1
         }
     ' "$NGINX_SITE" > "$temp"; then
         rm -f "$temp" "$backup"
@@ -2910,6 +2914,10 @@ if [[ "$proxy_mode" == caddy ]]; then
     activate_caddy_site bootstrap
 elif [[ "$https_required" == yes ]]; then
     write_nginx_acme_site
+else
+    # The HTTPS path checks inside write_nginx_acme_site; the HTTP-only path
+    # must refuse an existing vhost or unmanaged site file too.
+    assert_nginx_domain_available
 fi
 
 if [[ "$https_required" == yes && ( "$caddy_tls_mode" != xray || "$proxy_mode" == nginx ) ]]; then

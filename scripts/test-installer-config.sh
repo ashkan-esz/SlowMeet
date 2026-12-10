@@ -651,3 +651,34 @@ app_port=''
 load_legacy_install_settings "$xray_legacy_caddyfile"
 [[ "$domain" == meet.example.com && "$app_port" == 8080 ]] \
     || fail "an Xray-mode managed block was not read as one SlowMeet site: domain=$domain port=$app_port"
+
+# An HTTP-only Nginx site has no 443 ssl block. The IPv6 migration must not
+# require one (that aborted every update of such installs), and must add only
+# the port-80 IPv6 listener.
+caddy_tls_mode=http-only
+proxy_mode=nginx
+domain=meet.example.com
+NGINX_SITE="$TEMP_DIR/nginx/http-only.conf"
+cat > "$NGINX_SITE" <<'NGINX'
+# Managed by SlowMeet installer
+server {
+    listen 80;
+    server_name meet.example.com;
+}
+NGINX
+# Invoked by ensure_nginx_ipv6_listeners, sourced dynamically above.
+# shellcheck disable=SC2317,SC2329
+ipv6_stack_available() { return 0; }
+ensure_nginx_ipv6_listeners \
+    || fail 'HTTP-only Nginx IPv6 migration aborted because no 443 ssl block exists'
+assert_contains "$NGINX_SITE" '    listen [::]:80;'
+assert_not_contains "$NGINX_SITE" 'listen 443'
+
+# A fresh Nginx install with HTTPS disabled must run the same existing-vhost
+# and managed-file check as the HTTPS path before it writes the site. The
+# top-level install flow cannot be sourced, so check its branch structure.
+nginx_branch=$(awk '/^elif \[\[ "\$https_required" == yes \]\]; then$/ && !seen { seen=1; f=1 } f { print } f && /^fi$/ { exit }' "$INSTALLER")
+printf '%s\n' "$nginx_branch" | grep -q '^    write_nginx_acme_site$' \
+    || fail 'the Nginx HTTPS branch no longer calls write_nginx_acme_site'
+printf '%s\n' "$nginx_branch" | grep -q '^    assert_nginx_domain_available$' \
+    || fail 'the HTTP-only Nginx fresh install does not check for an existing vhost before writing its site'

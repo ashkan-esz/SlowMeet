@@ -231,6 +231,27 @@ test_watch_stops_log_stream
 test_baseline_pointer_in_user_state
 test_no_password_file_after_interrupt
 
+# ICE bounds come from the deployment .env, not the operator's shell. Port
+# 0x9C40 (40000) is inside the .env range; 0xC350 (50000) is only in the default.
+test_ice_range_from_env() {
+  printf 'ICE_UDP_PORT_MIN=40000\nICE_UDP_PORT_MAX=40100\n' >"$tmp/ice.env"
+  cat >"$tmp/udp" <<'EOF'
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+   0: 00000000:9C40 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 1 2 3 4
+   1: 00000000:C350 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 5 2 3 4
+EOF
+  out="$(unset ICE_UDP_PORT_MIN ICE_UDP_PORT_MAX; export SLOWMEET_ENV_FILE="$tmp/ice.env" FAKE_UDP="$tmp/udp"; run_script baseline 2>&1)"
+  rc=$?
+  outdir="$(printf '%s\n' "$out" | sed -n 's/^baseline saved in \(.*\) (snapshot.*/\1/p')"
+  got="$(cat "${outdir:-/nonexistent}/udp-sockets.txt" 2>/dev/null)"
+  if [ "$rc" -eq 0 ] && [ "$got" = "ice_udp_sockets=1 range=40000-40100" ]; then
+    pass "UDP socket count uses ICE_UDP_PORT_MIN/MAX from .env"
+  else
+    fail "UDP socket count uses ICE_UDP_PORT_MIN/MAX from .env (rc=$rc, got '$got')"
+  fi
+}
+test_ice_range_from_env
+
 echo
 if [ "$failures" -eq 0 ]; then
   echo "all diagnose-vps-regression checks passed"
