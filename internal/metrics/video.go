@@ -19,6 +19,7 @@ type VideoDrops struct {
 	queuePeak   atomic.Int64
 	waitMax     atomic.Int64
 	keyFrames   atomic.Uint64
+	readErrors  atomic.Uint64
 }
 
 type VideoDropSnapshot struct {
@@ -45,11 +46,22 @@ type VideoDropSnapshot struct {
 	// times an ordinary frame, so a count that climbs quickly explains a
 	// stream that crawls.
 	KeyFrames uint64
+	// ReadErrors: reads of a publisher's video track that failed without
+	// the track having closed, such as a packet that does not parse. Each
+	// one is a packet the SFU skipped.
+	ReadErrors uint64
 }
 
 func (m *VideoDrops) KeyFrame() {
 	if m != nil {
 		m.keyFrames.Add(1)
+	}
+}
+
+// ReadError records a skipped read of a publisher's video track.
+func (m *VideoDrops) ReadError() {
+	if m != nil {
+		m.readErrors.Add(1)
 	}
 }
 
@@ -131,5 +143,6 @@ func (m *VideoDrops) Snapshot() VideoDropSnapshot {
 		FramesIncomplete: m.incomplete.Load(),
 		MailboxPackets:   m.mailbox.Load(),
 		MailboxPeak:      m.mailboxPeak.Load(),
+		ReadErrors:       m.readErrors.Load(),
 	}
 }

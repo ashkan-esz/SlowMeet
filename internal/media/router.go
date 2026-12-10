@@ -2136,20 +2136,25 @@ type rtcpBatchReader interface {
 	Read([]byte) (int, interceptor.Attributes, error)
 }
 
-// rtcpReadClosed reports whether a sender RTCP read error means the sender's
-// RTCP is gone for good. The library returns io.ErrClosedPipe from
-// RTPSender.Read once Stop was called (webrtc/v4@v4.2.23 rtpsender.go:410-416,
-// srtp_writer_future.go:29-51), and the SRTCP read stream returns io.EOF once
-// its buffer is closed and drained (transport/v5@v5.1.1
+// mediaReadClosed reports whether a read error means the stream read from is
+// gone for good. relayRTCP and the publication read loops (forwardVideo,
+// forwardAudio) stop on it; every other read error is about one datagram.
+//
+// The library returns io.ErrClosedPipe from RTPSender.Read once Stop was
+// called (webrtc/v4@v4.2.23 rtpsender.go:410-416, srtp_writer_future.go:29-51)
+// and io.EOF from TrackRemote.Read once its receiver stopped
+// (track_remote.go:143, rtpreceiver.go:540). The SRTP and SRTCP read streams
+// return io.EOF once their buffer is closed and drained (transport/v5@v5.1.1
 // packetio/buffer.go:232-235). net.ErrClosed is what a closed connection
 // returns, should one surface here.
 //
-// Everything else is about one batch: an interceptor that parses the batch
-// (the NACK responder, interceptor@v0.1.49
-// pkg/nack/responder_interceptor.go:79-95) and readSenderRTCP itself return
-// the parse error of a batch that does not parse, after the datagram was
-// read off the stream.
-func rtcpReadClosed(err error) bool {
+// Everything else is about one datagram, read off the stream before the error
+// came back: an interceptor that parses it (the NACK responder,
+// interceptor@v0.1.49 pkg/nack/responder_interceptor.go:79-95, or the NACK
+// generator's header parse, internal/webrtc/nack_generator.go), or
+// readSenderRTCP and decodeIngressPacket themselves, return the parse error
+// of a datagram that does not parse.
+func mediaReadClosed(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed)
 }
 
@@ -2164,7 +2169,7 @@ func rtcpReadClosed(err error) bool {
 // This loop is the only reader of the sender's RTCP, and the library runs the
 // peer's RTCP interceptors inside its read, so it also drives the NACK
 // responder and the downlink meter for this sender. A read error that is not
-// a closure (rtcpReadClosed) therefore skips the batch and goes on: returning
+// a closure (mediaReadClosed) therefore skips the batch and goes on: returning
 // would silently end NACK answers, keyframe-request relay and transport-cc
 // metering for the track until the receiver resubscribes.
 func relayRTCP(sender rtcpBatchReader, route *atomic.Pointer[feedbackRoute], relayed *metrics.RTCPRelay) {
@@ -2175,7 +2180,7 @@ func relayRTCP(sender rtcpBatchReader, route *atomic.Pointer[feedbackRoute], rel
 	for {
 		packets, err := readSenderRTCP(sender, buf)
 		if err != nil {
-			if rtcpReadClosed(err) {
+			if mediaReadClosed(err) {
 				return
 			}
 			relayed.ReadErrors.Add(1)
@@ -2405,6 +2410,7 @@ func (r *Router) forwardVideo(pub *publication) {
 	frame := videoFrameBuffer{packetPool: pub.framePackets}
 	var history videoFrameHistory
 	var wasPaused bool
+	var readErrors ingressReadErrors
 	frames := make(chan videoFrame, maxQueuedVideoFrames)
 	stopPacer := make(chan struct{})
 	go r.forwardVideoFrames(pub, frames, stopPacer)
@@ -2432,20 +2438,13 @@ func (r *Router) forwardVideo(pub *publication) {
 				return
 			default:
 			}
-			// A packet whose payload type the media engine does not know is
-			// dropped by pion after it was read; it says nothing about the
-			// transport, so the publication stays.
-			if errors.Is(err, pion.ErrCodecNotFound) {
-				continue
-			}
 			// The poll deadline expiring is the loop's wake-up signal, not a
 			// transport failure. Pion returns two distinct timeout values with
 			// the same "i/o timeout" message: os.ErrDeadlineExceeded from the
 			// SRTP read stream and packetio.ErrTimeout from transport
 			// buffers — recognize both, or one lost-mid-gap read under delay
 			// tears down a live publication.
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
+			if readTimedOut(err) {
 				if err = pub.remote.SetReadDeadline(time.Now().Add(videoRTXReadPollInterval)); err == nil {
 					select {
 					case <-pub.stoppedChannel():
@@ -2454,10 +2453,16 @@ func (r *Router) forwardVideo(pub *publication) {
 					}
 					continue
 				}
+				r.reportPublicationReadStop(pub, err)
+				return
+			}
+			if readErrors.skip(pub, err, r.videoDrops.ReadError) {
+				continue
 			}
 			r.reportPublicationReadStop(pub, err)
 			return
 		}
+		readErrors.consecutive = 0
 		if payloadType := uint8(packet.PayloadType); payloadType != pub.payloadType {
 			if r.handleIngressCodecChange(pub, payloadType) {
 				return
@@ -2545,12 +2550,18 @@ func (p *publication) stopWakeOnRTX() {
 }
 
 func (r *Router) forwardAudio(pub *publication) {
+	var readErrors ingressReadErrors
+	countReadError := func() { r.audioDrops.ReadErrors.Add(1) }
 	for {
 		packet, err := readIngressPacket(pub)
 		if err != nil {
+			if readErrors.skip(pub, err, countReadError) {
+				continue
+			}
 			r.reportPublicationReadStop(pub, err)
 			return
 		}
+		readErrors.consecutive = 0
 		pub.lastPacketAt.Store(time.Now().UnixNano())
 		if pub.paused.Load() {
 			continue
@@ -2564,6 +2575,67 @@ func (r *Router) forwardAudio(pub *publication) {
 	}
 }
 
+// ingressMaxConsecutiveReadErrors is how many reads of a publication's track
+// in a row may fail, without the track having closed, before its read loop
+// ends the publication. A failed read has already consumed its packet, so a
+// few bad packets pass in a few reads; only an error that comes back on every
+// read (one mediaReadClosed does not know as a closure) reaches the cap, which
+// keeps such a read from spinning for the life of the publication.
+const ingressMaxConsecutiveReadErrors = 1000
+
+// ingressReadErrors tracks the failed reads of one publication's read loop.
+// The loop sets consecutive to 0 after each packet it reads.
+type ingressReadErrors struct {
+	consecutive int
+	logged      bool
+}
+
+// skip reports whether the read loop should drop the packet whose read failed
+// with err and read on. It returns false, and the loop ends the publication
+// through reportPublicationReadStop as before, when the track is closed
+// (mediaReadClosed), so a publisher that left is still kept for resume. It
+// also returns false on a read deadline: only forwardVideo arms one and
+// re-arms it before it calls skip, so for audio it is the deadline
+// publication.stop sets, after which every read fails at once.
+//
+// A packet whose payload type the media engine does not know (the library
+// drops it after reading it) is skipped without being counted: it says
+// nothing about the transport. Any other error is one packet that could not
+// be read, such as one that does not parse: count is called, the first per
+// publication is logged as media_ingress_read_error, and after
+// ingressMaxConsecutiveReadErrors in a row the publication ends. Before, any
+// such packet ended the publication, and the library does not fire OnTrack
+// again for the same SSRC, so the tile stayed frozen until the publisher
+// reconnected.
+func (e *ingressReadErrors) skip(pub *publication, err error, count func()) bool {
+	if errors.Is(err, pion.ErrCodecNotFound) {
+		return true
+	}
+	if mediaReadClosed(err) || readTimedOut(err) {
+		return false
+	}
+	count()
+	e.consecutive++
+	if e.consecutive >= ingressMaxConsecutiveReadErrors {
+		return false
+	}
+	if !e.logged {
+		e.logged = true
+		attrs := []any{"source_id", pub.sourceID, "role", pub.role, "layer", pub.layer, "error", err}
+		if pub.remote != nil {
+			attrs = append(attrs, "ssrc", pub.remote.SSRC())
+		}
+		slog.Default().Warn("media_ingress_read_error", attrs...)
+	}
+	return true
+}
+
+// readTimedOut reports whether a read failed because its deadline passed.
+func readTimedOut(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 // readIngressPacket reads one RTP packet into the publication's reusable
 // buffer instead of the fresh 1500-byte allocation pion's ReadRTP makes per
 // packet — at meeting scale that buffer is the single largest source of GC
@@ -2571,8 +2643,9 @@ func (r *Router) forwardAudio(pub *publication) {
 // header extension payloads (pion rtp's Header.Unmarshal slices extension
 // payloads straight out of the input), and the next read overwrites them
 // while the frame buffer and mailboxes hold packets asynchronously. The
-// decoder copies the bytes into owned storage before parsing. An unparseable
-// packet is fatal for the publication, matching ReadRTP's behavior exactly.
+// decoder copies the bytes into owned storage before parsing. A packet that
+// does not parse returns its parse error; the read loops skip it
+// (ingressReadErrors).
 func readIngressPacket(pub *publication) (*rtp.Packet, error) {
 	n, _, err := pub.remote.Read(pub.readBuf)
 	if err != nil {
