@@ -129,9 +129,6 @@ func TestUnreadRTCPStreamsKeepNothingAndStayLimited(t *testing.T) {
 			for _, buffer := range buffers {
 				_ = buffer.Close()
 			}
-			if test.keeps {
-				// The relayed stream was read empty above; the read waits.
-			}
 			select {
 			case <-read:
 			case <-time.After(time.Second):
@@ -305,15 +302,26 @@ func TestPublisherSenderReportsAreNotKept(t *testing.T) {
 			t.Fatalf("client write report: %v", err)
 		}
 	}
+	// A report on an id nobody negotiated follows them. The library reads a
+	// connection's RTCP in order on one goroutine, so once the marker's
+	// stream is counted, next to the publisher's, every report before it has
+	// been handled. Nothing else here opens an RTCP stream on the server.
+	marker := []rtcp.Packet{&rtcp.SenderReport{SSRC: publisherSSRC ^ 0x80000000, NTPTime: 1 << 40}}
+	if err := pair.client.WriteRTCP(marker); err != nil {
+		t.Fatalf("client write marker: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for pair.server.streams.rtcp.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("marker report never reached the server: %d RTCP streams counted", pair.server.streams.rtcp.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	// Each report is a few dozen bytes; 300 kept would be over 10 KB.
-	time.Sleep(500 * time.Millisecond)
 	after := pair.server.streams.buffered.Load()
 	t.Logf("buffered %d bytes before %d sender reports, %d after; %d RTCP streams counted",
 		before, reports, after, pair.server.streams.rtcp.Load())
 	if after-before > 1000 {
 		t.Fatalf("server kept %d bytes of %d sender reports nobody reads", after-before, reports)
-	}
-	if pair.server.streams.rtcp.Load() == 0 {
-		t.Fatal("the publisher's RTCP stream was not counted toward the limit")
 	}
 }

@@ -140,8 +140,25 @@ func TestHubLogsSelectedICEPath(t *testing.T) {
 	if err := browser.send(Message{Version: ProtocolVersion, Type: TypeICERestart, Reason: ICERestartReasonRotate}); err != nil {
 		t.Fatalf("request rotation: %v", err)
 	}
-	rotated := output.awaitPathRecords(t, before+1, "the rotation restart")[before]
-	if rotated["level"] != "DEBUG" {
-		t.Fatalf("webrtc_path after a rotation logged at %v, want DEBUG: %v", rotated["level"], rotated)
+	// The rotation's line is not necessarily the first one after before: a
+	// prflx in the first pair is replaced by the signaled candidate once it
+	// is added (RFC 8838, section 11.4; the forked agent's
+	// replaceRemoteInPairs), and that line, at info for the changed remote
+	// type, can come at any time, before or after the rotation's. So any
+	// debug line after before will do: the first selection was at info, and
+	// a replacement is at debug only when it lands after the rotation
+	// request and so is logged as the rotation's selection.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		records := output.pathRecords()
+		for _, record := range records[before:] {
+			if record["level"] == "DEBUG" {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no webrtc_path at DEBUG after the rotation: %v", records[before:])
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
