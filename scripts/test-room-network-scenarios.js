@@ -90,7 +90,7 @@ const localBadge = "local";
     "cameraDropPctForLayer(cameraDropDeltas, senderUplink);",
     "pooledPackets: lostPacketsSincePreviousSample + receivedPacketsSincePreviousSample,",
     'if (shouldPauseVideo(isAdaptiveProfile(), adaptationLevel, criticalSamples)) {',
-    "} else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable)) {",
+    "} else if (!critical && videoSuspended && !audioOnly?.checked && shouldRecoverVideo(recoverySamples, recoverable)) {",
     "hasData: values.rttMs != null,",
     "const remoteQuality = classifyRemoteParticipantQuality(remoteStats, {",
     "ownLinkLossPct: ownLink.lossPct,",
