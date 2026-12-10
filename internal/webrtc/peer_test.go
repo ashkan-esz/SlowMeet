@@ -9,6 +9,8 @@ import (
 	"time"
 
 	pion "github.com/pion/webrtc/v4"
+
+	"SlowMeet/internal/netroute"
 )
 
 func TestNewPeerCreatesConnection(t *testing.T) {
@@ -121,6 +123,15 @@ func TestNewPeerWithInvalidPublicIPFails(t *testing.T) {
 		nil, nil, "", "", 50000, 50010, true, "all", "not-an-ip", nil,
 	); err == nil {
 		t.Fatal("expected invalid public IP to fail")
+	}
+}
+
+func TestNewPeerWithInvalidLocalIPFails(t *testing.T) {
+	t.Parallel()
+	if _, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndAddresses(
+		nil, nil, "", "", 50000, 50010, true, "all", "203.0.113.7", "not-an-ip", nil,
+	); err == nil {
+		t.Fatal("expected invalid local IP to fail")
 	}
 }
 
@@ -278,6 +289,138 @@ func TestLocalInterfaceHasIP(t *testing.T) {
 	// TEST-NET-3 is reserved for documentation and never assigned.
 	if localInterfaceHasIP(net.ParseIP("203.0.113.250")) {
 		t.Fatal("a documentation address must not be reported as local")
+	}
+}
+
+// The 1:1 rewrite advertises every gathered IPv4 address under the public
+// one, so each branch must keep only the address the public one reaches.
+// Interfaces and routes are faked: 192.0.2.10 is this host's public address
+// in the "local" cases and 10.0.0.5 the address the default route leaves
+// from; 172.17.0.1 stands for docker0 and 100.64.0.2 for a VPN tunnel.
+func TestHostGatherFilter(t *testing.T) {
+	t.Parallel()
+	const (
+		routed  = "10.0.0.5"
+		docker  = "172.17.0.1"
+		tunnel  = "100.64.0.2"
+		ownIPv4 = "192.0.2.10"
+		pinned  = "10.0.1.9"
+		ipv6    = "2001:db8::5"
+	)
+	isLocal := func(ip net.IP) bool {
+		for _, address := range []string{routed, docker, tunnel, ownIPv4, pinned} {
+			if ip.Equal(net.ParseIP(address)) {
+				return true
+			}
+		}
+		return ip.IsLoopback()
+	}
+	route := func(net.IP) net.IP { return net.ParseIP(routed) }
+	noRoute := func(net.IP) net.IP { return nil }
+	candidates := []string{"127.0.0.1", "::1", routed, docker, tunnel, ownIPv4, pinned, ipv6}
+	tests := []struct {
+		name     string
+		public   string
+		local    string
+		route    func(net.IP) net.IP
+		unfilter bool
+		kept     []string
+	}{
+		{name: "loopback public address", public: "127.0.0.1", route: route, kept: []string{"127.0.0.1", "::1"}},
+		{name: "public address on an interface", public: ownIPv4, route: route, kept: []string{ownIPv4}},
+		{name: "public address on an interface ignores the local one", public: ownIPv4, local: pinned, route: route, kept: []string{ownIPv4}},
+		{name: "1:1 NAT keeps the routed address and IPv6", public: "203.0.113.7", route: route, kept: []string{"::1", routed, ipv6}},
+		{name: "1:1 NAT with a local address keeps that one", public: "203.0.113.7", local: pinned, route: noRoute, kept: []string{"::1", pinned, ipv6}},
+		{name: "1:1 NAT without a route gathers everywhere", public: "203.0.113.7", route: noRoute, unfilter: true},
+		// TURN_SERVER_RELAY_IP accepts loopback and any IPv4 address; the
+		// agent gathers on neither one that is loopback nor one on no
+		// interface, so keeping only it would leave no IPv4 candidate.
+		{name: "1:1 NAT ignores a loopback local address", public: "203.0.113.7", local: "127.0.0.1", route: route, kept: []string{"::1", routed, ipv6}},
+		{name: "1:1 NAT ignores a local address on no interface", public: "203.0.113.7", local: "198.51.100.4", route: route, kept: []string{"::1", routed, ipv6}},
+		{name: "1:1 NAT ignores an IPv6 local address", public: "203.0.113.7", local: ipv6, route: route, kept: []string{"::1", routed, ipv6}},
+		{name: "1:1 NAT with an unusable local address and no route gathers everywhere", public: "203.0.113.7", local: "127.0.0.1", route: noRoute, unfilter: true},
+		{name: "IPv6 public address that is not local gathers everywhere", public: "2001:db8::1", route: route, unfilter: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var local net.IP
+			if test.local != "" {
+				local = net.ParseIP(test.local)
+			}
+			filter := hostGatherFilter(net.ParseIP(test.public), local, isLocal, test.route)
+			if test.unfilter {
+				if filter != nil {
+					t.Fatal("got a filter, want every address gathered")
+				}
+				return
+			}
+			if filter == nil {
+				t.Fatal("got no filter")
+			}
+			var kept []string
+			for _, candidate := range candidates {
+				if filter(net.ParseIP(candidate)) {
+					kept = append(kept, candidate)
+				}
+			}
+			if strings.Join(kept, " ") != strings.Join(test.kept, " ") {
+				t.Fatalf("kept %v, want %v", kept, test.kept)
+			}
+		})
+	}
+}
+
+// Behind 1:1 NAT the public address is on no interface. A peer must still
+// gather only on the address the NAT delivers to, not on every container
+// bridge and tunnel of the host under the public address. On a host with a
+// single IPv4 interface this holds either way; it needs a second one (docker0
+// is enough) to tell.
+func TestNewPeerBehindNATGathersOnlyOnTheRoutedAddress(t *testing.T) {
+	t.Parallel()
+	const publicIP = "203.0.113.7" // TEST-NET-3, never assigned to a host
+	if netroute.SourceIPv4(net.ParseIP(publicIP)) == nil {
+		t.Skip("this host has no IPv4 route to a public address")
+	}
+	peer, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
+		nil, nil, "", "", 0, 0, true, "all", publicIP, nil,
+	)
+	if err != nil {
+		t.Fatalf("create peer: %v", err)
+	}
+	defer peer.Close()
+	if _, err := peer.Connection().AddTransceiverFromKind(pion.RTPCodecTypeAudio); err != nil {
+		t.Fatalf("add audio transceiver: %v", err)
+	}
+	gatheringComplete := pion.GatheringCompletePromise(peer.Connection())
+	offer, err := peer.Connection().CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("create offer: %v", err)
+	}
+	if err := peer.Connection().SetLocalDescription(offer); err != nil {
+		t.Fatalf("set local offer: %v", err)
+	}
+	select {
+	case <-gatheringComplete:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ICE candidate gathering did not complete")
+	}
+	// Each gathered address has a socket of its own, so the advertised ports
+	// count them (the SDP lists every candidate once per component).
+	hosts := map[string]bool{}
+	for _, line := range strings.Split(peer.Connection().LocalDescription().SDP, "\r\n") {
+		fields := strings.Fields(line)
+		if strings.HasPrefix(line, "a=candidate:") && len(fields) >= 8 && fields[7] == "host" {
+			hosts[fields[4]+":"+fields[5]] = true
+		}
+	}
+	if len(hosts) != 1 {
+		t.Fatalf("host candidates = %v, want one", hosts)
+	}
+	for address := range hosts {
+		if !strings.HasPrefix(address, publicIP+":") {
+			t.Fatalf("host candidate %s is not advertised at %s", address, publicIP)
+		}
 	}
 }
 

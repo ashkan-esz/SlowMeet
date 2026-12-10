@@ -14,6 +14,7 @@ import (
 	"github.com/pion/turn/v5"
 
 	"SlowMeet/internal/config"
+	"SlowMeet/internal/netroute"
 )
 
 var (
@@ -111,19 +112,14 @@ func loopbackRelayCannotReachSFU(cfg config.Config, relayIP net.IP) bool {
 }
 
 // routedLocalIPv4 returns the local address the kernel would send from to
-// reach target (any public address when target is nil). Connecting a UDP
-// socket only consults the routing table; nothing is sent. Without a route it
-// falls back to the first non-loopback interface address, then to loopback.
+// reach target (any public address when target is nil). The SFU gathers on
+// the same route lookup behind 1:1 NAT (webrtc.hostGatherFilter), so relayed
+// media translated to this address finds its sockets. Without a route it
+// falls back to the first non-loopback interface address, then to loopback;
+// the SFU has no filter then and gathers on every address, those included.
 func routedLocalIPv4(target net.IP) net.IP {
-	if target == nil {
-		target = net.IPv4(192, 0, 2, 1) // TEST-NET-1: routed like any public address
-	}
-	if conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: target, Port: 9}); err == nil {
-		local, ok := conn.LocalAddr().(*net.UDPAddr)
-		_ = conn.Close()
-		if ok && local.IP.To4() != nil && !local.IP.IsUnspecified() {
-			return local.IP.To4()
-		}
+	if routed := netroute.SourceIPv4(target); routed != nil {
+		return routed
 	}
 	interfaceAddresses, err := net.InterfaceAddrs()
 	if err != nil {

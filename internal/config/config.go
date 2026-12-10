@@ -702,6 +702,19 @@ func (c Config) ServerSTUNURLs() []string {
 	return cloneStrings(c.STUNServers)
 }
 
+// ICELocalIP is the local address the SFU gathers IPv4 candidates on when
+// ICE_PUBLIC_IP is not an address of this host (1:1 NAT); empty lets the SFU
+// take the address of the route to the public one. With the built-in relay
+// and TURN_SERVER_RELAY_IP set, it is that address: the relay then sends
+// media for ICE_PUBLIC_IP:port to TURN_SERVER_RELAY_IP:port, so the SFU must
+// have its sockets there.
+func (c Config) ICELocalIP() string {
+	if c.TURNServerEnabled {
+		return c.TURNServerRelayIP
+	}
+	return ""
+}
+
 func (c Config) EffectiveTURNURLs() []string {
 	if len(c.TURNURLs) > 0 {
 		return append([]string(nil), c.TURNURLs...)

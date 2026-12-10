@@ -117,9 +117,13 @@ What to expect from it:
   `ICE_PUBLIC_IP` when this host owns that address, otherwise the address of
   the default route, and then translate the public address to the local one
   themselves. Set `TURN_SERVER_RELAY_IP` only if that choice is wrong for your
-  host. Browsers may therefore see a private address in their relay
-  candidate; that is expected. On a host that owns its public address nothing
-  is translated, whichever relay address is used.
+  host. On a host that does not own `ICE_PUBLIC_IP` the SFU then gathers its
+  IPv4 candidates only on that address, instead of the routed one, since the
+  relay delivers media for the public address there (a loopback address, or
+  one that is on no interface, is ignored for this and the routed one kept).
+  Browsers may therefore see a private address in their relay candidate; that
+  is expected. On a host that owns its public address nothing is translated,
+  whichever relay address is used.
 - **It answers from the address it was asked on.** UDP is bound on each local
   address separately at startup. After adding an address to the host, restart
   SlowMeet. An address that disappears while the relay starts is skipped with
@@ -410,8 +414,15 @@ methods' offer/answer pair every `TURN_TCP_ROTATE_SECONDS`.
 `ICE_IPV4_ONLY=true` is the default. Set it to `false` only after testing IPv6
 on the target networks. `ICE_PUBLIC_IP` can rewrite host ICE candidates for a
 server behind 1:1 NAT; the VPS installer detects and sets the public IPv4
-address. Allow the configured `ICE_UDP_PORT_MIN`–`ICE_UDP_PORT_MAX` range
-through host and provider firewalls.
+address. The rewrite advertises every gathered address under the public one,
+so the server gathers on one IPv4 address only: `ICE_PUBLIC_IP` itself when
+the host owns it, otherwise the address of the route to it (the one the NAT
+delivers to on a single-homed cloud VM), or `TURN_SERVER_RELAY_IP` when the
+built-in relay is enabled with it set. Container bridges and tunnels on the
+host are then not advertised. IPv6 is not filtered behind NAT, and when no
+route is found nothing is filtered. Allow the configured
+`ICE_UDP_PORT_MIN`–`ICE_UDP_PORT_MAX` range through host and provider
+firewalls.
 
 Each participant's SFU peer binds at least one port of that range, plus one
 per `STUN_SERVERS` URL, and can hold twice that for a few seconds while it

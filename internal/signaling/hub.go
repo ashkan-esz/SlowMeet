@@ -1703,9 +1703,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.videoCodecs = normalizeVideoCodecClaim(msg.VideoCodecs)
 		h.router.SetAllowedVideoCodecs(h.Config.Current().EffectiveVideoCodecs())
 		turnUsername, turnPassword := serverTURNCredentials(cfg, participant.ID, time.Now())
-		c.peer, err = webrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
+		c.peer, err = webrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndAddresses(
 			cfg.ServerSTUNURLs(), cfg.ServerTURNURLs(), turnUsername, turnPassword,
-			cfg.ICEUDPPortMin, cfg.ICEUDPPortMax, cfg.ICEIPv4Only, cfg.ICETransportPolicy, cfg.ICEPublicIP,
+			cfg.ICEUDPPortMin, cfg.ICEUDPPortMax, cfg.ICEIPv4Only, cfg.ICETransportPolicy, cfg.ICEPublicIP, cfg.ICELocalIP(),
 			h.Logger.With("participant_id", participant.ID),
 		)
 		if err != nil {
