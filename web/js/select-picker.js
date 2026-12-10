@@ -336,6 +336,10 @@
     // Pressing the name must not take focus from the row's button, or an
     // open row would close on blur and then reopen on the click.
     label?.addEventListener("mousedown", (event) => event.preventDefault());
+    // app.js focuses the native select directly (for example cameraQuality.focus()).
+    // The select is hidden and aria-hidden, so pass that focus to the visible row
+    // button, where the focus ring and the screen reader are.
+    select.addEventListener("focus", () => picker.root.querySelector(".picker__button")?.focus());
 
     let scheduled = false;
     const schedule = () => {

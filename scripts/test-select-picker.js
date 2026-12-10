@@ -94,4 +94,9 @@ assert.ok(appScriptAt > moduleScriptAt, "select-picker.js must load before app.j
 const appSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "app.js"), "utf8");
 assert.ok(appSource.includes("element.tabIndex >= 0 && element.offsetParent !== null && !hiddenByClosedDetails(element)"),
   "the sidebar focus trap must skip elements that Tab cannot reach");
+// app.js focuses some native selects directly (cameraQuality.focus()). Focus must
+// reach the visible row button instead of the hidden, aria-hidden select.
+const pickerSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "select-picker.js"), "utf8");
+assert.match(pickerSource, /select\.addEventListener\("focus", \(\) => picker\.root\.querySelector\("\.picker__button"\)\?\.focus\(\)\);/,
+  "focus on a hidden native select must move to the row button");
 console.log("Select picker tests passed");
