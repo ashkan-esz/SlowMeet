@@ -96,6 +96,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		unpersisted.ConfigFile = ""
 		store = config.NewStore(unpersisted)
 	}
+	warnAboutICEPortRange(logger, store.Snapshot())
 	meetingState := meeting.New(store.Snapshot().MaxParticipants)
 	hub := signaling.NewHub(meetingState, store, logger)
 	app := &Server{hub: hub}
@@ -405,6 +406,9 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			meetingState.SetMaxParticipants(snapshot.MaxParticipants)
 			hub.BroadcastConfig(snapshot)
 			adminApplyMu.Unlock()
+			// The admin page can raise MAX_PARTICIPANTS past what the ICE
+			// port range holds; the save still applies.
+			warnAboutICEPortRange(logger, snapshot)
 			// A store without a config file keeps changes in memory only; say so
 			// rather than implying the change survives a restart.
 			writePublicConfigWithFields(w, snapshot, map[string]any{"persisted": store.Persists()})
@@ -724,6 +728,22 @@ func writePublicConfig(w http.ResponseWriter, cfg config.Config) {
 // top-level fields, such as the persistence flag on admin saves. The extra
 // keys are dynamic, so this path stays a map; keep its keys in step with
 // publicConfigBody.
+// warnAboutICEPortRange logs when ICE_UDP_PORT_MIN-ICE_UDP_PORT_MAX is
+// smaller than a full room can need (config.ICEUDPPortsNeeded). Without a
+// free port pion/ice logs only a warning and skips the candidate, so a
+// participant who joins then may get no direct candidate at all.
+func warnAboutICEPortRange(logger *slog.Logger, cfg config.Config) {
+	ports, needed := cfg.ICEUDPPortsNeeded()
+	if needed <= ports {
+		return
+	}
+	logger.Warn("ice_udp_port_range_small",
+		"ice_udp_ports", ports, "max_participants", cfg.MaxParticipants,
+		"stun_servers", len(cfg.STUNServers), "needed", needed,
+		"hint", "a full room reconnecting or restarting ICE can need more ports than "+
+			"ICE_UDP_PORT_MIN-ICE_UDP_PORT_MAX holds; widen the range or lower MAX_PARTICIPANTS")
+}
+
 func writePublicConfigWithFields(w http.ResponseWriter, cfg config.Config, extra map[string]any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")

@@ -69,7 +69,7 @@ func TestNewPeerWithTURNURLsAndIPv4OnlyCreatesConnection(t *testing.T) {
 func TestNewPeerWithPublicIPCreatesConnection(t *testing.T) {
 	t.Parallel()
 	peer, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
-		nil, nil, "", "", 50000, 50010, true, "all", "203.0.113.42",
+		nil, nil, "", "", 50000, 50010, true, "all", "203.0.113.42", nil,
 	)
 	if err != nil {
 		t.Fatalf("NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP() error = %v", err)
@@ -83,7 +83,7 @@ func TestNewPeerWithPublicIPCreatesConnection(t *testing.T) {
 func TestNewPeerWithLoopbackPublicIPGathersLoopbackCandidate(t *testing.T) {
 	t.Parallel()
 	peer, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
-		nil, nil, "", "", 50000, 50100, true, "all", "127.0.0.1",
+		nil, nil, "", "", 50000, 50100, true, "all", "127.0.0.1", nil,
 	)
 	if err != nil {
 		t.Fatalf("create loopback peer: %v", err)
@@ -118,7 +118,7 @@ func TestNewPeerWithLoopbackPublicIPGathersLoopbackCandidate(t *testing.T) {
 func TestNewPeerWithInvalidPublicIPFails(t *testing.T) {
 	t.Parallel()
 	if _, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
-		nil, nil, "", "", 50000, 50010, true, "all", "not-an-ip",
+		nil, nil, "", "", 50000, 50010, true, "all", "not-an-ip", nil,
 	); err == nil {
 		t.Fatal("expected invalid public IP to fail")
 	}
@@ -242,7 +242,7 @@ func TestCustomRegistrySDPMatchesDefaultInterceptors(t *testing.T) {
 func TestNewPeerWithRelayPolicyAndPublicIPSetsLocalDescription(t *testing.T) {
 	t.Parallel()
 	peer, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
-		nil, nil, "", "", 50000, 50100, true, "relay", "203.0.113.42",
+		nil, nil, "", "", 50000, 50100, true, "relay", "203.0.113.42", nil,
 	)
 	if err != nil {
 		t.Fatalf("create relay-policy peer with public IP: %v", err)

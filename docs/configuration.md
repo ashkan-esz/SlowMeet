@@ -413,6 +413,30 @@ server behind 1:1 NAT; the VPS installer detects and sets the public IPv4
 address. Allow the configured `ICE_UDP_PORT_MIN`–`ICE_UDP_PORT_MAX` range
 through host and provider firewalls.
 
+Each participant's SFU peer binds at least one port of that range, plus one
+per `STUN_SERVERS` URL, and can hold twice that for a few seconds while it
+reconnects or restarts ICE. The server logs `ice_udp_port_range_small` at
+startup, and after an admin save, when the range is smaller than twice
+`MAX_PARTICIPANTS` times that; it still starts and saves. A peer that finds
+no free port logs a `webrtc_library` warning starting `Failed to listen` and
+offers no direct candidate. With `ICE_TRANSPORT_POLICY=relay` the SFU binds
+no port of the range, so there is no warning.
+
+What the WebRTC library itself reports for a participant's peer (ICE, DTLS,
+SRTP, data channels, the interceptors) is logged as `webrtc_library` with the
+participant's `participant_id`, the library's `scope` and `pion_level`, and
+the `message`. Its warnings and errors are logged at warn level, at most
+once a minute for each kind per participant; a later record's `suppressed`
+says how many were held back. Those it reports in the normal life of every
+peer, such as a close racing a read or a connect, a check sent before any
+remote candidate arrived, or an IPv6 address `ICE_PUBLIC_IP` does not map,
+are logged at debug level with their `pion_level` kept, so a normal session
+logs no `webrtc_library` warning. Its info and debug messages appear only
+with `LOG_LEVEL=debug`, at most 20 a second for each kind, and its trace
+messages are not logged. The remote ICE password the library logs when a
+peer starts ICE is replaced with `[redacted]`. `PION_LOG_*` environment
+variables no longer affect the SFU's peers.
+
 ## Media limits and diagnostics
 
 ### Video codecs

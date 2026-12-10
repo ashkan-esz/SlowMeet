@@ -1706,6 +1706,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.peer, err = webrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 			cfg.ServerSTUNURLs(), cfg.ServerTURNURLs(), turnUsername, turnPassword,
 			cfg.ICEUDPPortMin, cfg.ICEUDPPortMax, cfg.ICEIPv4Only, cfg.ICETransportPolicy, cfg.ICEPublicIP,
+			h.Logger.With("participant_id", participant.ID),
 		)
 		if err != nil {
 			// The reclaim already reserved the resumed slot; a hard failure

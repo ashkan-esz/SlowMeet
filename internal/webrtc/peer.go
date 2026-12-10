@@ -2,6 +2,7 @@ package webrtc
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -111,11 +112,14 @@ func NewPeerWithTURNURLsAndPortRange(iceServers, turnURLs []string, username, pa
 
 func NewPeerWithTURNURLsAndPortRangeAndPolicy(iceServers, turnURLs []string, username, password string, portMin, portMax int, ipv4Only bool, transportPolicy string) (*Peer, error) {
 	return NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
-		iceServers, turnURLs, username, password, portMin, portMax, ipv4Only, transportPolicy, "",
+		iceServers, turnURLs, username, password, portMin, portMax, ipv4Only, transportPolicy, "", nil,
 	)
 }
 
-func NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(iceServers, turnURLs []string, username, password string, portMin, portMax int, ipv4Only bool, transportPolicy, publicIP string) (*Peer, error) {
+// NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP builds the SFU's peer
+// for one participant. What pion logs for it goes to logger, which should
+// carry the participant's id (pion_logging.go); nil uses slog.Default().
+func NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(iceServers, turnURLs []string, username, password string, portMin, portMax int, ipv4Only bool, transportPolicy, publicIP string, logger *slog.Logger) (*Peer, error) {
 	configuration := pion.Configuration{}
 	switch transportPolicy {
 	case "", "all":
@@ -126,7 +130,7 @@ func NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(iceServers, turnURLs []
 		return nil, fmt.Errorf("ICE transport policy must be all or relay")
 	}
 	configuration.ICEServers = ICEServersFor(iceServers, turnURLs, username, password)
-	return newPeerWithPortRange(configuration, portMin, portMax, ipv4Only, publicIP)
+	return newPeerWithLogger(configuration, portMin, portMax, ipv4Only, publicIP, logger)
 }
 
 // ICEServersFor builds the ICE server list a peer is configured with: one
@@ -257,7 +261,16 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 }
 
 func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int, ipv4Only bool, publicIP string) (*Peer, error) {
+	return newPeerWithLogger(configuration, portMin, portMax, ipv4Only, publicIP, nil)
+}
+
+func newPeerWithLogger(configuration pion.Configuration, portMin, portMax int, ipv4Only bool, publicIP string, logger *slog.Logger) (*Peer, error) {
 	settingEngine := pion.SettingEngine{}
+	// Set before newMediaEngineAndRegistry, which hands it to the
+	// interceptors; pion.NewAPI takes it from the same SettingEngine for the
+	// PeerConnection, ICE, DTLS, SRTP and SCTP (webrtc/v4@v4.2.23
+	// api.go:40-42 builds its own default factory only when it is nil).
+	settingEngine.LoggerFactory = newPionLoggerFactory(logger)
 	setICEAcceptanceWaits(&settingEngine)
 	settingEngine.SetSRTPProtectionProfiles(srtpProfileOrder(hardwareAES)...)
 	// The DTLS server's preference picks the SRTP profile. Browsers send the

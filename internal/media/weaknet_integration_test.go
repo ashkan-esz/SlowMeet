@@ -65,7 +65,7 @@ func newWeakNetPionPeerWithPorts(t *testing.T, portMin, portMax uint16) *pion.Pe
 func newWeakNetWrapperPeer(t *testing.T) *internalwebrtc.Peer {
 	t.Helper()
 	peer, err := internalwebrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
-		nil, nil, "", "", 0, 0, true, "all", "127.0.0.1")
+		nil, nil, "", "", 0, 0, true, "all", "127.0.0.1", nil)
 	if err != nil {
 		t.Fatalf("create weak-network wrapped peer: %v", err)
 	}

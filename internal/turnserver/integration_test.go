@@ -90,7 +90,7 @@ func TestBrowserReachesTheSFUThroughTheRelay(t *testing.T) {
 			}
 			sfuPeer, err := sfu.NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 				nil, sfuTURNURLs, sfuUsername, sfuPassword,
-				cfg.ICEUDPPortMin, cfg.ICEUDPPortMax, true, test.policy, cfg.ICEPublicIP)
+				cfg.ICEUDPPortMin, cfg.ICEUDPPortMax, true, test.policy, cfg.ICEPublicIP, nil)
 			if err != nil {
 				t.Fatalf("create SFU peer: %v", err)
 			}
