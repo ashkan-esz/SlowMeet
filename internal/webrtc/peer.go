@@ -288,6 +288,10 @@ const (
 	sctpMaxMessageSize = 16 * 1024
 )
 
+// dtlsRetransmissionInterval is the server's first DTLS flight retransmit
+// timeout, instead of dtls' 1 s (see newPeerWithAddresses).
+const dtlsRetransmissionInterval = 250 * time.Millisecond
+
 func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int, ipv4Only bool, publicIP string) (*Peer, error) {
 	return newPeerWithAddresses(configuration, portMin, portMax, ipv4Only, publicIP, "", nil)
 }
@@ -319,6 +323,24 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// (Chrome, Safari) never sends one, so every browser client handles a
 	// handshake without it.
 	settingEngine.SetDTLSInsecureSkipHelloVerify(true)
+	// Without the cookie exchange the server answers the ClientHello with
+	// flight 4 (ServerHello to ServerHelloDone; dtls/v3@v3.1.10
+	// flight0handler.go:129) and then waits for the client's flight 5. If
+	// flight 4 is lost, only this server's retransmit timer sends it again:
+	// the browser does retransmit its ClientHello on its own RTT-scaled
+	// timer, but while waiting for flight 5 pion parses it with flight4Parse,
+	// which finds no flight 5 messages and returns 0 (flight4handler.go:
+	// 37-40), and wait() then just keeps reading on the timer it already
+	// set, without resending (handshaker.go:292,314-315). That timer starts
+	// at 1 s (conn.go:32,167-170) and doubles on every expiry
+	// (handshaker.go:339), so one lost flight 4 delays first media by a
+	// second and two by three. DTLS starts only after ICE has selected a
+	// pair, so the round trip is known to be short; on a path slower than
+	// 250 ms (a relayed TURN leg across continents) the cost is one
+	// redundant flight 4 before the doubling takes the interval past the
+	// round trip. pion/webrtc applies this as dtls.WithFlightInterval
+	// (webrtc/v4@v4.2.23 dtlstransport.go:422-427).
+	settingEngine.SetDTLSRetransmissionInterval(dtlsRetransmissionInterval)
 	ciphers := &cipherReport{}
 	settingEngine.SetDTLSServerHelloMessageHook(ciphers.serverHello)
 	// Which simulcast layers run is the publisher's choice. pion otherwise
