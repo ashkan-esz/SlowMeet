@@ -4,6 +4,10 @@ slowmeet_turn_allocations 7
 slowmeet_turn_stream_connections{transport="tcp"} 3
 slowmeet_turn_stream_connections{transport="tls"} 1
 slowmeet_turn_quota_rejections_total 2
+slowmeet_turn_auth_failures_total{reason="no_expiry"} 3
+slowmeet_turn_auth_failures_total{reason="expired"} 4
+slowmeet_turn_auth_failures_total{reason="integrity"} 5
+slowmeet_turn_peer_denied_total 6
 slowmeet_connection_failures_total 0
 slowmeet_reconnects_total 0
 slowmeet_ice_restarts_total{reason="recovery"} 0

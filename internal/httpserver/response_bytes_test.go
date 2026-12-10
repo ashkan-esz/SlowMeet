@@ -38,7 +38,10 @@ func TestMetricsBodyIsExact(t *testing.T) {
 	app := New(testConfig(t), NewLogger("error"))
 	defer app.Close()
 	app.SetTURNStats(func() TURNStats {
-		return TURNStats{Allocations: 7, TCPConnections: 3, TLSConnections: 1, QuotaRejections: 2}
+		return TURNStats{
+			Allocations: 7, TCPConnections: 3, TLSConnections: 1, QuotaRejections: 2,
+			AuthFailuresNoExpiry: 3, AuthFailuresExpired: 4, AuthFailuresIntegrity: 5, PeerDenied: 6,
+		}
 	})
 
 	response := httptest.NewRecorder()

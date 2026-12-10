@@ -320,6 +320,34 @@ func TestRelayForwardsOnlyToTheSFU(t *testing.T) {
 	}
 }
 
+func TestRelayCountsDeniedPeers(t *testing.T) {
+	cfg := testConfig(t, 4)
+	server := startRelay(t, cfg)
+	username, password := browserCredentials(t, cfg)
+	client := newTURNClient(t, server, "udp", username, password)
+	relay, err := client.Allocate()
+	if err != nil {
+		t.Fatalf("allocate: %v", err)
+	}
+	defer relay.Close()
+
+	if err := client.CreatePermission(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50000}); err != nil {
+		t.Fatalf("the SFU's own address must be permitted: %v", err)
+	}
+	if got := server.Stats().PeerDenied; got != 0 {
+		t.Fatalf("Stats().PeerDenied = %d after a permitted peer, want 0", got)
+	}
+	denied := []string{"10.0.0.1", "169.254.169.254", "8.8.8.8"}
+	for _, address := range denied {
+		if err := client.CreatePermission(&net.UDPAddr{IP: net.ParseIP(address), Port: 50000}); err == nil {
+			t.Fatalf("the relay granted a permission for %s, which is not the SFU", address)
+		}
+	}
+	if got := server.Stats().PeerDenied; got != uint64(len(denied)) {
+		t.Fatalf("Stats().PeerDenied = %d, want %d", got, len(denied))
+	}
+}
+
 func TestRelayRefusesTCPAllocations(t *testing.T) {
 	cfg := testConfig(t, 4)
 	server := startRelay(t, cfg)

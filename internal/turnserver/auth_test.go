@@ -19,7 +19,7 @@ func (c *fakeNow) now() time.Time { return time.Unix(c.unix.Load(), 0) }
 func TestAuthHandlerChecksExpiryOnlyForNewAllocations(t *testing.T) {
 	clock := &fakeNow{}
 	clock.unix.Store(1_800_000_000)
-	handler := newAuthHandler(testSecret, clock.now, quietLogger())
+	handler := newAuthHandler(testSecret, clock.now, &authFailures{}, quietLogger())
 	cfg := testConfig(t, 1)
 	username, password, _ := cfg.TURNCredentials("browser", clock.now().Add(-2*cfg.TURNCredentialTTL))
 	wantKey := turn.GenerateAuthKey(username, testRealm, password)
@@ -49,7 +49,7 @@ func TestAuthHandlerChecksExpiryOnlyForNewAllocations(t *testing.T) {
 func TestAuthHandlerKeysMatchTheirOwnUsername(t *testing.T) {
 	clock := &fakeNow{}
 	clock.unix.Store(1_800_000_000)
-	handler := newAuthHandler(testSecret, clock.now, quietLogger())
+	handler := newAuthHandler(testSecret, clock.now, &authFailures{}, quietLogger())
 	cfg := testConfig(t, 1)
 	for i := range 64 {
 		subject := "subject-" + strconv.Itoa(i%7)
@@ -99,5 +99,55 @@ func TestRelayedCallOutlivesItsCredential(t *testing.T) {
 	if late, err := newTURNClient(t, server, "udp", username, password).Allocate(); err == nil {
 		_ = late.Close()
 		t.Fatal("an expired credential made a new allocation")
+	}
+}
+
+// TestRelayCountsRefusedCredentialsByReason checks that each refused
+// credential is counted under its own reason, and that neither an accepted
+// request nor a client's unauthenticated first Allocate is counted.
+func TestRelayCountsRefusedCredentialsByReason(t *testing.T) {
+	cfg := testConfig(t, 4)
+	server := startRelay(t, cfg)
+	validUser, validPassword := browserCredentials(t, cfg)
+	expiredUser, expiredPassword, _ := cfg.TURNCredentials("browser", time.Now().Add(-2*time.Hour))
+	otherSecret := cfg
+	otherSecret.TURNSharedSecret = "a-different-secret"
+	forgedUser, forgedPassword, _ := otherSecret.TURNCredentials("browser", time.Now())
+
+	tests := []struct {
+		name               string
+		username, password string
+		want               Stats
+	}{
+		{name: "valid", username: validUser, password: validPassword},
+		{name: "username without an expiry", username: "browser", password: validPassword,
+			want: Stats{AuthFailuresNoExpiry: 1}},
+		{name: "expired", username: expiredUser, password: expiredPassword,
+			want: Stats{AuthFailuresExpired: 1}},
+		{name: "wrong password", username: validUser, password: validPassword + "x",
+			want: Stats{AuthFailuresIntegrity: 1}},
+		{name: "signed with another secret", username: forgedUser, password: forgedPassword,
+			want: Stats{AuthFailuresIntegrity: 1}},
+	}
+	var want Stats
+	for _, test := range tests {
+		relay, err := newTURNClient(t, server, "tcp", test.username, test.password).Allocate()
+		if err == nil {
+			_ = relay.Close()
+		}
+		if (err == nil) != (test.want == Stats{}) {
+			t.Fatalf("%s: allocate error = %v", test.name, err)
+		}
+		want.AuthFailuresNoExpiry += test.want.AuthFailuresNoExpiry
+		want.AuthFailuresExpired += test.want.AuthFailuresExpired
+		want.AuthFailuresIntegrity += test.want.AuthFailuresIntegrity
+		got := server.Stats()
+		if got.AuthFailuresNoExpiry != want.AuthFailuresNoExpiry ||
+			got.AuthFailuresExpired != want.AuthFailuresExpired ||
+			got.AuthFailuresIntegrity != want.AuthFailuresIntegrity {
+			t.Fatalf("after %s: auth failures (no expiry, expired, integrity) = (%d, %d, %d), want (%d, %d, %d)",
+				test.name, got.AuthFailuresNoExpiry, got.AuthFailuresExpired, got.AuthFailuresIntegrity,
+				want.AuthFailuresNoExpiry, want.AuthFailuresExpired, want.AuthFailuresIntegrity)
+		}
 	}
 }

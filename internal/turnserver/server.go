@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -45,6 +46,10 @@ type Server struct {
 	// quota limits the allocations of each credential subject; nil on a
 	// relay that was never started.
 	quota *allocationQuota
+	// authFailures and peerDenied count refused credentials and refused
+	// peers since startup, for Stats.
+	authFailures authFailures
+	peerDenied   atomic.Uint64
 
 	closeOnce sync.Once
 	closeErr  error
@@ -168,15 +173,17 @@ func startWith(cfg config.Config, logger *slog.Logger, options startOptions) (_ 
 		if addresses.permits(peerIP) {
 			return true
 		}
+		server.peerDenied.Add(1)
 		logger.Debug("turn_server_peer_denied", "peer", peerIP.String())
 		return false
 	}
 	turnConfig := turn.ServerConfig{
 		Realm:         cmp.Or(cfg.TURNServerRealm, config.DefaultTURNServerRealm),
-		AuthHandler:   newAuthHandler(cfg.TURNSharedSecret, now, logger),
+		AuthHandler:   newAuthHandler(cfg.TURNSharedSecret, now, &server.authFailures, logger),
 		QuotaHandler:  server.quota.allow,
 		LoggerFactory: pionLoggerFactory{logger: logger},
 		EventHandler: turn.EventHandler{
+			OnAuth:              server.authFailures.onAuth,
 			OnAllocationCreated: server.quota.created,
 			OnAllocationDeleted: server.quota.deleted,
 			OnAllocationError:   logRequestFailure(logger),
@@ -223,6 +230,7 @@ func startWith(cfg config.Config, logger *slog.Logger, options startOptions) (_ 
 		"udp_read_buffer", udpReadBuffer,
 		"tcp", server.tcp.Addr().String(),
 		"tls", tlsAddress,
+		"stream_notsent_lowat", streamNotSentLowat,
 		"relay_ip", addresses.relayIP.String(),
 		"relay_ports", fmt.Sprintf("%d-%d", cfg.TURNServerRelayPortMin, cfg.TURNServerRelayPortMax),
 		"sfu_ports", sfuPorts,
@@ -413,8 +421,27 @@ func listenUDPOn(addresses []net.IP, port int, logger *slog.Logger) (_ []net.Pac
 // call has not already moved to new connections.
 const streamUserTimeout = 60 * time.Second
 
+// streamNotSentLowat is how many bytes the relay may queue, not yet sent, on
+// a TURN-over-TCP or TURN-over-TLS connection (TCP_NOTSENT_LOWAT, Linux only).
+//
+// The TURN library forwards what arrives on an allocation's relay socket by
+// writing it to the client's connection from the goroutine that reads that
+// socket (pion/turn/v5 internal/allocation/allocation.go:375-399). Without a
+// limit the kernel accepts those writes into a send buffer it grows towards
+// net.ipv4.tcp_wmem's maximum (about 4 MB), and on a downlink slower than the
+// media sent over it, seconds of media wait there: every packet arrives late
+// instead of some never arriving. With the limit the write waits instead, the
+// relay stops reading that allocation's socket, and what does not fit in
+// that socket's receive buffer (about 200 KB) is dropped there: late media is
+// lost instead of delaying everything behind it. Only bytes not yet sent
+// count, so the data in flight, which the congestion window governs, is not
+// limited; 16 KiB is about a dozen full-size packets, which the relay tops up
+// as soon as the kernel sends some, so a connection that keeps up is never
+// starved.
+const streamNotSentLowat = 16 << 10
+
 // listenStream opens the TCP listener for TURN over TCP or TURN over TLS. The
-// connections it accepts carry streamUserTimeout.
+// connections it accepts carry streamUserTimeout and streamNotSentLowat.
 func listenStream(address string) (net.Listener, error) {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -423,12 +450,13 @@ func listenStream(address string) (net.Listener, error) {
 	return userTimeoutListener{listener}, nil
 }
 
-// userTimeoutListener sets streamUserTimeout on every connection it accepts.
+// userTimeoutListener sets streamUserTimeout and streamNotSentLowat on every
+// connection it accepts.
 //
-// The option cannot be set once on the listening socket and inherited from
+// The options cannot be set once on the listening socket and inherited from
 // there: Go listens with Multipath TCP where the kernel offers it, and such a
-// listening socket refuses the option, while the connection of an ordinary
-// TCP client takes it.
+// listening socket refuses them, while the connection of an ordinary TCP
+// client takes them.
 type userTimeoutListener struct {
 	net.Listener
 }
@@ -441,6 +469,8 @@ func (l userTimeoutListener) Accept() (net.Conn, error) {
 	// Best effort: a connection that refuses the option is served all the
 	// same, and a dead client on it is only noticed late.
 	_ = setStreamUserTimeout(conn, streamUserTimeout)
+	// Best effort too: without it, media queues in the send buffer as before.
+	_ = setStreamNotSentLowat(conn, streamNotSentLowat)
 	return conn, nil
 }
 
@@ -517,9 +547,24 @@ type Stats struct {
 	// QuotaRejections counts the allocations refused since startup because
 	// their credential subject already held its quota.
 	QuotaRejections uint64
+	// AuthFailuresNoExpiry, AuthFailuresExpired and AuthFailuresIntegrity
+	// count the authenticated requests refused since startup for their
+	// credential: a username without an expiry time, an Allocate with an
+	// expired credential, and a request not signed with the credential's
+	// key. Requests that carry no credential yet (a client's first Allocate,
+	// answered 401 with a nonce) and stale nonces are not counted.
+	AuthFailuresNoExpiry  uint64
+	AuthFailuresExpired   uint64
+	AuthFailuresIntegrity uint64
+	// PeerDenied counts the permissions refused since startup because the
+	// peer is not one of this server's SFU addresses. Browsers ask for one
+	// per remote candidate, so a candidate address the relay does not serve
+	// adds to it during ordinary calls.
+	PeerDenied uint64
 }
 
-// Stats returns the relay's current allocation and stream connection counts.
+// Stats returns the relay's current allocation and stream connection counts
+// and its refusal counters.
 func (s *Server) Stats() Stats {
 	if s == nil {
 		return Stats{}
@@ -529,6 +574,11 @@ func (s *Server) Stats() Stats {
 		TCPConnections:  s.tcpConns.count(),
 		TLSConnections:  s.tlsConns.count(),
 		QuotaRejections: s.quota.rejected(),
+
+		AuthFailuresNoExpiry:  s.authFailures.noExpiry.Load(),
+		AuthFailuresExpired:   s.authFailures.expired.Load(),
+		AuthFailuresIntegrity: s.authFailures.integrity.Load(),
+		PeerDenied:            s.peerDenied.Load(),
 	}
 }
 

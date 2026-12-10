@@ -598,8 +598,9 @@ not measured:
   allowed-over-denied precedence was checked against the 4.18 image.
 
 Still open: ICE-TCP on the SFU (would take coturn out of the media path; the
-vendored ICE patch must cover it), `net.ipv4.tcp_notsent_lowat` to bound relay
-queueing on slow downlinks, and one `turns:` URL instead of two per rotation.
+vendored ICE patch must cover it), and one `turns:` URL instead of two per
+rotation. (Relay queueing on slow downlinks is now bounded on the built-in
+relay with a per-connection `TCP_NOTSENT_LOWAT`; see `docs/configuration.md`.)
 
 ## Nov 19, 2026 (audit, second batch): smaller client and installer fixes
 

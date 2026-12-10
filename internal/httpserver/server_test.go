@@ -143,18 +143,29 @@ func TestMetricsReportTheTURNRelayOnlyWhenItRuns(t *testing.T) {
 		"slowmeet_turn_stream_connections{transport=\"tcp\"} 0\n",
 		"slowmeet_turn_stream_connections{transport=\"tls\"} 0\n",
 		"slowmeet_turn_quota_rejections_total 0\n",
+		"slowmeet_turn_auth_failures_total{reason=\"no_expiry\"} 0\n",
+		"slowmeet_turn_auth_failures_total{reason=\"expired\"} 0\n",
+		"slowmeet_turn_auth_failures_total{reason=\"integrity\"} 0\n",
+		"slowmeet_turn_peer_denied_total 0\n",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("metrics omit %q for an idle relay:\n%s", want, body)
 		}
 	}
-	stats = TURNStats{Allocations: 7, TCPConnections: 3, TLSConnections: 1024, QuotaRejections: 5}
+	stats = TURNStats{
+		Allocations: 7, TCPConnections: 3, TLSConnections: 1024, QuotaRejections: 5,
+		AuthFailuresNoExpiry: 11, AuthFailuresExpired: 12, AuthFailuresIntegrity: 13, PeerDenied: 14,
+	}
 	body = metrics()
 	for _, want := range []string{
 		"slowmeet_turn_allocations 7\n",
 		"slowmeet_turn_stream_connections{transport=\"tcp\"} 3\n",
 		"slowmeet_turn_stream_connections{transport=\"tls\"} 1024\n",
 		"slowmeet_turn_quota_rejections_total 5\n",
+		"slowmeet_turn_auth_failures_total{reason=\"no_expiry\"} 11\n",
+		"slowmeet_turn_auth_failures_total{reason=\"expired\"} 12\n",
+		"slowmeet_turn_auth_failures_total{reason=\"integrity\"} 13\n",
+		"slowmeet_turn_peer_denied_total 14\n",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("metrics do not follow the relay, want %q:\n%s", want, body)
