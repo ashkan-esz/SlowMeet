@@ -69,7 +69,7 @@ func nackTestStream(t *testing.T, generator *nackGenerator, ssrc uint32) func(se
 // stream's publisher for.
 func asked(generator *nackGenerator, ssrc uint32) []uint16 {
 	var sequences []uint16
-	for _, request := range generator.requests(1, make([]uint16, nackLogSize), nackTestClock.next()) {
+	for _, request := range generator.appendRequests(nil, 1, make([]uint16, nackLogSize), nackTestClock.next()) {
 		if request.MediaSSRC != ssrc {
 			continue
 		}
@@ -164,7 +164,7 @@ func TestNackGeneratorLeavesAPacketItAskedForUntilTheRetryTime(t *testing.T) {
 	scratch := make([]uint16, nackLogSize)
 	start := time.Unix(1_800_000_000, 0)
 	requested := func(after time.Duration) int {
-		return len(generator.requests(1, scratch, start.Add(after)))
+		return len(generator.appendRequests(nil, 1, scratch, start.Add(after)))
 	}
 
 	if requested(0) != 1 {
@@ -180,7 +180,7 @@ func TestNackGeneratorLeavesAPacketItAskedForUntilTheRetryTime(t *testing.T) {
 	}
 	// A packet lost in the meantime is asked for at once, alone.
 	deliver(14)
-	requests := generator.requests(1, scratch, start.Add(120*time.Millisecond))
+	requests := generator.appendRequests(nil, 1, scratch, start.Add(120*time.Millisecond))
 	if len(requests) != 1 || len(requests[0].Nacks) != 1 || requests[0].Nacks[0].PacketID != 13 {
 		t.Fatalf("a look 20 ms after a retry asked for %+v; want the newly lost packet 13 alone", requests)
 	}
@@ -195,10 +195,10 @@ func TestNackGeneratorAsksAgainAtALookThatComesSlightlyEarly(t *testing.T) {
 	deliver(10, 12)
 	scratch := make([]uint16, nackLogSize)
 	start := time.Unix(1_800_000_000, 0)
-	if len(generator.requests(1, scratch, start)) != 1 {
+	if len(generator.appendRequests(nil, 1, scratch, start)) != 1 {
 		t.Fatal("the first look did not ask")
 	}
-	if len(generator.requests(1, scratch, start.Add(nackRetry-3*time.Millisecond))) != 1 {
+	if len(generator.appendRequests(nil, 1, scratch, start.Add(nackRetry-3*time.Millisecond))) != 1 {
 		t.Fatal("a look 3 ms before the retry time did not ask again")
 	}
 }
@@ -316,6 +316,124 @@ func TestNackGeneratorWritesRequestsUntilClosed(t *testing.T) {
 	}
 }
 
+// A look that finds packets missing on several streams writes all their
+// requests in one compound RTCP packet: one write, one SRTCP datagram,
+// instead of one for each stream.
+func TestNackGeneratorWritesOneLooksRequestsTogether(t *testing.T) {
+	t.Parallel()
+	generator := newNackGenerator(1)
+	generator.interval = time.Millisecond
+	ssrcs := []uint32{0x1001, 0x1002, 0x1003}
+	for _, ssrc := range ssrcs {
+		nackTestStream(t, generator, ssrc)(10, 12)
+	}
+	// The losses are in before the loop starts, so its first look finds
+	// all three.
+	writes := make(chan []uint32, 8)
+	generator.BindRTCPWriter(interceptor.RTCPWriterFunc(func(packets []rtcp.Packet, _ interceptor.Attributes) (int, error) {
+		// Copied: the generator reuses the slice once the write returns.
+		var media []uint32
+		for _, packet := range packets {
+			if nack, ok := packet.(*rtcp.TransportLayerNack); ok {
+				media = append(media, nack.MediaSSRC)
+			}
+		}
+		writes <- media
+		return 0, nil
+	}))
+
+	var first []uint32
+	select {
+	case first = <-writes:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no request written")
+	}
+	if err := generator.Close(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(first)
+	if !slices.Equal(first, ssrcs) {
+		t.Fatalf("the first write carried requests for %x; want all of %x in one write", first, ssrcs)
+	}
+	// With a limit of one, every request was in that write.
+	if len(writes) != 0 {
+		t.Fatalf("%d more writes after the one that carried every request", len(writes))
+	}
+}
+
+// One look's requests go out together, and split only where together they
+// would pass the batch size; none is lost, reordered or written empty.
+func TestWriteNackBatchesSplitsOnlyPastTheBatchSize(t *testing.T) {
+	t.Parallel()
+	// A request with the most pairs a stream's log can give: 136 bytes.
+	widest := func(ssrc uint32) *rtcp.TransportLayerNack {
+		var sequences []uint16
+		for sequence := uint16(0); sequence < nackLogSize; sequence += 17 {
+			sequences = append(sequences, sequence)
+		}
+		return &rtcp.TransportLayerNack{MediaSSRC: ssrc, Nacks: rtcp.NackPairsFromSequenceNumbers(sequences)}
+	}
+	if size := widest(0).MarshalSize(); size != 136 {
+		t.Fatalf("the widest request is %d bytes; the batch size comment assumes 136", size)
+	}
+	perBatch := nackBatchBytes / 136
+	for _, test := range []struct {
+		name     string
+		requests int
+		writes   []int
+	}{
+		{"none", 0, nil},
+		{"one", 1, []int{1}},
+		{"a publisher's camera layers and screen share", 4, []int{4}},
+		{"exactly one batch", perBatch, []int{perBatch}},
+		{"one past a batch", perBatch + 1, []int{perBatch, 1}},
+		{"more than two batches", 2*perBatch + 3, []int{perBatch, perBatch, 3}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var requests []*rtcp.TransportLayerNack
+			for i := range test.requests {
+				requests = append(requests, widest(uint32(i)))
+			}
+			var writes []int
+			var order []uint32
+			writer := interceptor.RTCPWriterFunc(func(packets []rtcp.Packet, _ interceptor.Attributes) (int, error) {
+				raw, err := rtcp.Marshal(packets)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(raw) > nackBatchBytes {
+					t.Fatalf("wrote %d bytes in one write; the batch size is %d", len(raw), nackBatchBytes)
+				}
+				writes = append(writes, len(packets))
+				for _, packet := range packets {
+					order = append(order, packet.(*rtcp.TransportLayerNack).MediaSSRC)
+				}
+				return len(raw), nil
+			})
+			batch := make([]rtcp.Packet, 0, 2)
+			for look := range 2 {
+				writes, order = nil, nil
+				batch = writeNackBatches(writer, requests, batch)
+				if !slices.Equal(writes, test.writes) {
+					t.Fatalf("look %d wrote batches of %v; want %v", look, writes, test.writes)
+				}
+				for i, ssrc := range order {
+					if ssrc != uint32(i) {
+						t.Fatalf("look %d wrote the requests in the order %v", look, order)
+					}
+				}
+				if len(order) != test.requests {
+					t.Fatalf("look %d wrote %d requests; want %d", look, len(order), test.requests)
+				}
+				if len(batch) != 0 || slices.ContainsFunc(batch[:cap(batch)], func(packet rtcp.Packet) bool { return packet != nil }) {
+					t.Fatalf("look %d left %d requests in the reused batch", look, len(batch))
+				}
+			}
+		})
+	}
+}
+
 // nackTimedTest drives one stream of a generator on a clock of its own:
 // packets are lost, asked for at looks, and resent after a time the test
 // chooses.
@@ -352,7 +470,7 @@ func (n *nackTimedTest) lose() uint16 {
 // look returns what one look of the generator asks for now.
 func (n *nackTimedTest) look() []uint16 {
 	var sequences []uint16
-	for _, request := range n.generator.requests(1, n.scratch, n.now) {
+	for _, request := range n.generator.appendRequests(nil, 1, n.scratch, n.now) {
 		for _, pair := range request.Nacks {
 			sequences = append(sequences, pair.PacketList()...)
 		}

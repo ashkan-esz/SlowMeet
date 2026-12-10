@@ -44,6 +44,14 @@ const (
 	// quick and nothing changes (B35).
 	nackEarlyRetry  = 60 * time.Millisecond
 	nackResendTimes = 16
+	// nackBatchBytes bounds the compound RTCP packet one write of a look
+	// carries, as pion bounds the RTP packets it sends (outboundMTU,
+	// pion/webrtc/v4@v4.2.23 constants.go:41), so the SRTCP datagram stays
+	// within the path MTU. A stream's request covers at most the 512
+	// numbers of its log, 31 pairs or 136 bytes, so the camera layers and a
+	// screen share of a publisher fit in one write; only a publisher with
+	// many lossy streams (up to maxRTPReadStreams) needs more than one.
+	nackBatchBytes = 1200
 )
 
 // nackGenerator asks a publisher again for the packets of a stream that did
@@ -243,6 +251,9 @@ func (g *nackGenerator) loop(writer interceptor.RTCPWriter) {
 	defer g.wg.Done()
 	senderSSRC := rand.Uint32() // #nosec G404 -- an identifier, not a secret
 	missing := make([]uint16, nackLogSize)
+	// due and batch hold one look's requests and are reused at every look.
+	var due []*rtcp.TransportLayerNack
+	var batch []rtcp.Packet
 	ticker := time.NewTicker(g.interval)
 	defer ticker.Stop()
 	for {
@@ -262,13 +273,50 @@ func (g *nackGenerator) loop(writer interceptor.RTCPWriter) {
 		case <-g.done:
 			return
 		case now := <-ticker.C:
-			for _, request := range g.requests(senderSSRC, missing, now) {
-				// A failed write is a request not made; the next look asks
-				// again if the limit allows.
-				_, _ = writer.Write([]rtcp.Packet{request}, interceptor.Attributes{})
-			}
+			due = g.appendRequests(due[:0], senderSSRC, missing, now)
+			batch = writeNackBatches(writer, due, batch)
+			// Neither slice keeps this look's requests alive until the next.
+			clear(due)
 		}
 	}
+}
+
+// writeNackBatches writes the requests of one look as compound RTCP packets
+// of at most nackBatchBytes each, which for a publisher's few streams is a
+// single write. batch is reused for the packets and returned empty with its
+// capacity, so a look allocates no slice of its own.
+//
+// A write per request cost a datagram, an SRTCP encryption and a syscall
+// for each lossy stream at every look of 20 ms. Whatever writer the peer
+// hands the generator ends in DTLSTransport.WriteRTCP, which marshals the
+// whole slice into one SRTCP packet (pion/webrtc/v4@v4.2.23
+// dtlstransport.go:160-177, through peerconnection.go:210,2753-2754), and
+// none of the interceptors before the generator wraps the RTCP writer. The
+// writer is done with the slice when Write returns, so it can be reused.
+// A failed write is a request not made; the next look asks again if the
+// limit allows.
+func writeNackBatches(writer interceptor.RTCPWriter, requests []*rtcp.TransportLayerNack, batch []rtcp.Packet) []rtcp.Packet {
+	batch = batch[:0]
+	size := 0
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		_, _ = writer.Write(batch, interceptor.Attributes{})
+		clear(batch)
+		batch = batch[:0]
+		size = 0
+	}
+	for _, request := range requests {
+		requestSize := request.MarshalSize()
+		if size+requestSize > nackBatchBytes {
+			flush()
+		}
+		batch = append(batch, request)
+		size += requestSize
+	}
+	flush()
+	return batch
 }
 
 func (g *nackGenerator) hasStreams() bool {
@@ -277,13 +325,12 @@ func (g *nackGenerator) hasStreams() bool {
 	return len(g.streams) > 0
 }
 
-// requests returns one NACK for every stream with packets still missing
-// that are due: not asked for yet, or asked for less than maxRequests times
-// and not within the retry time (the early retry time for a packet asked
-// for once on a stream whose resends are quick). It counts the requests.
-// scratch must hold nackLogSize sequence numbers.
-func (g *nackGenerator) requests(senderSSRC uint32, scratch []uint16, now time.Time) []*rtcp.TransportLayerNack {
-	var requests []*rtcp.TransportLayerNack
+// appendRequests appends to requests one NACK for every stream with packets
+// still missing that are due: not asked for yet, or asked for less than
+// maxRequests times and not within the retry time (the early retry time for
+// a packet asked for once on a stream whose resends are quick). It counts
+// the requests. scratch must hold nackLogSize sequence numbers.
+func (g *nackGenerator) appendRequests(requests []*rtcp.TransportLayerNack, senderSSRC uint32, scratch []uint16, now time.Time) []*rtcp.TransportLayerNack {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// A look can come a little early; half a look of slack keeps a packet
