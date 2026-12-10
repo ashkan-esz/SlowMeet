@@ -321,4 +321,11 @@ assert.match(adminSource, /option\.disabled = !videoCodecFields\[option\.value\]
 assert.match(adminSource, /addEventListener\("change", syncDefaultCodecOptions\)/);
 assert.match(adminMarkup, /removed 30 minutes after the room becomes empty/);
 assert.ok(!adminMarkup.includes('Authenticate to view'));
+// Each 10 s refresh passes through the transient "Checking service" text. Only a settled
+// state that differs from the last recorded one may reach the activity log.
+assert.match(adminSource, /let lastRecordedServiceState = ""/, 'the last recorded service state is tracked');
+assert.match(adminSource, /if \(settledState === lastRecordedServiceState\) return;/,
+  'an unchanged settled service state is not logged again');
+assert.doesNotMatch(adminSource, /changed && record && label !== "Checking service"/,
+  'the activity log is not gated on the transient label text');
 console.log('Admin dashboard tests passed');
