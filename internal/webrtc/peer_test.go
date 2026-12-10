@@ -379,23 +379,17 @@ func TestHostGatherFilter(t *testing.T) {
 // is enough) to tell.
 //
 // Every host candidate is advertised at the public address, so the test
-// counts sockets (ports). The filter sees addresses, not interfaces, and the
-// agent opens a socket for each interface and address it keeps
-// (third_party/pion-ice/net.go localInterfaces, gather.go
-// gatherCandidatesLocal), so a host where two interfaces carry the routed
-// address (a VPN tunnel reusing a container bridge's address) gets one
-// socket on it per interface. Both are bound to that same address and
-// reachable alike: a duplicate candidate on a misconfigured host, not a dead
-// one, and not worth a fork patch or an interface filter that would also
-// drop the other interface's IPv6 addresses. The test allows exactly those.
+// counts sockets (ports). The filter sees addresses, not interfaces; on a host
+// where two interfaces carry the routed address (a VPN tunnel reusing a
+// container bridge's) the patched agent still opens one socket on it
+// (third_party/pion-ice/net.go localInterfaces, guarded by
+// third_party/pion-ice/duplicate_local_address_test.go).
 func TestNewPeerBehindNATGathersOnlyOnTheRoutedAddress(t *testing.T) {
 	t.Parallel()
 	const publicIP = "203.0.113.7" // TEST-NET-3, never assigned to a host
-	routed := netroute.SourceIPv4(net.ParseIP(publicIP))
-	if routed == nil {
+	if netroute.SourceIPv4(net.ParseIP(publicIP)) == nil {
 		t.Skip("this host has no IPv4 route to a public address")
 	}
-	want := interfacesCarrying(t, routed)
 	peer, err := NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
 		nil, nil, "", "", 0, 0, true, "all", publicIP, nil,
 	)
@@ -428,43 +422,14 @@ func TestNewPeerBehindNATGathersOnlyOnTheRoutedAddress(t *testing.T) {
 			hosts[fields[4]+":"+fields[5]] = true
 		}
 	}
-	if len(hosts) != want {
-		t.Fatalf("host candidates = %v, want %d: one per interface carrying the routed address %s", hosts, want, routed)
+	if len(hosts) != 1 {
+		t.Fatalf("host candidates = %v, want one", hosts)
 	}
 	for address := range hosts {
 		if !strings.HasPrefix(address, publicIP+":") {
 			t.Fatalf("host candidate %s is not advertised at %s", address, publicIP)
 		}
 	}
-}
-
-// interfacesCarrying counts the interfaces that are up and carry ip.
-func interfacesCarrying(t *testing.T, ip net.IP) int {
-	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Fatalf("list interfaces: %v", err)
-	}
-	count := 0
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 {
-			continue
-		}
-		addresses, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, address := range addresses {
-			if network, ok := address.(*net.IPNet); ok && network.IP.Equal(ip) {
-				count++
-				break
-			}
-		}
-	}
-	if count == 0 {
-		t.Fatalf("no interface carries the routed address %s", ip)
-	}
-	return count
 }
 
 // A remote candidate the agent accepts is probed with STUN from the media

@@ -4,9 +4,10 @@
 
 `go.mod` replaces `github.com/pion/ice/v4` with this directory. It is the
 upstream v4.4.7 source (non-test Go files, `go.mod`, `go.sum`, `LICENSE`)
-plus `pion-ice.patch`, which makes two changes (make-before-break restarts
-and a remote candidate budget, below) and adds their guard tests in
-`legacy_pair_test.go` and `remote_candidate_budget_test.go`.
+plus `pion-ice.patch`, which makes three changes (make-before-break restarts,
+a remote candidate budget and one socket per local address, below) and adds
+their guard tests in `legacy_pair_test.go`, `remote_candidate_budget_test.go`
+and `duplicate_local_address_test.go`.
 
 ### Make-before-break restarts: why
 
@@ -66,6 +67,26 @@ one with an address the filter cannot read, such as an unresolved host name)
 at debug instead of warn: the remote decides how many there are, and at warn
 one offer full of link-local or multicast addresses was about 1,500 lines.
 
+### One socket per local address
+
+Upstream's `localInterfaces` (`net.go`) lists every (interface, address) pair
+that passes the filters, and gathering opens a socket and a candidate for
+each. Behind 1:1 NAT SlowMeet's IP filter keeps only the routed address
+(`internal/webrtc/peer.go` `hostGatherFilter`), but a host where two
+interfaces carry it (a VPN tunnel reusing a container bridge's `172.19.0.1`)
+still got two host sockets on the same address: a wasted port of the ICE
+range on every gathering (each peer, each restart) and a duplicate candidate
+for the browser to check.
+
+The patch lists an address once, for the first interface that carries it;
+every interface with an admitted address stays in the interface list, so
+mDNS still joins on each. A link-local IPv6 address is zoned by its
+interface, so the same one on two interfaces is two addresses and both stay.
+The change is in the address list only, so srflx and relay gathering with a
+filter, the network monitor and `NewMultiUDPMuxFromPort` see the same
+de-duplicated list. Restarts are unaffected: the legacy pair is detached from
+the candidate set before the restarted session gathers afresh.
+
 ### What guards the patch
 
 - `pion-ice/legacy_pair_test.go` (part of the patch) covers a restart during a
@@ -76,8 +97,15 @@ one offer full of link-local or multicast addresses was about 1,500 lines.
 - `pion-ice/remote_candidate_budget_test.go` (part of the patch) covers the
   signaled and peer-reflexive limits, repeated candidates, the fresh
   budget after a restart that keeps a legacy pair, and that refused remote
-  candidates are logged at debug only. `make test` runs both
-  guard files (`-run 'Legacy|RemoteCandidate'`).
+  candidates are logged at debug only.
+- `pion-ice/duplicate_local_address_test.go` (part of the patch) covers an
+  IPv4 and a global IPv6 address on two interfaces, link-local IPv6 on both,
+  the interface list, and that gathering opens one host candidate on a shared
+  address. `make test` runs all three guard files
+  (`-run 'Legacy|RemoteCandidate|DuplicateLocalAddress'`).
+- `internal/webrtc/peer_test.go`
+  `TestNewPeerBehindNATGathersOnlyOnTheRoutedAddress` expects exactly one
+  host candidate behind 1:1 NAT.
 - `internal/webrtc/remote_candidate_budget_test.go` drives the budget through
   pion/webrtc: candidates inside offers and trickled after them, a
   browser-initiated restart, and same-ufrag renegotiations.
@@ -102,9 +130,10 @@ kept every rotation on the legacy pair for over 2 s.
    `updateConnectionState`, `Restart`, `setSelectedPair`,
    `validateNonSTUNTraffic`, `addRemoteCandidate`,
    `shouldAcceptRemoteCandidate` in `agent.go`; `Conn.Write`
-   in `transport.go`; `legacy_pair.go`, `legacy_pair_test.go`,
-   `remote_candidate_budget.go` and `remote_candidate_budget_test.go` are new
-   files).
+   in `transport.go`; `localInterfaces` in `net.go`; `legacy_pair.go`,
+   `legacy_pair_test.go`, `remote_candidate_budget.go`,
+   `remote_candidate_budget_test.go` and `duplicate_local_address_test.go`
+   are new files).
 3. Regenerate `pion-ice.patch` from a pristine copy
    (`diff -ruN a b > pion-ice.patch`), update the version in the heading
    above (`make test-pion-ice-patch` reads it), then run
@@ -112,5 +141,5 @@ kept every rotation on the legacy pair for over 2 s.
    `make test-pion-ice-patch`, `go test ./internal/webrtc/` and
    `make test-relay-rotation-e2e`.
 
-If upstream gains make-before-break restarts and a remote candidate limit,
-drop the replace and this directory, and keep the `internal/webrtc` tests.
+If upstream gains make-before-break restarts, a remote candidate limit and
+one socket per local address, drop the replace and this directory, and keep the `internal/webrtc` tests.

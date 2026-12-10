@@ -525,7 +525,7 @@ func acceptRemoteCandidateIP(ip net.IP, allowLoopback bool) bool {
 // catch-all: it advertises every gathered address of that family under the
 // public address (third_party/pion-ice/external_ip_mapper.go:26-29,452-457),
 // and the agent gathers on every interface that is up unless this filter
-// says otherwise (third_party/pion-ice/net.go:78-84,112). Container bridges and VPN tunnels then become candidates
+// says otherwise (third_party/pion-ice/net.go localInterfaces). Container bridges and VPN tunnels then become candidates
 // publicIP:port on sockets nothing can reach, each taking a port of the ICE
 // range, and ICE restarts stall on those dead pairs. So:
 //
@@ -550,9 +550,10 @@ func acceptRemoteCandidateIP(ip net.IP, allowLoopback bool) bool {
 // lookup is IPv4 only.
 //
 // The filter sees addresses, not interfaces: on a host where two interfaces
-// carry the kept address (a VPN tunnel reusing a container bridge's), the
-// agent opens a socket on it for each. Both are bound to the same address
-// and reachable alike, so that costs a port and a candidate, not a dead pair.
+// carry the kept address (a VPN tunnel reusing a container bridge's), both
+// pass it. The patched agent lists an address once however many interfaces
+// carry it (third_party/README.md), so that is still one socket and one
+// host candidate on it.
 func hostGatherFilter(publicAddress, localAddress net.IP, isLocal func(net.IP) bool, routeSource func(net.IP) net.IP) func(net.IP) bool {
 	switch {
 	case publicAddress.IsLoopback():

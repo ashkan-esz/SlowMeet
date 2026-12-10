@@ -76,6 +76,14 @@ func localInterfaces(
 		}
 	}
 
+	// SlowMeet patch: an address two interfaces carry (a VPN tunnel reusing a
+	// container bridge's) is listed once, for the first, so gathering opens
+	// one socket and one candidate on it, not one per interface. Both
+	// interfaces stay in filteredIfaces (mDNS joins per interface). A
+	// link-local IPv6 address carries its interface as the zone, so the same
+	// one on two interfaces is two addresses and both are kept.
+	seenAddrs := map[netip.Addr]bool{}
+
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 {
 			continue // Interface down
@@ -114,6 +122,10 @@ func localInterfaces(
 			}
 
 			atLeastOneAddr = true
+			if seenAddrs[ipAddr] {
+				continue
+			}
+			seenAddrs[ipAddr] = true
 			ipAddrs = append(ipAddrs, ifaceAddr{addr: ipAddr, iface: iface.Name})
 		}
 
