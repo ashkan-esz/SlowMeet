@@ -90,86 +90,81 @@ let settingsGeneration = 0;
 
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
-const adminNav = document.querySelector(".admin-nav");
-const sideStack = document.querySelector(".admin-side-stack");
-const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-let activeNavHash = null;
-let navPinnedByUser = false;
+const adminViews = [...document.querySelectorAll(".admin-view")];
+const settingsTabs = [...document.querySelectorAll(".settings-tab")];
+const settingsPanels = settingsTabs.map((tab) => document.getElementById(tab.getAttribute("aria-controls")));
+const dirtyState = document.querySelector("#dirty-state");
+// Cards inside a view keep their old anchors: they open the view that holds them.
+const viewAliases = {"#network": "#overview", "#activity": "#overview"};
 
-function setActiveNav(hash) {
+// Each nav link opens one view; the others are hidden, so no view is a long scroll.
+function showView(hash) {
+  const target = viewAliases[hash] || hash;
+  const view = adminViews.find((item) => `#${item.id}` === target) || adminViews[0];
+  adminViews.forEach((item) => { item.hidden = item !== view; });
   adminNavLinks.forEach((link) => {
-    const active = link.getAttribute("href") === hash;
+    const active = link.getAttribute("href") === `#${view.id}`;
     link.classList.toggle("nav-link--active", active);
-    if (active) link.setAttribute("aria-current", "location");
+    if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
-    // In the horizontal tab strip, keep the active tab in view without
-    // scrolling the page itself.
-    if (active && hash !== activeNavHash && adminNav && adminNav.scrollWidth > adminNav.clientWidth) {
-      adminNav.scrollTo({left: Math.max(0, link.offsetLeft - 16), behavior: reducedMotion.matches ? "auto" : "smooth"});
-    }
   });
-  activeNavHash = hash;
+  return view;
 }
 
 function updateActiveNav() {
-  // A section the user picked stays highlighted until they scroll themselves,
-  // even when a taller neighbour shares the same part of the screen.
-  navPinnedByUser = Boolean(location.hash);
-  setActiveNav(location.hash || "#overview");
+  const hash = location.hash || "#overview";
+  const view = showView(hash);
+  const anchor = hash !== `#${view.id}` ? document.querySelector(hash) : null;
+  if (anchor) anchor.scrollIntoView({block: "start"});
+  else window.scrollTo(0, 0);
 }
 
-// Follow the reader while they scroll: the highlighted section is the lowest
-// one whose top has passed the upper third of the viewport. Cards in the sticky
-// status column never scroll past that line, so they only highlight when picked.
-function observeSections() {
-  const sections = adminNavLinks
-    .map((link) => document.querySelector(link.getAttribute("href")))
-    .filter(Boolean);
-  let frame = 0;
-  const update = () => {
-    frame = 0;
-    if (navPinnedByUser) return;
-    const sideIsSticky = sideStack && getComputedStyle(sideStack).position === "sticky";
-    const candidates = sections.filter((section) => !(sideIsSticky && sideStack.contains(section)));
-    if (!candidates.length) return;
-    const atBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
-    const line = window.innerHeight * 0.35;
-    let current = candidates[0];
-    let currentTop = -Infinity;
-    candidates.forEach((section) => {
-      const top = section.getBoundingClientRect().top;
-      if (atBottom ? top > currentTop : top <= line && top > currentTop) {
-        current = section;
-        currentTop = top;
-      }
+function selectSettingsTab(tab, {focus = false} = {}) {
+  settingsTabs.forEach((item, index) => {
+    const selected = item === tab;
+    item.setAttribute("aria-selected", String(selected));
+    item.tabIndex = selected ? 0 : -1;
+    settingsPanels[index].hidden = !selected;
+  });
+  if (focus) tab.focus();
+}
+
+// Arrow keys, Home and End move between setting groups, as in any tab list.
+function wireSettingsTabs() {
+  const steps = {ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1};
+  settingsTabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => selectSettingsTab(tab));
+    tab.addEventListener("keydown", (event) => {
+      let next = null;
+      if (event.key in steps) next = settingsTabs[(index + steps[event.key] + settingsTabs.length) % settingsTabs.length];
+      else if (event.key === "Home") next = settingsTabs[0];
+      else if (event.key === "End") next = settingsTabs[settingsTabs.length - 1];
+      if (!next) return;
+      event.preventDefault();
+      selectSettingsTab(next, {focus: true});
     });
-    setActiveNav(`#${current.id}`);
-  };
-  window.addEventListener("scroll", () => {
-    if (!frame) frame = requestAnimationFrame(update);
-  }, {passive: true});
-  const release = () => { navPinnedByUser = false; };
-  ["wheel", "touchstart"].forEach((type) => window.addEventListener(type, release, {passive: true}));
-  window.addEventListener("keydown", (event) => {
-    if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) release();
   });
 }
 
-// The status column sticks beside the long settings card. When it is taller
-// than the viewport, stick it by its bottom edge instead so every card in it
-// can still be reached while scrolling.
-function fitStickySide() {
-  if (!sideStack) return;
-  const fit = () => {
-    const topOffset = adminNav && getComputedStyle(adminNav).flexDirection === "row"
-      ? adminNav.getBoundingClientRect().height + 16
-      : 16;
-    const top = Math.min(topOffset, window.innerHeight - sideStack.offsetHeight - 16);
-    sideStack.style.setProperty("--side-sticky-top", `${Math.round(top)}px`);
-  };
-  fit();
-  window.addEventListener("resize", fit);
-  if ("ResizeObserver" in window) new ResizeObserver(fit).observe(sideStack);
+// A field the admin must fix may sit in a hidden group: open that group so the
+// field can take focus.
+function revealField(field) {
+  if (!field) return;
+  const index = settingsPanels.findIndex((panel) => panel.contains(field));
+  if (index >= 0) selectSettingsTab(settingsTabs[index]);
+  field.focus();
+}
+
+// Flag every setting group that holds a field the admin must fix.
+function markInvalidPanels() {
+  settingsPanels.forEach((panel, index) => {
+    settingsTabs[index].toggleAttribute("data-invalid", Boolean(panel.querySelector('[aria-invalid="true"]')));
+  });
+}
+
+function updateDirtyState() {
+  if (!dirtyState) return;
+  dirtyState.hidden = !(Boolean(formBaseline) && hasUnsavedEdits());
 }
 
 function setFormStatus(message, level) {
@@ -354,6 +349,7 @@ function collectSettings() {
 
 function captureFormBaseline() {
   formBaseline = JSON.stringify(collectSettings());
+  updateDirtyState();
 }
 
 // A missing baseline counts as dirty so server values can never replace input we have not snapshotted.
@@ -422,6 +418,7 @@ function renderValidation(errors) {
     field.setAttribute("aria-invalid", String(invalid));
     field.setCustomValidity(errors[name] || "");
   });
+  markInvalidPanels();
   const messages = Object.values(errors);
   if (!validationSummary) return messages.length;
   validationSummary.hidden = messages.length === 0;
@@ -610,6 +607,16 @@ form.addEventListener("submit", async (event) => {
   const errors = validateSettings(body, settingsValues);
   if (renderValidation(errors)) {
     setFormStatus("Review the highlighted settings before saving.", "danger");
+    revealField(form.querySelector('[aria-invalid="true"]'));
+    return;
+  }
+  // The form skips the browser's own check because it cannot focus a field in
+  // a hidden group; run it here and open the group that holds the problem.
+  const outOfRange = form.querySelector("input:invalid, select:invalid");
+  if (outOfRange) {
+    revealField(outOfRange);
+    outOfRange.reportValidity();
+    setFormStatus("Review the highlighted settings before saving.", "danger");
     return;
   }
   settingsGeneration += 1;
@@ -691,16 +698,10 @@ document.addEventListener("visibilitychange", () => {
   refreshStatus();
 });
 window.addEventListener("hashchange", updateActiveNav);
-adminNavLinks.forEach((link) => link.addEventListener("click", () => {
-  navPinnedByUser = true;
-  setActiveNav(link.getAttribute("href"));
-}));
+form.addEventListener("input", updateDirtyState);
+form.addEventListener("change", updateDirtyState);
+wireSettingsTabs();
 updateActiveNav();
-observeSections();
-fitStickySide();
-if (!location.hash || location.hash === "#overview") {
-  window.scrollTo(0, 0);
-}
 // Snapshot the form before any async load can run, so early edits are seen as unsaved.
 captureFormBaseline();
 loadPublicPolicy();

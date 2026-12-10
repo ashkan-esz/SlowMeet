@@ -8,282 +8,81 @@
   <link rel="stylesheet" href="/css/style.css">
 </head>
 <body class="admin-page">
-  <main class="admin-shell">
-    <a class="brand-mark" href="/" aria-label="{{APP_NAME}} home">
-      <span class="brand-mark__dot" aria-hidden="true"></span>
-      <span>{{APP_NAME}}</span>
-    </a>
-    <aside class="signal-rail" aria-label="Service status">
-      <p class="eyebrow">Service status</p>
-      <div class="signal-state"><span class="signal-dot" aria-hidden="true"></span><strong id="service-label" aria-live="polite">Checking service</strong></div>
-      <small id="service-detail" aria-live="polite">Waiting for readiness</small>
-      <div class="service-checks" aria-label="Service checks">
-        <div id="health-check" class="service-check" data-level="checking">
-          <span class="service-check__dot" aria-hidden="true"></span>
-          <span><strong id="health-label">Health check</strong><small id="health-detail">Checking</small></span>
+  <div class="admin-app">
+    <header class="admin-topbar">
+      <a class="brand-mark" href="/" aria-label="{{APP_NAME}} home">
+        <span class="brand-mark__dot" aria-hidden="true"></span>
+        <span>{{APP_NAME}}</span>
+        <span class="brand-tag" aria-hidden="true">Admin</span>
+      </a>
+      <nav class="admin-nav" aria-label="Admin views">
+        <a class="nav-link nav-link--active" href="#overview" aria-current="page">Overview</a>
+        <a class="nav-link" href="#settings">Settings</a>
+        <a class="nav-link" href="#diagnostics">Diagnostics</a>
+      </nav>
+      <aside class="signal-rail" aria-label="Service status">
+        <p class="eyebrow">Service status</p>
+        <div class="signal-state"><span class="signal-dot" aria-hidden="true"></span><strong id="service-label" aria-live="polite">Checking service</strong></div>
+        <small id="service-detail" aria-live="polite">Waiting for readiness</small>
+        <div class="service-checks" aria-label="Service checks">
+          <div id="health-check" class="service-check" data-level="checking">
+            <span class="service-check__dot" aria-hidden="true"></span>
+            <span><strong id="health-label">Health check</strong><small id="health-detail">Checking</small></span>
+          </div>
+          <div id="ready-check" class="service-check" data-level="checking">
+            <span class="service-check__dot" aria-hidden="true"></span>
+            <span><strong id="ready-label">Meeting path</strong><small id="ready-detail">Checking</small></span>
+          </div>
         </div>
-        <div id="ready-check" class="service-check" data-level="checking">
-          <span class="service-check__dot" aria-hidden="true"></span>
-          <span><strong id="ready-label">Meeting path</strong><small id="ready-detail">Checking</small></span>
-        </div>
-      </div>
-    </aside>
-    <nav class="admin-nav" aria-label="Admin navigation">
-      <p class="nav-caption">Operations</p>
-      <a class="nav-link nav-link--active" href="#overview" aria-current="location">Overview</a>
-      <a class="nav-link" href="#settings">Settings</a>
-      <a class="nav-link" href="#network">Latest signal</a>
-      <a class="nav-link" href="#activity">Activity</a>
-      <a class="nav-link" href="#diagnostics">Diagnostics</a>
-      <p class="nav-footer">Single meeting<br>Self-hosted control room</p>
-    </nav>
-    <section class="admin-main">
-      <header class="admin-header">
-        <div>
-          <h1>Overview</h1>
-          <p class="admin-intro">Service health, meeting capacity, and active media policy.</p>
-        </div>
-        <div class="header-actions">
-          <button id="refresh" class="button-primary" type="button">Refresh status</button>
-          <a class="button-secondary header-action-link" href="/">Open meeting</a>
-          <span id="updated-at" class="updated-at" aria-live="polite">Not refreshed</span>
-        </div>
-      </header>
+      </aside>
+    </header>
 
-      <section id="overview" class="admin-section" aria-labelledby="overview-title">
-        <h2 id="overview-title" class="section-caption">Current meeting health</h2>
+    <main class="admin-main">
+      <section id="overview" class="admin-view" aria-labelledby="overview-title">
+        <header class="view-header">
+          <div>
+            <p class="view-kicker">Live meeting</p>
+            <h1 id="overview-title">Overview</h1>
+            <p class="view-intro">Service health, meeting capacity, and the media policy in force.</p>
+          </div>
+          <div class="header-actions">
+            <button id="refresh" class="button-primary" type="button">Refresh status</button>
+            <a class="button-secondary header-action-link" href="/">Open meeting</a>
+            <span id="updated-at" class="updated-at" aria-live="polite">Not refreshed</span>
+          </div>
+        </header>
+
+        <h2 class="sr-only">Current meeting health</h2>
         <div class="admin-summary">
-          <article class="summary-card summary-card--primary">
+          <article class="summary-card" data-tone="primary">
             <span class="summary-label">Active participants</span>
             <strong id="active-participants" class="summary-value" data-empty="true">No data</strong>
             <span id="capacity-detail" class="summary-detail">Waiting for metrics</span>
             <progress id="capacity-meter" class="capacity-meter" max="1" value="0" aria-label="Meeting capacity utilization"></progress>
           </article>
-          <article class="summary-card">
+          <article class="summary-card" data-tone="violet">
             <span class="summary-label">Peer connections</span>
             <strong id="peer-connections" class="summary-value" data-empty="true">No data</strong>
             <span id="reconnect-count" class="summary-detail">No data</span>
           </article>
-          <article class="summary-card">
+          <article class="summary-card" data-tone="teal">
             <span class="summary-label">Average RTT</span>
             <strong id="average-rtt" class="summary-value" data-empty="true">No sample</strong>
             <span class="summary-detail">Average of available samples</span>
           </article>
-          <article class="summary-card">
+          <article class="summary-card" data-tone="amber">
             <span class="summary-label">Packet loss</span>
             <strong id="packet-loss" class="summary-value" data-empty="true">No sample</strong>
             <span id="network-detail" class="summary-detail">Awaiting network sample</span>
           </article>
         </div>
-      </section>
 
-      <div class="admin-columns">
-        <section id="settings" class="admin-card settings-card" aria-labelledby="settings-title">
-          <div class="card-heading">
-            <h2 id="settings-title">Meeting settings</h2>
-            <span id="save-state" class="status-chip">Protected</span>
-          </div>
-          <p class="card-copy">Changes apply to the active meeting and media policy is broadcast to connected clients.</p>
-          <form id="admin-form" class="admin-form">
-            <p id="validation-summary" class="validation-summary" role="alert" hidden></p>
-            <fieldset class="access-policy">
-              <legend>Access</legend>
-              <div class="fieldset-body">
-                <div class="form-field">
-                  <label for="password">Admin password</label>
-                  <input id="password" type="password" autocomplete="current-password" aria-describedby="password-help">
-                  <span id="password-help" class="field-help">Required when the service is protected; never stored or logged.</span>
-                </div>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>Limits</legend>
-              <div class="fieldset-body">
-                <div class="field-grid">
-                  <div class="form-field">
-                    <label for="participants">Maximum participants</label>
-                    <input id="participants" type="number" min="1" max="100" value="5">
-                    <span class="field-help">1–100 people.</span>
-                  </div>
-                </div>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>Video policy</legend>
-              <div class="fieldset-body">
-                <div class="field-grid">
-                  <div class="form-field">
-                    <label for="video-quality">Default video quality</label>
-                    <select id="video-quality">
-                      <option value="low">Low</option>
-                      <option value="medium">Medium</option>
-                      <option value="high">High</option>
-                      <option value="very-good">Very good</option>
-                      <option value="ultra">Ultra</option>
-                    </select>
-                    <span class="field-help">Where Automatic starts for new browsers (at least Medium). Very good and Ultra are fixed.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="max-video-quality">Maximum video quality</label>
-                    <select id="max-video-quality">
-                      <option value="low">Low</option>
-                      <option value="medium">Medium</option>
-                      <option value="high">High</option>
-                      <option value="very-good">Very good</option>
-                      <option value="ultra">Ultra</option>
-                    </select>
-                    <span class="field-help">Hard ceiling for participant profiles.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="default-camera-quality">Default camera resolution</label>
-                    <select id="default-camera-quality">
-                      <option value="240p">240p</option>
-                      <option value="360p" selected>360p</option>
-                      <option value="480p">480p</option>
-                      <option value="720p">720p</option>
-                      <option value="1080p">1080p</option>
-                    </select>
-                    <span class="field-help">The camera resolution a participant starts with; at most the maximum.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="max-camera-quality">Maximum camera resolution</label>
-                    <select id="max-camera-quality">
-                      <option value="240p">240p</option>
-                      <option value="360p">360p</option>
-                      <option value="480p">480p</option>
-                      <option value="720p">720p</option>
-                      <option value="1080p" selected>1080p</option>
-                    </select>
-                    <span class="field-help">Highest camera resolution a participant can pick.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="default-video-bitrate">Default video bitrate</label>
-                    <div class="input-with-unit"><input id="default-video-bitrate" type="number" min="0" step="any" inputmode="decimal" value="0"><span aria-hidden="true">kB/s</span></div>
-                    <span class="field-help">0 means Automatic; otherwise at most the maximum video bitrate.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="video-bitrate">Maximum video bitrate</label>
-                    <div class="input-with-unit"><input id="video-bitrate" type="number" min="0.125" step="any" inputmode="decimal" value="62.5"><span aria-hidden="true">kB/s</span></div>
-                    <span class="field-help">Hard ceiling for each participant's video; at least the default video bitrate.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="default-video-fps">Default video FPS</label>
-                    <div class="input-with-unit"><input id="default-video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="15"><span aria-hidden="true">fps</span></div>
-                    <span class="field-help">1–60; at most the maximum video FPS.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="video-fps">Maximum video FPS</label>
-                    <div class="input-with-unit"><input id="video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30"><span aria-hidden="true">fps</span></div>
-                    <span class="field-help">1–60; at least the default video FPS.</span>
-                  </div>
-                </div>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>Screen sharing</legend>
-              <div class="fieldset-body">
-                <div class="field-grid">
-                  <div class="form-field">
-                    <label for="default-screen-fps">Default screen share FPS</label>
-                    <div class="input-with-unit"><input id="default-screen-fps" type="number" min="0" max="60" step="1" inputmode="numeric" value="0"><span aria-hidden="true">fps</span></div>
-                    <span class="field-help">0 means Automatic; otherwise 1 up to the maximum.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="max-screen-fps">Maximum screen share FPS</label>
-                    <div class="input-with-unit"><input id="max-screen-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30"><span aria-hidden="true">fps</span></div>
-                    <span class="field-help">1–60. Highest frame rate a participant can pick for a shared screen.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="default-screen-bitrate">Default screen share bitrate</label>
-                    <div class="input-with-unit"><input id="default-screen-bitrate" type="number" min="0" max="1000" step="any" inputmode="decimal" value="0"><span aria-hidden="true">kB/s</span></div>
-                    <span class="field-help">0 means Automatic; otherwise 12.5 kB/s up to the maximum.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="max-screen-bitrate">Maximum screen share bitrate</label>
-                    <div class="input-with-unit"><input id="max-screen-bitrate" type="number" min="12.5" max="1000" step="any" inputmode="decimal" value="375"><span aria-hidden="true">kB/s</span></div>
-                    <span class="field-help">12.5–1000 kB/s. The maximum video bitrate and FPS above still apply to a shared screen.</span>
-                  </div>
-                </div>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>Audio</legend>
-              <div class="fieldset-body">
-                <div class="field-grid">
-                  <div class="form-field">
-                    <label for="default-audio-bitrate">Default audio bitrate</label>
-                    <div class="input-with-unit"><input id="default-audio-bitrate" type="number" min="0.125" step="any" inputmode="decimal" value="4"><span aria-hidden="true">kB/s</span></div>
-                    <span class="field-help">Audio bitrate browsers use by default; at most the maximum.</span>
-                  </div>
-                  <div class="form-field">
-                    <label for="audio-bitrate">Maximum audio bitrate</label>
-                    <div class="input-with-unit"><input id="audio-bitrate" type="number" min="0.125" step="any" inputmode="decimal" value="32"><span aria-hidden="true">kB/s</span></div>
-                    <span class="field-help">Audio is preserved first; at least the default audio bitrate.</span>
-                  </div>
-                </div>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>Video codecs</legend>
-              <div class="fieldset-body">
-                <p class="field-help">Codecs participants may send. A room only uses a codec every participant's device can play, so VP8 always stays on as the common fallback.</p>
-                <div class="option-grid">
-                  <label class="checkbox-row" for="codec-av1"><input id="codec-av1" type="checkbox" checked> <span><strong>AV1</strong><small>Best quality on slow links. Heaviest on phone CPUs and missing on many phones.</small></span></label>
-                  <label class="checkbox-row" for="codec-vp9"><input id="codec-vp9" type="checkbox" checked> <span><strong>VP9</strong><small>Better quality than VP8 at the same bitrate, supported by current browsers.</small></span></label>
-                  <label class="checkbox-row" for="codec-vp8"><input id="codec-vp8" type="checkbox" checked disabled> <span><strong>VP8</strong><small>Works in every browser. Always enabled.</small></span></label>
-                  <label class="checkbox-row" for="codec-h264"><input id="codec-h264" type="checkbox" checked> <span><strong>H.264</strong><small>Hardware-encoded on most phones.</small></span></label>
-                </div>
-                <div class="field-grid field-grid--after-options">
-                  <div class="form-field">
-                    <label for="default-video-codec">Default codec</label>
-                    <select id="default-video-codec">
-                      <option value="av1">AV1</option>
-                      <option value="vp9">VP9</option>
-                      <option value="vp8">VP8</option>
-                      <option value="h264">H.264</option>
-                    </select>
-                    <span class="field-help">Used unless a participant picks another codec or a device in the room cannot play it.</span>
-                  </div>
-                </div>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>Connection methods</legend>
-              <div class="fieldset-body">
-                <p class="field-help">Choose which configured network paths participants may select. Automatic always remains available.</p>
-                <div class="option-grid">
-                  <label class="checkbox-row" for="connection-direct"><input id="connection-direct" type="checkbox" checked> <span><strong>Direct</strong><small>Allow direct ICE connections.</small></span></label>
-                  <label class="checkbox-row" for="connection-turn-udp"><input id="connection-turn-udp" type="checkbox" checked> <span><strong>TURN over UDP</strong><small>Allow configured TURN URLs using UDP.</small></span></label>
-                  <label class="checkbox-row" for="connection-turn-tcp"><input id="connection-turn-tcp" type="checkbox" checked> <span><strong>TURN over TCP</strong><small>Allow configured TURN URLs using TCP.</small></span></label>
-                  <label class="checkbox-row" for="connection-turn-tls"><input id="connection-turn-tls" type="checkbox" checked> <span><strong>TURN over TLS</strong><small>Allow configured secure TURN URLs.</small></span></label>
-                  <label class="checkbox-row" for="connection-turn-tcp-rotate"><input id="connection-turn-tcp-rotate" type="checkbox" checked> <span><strong>TURN over TCP (rotating)</strong><small>TURN over TCP that moves media to fresh connections every few seconds, for networks that degrade long-lived connections. Automatic prefers this when direct connections fail.</small></span></label>
-                  <label class="checkbox-row" for="connection-turn-tls-rotate"><input id="connection-turn-tls-rotate" type="checkbox" checked> <span><strong>TURN over TLS (rotating)</strong><small>Secure TURN that moves media to fresh connections every few seconds.</small></span></label>
-                </div>
-              </div>
-            </fieldset>
-            <fieldset class="room-policy">
-              <legend>Room behavior</legend>
-              <div class="fieldset-body">
-                <div class="option-grid">
-                  <label class="checkbox-row" for="screen-share"><input id="screen-share" type="checkbox" checked> <span><strong>Allow screen sharing</strong><small>Participants can share their screen during meetings.</small></span></label>
-                  <label class="checkbox-row" for="retain-chat-history"><input id="retain-chat-history" type="checkbox"> <span><strong>Retain chat history</strong><small>Keep the last 100 messages in server memory. History is removed 30 minutes after the room becomes empty.</small></span></label>
-                </div>
-              </div>
-            </fieldset>
-            <div class="form-actions">
-              <p id="status" role="status" class="form-status"></p>
-              <button id="save" class="button-primary" type="submit">Save settings</button>
-            </div>
-          </form>
-        </section>
-
-        <div class="admin-side-stack">
+        <div class="overview-grid">
           <section id="network" class="admin-card network-card" aria-labelledby="network-title" data-empty="true">
             <div class="card-heading">
               <h2 id="network-title">Latest signal</h2>
               <span id="network-health-status" class="status-chip" data-level="unknown">No sample</span>
             </div>
-            <p class="card-copy">Latest reported values, not historical trends.</p>
             <p id="network-sample-age" class="metric-note">No network sample collected.</p>
             <dl class="metric-list">
               <div><dt>Latest RTT</dt><dd id="latest-rtt" data-empty="true">No sample</dd></div>
@@ -296,14 +95,13 @@
               <div><dt>Network samples</dt><dd id="network-samples" data-empty="true">No data</dd></div>
               <div><dt>Connection failures</dt><dd id="connection-failures" data-empty="true">No data</dd></div>
             </dl>
-            <div class="policy-note">
-              <strong id="network-detail-title">Reliability first</strong>
-              <span>When conditions worsen, video may reduce quality while audio remains available.</span>
-            </div>
+            <p class="policy-note"><strong id="network-detail-title">Reliability first.</strong> When conditions worsen, video may reduce quality while audio remains available.</p>
           </section>
+
           <section class="admin-card policy-card" aria-labelledby="policy-title">
             <div class="card-heading">
               <h2 id="policy-title">What the room allows</h2>
+              <a class="card-link" href="#settings">Edit</a>
             </div>
             <dl id="policy-summary" class="policy-summary">
               <div><dt>Video</dt><dd>Unlock with the admin password</dd></div>
@@ -311,33 +109,262 @@
               <div><dt>Features</dt><dd>Locked</dd></div>
             </dl>
           </section>
+
           <section id="activity" class="admin-card events-card" aria-labelledby="events-title">
             <div class="card-heading">
               <h2 id="events-title">Recent activity</h2>
             </div>
-            <p class="card-copy activity-note">In-memory events from this session, not a durable audit log.</p>
+            <p class="card-copy">In-memory events from this session, not a durable audit log.</p>
             <ol id="recent-events" class="recent-events">
               <li class="empty-event">No recent events.</li>
             </ol>
           </section>
         </div>
-      </div>
-
-      <section id="diagnostics" class="admin-card diagnostics-card" aria-labelledby="diagnostics-title">
-        <div class="diagnostics-text">
-          <h2 id="diagnostics-title">Diagnostics</h2>
-          <p class="card-copy">A redacted snapshot of current service, network, and non-secret policy values.</p>
-        </div>
-        <button id="copy-diagnostics" class="button-secondary" type="button">Copy diagnostics</button>
-        <p id="diagnostics-status" class="form-status" role="status"></p>
-        <pre id="diagnostics-preview" class="diagnostics-preview" hidden></pre>
       </section>
 
-      <footer class="admin-footer">
-        <span id="endpoint-status">Endpoints: /health, /ready, /metrics, /ws</span>
-      </footer>
-    </section>
-  </main>
+      <section id="settings" class="admin-view settings-view" aria-labelledby="settings-title" hidden>
+        <header class="view-header">
+          <div>
+            <p class="view-kicker">Configuration</p>
+            <h1 id="settings-title">Meeting settings</h1>
+            <p class="view-intro">Changes apply to the active meeting; media policy is broadcast to connected clients.</p>
+          </div>
+        </header>
+
+        <form id="admin-form" class="admin-form" novalidate>
+          <div class="unlock-bar">
+            <div class="form-field">
+              <label for="password">Admin password</label>
+              <input id="password" type="password" autocomplete="current-password" aria-describedby="password-help">
+              <span id="password-help" class="field-help">Required when the service is protected; never stored or logged.</span>
+            </div>
+            <span id="save-state" class="status-chip">Protected</span>
+          </div>
+          <p id="validation-summary" class="validation-summary" role="alert" hidden></p>
+
+          <div class="settings-layout">
+            <div class="settings-tabs" role="tablist" aria-label="Setting groups" aria-orientation="vertical">
+              <button id="tab-room" class="settings-tab" type="button" role="tab" aria-controls="panel-room" aria-selected="true">Room</button>
+              <button id="tab-video" class="settings-tab" type="button" role="tab" aria-controls="panel-video" aria-selected="false" tabindex="-1">Video</button>
+              <button id="tab-screen" class="settings-tab" type="button" role="tab" aria-controls="panel-screen" aria-selected="false" tabindex="-1">Screen share</button>
+              <button id="tab-audio" class="settings-tab" type="button" role="tab" aria-controls="panel-audio" aria-selected="false" tabindex="-1">Audio</button>
+              <button id="tab-codecs" class="settings-tab" type="button" role="tab" aria-controls="panel-codecs" aria-selected="false" tabindex="-1">Codecs</button>
+              <button id="tab-network" class="settings-tab" type="button" role="tab" aria-controls="panel-network" aria-selected="false" tabindex="-1">Network</button>
+            </div>
+
+            <div class="settings-panels">
+              <section id="panel-room" class="settings-panel" role="tabpanel" aria-labelledby="tab-room">
+                <h2 class="panel-title">Room</h2>
+                <p class="panel-intro">Who can join and what the room keeps.</p>
+                <div class="form-field form-field--compact">
+                  <label for="participants">Maximum participants</label>
+                  <input id="participants" type="number" min="1" max="100" value="5" aria-describedby="participants-help">
+                  <span id="participants-help" class="field-help">1–100 people.</span>
+                </div>
+                <div class="option-grid">
+                  <label class="checkbox-row" for="screen-share"><input id="screen-share" type="checkbox" checked> <span><strong>Allow screen sharing</strong><small>Participants can share their screen during meetings.</small></span></label>
+                  <label class="checkbox-row" for="retain-chat-history"><input id="retain-chat-history" type="checkbox"> <span><strong>Retain chat history</strong><small>Keep the last 100 messages in server memory. History is removed 30 minutes after the room becomes empty.</small></span></label>
+                </div>
+              </section>
+
+              <section id="panel-video" class="settings-panel" role="tabpanel" aria-labelledby="tab-video" hidden>
+                <h2 class="panel-title">Video</h2>
+                <p class="panel-intro">What a participant starts with, and the ceiling they can never pass.</p>
+                <div class="pair-table">
+                  <div class="pair-head" aria-hidden="true"><span>Setting</span><span>Default</span><span>Maximum</span></div>
+                  <div class="pair-row" role="group" aria-labelledby="row-video-quality">
+                    <div class="pair-name"><strong id="row-video-quality">Quality</strong><small id="help-video-quality">Automatic starts at the default (at least Medium) for new browsers; Very good and Ultra are fixed.</small></div>
+                    <div class="pair-cell">
+                      <label for="video-quality"><span class="pair-col">Default</span><span class="sr-only"> video quality</span></label>
+                      <select id="video-quality" aria-describedby="help-video-quality">
+                        <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                        <option value="very-good">Very good</option>
+                        <option value="ultra">Ultra</option>
+                      </select>
+                    </div>
+                    <div class="pair-cell">
+                      <label for="max-video-quality"><span class="pair-col">Maximum</span><span class="sr-only"> video quality</span></label>
+                      <select id="max-video-quality" aria-describedby="help-video-quality">
+                        <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                        <option value="very-good">Very good</option>
+                        <option value="ultra">Ultra</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="pair-row" role="group" aria-labelledby="row-camera-quality">
+                    <div class="pair-name"><strong id="row-camera-quality">Camera resolution</strong><small id="help-camera-quality">The resolution a camera starts at; participants can pick up to the maximum.</small></div>
+                    <div class="pair-cell">
+                      <label for="default-camera-quality"><span class="pair-col">Default</span><span class="sr-only"> camera resolution</span></label>
+                      <select id="default-camera-quality" aria-describedby="help-camera-quality">
+                        <option value="240p">240p</option>
+                        <option value="360p" selected>360p</option>
+                        <option value="480p">480p</option>
+                        <option value="720p">720p</option>
+                        <option value="1080p">1080p</option>
+                      </select>
+                    </div>
+                    <div class="pair-cell">
+                      <label for="max-camera-quality"><span class="pair-col">Maximum</span><span class="sr-only"> camera resolution</span></label>
+                      <select id="max-camera-quality" aria-describedby="help-camera-quality">
+                        <option value="240p">240p</option>
+                        <option value="360p">360p</option>
+                        <option value="480p">480p</option>
+                        <option value="720p">720p</option>
+                        <option value="1080p" selected>1080p</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="pair-row" role="group" aria-labelledby="row-video-bitrate">
+                    <div class="pair-name"><strong id="row-video-bitrate">Bitrate</strong><small id="help-video-bitrate">Default: 0 means Automatic. Maximum is the ceiling for each participant's video.</small></div>
+                    <div class="pair-cell">
+                      <label for="default-video-bitrate"><span class="pair-col">Default</span><span class="sr-only"> video bitrate</span></label>
+                      <div class="input-with-unit"><input id="default-video-bitrate" type="number" min="0" step="any" inputmode="decimal" value="0" aria-describedby="help-video-bitrate"><span aria-hidden="true">kB/s</span></div>
+                    </div>
+                    <div class="pair-cell">
+                      <label for="video-bitrate"><span class="pair-col">Maximum</span><span class="sr-only"> video bitrate</span></label>
+                      <div class="input-with-unit"><input id="video-bitrate" type="number" min="0.125" step="any" inputmode="decimal" value="62.5" aria-describedby="help-video-bitrate"><span aria-hidden="true">kB/s</span></div>
+                    </div>
+                  </div>
+                  <div class="pair-row" role="group" aria-labelledby="row-video-fps">
+                    <div class="pair-name"><strong id="row-video-fps">Frame rate</strong><small id="help-video-fps">1–60; the default cannot pass the maximum.</small></div>
+                    <div class="pair-cell">
+                      <label for="default-video-fps"><span class="pair-col">Default</span><span class="sr-only"> video FPS</span></label>
+                      <div class="input-with-unit"><input id="default-video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="15" aria-describedby="help-video-fps"><span aria-hidden="true">fps</span></div>
+                    </div>
+                    <div class="pair-cell">
+                      <label for="video-fps"><span class="pair-col">Maximum</span><span class="sr-only"> video FPS</span></label>
+                      <div class="input-with-unit"><input id="video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30" aria-describedby="help-video-fps"><span aria-hidden="true">fps</span></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section id="panel-screen" class="settings-panel" role="tabpanel" aria-labelledby="tab-screen" hidden>
+                <h2 class="panel-title">Screen share</h2>
+                <p class="panel-intro">The video maximums still apply to a shared screen.</p>
+                <div class="pair-table">
+                  <div class="pair-head" aria-hidden="true"><span>Setting</span><span>Default</span><span>Maximum</span></div>
+                  <div class="pair-row" role="group" aria-labelledby="row-screen-fps">
+                    <div class="pair-name"><strong id="row-screen-fps">Frame rate</strong><small id="help-screen-fps">Default: 0 means Automatic, otherwise 1 up to the maximum. Maximum: 1–60.</small></div>
+                    <div class="pair-cell">
+                      <label for="default-screen-fps"><span class="pair-col">Default</span><span class="sr-only"> screen share FPS</span></label>
+                      <div class="input-with-unit"><input id="default-screen-fps" type="number" min="0" max="60" step="1" inputmode="numeric" value="0" aria-describedby="help-screen-fps"><span aria-hidden="true">fps</span></div>
+                    </div>
+                    <div class="pair-cell">
+                      <label for="max-screen-fps"><span class="pair-col">Maximum</span><span class="sr-only"> screen share FPS</span></label>
+                      <div class="input-with-unit"><input id="max-screen-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30" aria-describedby="help-screen-fps"><span aria-hidden="true">fps</span></div>
+                    </div>
+                  </div>
+                  <div class="pair-row" role="group" aria-labelledby="row-screen-bitrate">
+                    <div class="pair-name"><strong id="row-screen-bitrate">Bitrate</strong><small id="help-screen-bitrate">Default: 0 means Automatic, otherwise 12.5 kB/s up to the maximum. Maximum: 12.5–1000 kB/s.</small></div>
+                    <div class="pair-cell">
+                      <label for="default-screen-bitrate"><span class="pair-col">Default</span><span class="sr-only"> screen share bitrate</span></label>
+                      <div class="input-with-unit"><input id="default-screen-bitrate" type="number" min="0" max="1000" step="any" inputmode="decimal" value="0" aria-describedby="help-screen-bitrate"><span aria-hidden="true">kB/s</span></div>
+                    </div>
+                    <div class="pair-cell">
+                      <label for="max-screen-bitrate"><span class="pair-col">Maximum</span><span class="sr-only"> screen share bitrate</span></label>
+                      <div class="input-with-unit"><input id="max-screen-bitrate" type="number" min="12.5" max="1000" step="any" inputmode="decimal" value="375" aria-describedby="help-screen-bitrate"><span aria-hidden="true">kB/s</span></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section id="panel-audio" class="settings-panel" role="tabpanel" aria-labelledby="tab-audio" hidden>
+                <h2 class="panel-title">Audio</h2>
+                <p class="panel-intro">Audio is protected first when a connection struggles.</p>
+                <div class="pair-table">
+                  <div class="pair-head" aria-hidden="true"><span>Setting</span><span>Default</span><span>Maximum</span></div>
+                  <div class="pair-row" role="group" aria-labelledby="row-audio-bitrate">
+                    <div class="pair-name"><strong id="row-audio-bitrate">Bitrate</strong><small id="help-audio-bitrate">What browsers send by default; the default cannot pass the maximum.</small></div>
+                    <div class="pair-cell">
+                      <label for="default-audio-bitrate"><span class="pair-col">Default</span><span class="sr-only"> audio bitrate</span></label>
+                      <div class="input-with-unit"><input id="default-audio-bitrate" type="number" min="0.125" step="any" inputmode="decimal" value="4" aria-describedby="help-audio-bitrate"><span aria-hidden="true">kB/s</span></div>
+                    </div>
+                    <div class="pair-cell">
+                      <label for="audio-bitrate"><span class="pair-col">Maximum</span><span class="sr-only"> audio bitrate</span></label>
+                      <div class="input-with-unit"><input id="audio-bitrate" type="number" min="0.125" step="any" inputmode="decimal" value="32" aria-describedby="help-audio-bitrate"><span aria-hidden="true">kB/s</span></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section id="panel-codecs" class="settings-panel" role="tabpanel" aria-labelledby="tab-codecs" hidden>
+                <h2 class="panel-title">Codecs</h2>
+                <p class="panel-intro">A room only uses a codec every participant's device can play, so VP8 always stays on as the common fallback.</p>
+                <div class="option-grid">
+                  <label class="checkbox-row" for="codec-av1"><input id="codec-av1" type="checkbox" checked> <span><strong>AV1</strong><small>Best quality on slow links. Heaviest on phone CPUs and missing on many phones.</small></span></label>
+                  <label class="checkbox-row" for="codec-vp9"><input id="codec-vp9" type="checkbox" checked> <span><strong>VP9</strong><small>Better quality than VP8 at the same bitrate, supported by current browsers.</small></span></label>
+                  <label class="checkbox-row" for="codec-vp8"><input id="codec-vp8" type="checkbox" checked disabled> <span><strong>VP8</strong><small>Works in every browser. Always enabled.</small></span></label>
+                  <label class="checkbox-row" for="codec-h264"><input id="codec-h264" type="checkbox" checked> <span><strong>H.264</strong><small>Hardware-encoded on most phones.</small></span></label>
+                </div>
+                <div class="form-field form-field--compact">
+                  <label for="default-video-codec">Default codec</label>
+                  <select id="default-video-codec">
+                    <option value="av1">AV1</option>
+                    <option value="vp9">VP9</option>
+                    <option value="vp8">VP8</option>
+                    <option value="h264">H.264</option>
+                  </select>
+                  <span class="field-help">Used unless a participant picks another codec or a device in the room cannot play it.</span>
+                </div>
+              </section>
+
+              <section id="panel-network" class="settings-panel" role="tabpanel" aria-labelledby="tab-network" hidden>
+                <h2 class="panel-title">Network</h2>
+                <p class="panel-intro">Which configured paths participants may pick. Automatic always remains available.</p>
+                <div class="option-grid">
+                  <label class="checkbox-row" for="connection-direct"><input id="connection-direct" type="checkbox" checked> <span><strong>Direct</strong><small>Allow direct ICE connections.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-udp"><input id="connection-turn-udp" type="checkbox" checked> <span><strong>TURN over UDP</strong><small>Allow configured TURN URLs using UDP.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-tcp"><input id="connection-turn-tcp" type="checkbox" checked> <span><strong>TURN over TCP</strong><small>Allow configured TURN URLs using TCP.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-tls"><input id="connection-turn-tls" type="checkbox" checked> <span><strong>TURN over TLS</strong><small>Allow configured secure TURN URLs.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-tcp-rotate"><input id="connection-turn-tcp-rotate" type="checkbox" checked> <span><strong>TURN over TCP (rotating)</strong><small>Moves media to fresh connections every few seconds, for networks that degrade long-lived connections. Automatic prefers this when direct connections fail.</small></span></label>
+                  <label class="checkbox-row" for="connection-turn-tls-rotate"><input id="connection-turn-tls-rotate" type="checkbox" checked> <span><strong>TURN over TLS (rotating)</strong><small>Secure TURN that moves media to fresh connections every few seconds.</small></span></label>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <p id="status" role="status" class="form-status"></p>
+            <span id="dirty-state" class="dirty-state" hidden>Unsaved changes</span>
+            <button id="save" class="button-primary" type="submit">Save settings</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="diagnostics" class="admin-view" aria-labelledby="diagnostics-title" hidden>
+        <header class="view-header">
+          <div>
+            <p class="view-kicker">Support</p>
+            <h1 id="diagnostics-title">Diagnostics</h1>
+            <p class="view-intro">A redacted snapshot of current service, network, and non-secret policy values.</p>
+          </div>
+        </header>
+        <div class="admin-card diagnostics-card">
+          <div class="diagnostics-text">
+            <h2>Snapshot</h2>
+            <p class="card-copy">Copy it into a bug report. Passwords and TURN secrets are never included.</p>
+          </div>
+          <button id="copy-diagnostics" class="button-secondary" type="button">Copy diagnostics</button>
+          <p id="diagnostics-status" class="form-status" role="status"></p>
+          <pre id="diagnostics-preview" class="diagnostics-preview" hidden></pre>
+        </div>
+        <div class="admin-card endpoints-card">
+          <h2>Endpoints</h2>
+          <ul class="endpoint-list" id="endpoint-status">
+            <li><code>/health</code><span>Process is up</span></li>
+            <li><code>/ready</code><span>Meeting path is ready</span></li>
+            <li><code>/metrics</code><span>Prometheus metrics</span></li>
+            <li><code>/ws</code><span>Meeting signaling</span></li>
+          </ul>
+        </div>
+      </section>
+    </main>
+  </div>
   <script src="/js/admin-utils.js"></script>
   <script src="/js/admin.js"></script>
 </body>
