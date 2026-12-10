@@ -29,3 +29,46 @@ func TestForwardJitterIgnoresLateResends(t *testing.T) {
 		t.Fatalf("late resends moved the jitter estimate: %.9fs with resends, %.9fs without", withResends.jitter, clean.jitter)
 	}
 }
+
+// After a gap with nothing forwarded (longer than forwardStaleAfter), the
+// window that was open before the gap must not be published as current. A
+// window that closes normally after the gap must still be published.
+func TestForwardJitterDoesNotPublishStaleWindow(t *testing.T) {
+	const clockRate = 48000
+	const ms = time.Millisecond
+	base := time.Unix(2000, 0)
+	var jitter forwardJitter
+	var seq uint16
+	var ts uint32
+	send := func(at time.Time, timestamp uint32) {
+		jitter.observePacket(seq, timestamp, clockRate, at)
+		seq++
+	}
+
+	// Three seconds of 20 ms packets, every other one 5 ms late, so the jitter
+	// is not zero and the windows that close carry a real figure.
+	for i := 0; i < 150; i++ {
+		send(base.Add(time.Duration(i)*20*ms+time.Duration(i%2)*5*ms), ts)
+		ts += 960
+	}
+	if got, ok := jitter.jitterMs(); !ok || got < 1 {
+		t.Fatalf("setup: jitter before the gap = %d ms, ok %v; want a measurement", got, ok)
+	}
+
+	// Nothing for longer than the stale limit, with the RTP clock running on.
+	gap := forwardStaleAfter + time.Second
+	base = base.Add(150*20*ms + gap)
+	ts += uint32(int64(gap) * clockRate / int64(time.Second))
+	send(base, ts)
+	if got, ok := jitter.jitterMs(); ok {
+		t.Fatalf("the first packet after a stale gap published %d ms from before the gap", got)
+	}
+
+	// The layer keeps flowing: the next normal window is published again.
+	for i := 1; i <= 100; i++ {
+		send(base.Add(time.Duration(i)*20*ms+time.Duration(i%2)*5*ms), ts+uint32(i*960))
+	}
+	if _, ok := jitter.jitterMs(); !ok {
+		t.Fatal("no jitter measurement after the layer resumed")
+	}
+}

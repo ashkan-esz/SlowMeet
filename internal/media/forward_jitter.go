@@ -74,10 +74,19 @@ func (j *forwardJitter) observe(timestamp uint32, clockRate uint32, now time.Tim
 	// signed timestamp difference survives the 32-bit wrap.
 	difference := now.Sub(j.lastArrival).Seconds() -
 		float64(int32(timestamp-j.lastTimestamp))/float64(clockRate)
+	// Nothing was forwarded for forwardStaleAfter: the window that is closing
+	// describes the stream from before that gap, and publishing it now would
+	// report a minutes-old figure as current (forwardLoss.observe does the
+	// same for its windows).
+	stale := now.Sub(j.lastArrival) >= forwardStaleAfter
 	j.lastTimestamp, j.lastArrival = timestamp, now
 	j.jitter += (math.Abs(difference) - j.jitter) / 16
 	if now.Sub(j.windowStart) >= forwardLossWindow {
-		j.closeWindow()
+		if stale {
+			j.result.Store(0)
+		} else {
+			j.closeWindow()
+		}
 		j.windowStart, j.partialAt = now, now
 		j.windowMax = j.jitter
 		j.windowPackets = 1
