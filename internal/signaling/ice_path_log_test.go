@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,6 +77,37 @@ func TestICEPathLogLevel(t *testing.T) {
 	}
 }
 
+// A relay rotation's flag belongs to the selection the rotation makes. The
+// signaled candidate replacing the prflx remote of an earlier pair can be
+// announced in between, and must leave the flag to the rotation's pair.
+func TestICEPathLogSelectedLeavesRotationToItsOwnPair(t *testing.T) {
+	learned := webrtc.ICEPath{LocalType: "host", RemoteType: "prflx", Protocol: "udp", Family: "ipv4"}
+	signaled := webrtc.ICEPath{LocalType: "host", RemoteType: "host", Protocol: "udp", Family: "ipv4"}
+	rotated := webrtc.ICEPath{LocalType: "host", RemoteType: "relay", Protocol: "udp", Family: "ipv4"}
+	var log icePathLog
+	var rotation atomic.Bool
+	step := func(step string, path webrtc.ICEPath, prflxReplaced bool, want slog.Level, wantRotation bool) {
+		t.Helper()
+		if got := log.selected(path, prflxReplaced, &rotation); got != want {
+			t.Fatalf("%s: logged at %s, want %s", step, got, want)
+		}
+		if got := rotation.Load(); got != wantRotation {
+			t.Fatalf("%s: rotation flag %t after the selection, want %t", step, got, wantRotation)
+		}
+	}
+
+	step("first selection", learned, false, slog.LevelInfo, false)
+	rotation.Store(true)
+	// The remote type changed, so the replacement is an info line of its
+	// own, and the rotation is still waiting for its pair.
+	step("late prflx replacement", signaled, true, slog.LevelInfo, true)
+	step("rotation's selection", rotated, false, slog.LevelDebug, false)
+	// Any other selection takes the flag, as before.
+	rotation.Store(true)
+	step("next rotation's selection", rotated, false, slog.LevelDebug, false)
+	step("unplanned selection", learned, false, slog.LevelInfo, false)
+}
+
 // pathRecords returns the webrtc_path records logged so far.
 func (b *pionLogBuffer) pathRecords() []map[string]any {
 	b.mu.Lock()
@@ -145,9 +177,9 @@ func TestHubLogsSelectedICEPath(t *testing.T) {
 	// is added (RFC 8838, section 11.4; the forked agent's
 	// replaceRemoteInPairs), and that line, at info for the changed remote
 	// type, can come at any time, before or after the rotation's. So any
-	// debug line after before will do: the first selection was at info, and
-	// a replacement is at debug only when it lands after the rotation
-	// request and so is logged as the rotation's selection.
+	// debug line after before will do: a replacement leaves the rotation's
+	// flag to the rotation's own selection (icePathLog.selected), which is
+	// the debug line.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		records := output.pathRecords()
