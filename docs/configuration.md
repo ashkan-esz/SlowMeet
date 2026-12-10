@@ -163,9 +163,15 @@ What to expect from it:
   within 10 seconds, is closed at once and does not count. After a transient
   error while accepting (for example no free file descriptor) the listeners
   retry instead of stopping.
-  Known limit: a connection that completes its handshake but never allocates
-  is not timed out, so idle connections can fill the cap and make new TURN
-  over TCP or TLS clients wait. TURN over UDP and direct calls are unaffected.
+  A connection must also obtain an allocation within 30 seconds of being
+  accepted (for TLS, of finishing its handshake), or it is closed. Binding
+  requests and other frames do not extend that time, so connections opened
+  and left idle cannot fill the cap. A connection that holds an allocation is
+  closed after 61 minutes without a frame (the longest allocation lifetime
+  plus a minute); a browser refreshes far sooner. A connection whose
+  allocation is released (a Refresh with lifetime 0) is back under the
+  30-second limit counted from when it was accepted, which has normally
+  passed, so it closes. TURN over UDP and direct calls are unaffected.
 - **A client that vanishes is given up after a minute.** A phone that left
   Wi-Fi or a laptop that went to sleep does not close its TURN-over-TCP or TLS
   connection. The relay stops waiting once data it sent has gone
@@ -173,6 +179,16 @@ What to expect from it:
   connection slot and the relay port; with the kernel's defaults that took
   ten to fifteen minutes. ICE gives a path up after 30 seconds, so a call on
   such a connection has already moved to new ones.
+- **Media does not pile up on a slow TCP downlink.** On TURN over TCP and
+  TLS the relay lets at most 16 KiB wait unsent in a connection's send buffer
+  (`TCP_NOTSENT_LOWAT`, Linux only). Left to the kernel's defaults that
+  buffer grows to several megabytes, and on a downlink slower than the media
+  sent over it every packet arrives seconds late. Instead, the relay stops
+  reading that allocation's relay socket while the connection is full, and
+  what does not fit in the socket's receive buffer (about 200 KB) is dropped
+  there, so late media is lost instead of delaying everything behind it.
+  Data already sent and awaiting acknowledgement is not limited, so a
+  connection that keeps up loses no throughput.
 - **Stream data is checked before it is processed.** On TURN over TCP and TLS
   the relay reads each frame's type and length itself and hands the TURN
   library whole frames only. A connection that sends anything other than a
@@ -201,7 +217,8 @@ What to expect from it:
 - **Stopping the process disconnects its clients.** On shutdown the relay
   closes its allocations and every open TURN over TCP and TLS connection.
 
-The log line `turn_server_started` lists the bound addresses, the relay
+The log line `turn_server_started` lists the bound addresses, the
+unsent-data limit of stream connections (`stream_notsent_lowat`), the relay
 address, the SFU ports it forwards to, the allocation quota, and whether the
 public address is translated. At startup the relay also warns when `TURN_URLS` cannot lead
 browsers to it: `turn_server_without_urls` when it is empty,
@@ -226,7 +243,17 @@ the open TURN over TCP and TLS connections, to compare with the cap of 1024,
 and `slowmeet_turn_quota_rejections_total`, the allocations refused because
 a participant's credential already held `TURN_SERVER_ALLOCATION_QUOTA`. Each
 refusal is logged as `turn_server_allocation_quota_reached` with
-`LOG_LEVEL=debug`.
+`LOG_LEVEL=debug`. `slowmeet_turn_auth_failures_total` counts the requests
+refused for their credential, by `reason`: `no_expiry` (a username this relay
+did not issue), `expired` (an allocation asked for with a credential older
+than `TURN_CREDENTIAL_TTL`) and `integrity` (a wrong password, or a
+credential made under another `TURN_SHARED_SECRET`). A client's first request, which carries no credential
+yet and is answered with a challenge, is not counted.
+`slowmeet_turn_peer_denied_total` counts the permissions refused because the
+peer is not this server's SFU. Browsers ask for a permission for every
+candidate the SFU offers, so a candidate address the relay does not forward
+to can make it rise during ordinary calls; a steep climb with no calls
+running points to a credential holder trying to relay to other hosts.
 
 To serve TURN over TLS on port 443 next to the HTTPS proxy, put an SNI router
 in front of both and forward the TURN name to `TURN_SERVER_TLS_PORT`; the

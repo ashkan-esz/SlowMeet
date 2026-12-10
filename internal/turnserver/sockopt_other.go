@@ -13,3 +13,6 @@ func udpReadBufferSize(*net.UDPConn) int { return 0 }
 
 // setStreamUserTimeout does nothing on this platform, for the same reason.
 func setStreamUserTimeout(net.Conn, time.Duration) error { return nil }
+
+// setStreamNotSentLowat does nothing on this platform, for the same reason.
+func setStreamNotSentLowat(net.Conn, int) error { return nil }

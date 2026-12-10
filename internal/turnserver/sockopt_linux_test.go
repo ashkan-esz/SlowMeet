@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// userTimeout reads TCP_USER_TIMEOUT from a TCP connection.
-func userTimeout(t *testing.T, conn net.Conn) time.Duration {
+// tcpOption reads an IPPROTO_TCP option from a TCP connection.
+func tcpOption(t *testing.T, conn net.Conn, option int, name string) int {
 	t.Helper()
 	tcp, ok := conn.(*net.TCPConn)
 	if !ok {
@@ -22,18 +22,33 @@ func userTimeout(t *testing.T, conn net.Conn) time.Duration {
 		t.Fatal(err)
 	}
 	var (
-		milliseconds int
-		optionErr    error
+		value     int
+		optionErr error
 	)
 	if err := raw.Control(func(fd uintptr) {
-		milliseconds, optionErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpUserTimeout)
+		value, optionErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, option)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if optionErr != nil {
-		t.Fatalf("read TCP_USER_TIMEOUT: %v", optionErr)
+		t.Fatalf("read %s: %v", name, optionErr)
 	}
-	return time.Duration(milliseconds) * time.Millisecond
+	return value
+}
+
+// userTimeout reads TCP_USER_TIMEOUT from a TCP connection.
+func userTimeout(t *testing.T, conn net.Conn) time.Duration {
+	t.Helper()
+	return time.Duration(tcpOption(t, conn, tcpUserTimeout, "TCP_USER_TIMEOUT")) * time.Millisecond
+}
+
+// notSentLowat reads TCP_NOTSENT_LOWAT from a TCP connection. A socket that
+// was never given one is limited by the net.ipv4.tcp_notsent_lowat sysctl,
+// by default not at all; a plain TCP socket then reads as zero, and one that
+// Go accepted through a Multipath TCP listener has been seen to read as -1.
+func notSentLowat(t *testing.T, conn net.Conn) int {
+	t.Helper()
+	return tcpOption(t, conn, tcpNotSentLowat, "TCP_NOTSENT_LOWAT")
 }
 
 // tcpConnUnder returns the TCP connection inside the wrappers a listener put
@@ -92,8 +107,34 @@ func TestAcceptedStreamConnectionsGiveUpOnAVanishedClient(t *testing.T) {
 	}
 }
 
-func TestRelayStreamConnectionsCarryTheUserTimeout(t *testing.T) {
-	// The same, for the connections a running relay holds: under the
+func TestAcceptedStreamConnectionsBoundUnsentData(t *testing.T) {
+	listener, err := listenStream("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := net.DialTimeout("tcp", listener.Addr().String(), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	accepted, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accepted.Close()
+	if got := notSentLowat(t, accepted); got != streamNotSentLowat {
+		t.Fatalf("an accepted connection queues up to %d unsent bytes, want %d", got, streamNotSentLowat)
+	}
+	// The dialing side keeps the kernel's default: the option comes from the
+	// listener and nowhere else.
+	if got := notSentLowat(t, client); got == streamNotSentLowat {
+		t.Fatalf("a plain connection has TCP_NOTSENT_LOWAT %d, want the kernel's default", got)
+	}
+}
+
+func TestRelayStreamConnectionsCarryTheStreamOptions(t *testing.T) {
+	// The user timeout and the unsent-data limit, for the connections a running relay holds: under the
 	// connection limit, the registry and, for TLS, the handshake.
 	cfg := withTLSListener(t, testConfig(t, 4))
 	server := startRelay(t, cfg)
@@ -106,17 +147,24 @@ func TestRelayStreamConnectionsCarryTheUserTimeout(t *testing.T) {
 			tracked = conn
 		}
 		conns.mu.Unlock()
-		if got := userTimeout(t, tcpConnUnder(t, tracked.Conn)); got != streamUserTimeout {
+		tcp := tcpConnUnder(t, tracked.Conn)
+		if got := userTimeout(t, tcp); got != streamUserTimeout {
 			t.Errorf("a TURN-over-%s connection has a user timeout of %s, want %s", transport, got, streamUserTimeout)
+		}
+		if got := notSentLowat(t, tcp); got != streamNotSentLowat {
+			t.Errorf("a TURN-over-%s connection queues up to %d unsent bytes, want %d", transport, got, streamNotSentLowat)
 		}
 	}
 }
 
-func TestSetStreamUserTimeoutLeavesOtherConnectionsAlone(t *testing.T) {
+func TestStreamOptionsLeaveOtherConnectionsAlone(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
 	defer server.Close()
 	if err := setStreamUserTimeout(server, streamUserTimeout); err != nil {
 		t.Fatalf("setStreamUserTimeout() error = %v for a connection that is not a TCP socket", err)
+	}
+	if err := setStreamNotSentLowat(server, streamNotSentLowat); err != nil {
+		t.Fatalf("setStreamNotSentLowat() error = %v for a connection that is not a TCP socket", err)
 	}
 }

@@ -54,6 +54,15 @@ type TURNStats struct {
 	// QuotaRejections counts the allocations refused since startup because
 	// their credential subject already held its quota.
 	QuotaRejections uint64
+	// AuthFailuresNoExpiry, AuthFailuresExpired and AuthFailuresIntegrity
+	// count the requests refused since startup for their credential, by
+	// reason; see turnserver.Stats.
+	AuthFailuresNoExpiry  uint64
+	AuthFailuresExpired   uint64
+	AuthFailuresIntegrity uint64
+	// PeerDenied counts the permissions refused since startup for a peer
+	// that is not this server's SFU.
+	PeerDenied uint64
 }
 
 // SetTURNStats makes /metrics report the built-in TURN relay's allocations and
@@ -276,6 +285,16 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			// Allocations refused because one participant's credential
 			// already held as many as TURN_SERVER_ALLOCATION_QUOTA allows.
 			buf = appendMetric(buf, "slowmeet_turn_quota_rejections_total", stats.QuotaRejections)
+			// Requests refused for their credential, by a fixed set of
+			// reasons: expired ones are Allocates with a credential older
+			// than TURN_CREDENTIAL_TTL, integrity failures include
+			// credentials made under another TURN_SHARED_SECRET.
+			buf = appendMetric(buf, `slowmeet_turn_auth_failures_total{reason="no_expiry"}`, stats.AuthFailuresNoExpiry)
+			buf = appendMetric(buf, `slowmeet_turn_auth_failures_total{reason="expired"}`, stats.AuthFailuresExpired)
+			buf = appendMetric(buf, `slowmeet_turn_auth_failures_total{reason="integrity"}`, stats.AuthFailuresIntegrity)
+			// Permissions refused for a peer other than the SFU. Browsers ask
+			// for every remote candidate, so it can rise in ordinary calls.
+			buf = appendMetric(buf, "slowmeet_turn_peer_denied_total", stats.PeerDenied)
 		}
 		buf = appendMetric(buf, "slowmeet_connection_failures_total", snapshot.ConnectionFailures)
 		buf = appendMetric(buf, "slowmeet_reconnects_total", snapshot.Reconnects)
