@@ -650,6 +650,27 @@ func (c Config) ServerTURNURLs() []string {
 	return c.EffectiveTURNURLs()
 }
 
+// ServerSTUNURLs returns the STUN URLs the SFU's own peer connections gather
+// server-reflexive candidates from. It is none when ICE_PUBLIC_IP is set: the
+// host candidates already carry that address (peer.go maps it with
+// SetNAT1To1IPs for host candidates only), and a host-only mapping does not
+// stop srflx gathering (third_party/pion-ice/gather.go:326-337). For every
+// STUN URL, local address and gathering, so on every ICE restart and relay
+// rotation, pion-ice would open another socket from the ICE port range, wait
+// up to 5 s on a STUN transaction to the external server, and keep that
+// socket for a srflx candidate that duplicates the public address on another
+// port (gather.go:870-960, agent_config.go:49). Under the relay policy pion
+// gathers relay candidates only (pion/webrtc icegatherer.go:216-217), so the
+// list is unused there either way. A server without a public address may sit
+// behind NAT and keeps the list. Browsers always get every STUN URL from
+// /ice-config.
+func (c Config) ServerSTUNURLs() []string {
+	if c.ICEPublicIP != "" {
+		return nil
+	}
+	return cloneStrings(c.STUNServers)
+}
+
 func (c Config) EffectiveTURNURLs() []string {
 	if len(c.TURNURLs) > 0 {
 		return append([]string(nil), c.TURNURLs...)

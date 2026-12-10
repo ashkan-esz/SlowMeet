@@ -1652,7 +1652,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.router.SetAllowedVideoCodecs(h.Config.Current().EffectiveVideoCodecs())
 		turnUsername, turnPassword := serverTURNCredentials(cfg, participant.ID, time.Now())
 		c.peer, err = webrtc.NewPeerWithTURNURLsAndPortRangeAndPolicyAndPublicIP(
-			cfg.STUNServers, cfg.ServerTURNURLs(), turnUsername, turnPassword,
+			cfg.ServerSTUNURLs(), cfg.ServerTURNURLs(), turnUsername, turnPassword,
 			cfg.ICEUDPPortMin, cfg.ICEUDPPortMax, cfg.ICEIPv4Only, cfg.ICETransportPolicy, cfg.ICEPublicIP,
 		)
 		if err != nil {
@@ -2296,8 +2296,9 @@ func (h *Hub) sendOffer(c *client, iceRestart bool) error {
 // refreshServerICEServers gives the SFU's own peer fresh TURN credentials
 // before an ICE restart. The credentials issued at join expire after
 // TURN_CREDENTIAL_TTL_SECONDS, and the restart gathers relay candidates with
-// whatever the peer holds. A failure is logged; the restart proceeds with the
-// current servers.
+// whatever the peer holds. It uses the server-side STUN and TURN lists, as the
+// join does, so a restart never adds servers the join left out. A failure is
+// logged; the restart proceeds with the current servers.
 func (h *Hub) refreshServerICEServers(c *client) {
 	if c.peer == nil {
 		return
@@ -2309,7 +2310,7 @@ func (h *Hub) refreshServerICEServers(c *client) {
 	h.mu.RUnlock()
 	cfg := h.Config.Current()
 	username, password := serverTURNCredentials(cfg, participantID, time.Now())
-	servers := webrtc.ICEServersFor(cfg.STUNServers, cfg.ServerTURNURLs(), username, password)
+	servers := webrtc.ICEServersFor(cfg.ServerSTUNURLs(), cfg.ServerTURNURLs(), username, password)
 	if err := c.peer.RefreshICEServers(servers); err != nil {
 		h.Logger.Warn("ice_servers_refresh_failed", "participant_id", participantID, "error", err)
 	}
