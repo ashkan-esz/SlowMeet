@@ -74,8 +74,8 @@ assert.match(replaceLocalDevice, /nextTrack\.enabled = microphoneRequested;/,
 // One unusable queued ICE candidate must not abort the offer/answer flush.
 assert.match(appSource, /await Promise\.allSettled\(pendingCandidates\.splice\(0\)\.map\(\(candidate\) =>[\s\S]*?addIceCandidate\(candidate\)\.catch/,
   "queued candidate flushes must tolerate individual failures");
-assert.equal((appSource.match(/Promise\.allSettled\(pendingCandidates/g) || []).length, 2,
-  "both the offer and answer paths must use the tolerant flush");
+assert.equal((appSource.match(/Promise\.allSettled\(pendingCandidates/g) || []).length, 3,
+  "the offer, answer and flushPendingCandidates paths must use the tolerant flush");
 
 // Small bug fixes.
 assert.match(appSource, /isFullscreen \? "Exit full screen" : "Full screen"/,
@@ -132,7 +132,7 @@ assert.match(runDiagnosticsUpdate, /cameraLostSincePreviousSample \+= packetDelt
   "camera layer loss must use each existing RTP stream's interval deltas");
 assert.doesNotMatch(runDiagnosticsUpdate, /cameraLost - previousStats\.cameraLost/,
   "track churn must not turn lifetime camera counters into apparent loss");
-assert.match(appSource, /if \(!diagnostics\.hidden && !diagnostics\.closest\("\[hidden\]"\)\) \{[\s\S]*?diagnostics\.textContent = JSON\.stringify/,
+assert.match(appSource, /if \(diagnosticsDumpVisible\(\)\) \{\s*diagnostics\.textContent = JSON\.stringify/,
   "the diagnostics dump must be skipped while its panel is hidden");
 assert.match(appSource, /function syncConnectionPopoverStats\(\) \{\n  if \(!connectionPopover \|\| connectionPopover\.hidden\) return;/,
   "popover stat mirroring must be skipped while the popover is closed");
@@ -293,7 +293,7 @@ assert.match(setSenderEncodingActiveSource,
 // Video recovery must not be gated on the BWE threshold inside `good`: at the
 // floor profile, recovered loss/RTT/jitter are enough.
 const adaptationTick = slice(appSource, "const { poor, good, transportHealthy } = networkCondition;",
-  "} else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable))");
+  "} else if (!critical && videoSuspended && !audioOnly?.checked && shouldRecoverVideo(recoverySamples, recoverable))");
 assert.match(adaptationTick,
   /const atFloorProfile = isAdaptiveProfile\(\) && adaptationLevel === 0;/,
   "the floor profile must be detected for ungated video recovery");

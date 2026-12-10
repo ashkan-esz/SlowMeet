@@ -2466,6 +2466,28 @@ const connectionMetrics = {
   incomingScreenFps: null,
   reconnects: 0
 };
+// Meeting-scoped metrics: the reconnect count and the last meeting's format and
+// rate samples must not show in the next meeting joined from the same tab.
+function resetMeetingConnectionMetrics() {
+  Object.assign(connectionMetrics, {
+    reconnects: 0,
+    incomingCameraResolution: null,
+    incomingCameraFps: null,
+    incomingScreenResolution: null,
+    incomingScreenFps: null,
+    rttMs: null,
+    jitterMs: null,
+    packetLossPct: null,
+    incomingVideoKbps: null,
+    outgoingVideoKbps: null,
+    incomingAudioKbps: null,
+    outgoingAudioKbps: null,
+    availableOutgoingKbps: null,
+    icePath: null,
+    lastSampleAt: null
+  });
+  updateConnectionMetrics({});
+}
 let adaptationLevel = 2;
 let poorSamples = 0;
 let goodSamples = 0;
@@ -3184,6 +3206,17 @@ function filteredICEServers(methodID) {
   return window.SlowMeetConnectionMethods.filterICEServers(iceServers, methodID);
 }
 const pendingCandidates = [];
+// Adds the candidates queued while remoteDescriptionSet was false. Every
+// path that restores remoteDescriptionSet after a rolled-back or failed offer
+// must call this, or candidates that arrived during the window stay queued
+// until the next server offer.
+async function flushPendingCandidates(targetPeer) {
+  if (!remoteDescriptionSet) return;
+  await Promise.allSettled(pendingCandidates.splice(0).map((candidate) =>
+    targetPeer.addIceCandidate(candidate).catch((error) => {
+      console.warn("Dropping unusable queued ICE candidate", error);
+    })));
+}
 const participantElements = new Map();
 const participantRemovalTimers = new Map();
 const remoteAudioElements = new Set();
@@ -4917,13 +4950,26 @@ function resetSpeakerDetection() {
     audioContext = undefined;
   }
 }
+// The latest stats sample, kept by reference so Copy diagnostics is never
+// stale even while the settings dump is not being rendered.
+let latestDiagnosticValues = null;
+// The dump is read only from the open Diagnostics group in the open settings
+// panel. A collapsed group or a closed sidebar means nobody can see it.
+function diagnosticsDumpVisible() {
+  return meetingViewState.openPanel === "settings" &&
+    meeting.classList.contains("sidebar-open") &&
+    diagnostics.closest("details")?.open === true &&
+    !diagnostics.closest("[hidden]");
+}
 function diagnosticCopyPayload() {
-  let current = diagnostics.textContent || "";
-  try {
-    current = JSON.parse(current);
-  } catch (_) {}
+  const current = latestDiagnosticValues ?? (diagnostics.textContent || "");
   return JSON.stringify({ current, recentSamples: connectionDiagnosticHistory }, null, 2);
 }
+diagnostics.closest("details")?.addEventListener("toggle", () => {
+  if (latestDiagnosticValues && diagnosticsDumpVisible()) {
+    diagnostics.textContent = JSON.stringify(latestDiagnosticValues, null, 2);
+  }
+});
 
 copyDiagnostics.addEventListener("click", async () => {
   try {
@@ -5343,6 +5389,7 @@ function connectSocket(name, password) {
           if (rejectedPeer.signalingState === "have-local-offer") {
             await rejectedPeer.setLocalDescription({ type: "rollback" }).catch(() => {});
             remoteDescriptionSet = Boolean(rejectedPeer.remoteDescription);
+            await flushPendingCandidates(rejectedPeer);
           }
           if (routing.offerRetry) {
             // Keep the batch queued for the retry timer below instead of failing it.
@@ -5796,6 +5843,7 @@ async function startWebRTC() {
           await currentPeer.setLocalDescription({ type: "rollback" }).catch(() => {});
         }
         remoteDescriptionSet = previousRemoteDescriptionSet;
+        await flushPendingCandidates(currentPeer);
         throw error;
       }
       return true;
@@ -6092,9 +6140,18 @@ function connectionMethodFailureMessage() {
   return `The ${label} connection failed. Retry or choose another method in Settings.`;
 }
 
+// The peer whose connected-side UI (tile connection state, quality reset,
+// "Connected" chip) is already applied. A rotation's ICE restart answer
+// reaches the connected branch on a peer that never left "connected"; those
+// side effects must not run again, or every remote quality badge is blanked
+// and a measured fair or poor chip is overwritten each restart.
+let connectedUIPeer = null;
+
 function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
   if (!isCurrentWebRTC(generation, targetPeer, targetSocket) || targetPeer.connectionState === "closed") return;
   if (isPeerConnectionConnected(targetPeer)) {
+    const connectedUIChanged = connectedUIPeer !== targetPeer;
+    connectedUIPeer = targetPeer;
     clearTimeout(directPathWatchdogTimer);
     directPathWatchdogTimer = undefined;
     hidePathFallbackBanner();
@@ -6112,14 +6169,17 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
     restartRequested = false;
     iceRestartAttempts = 0;
     reconnectAttempts = 0;
-    setConnection("good", "Connected");
-    setParticipantConnectionState("connected");
+    if (connectedUIChanged) {
+      setConnection("good", "Connected");
+      setParticipantConnectionState("connected");
+    }
     status.textContent = "Connected";
     statusRouter?.clear("recovery");
     return;
   }
 
   if (targetPeer.connectionState === "failed" || targetPeer.iceConnectionState === "failed") {
+    connectedUIPeer = null;
     clearTimeout(iceDisconnectRestartTimer);
     iceDisconnectRestartTimer = undefined;
     noteDirectLedDisconnectEpisode(targetPeer, targetSocket, generation);
@@ -6137,6 +6197,7 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
   }
 
   if (targetPeer.connectionState === "disconnected" || targetPeer.iceConnectionState === "disconnected") {
+    connectedUIPeer = null;
     setConnection("fair", "Reconnecting");
     setParticipantConnectionState("disconnected");
     status.textContent = restartRequested ? "Restarting media..." : "Reconnecting media...";
@@ -6151,6 +6212,7 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
     return;
   }
 
+  connectedUIPeer = null;
   setConnection("", "Connecting");
   status.textContent = restartRequested ? "Restarting media..." : "Connecting media...";
 }
@@ -7579,7 +7641,11 @@ async function runDiagnosticsUpdate() {
       addChatSystem("Auto quality dropped to audio only");
       showToast("Your video paused to protect audio");
     }
-  } else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable)) {
+  } else if (!critical && videoSuspended && !audioOnly?.checked && shouldRecoverVideo(recoverySamples, recoverable)) {
+    // Audio-only keeps the camera off on purpose (setVideoSending(true) would
+    // leave it off again); recovering here only rewrote the sender and sent a
+    // room-wide media_state every few samples. Leaving audio-only resumes the
+    // camera through its own change handler.
     recoverySamples = 0;
     await setVideoSending(true);
   }
@@ -7664,7 +7730,8 @@ async function runDiagnosticsUpdate() {
   // The pretty-printed diagnostics dump is only consumed by the settings
   // panel; skip the serialization when it cannot be seen. The network_state
   // report below always runs because adaptation depends on it.
-  if (!diagnostics.hidden && !diagnostics.closest("[hidden]")) {
+  latestDiagnosticValues = values;
+  if (diagnosticsDumpVisible()) {
     diagnostics.textContent = JSON.stringify(values, null, 2);
   }
   if (socket?.readyState === WebSocket.OPEN && localParticipantID) {
@@ -9234,6 +9301,7 @@ leave.addEventListener("click", () => {
   remoteTrackMemory?.clear();
   clearInterval(statsTimer);
   stopRelayRotation();
+  resetMeetingConnectionMetrics();
   if (socket?.readyState === WebSocket.OPEN && localParticipantID) {
     socket.send(JSON.stringify({
       version: 1, type: "leave", participant_id: localParticipantID
@@ -9348,6 +9416,7 @@ leave.addEventListener("click", () => {
   pendingConnectionLevel = "";
   pendingConnectionSamples = 0;
   connectionDiagnosticHistory.splice(0);
+  latestDiagnosticValues = null;
   diagnostics.textContent = "Waiting for media statistics…";
   if (settingsPreview) {
     settingsPreview.srcObject = null;

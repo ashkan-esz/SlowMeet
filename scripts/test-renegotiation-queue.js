@@ -316,8 +316,8 @@ async function run() {
   assert.ok(socketOpenHandler.length > 0, "the socket open handler must be found");
   assert.doesNotMatch(socketOpenHandler, /reconnectAttempts = 0;/,
     "opening the signaling socket must not clear the reconnect attempt count");
-  assert.match(appSource, /iceRestartAttempts = 0;\s*reconnectAttempts = 0;\s*setConnection\("good", "Connected"\);/,
-    "the reconnect attempt count clears once media is connected");
+  assert.match(appSource, /iceRestartAttempts = 0;\s*reconnectAttempts = 0;\s*(?:\S[^\n]*\n\s*){0,12}?if \(connectedUIChanged\) \{\s*setConnection\("good", "Connected"\);/,
+    "the reconnect attempt count clears once media is connected, before the connected-side UI");
   assert.match(appSource, /const iceRestartRetryDelayMs = 5000;/,
     "without relay candidates the delayed restart keeps the 5s cadence");
   assert.match(appSource, /const iceRestartRelayGraceDelayMs = 12000;/,
