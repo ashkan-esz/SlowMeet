@@ -3505,15 +3505,26 @@ function localCameraFacing() {
   return cameraFlip.cameraFacing(localCameraTrack?.getSettings?.().facingMode);
 }
 
+// Whether a front/back switch is offered now: a touch device with more than
+// one camera, the camera on, no share in the way. Shared by the self-view
+// button and holding the camera button.
+function canFlipCamera() {
+  const cameraLive = Boolean(localCameraTrack && localCameraTrack.readyState === "live");
+  const sharing = Boolean(screenShareStartPromise || screenStream || screenShareStopPromise);
+  return Boolean(touchPrimaryQuery?.matches) && videoInputCount > 1 && !meeting.hidden &&
+    Boolean(peer) && cameraLive && cameraRequested && !audioOnly?.checked && !sharing;
+}
+
 function updateFlipCameraButton() {
   if (!flipCameraButton) return;
   const flipping = Boolean(cameraFlipOperation);
-  const cameraLive = Boolean(localCameraTrack && localCameraTrack.readyState === "live");
-  const sharing = Boolean(screenShareStartPromise || screenStream || screenShareStopPromise);
+  // The button lives on the self-view tile. Tiles are rebuilt on rejoin, so
+  // it follows the current local tile rather than being created with it.
+  const localStage = participantElements.get(localParticipantID)?.video?.parentElement;
+  if (localStage && flipCameraButton.parentElement !== localStage) localStage.append(flipCameraButton);
   // A flip in progress keeps the button up even while the old camera is
   // released, so it does not blink out under the user's finger.
-  const visible = flipping || (Boolean(touchPrimaryQuery?.matches) && videoInputCount > 1 &&
-    !meeting.hidden && Boolean(peer) && cameraLive && cameraRequested && !audioOnly?.checked && !sharing);
+  const visible = Boolean(localStage) && (flipping || canFlipCamera());
   if (flipCameraButton.hidden === visible) flipCameraButton.hidden = !visible;
   const busy = flipping || Boolean(cameraOperation);
   flipCameraButton.classList.toggle("is-pending", flipping);
@@ -3532,7 +3543,17 @@ function updateFlipCameraButton() {
 function flipCamera() {
   if (cameraFlipOperation || cameraOperation) return cameraFlipOperation || cameraOperation;
   const operation = flipCameraOnce()
-    .catch((error) => { showToast(mediaAccessMessage("video", error)); })
+    .catch((error) => {
+      if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
+        showToast(mediaAccessMessage("video", error));
+        return;
+      }
+      // A busy camera here is the phone still switching, not another app,
+      // so the generic "close other apps" advice would mislead.
+      showToast(localCameraTrack?.readyState === "live"
+        ? "Could not switch cameras. Try again in a moment."
+        : "Could not switch cameras. Turn the camera on again in a moment.");
+    })
     .finally(() => {
       if (cameraFlipOperation === operation) cameraFlipOperation = undefined;
       updateFlipCameraButton();
@@ -3561,60 +3582,59 @@ async function flipCameraOnce() {
     showToast("No other camera was found.");
     return;
   }
-  // sameCall: the capture being replaced is still this call's camera.
-  // stillCurrent adds that the camera is still wanted and no share is
-  // starting. Until the old camera is released a flip gives up as soon as
-  // stillCurrent fails, leaving the old camera untouched; once released, the
-  // old track is dead, so for the same call a capture must still be put in
-  // its place (parked when the camera is no longer wanted) or the camera
-  // turned off, never left on the stopped track.
+  // sameCall: the capture being replaced is still this call's camera. Once
+  // the old camera is released its track is dead, so for the same call a
+  // capture must be put in its place (parked when the camera is no longer
+  // wanted) or the camera turned off, never left on the stopped track.
   const sameCall = () => peer === targetPeer && localStream === targetLocalStream &&
     localCameraTrack === previousTrack && !meeting.hidden;
-  const stillCurrent = () => sameCall() && cameraRequested &&
-    !(screenShareStartPromise || screenStream || screenShareStopPromise);
+  if (!cameraRequested || screenShareStartPromise || screenStream || screenShareStopPromise) return;
   const capture = (selector) => navigator.mediaDevices.getUserMedia({ video: { ...cameraConstraints, ...selector } });
-  let released = false;
+  // Opens a camera, waiting out a busy one: after its track stops, a phone's
+  // camera can refuse to open for a moment while the hardware closes.
+  const captureWhenFree = async (selector) => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await capture(selector);
+      } catch (error) {
+        const delay = cameraFlip.BUSY_RETRY_DELAYS_MS[attempt];
+        if (!cameraFlip.isCameraBusyError(error) || delay === undefined || !sameCall()) throw error;
+        await waitForCameraRetry(delay);
+        if (!sameCall()) throw error;
+      }
+    }
+  };
+  // Release first. Android opens one camera at a time: asking for the other
+  // camera while this one is open fails, and the failed open can keep the
+  // camera busy for a while after. The picture freezes for the moment the
+  // switch takes.
+  previousTrack.stop();
   let stream;
   let lastError;
   for (const candidate of candidates) {
-    if (!stillCurrent()) {
-      if (!released) return;
-      break;
-    }
+    if (!sameCall()) break;
     try {
-      stream = await capture(candidate);
+      stream = await captureWhenFree(candidate);
+      break;
     } catch (error) {
       lastError = error;
-      if (!released && cameraFlip.isCameraBusyError(error) && stillCurrent()) {
-        // Many Android phones open one camera at a time: free the current
-        // one and ask again. The picture freezes for the moment this takes.
-        released = true;
-        previousTrack.stop();
-        try {
-          stream = await capture(candidate);
-        } catch (retryError) {
-          lastError = retryError;
-        }
-      }
+      if (error?.name === "NotAllowedError" || error?.name === "SecurityError") break;
     }
-    if (stream) break;
   }
-  const canAdopt = released ? sameCall : stillCurrent;
-  if (stream && await adoptFlippedCamera(stream, previousTrack, previousStream, targetPeer, targetLocalStream, canAdopt)) {
+  if (stream && await adoptFlippedCamera(stream, previousTrack, previousStream, targetPeer, targetLocalStream, sameCall)) {
     return;
   }
-  if (!released || !sameCall()) {
+  if (!sameCall()) {
     if (stream) return;
     throw lastError || new Error("camera is unavailable");
   }
-  // The old camera was given up for a switch that failed: reopen it, or turn
-  // the camera off if even that fails, so the tile is never left on a dead
-  // capture.
+  // The switch failed: reopen the old camera, or turn the camera off if even
+  // that fails, so the tile is never left on a dead capture.
   const restore = previousSettings.deviceId
     ? { deviceId: { exact: previousSettings.deviceId } }
     : (cameraFlip.cameraFacing(previousSettings.facingMode)
       ? { facingMode: { exact: previousSettings.facingMode } } : {});
-  const restored = await capture(restore).catch(() => undefined);
+  const restored = await captureWhenFree(restore).catch(() => undefined);
   const reopened = restored &&
     await adoptFlippedCamera(restored, previousTrack, previousStream, targetPeer, targetLocalStream, sameCall);
   // force: the camera may already count as off (Protect audio turned on
@@ -3828,7 +3848,7 @@ function waitForCameraRetry(delayMs) {
 
 async function enableCamera() {
   let lastError;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; ; attempt += 1) {
     try {
       return await enableCameraOnce();
     } catch (error) {
@@ -3836,7 +3856,14 @@ async function enableCamera() {
       if (localCameraTrack || localCameraStream || cameraSender) {
         await disableCamera().catch(() => {});
       }
-      if (attempt < 2) await waitForCameraRetry(100 * (attempt + 1));
+      // A busy camera on a phone is often still closing (just turned off,
+      // or just switched): it gets the longer camera-switch waits, about
+      // three seconds in all, instead of two short retries.
+      const delay = cameraFlip.isCameraBusyError(error)
+        ? cameraFlip.BUSY_RETRY_DELAYS_MS[attempt]
+        : (attempt < 2 ? 100 * (attempt + 1) : undefined);
+      if (delay === undefined) break;
+      await waitForCameraRetry(delay);
     }
   }
   throw lastError || new Error("camera is unavailable");
@@ -9073,13 +9100,75 @@ raiseHand?.addEventListener("click", () => {
   sendHandState(local?.item.dataset.handRaised !== "true");
 });
 
-flipCameraButton?.addEventListener("click", () => {
+flipCameraButton?.addEventListener("click", (event) => {
+  // The tile around it must not treat the tap as its own.
+  event.stopPropagation();
   audioContext?.resume().catch(() => {});
   void flipCamera();
 });
 touchPrimaryQuery?.addEventListener?.("change", updateFlipCameraButton);
 
-camera.addEventListener("click", async () => {
+// Holding the camera button switches cameras, a shortcut beside the
+// self-view button. A hold shorter than this is an ordinary tap (camera
+// on/off); a finger that slides away cancels the hold.
+const cameraLongPressMs = 500;
+const cameraLongPressSlopPx = 12;
+let cameraLongPress;
+let cameraLongPressFired = false;
+
+function cancelCameraLongPress() {
+  if (cameraLongPress) clearTimeout(cameraLongPress.timer);
+  cameraLongPress = undefined;
+}
+
+function fireCameraLongPress(press) {
+  if (cameraLongPress !== press) return;
+  cancelCameraLongPress();
+  if (!canFlipCamera()) return;
+  // The click that follows the release must not also turn the camera off.
+  cameraLongPressFired = true;
+  navigator.vibrate?.(15);
+  audioContext?.resume().catch(() => {});
+  void flipCamera();
+}
+
+camera.addEventListener("pointerdown", (event) => {
+  cancelCameraLongPress();
+  cameraLongPressFired = false;
+  if (event.button !== 0 || !canFlipCamera() || cameraFlipOperation || cameraOperation) return;
+  const press = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+  press.timer = setTimeout(() => fireCameraLongPress(press), cameraLongPressMs);
+  cameraLongPress = press;
+});
+camera.addEventListener("pointermove", (event) => {
+  if (!cameraLongPress || event.pointerId !== cameraLongPress.pointerId) return;
+  if (Math.hypot(event.clientX - cameraLongPress.x, event.clientY - cameraLongPress.y) > cameraLongPressSlopPx) {
+    cancelCameraLongPress();
+  }
+});
+camera.addEventListener("pointerup", () => {
+  cancelCameraLongPress();
+  // A release after a hold may send no click at all (Android after a long
+  // press), so the guard expires instead of swallowing the next tap.
+  if (cameraLongPressFired) setTimeout(() => { cameraLongPressFired = false; }, 350);
+});
+for (const type of ["pointercancel", "pointerleave"]) {
+  camera.addEventListener(type, cancelCameraLongPress);
+}
+// Android's own long press opens a context menu at about the same moment:
+// the hold is ours, so that counts as the hold completing.
+camera.addEventListener("contextmenu", (event) => {
+  if (!cameraLongPress && !cameraLongPressFired) return;
+  event.preventDefault();
+  if (cameraLongPress) fireCameraLongPress(cameraLongPress);
+});
+
+camera.addEventListener("click", async (event) => {
+  if (cameraLongPressFired) {
+    cameraLongPressFired = false;
+    event.preventDefault();
+    return;
+  }
   audioContext?.resume().catch(() => {});
   const cameraOn = camera.getAttribute("aria-pressed") === "true";
   const requestedTarget = !(cameraRequestedTarget ?? cameraOn);

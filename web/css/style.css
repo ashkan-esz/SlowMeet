@@ -2281,45 +2281,6 @@ body { overflow-x: hidden; }
 
 /* Meeting surface corrections: stable status chrome, screen-share ownership, and rail spacing. */
 .meeting-header-actions { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-/* Front/back camera switch: shown only on touch devices with two cameras. */
-.flip-camera {
-  display: inline-grid;
-  flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
-  place-items: center;
-  padding: 0;
-  color: var(--lm-text);
-  background: var(--lm-surface-2);
-  border: 1px solid var(--lm-border);
-  border-radius: 12px;
-  cursor: pointer;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-  transition: border-color 120ms ease, background-color 120ms ease, transform 120ms ease;
-}
-.flip-camera[hidden] { display: none; }
-.flip-camera svg { width: 20px; height: 20px; }
-.flip-camera:hover { border-color: var(--lm-accent); }
-.flip-camera:active { transform: scale(.94); }
-.flip-camera:focus-visible { outline: 2px solid var(--lm-focus, var(--focus)); outline-offset: 2px; }
-.flip-camera.is-pending { color: var(--lm-accent); }
-.flip-camera.is-pending svg { animation: flip-camera-turn 700ms ease-in-out infinite; }
-@keyframes flip-camera-turn { to { transform: rotate(180deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .flip-camera { transition: none; }
-  .flip-camera.is-pending svg { animation: none; }
-}
-/* The phone header is 44px tall: a 36px button keeps a margin around it. On
-   the narrowest phones the participant count gives way so the room title
-   stays readable next to the button. */
-@media (max-width: 700px) {
-  .flip-camera { width: 36px; height: 36px; min-height: 36px; border-radius: 10px; }
-  .flip-camera svg { width: 18px; height: 18px; }
-}
-@media (max-width: 359px) {
-  .meeting-header:has(.flip-camera:not([hidden])) .room-meta { display: none; }
-}
 .connection {
   min-width: 132px;
   max-width: none;
@@ -5098,4 +5059,49 @@ html:has(body.admin-page) { background: #0b1118; scroll-padding: 1rem 0 5.5rem; 
 @media (max-width: 700px) {
   /* Chat header: title and close button on one centred line. */
   .chat-rail .rail-header { align-items: center; padding-block: 10px; }
+}
+
+/* Front/back camera switch on the self-view tile, for touch devices with two
+   cameras while the camera is on (app.js updateFlipCameraButton moves it into
+   the local tile). Bottom right is free of the name label and the corner
+   chips; holding the camera button switches cameras too. */
+.participant-flip-camera {
+  position: absolute;
+  inset-block-end: 10px;
+  inset-inline-end: 10px;
+  z-index: 5;
+  display: grid;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  place-items: center;
+  padding: 0;
+  color: #fff;
+  background: rgba(13, 16, 20, .72);
+  border: 1px solid rgba(255, 255, 255, .16);
+  border-radius: 999px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .35);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+.participant-flip-camera[hidden] { display: none; }
+.participant-flip-camera svg { width: 19px; height: 19px; }
+.participant-flip-camera:active { transform: scale(.92); }
+.participant-flip-camera:focus-visible { outline: 2px solid var(--lm-focus, var(--focus)); outline-offset: 2px; }
+.participant-flip-camera.is-pending { color: var(--lm-accent); }
+.participant-flip-camera.is-pending svg { animation: flip-camera-turn 700ms ease-in-out infinite; }
+@keyframes flip-camera-turn { to { transform: rotate(180deg); } }
+/* The name label leaves room for the button beside it. */
+#meeting-layout-host .participant-tile:has(.participant-flip-camera:not([hidden])) .participant-meta {
+  max-width: calc(100% - 76px);
+}
+/* Holding the camera button switches cameras: no text selection, callout or
+   context menu on the hold. */
+#camera { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+@media (prefers-reduced-motion: reduce) {
+  .participant-flip-camera { transition: none; }
+  .participant-flip-camera.is-pending svg { animation: none; }
 }

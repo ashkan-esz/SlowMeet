@@ -82,5 +82,11 @@
     return name === "NotReadableError" || name === "TrackStartError" || name === "AbortError";
   }
 
-  return { cameraFacing, shouldMirror, flipCandidates, flipLabel, isCameraBusyError, USER, ENVIRONMENT };
+  // Waits before each new attempt to open a camera that reported busy. A
+  // phone's camera keeps the hardware for a moment after its track stops
+  // (Android closes it asynchronously), so the first tries after a release
+  // can fail; about three seconds in all covers a slow close.
+  const BUSY_RETRY_DELAYS_MS = Object.freeze([250, 500, 1000, 1500]);
+
+  return { cameraFacing, shouldMirror, flipCandidates, flipLabel, isCameraBusyError, BUSY_RETRY_DELAYS_MS, USER, ENVIRONMENT };
 });

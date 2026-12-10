@@ -108,7 +108,6 @@
           </div>
         </div>
         <div class="meeting-header-actions">
-          <button id="flip-camera" class="flip-camera" type="button" aria-label="Switch camera" title="Switch camera" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></svg></button>
           <button id="connection" class="network-chip connection" type="button" aria-label="Connection status: Connecting" aria-controls="connection-popover" aria-haspopup="dialog" aria-expanded="false">
             <span class="network-chip__icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="currentColor"><rect class="network-chip__bar" x="1" y="10" width="2.6" height="4" rx="1.1"/><rect class="network-chip__bar" x="4.8" y="7.5" width="2.6" height="6.5" rx="1.1"/><rect class="network-chip__bar" x="8.6" y="5" width="2.6" height="9" rx="1.1"/><rect class="network-chip__bar" x="12.4" y="2" width="2.6" height="12" rx="1.1"/></svg></span><span class="network-chip__copy"><span data-network-label role="status" aria-live="polite">Connecting</span></span>
           </button>
@@ -284,6 +283,8 @@
         <button id="sidebar-backdrop" class="sidebar-backdrop" type="button" tabindex="-1" aria-label="Close meeting controls" hidden></button>
       </div>
 
+      <!-- Moved onto the self-view tile by app.js (updateFlipCameraButton). -->
+      <button id="flip-camera" class="participant-flip-camera" type="button" aria-label="Switch camera" title="Switch camera" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></svg></button>
       <nav class="controls meeting-toolbar" aria-label="Meeting controls">
         <div class="toolbar-primary">
           <div class="control-group">

@@ -438,7 +438,8 @@ for (const behavior of [
 if (!appSource.includes('item.classList.toggle("is-poor-connection", normalized === "poor")') ||
     !appSource.includes('debugPoorConnection') ||
     !appSource.includes('cameraOperation') ||
-    !appSource.includes('for (let attempt = 0; attempt < 3; attempt += 1)')) {
+    !appSource.includes(': (attempt < 2 ? 100 * (attempt + 1) : undefined);') ||
+    !appSource.includes('? cameraFlip.BUSY_RETRY_DELAYS_MS[attempt]')) {
   throw new Error("media and poor-connection state handling is missing");
 }
 if (!indexSource.includes('data-network-label') || !indexSource.includes('id="chat-rail"')) {

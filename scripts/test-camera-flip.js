@@ -70,6 +70,13 @@ for (const name of ["NotAllowedError", "NotFoundError", "OverconstrainedError"])
   assert.equal(isCameraBusyError({ name }), false, name);
 }
 assert.equal(isCameraBusyError(undefined), false);
+
+// A busy camera is retried with growing waits, a few seconds in all.
+const delays = cameraFlip.BUSY_RETRY_DELAYS_MS;
+assert.ok(Object.isFrozen(delays));
+assert.ok(delays.every((delay, index) => index === 0 || delay > delays[index - 1]), "waits grow");
+const totalWait = delays.reduce((sum, delay) => sum + delay, 0);
+assert.ok(totalWait >= 2000 && totalWait <= 5000, `total wait ${totalWait} ms`);
 assert.equal(isCameraBusyError("NotReadableError"), false);
 
 // The browser build exposes the same API under window.SlowMeetCameraFlip.
@@ -94,10 +101,38 @@ assert.match(appSource, /operation = \(cameraFlipOperation \|\| Promise\.resolve
   "camera on/off waits for a flip in progress");
 assert.match(appSource, /video_paused: element\.item\.dataset\.camera === "paused",[\s\S]{0,120}video_facing: element\.cameraFacing/,
   "the connection-state replay of a tile's media state keeps its facing");
-assert.match(appSource, /const canAdopt = released \? sameCall : stillCurrent;/,
-  "once the old camera is released, a capture is adopted for the same call even if the camera was turned off meanwhile");
+const flipSource = appSource.slice(appSource.indexOf("async function flipCameraOnce("),
+  appSource.indexOf("function watchLocalCameraEnded("));
+assert.ok(flipSource.indexOf("previousTrack.stop();") >= 0 &&
+  flipSource.indexOf("previousTrack.stop();") < flipSource.indexOf("captureWhenFree(candidate)"),
+  "Android opens one camera at a time: the old camera is released before the other one is opened");
+assert.doesNotMatch(flipSource, /await capture\(candidate\)/,
+  "every flip capture waits out a camera that is still closing");
+assert.match(flipSource, /const restored = await captureWhenFree\(restore\)/,
+  "reopening the old camera also waits out a busy camera");
+assert.match(flipSource, /adoptFlippedCamera\(stream, previousTrack, previousStream, targetPeer, targetLocalStream, sameCall\)/,
+  "a capture is adopted for the same call even if the camera was turned off meanwhile");
+assert.match(appSource, /const delay = cameraFlip\.isCameraBusyError\(error\)\s*\? cameraFlip\.BUSY_RETRY_DELAYS_MS\[attempt\]/,
+  "turning the camera on waits out a busy camera longer than other errors");
 assert.match(appSource, /if \(!reopened && sameCall\(\)\) void requestCameraState\(false, \{ force: true \}\);/,
   "a failed restore turns the camera off only for the same call, and detaches the dead track");
+// The switch sits on the self-view tile, not in the header, and holding the
+// camera button switches cameras without also toggling the camera.
+assert.doesNotMatch(indexSource.slice(indexSource.indexOf('<header class="meeting-header">'),
+  indexSource.indexOf("</header>", indexSource.indexOf('<header class="meeting-header">'))), /flip-camera/,
+  "the header no longer holds the switch");
+assert.match(appSource, /if \(localStage && flipCameraButton\.parentElement !== localStage\) localStage\.append\(flipCameraButton\);/,
+  "the switch follows the current self-view tile");
+assert.match(appSource, /const visible = Boolean\(localStage\) && \(flipping \|\| canFlipCamera\(\)\);/);
+assert.match(appSource, /press\.timer = setTimeout\(\(\) => fireCameraLongPress\(press\), cameraLongPressMs\);/,
+  "holding the camera button starts a switch");
+assert.match(appSource, /camera\.addEventListener\("click", async \(event\) => \{\s*if \(cameraLongPressFired\) \{\s*cameraLongPressFired = false;\s*event\.preventDefault\(\);\s*return;/,
+  "the click after a hold does not turn the camera off");
+assert.match(appSource, /function fireCameraLongPress\(press\) \{[\s\S]{0,200}if \(!canFlipCamera\(\)\) return;/,
+  "a hold only switches when a switch is offered");
+const styleSource = fs.readFileSync(path.join(__dirname, "../web/css/style.css"), "utf8");
+assert.match(styleSource, /#camera \{ -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; \}/);
+assert.doesNotMatch(styleSource, /\.flip-camera\b/, "the header button styles are gone");
 assert.match(appSource, /watchLocalCameraEnded\(track\);\s*\/\/ Camera permission is now granted/,
   "a camera ended by the OS refreshes the controls");
 
