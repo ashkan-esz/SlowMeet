@@ -2884,7 +2884,7 @@ func (r *Router) forwardVideoFrames(pub *publication, frames <-chan videoFrame, 
 					// packet; only the main forward path describes the stream
 					// every receiver gets.
 					pub.forwardLoss.observe(packet.SequenceNumber, now)
-					pub.forwardJitter.observe(packet.Timestamp, pub.codec.ClockRate, now)
+					pub.forwardJitter.observePacket(packet.SequenceNumber, packet.Timestamp, pub.codec.ClockRate, now)
 				}
 				peak := 0
 				observed := false
