@@ -5115,8 +5115,9 @@ document.addEventListener("visibilitychange", () => {
   const activeMethod = connectionMethod;
   const sessionToken = meeting.hidden ? undefined : reconnectToken;
   refreshICEConfig(sessionToken).then((refreshed) => {
-    if (!refreshed) return;
-    if (!meeting.hidden && !connectionMethodOptions.get(activeMethod)?.enabled) {
+    // The roster timer was stopped on hide, so it is re-armed here even when
+    // the ICE refresh failed or was superseded; otherwise it stays frozen.
+    if (refreshed && !meeting.hidden && !connectionMethodOptions.get(activeMethod)?.enabled) {
       connectionMethod = activeMethod;
       selectConnectionMethod("auto");
     }

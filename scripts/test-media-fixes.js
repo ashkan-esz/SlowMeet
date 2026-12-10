@@ -593,6 +593,12 @@ assert.doesNotMatch(appSource, /enableAudio\.hidden = blocked \|\| remoteAudioEl
 // and resolve the camera's values.
 assert.match(appSource, /resolveVideoProfile\(profile\.value, screenStream, \{ forScreen: true \}\)/,
   "the Automatic screen rows must pass forScreen explicitly");
+
+// The join-page roster must be re-armed on show even when the ICE refresh
+// fails; an early return on !refreshed froze the list (item 28).
+assert.doesNotMatch(appSource, /if \(!refreshed\) return;/,
+  "a failed ICE refresh must not skip the roster refresh on tab show");
+assert.match(appSource, /if \(!welcomeGrid\.hidden\) refreshRoomRoster\(\);\n  \}\);\nrefreshRoomRoster\(\);/);
 assert.match(appSource, /function resolveVideoProfile\(name, targetStream = localStream, \{ forScreen = targetStream === screenStream \} = \{\}\)/);
 
 
