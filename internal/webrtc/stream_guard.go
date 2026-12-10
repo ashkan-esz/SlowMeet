@@ -4,7 +4,9 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/transport/v5/packetio"
 )
 
@@ -23,6 +25,14 @@ import (
 // dropped. The library offers one place that sees every such stream: the
 // buffer factory it asks for each new read stream. The guard below is that
 // factory.
+//
+// Of the RTCP read streams, the server reads only those of the ids it sends
+// on (the router relays each sender's RTCP). The rest, on the participant's
+// own ids and on ids nobody negotiated, are never read (nothing calls
+// ReadRTCP on a receiver; docs/network-testing.md lists draining them as
+// tried and removed), so the guard gives them a buffer that keeps nothing.
+// Should receiver RTCP ever be read (ReadSimulcastRTCP for the publisher's
+// round trip time), those ids need real buffers again.
 
 // maxRTPReadStreams is how many RTP read streams one peer may hold at once.
 // A browser receives on one per stream it sends: audio, three camera layers
@@ -45,12 +55,13 @@ const maxRTPReadStreams = 256
 const maxRTCPReadStreams = 256
 
 // maxBufferedBytes is what one peer's read streams may hold together. A
-// stream the application reads holds almost nothing; the ones nobody reads
-// (the RTCP of the participant's own streams, which the router does not
-// read, at most 100 KB each, and every stream nobody negotiated) hold what
-// was sent until their limit. 16 MB is ten times a dozen full RTCP buffers.
-// A packet over it is dropped, as one over a single stream's own limit
-// always was; that only touches the participant who sent it.
+// stream the application reads holds almost nothing, and the RTCP ones
+// nobody reads keep nothing (discard). What fills is RTP on ids nobody
+// negotiated, at most 1 MB each, and the RTCP of a sender the server has
+// removed, which the router no longer reads, at most 100 KB each. 16 MB is
+// sixteen full RTP buffers. A packet over it is dropped, as one over a
+// single stream's own limit always was; that only touches the participant
+// who sent it.
 const maxBufferedBytes = 16 << 20
 
 // The library's own limits for one stream's buffer (srtp/v3 stream_srtp.go
@@ -76,34 +87,49 @@ type streamGuard struct {
 	exceeded          atomic.Bool
 	onExceeded        func(kind string, streams int64)
 
-	// own holds every id the server has sent on to this participant, and
-	// ownRTCP counts the open RTCP streams on them, which no limit applies
-	// to.
+	// own holds every id the server has sent media on to this participant
+	// and ownRTX the ids of their retransmission streams; ownRTCP counts the
+	// open RTCP streams on either, which no limit applies to.
 	ownMu   sync.Mutex
 	own     map[uint32]struct{}
+	ownRTX  map[uint32]struct{}
 	ownRTCP atomic.Int64
+
+	// onFeedback gets the transport-cc feedback that names one of the
+	// server's retransmission streams (the downlink meter's onFeedback); set
+	// before the connection is created. rtxFeedback counts those feedbacks.
+	onFeedback  func(feedback *rtcp.TransportLayerCC, now time.Time)
+	rtxFeedback atomic.Uint64
 }
 
-// ownStream records ids the server sends on to this participant. A sender's
-// ids are known when it is added, before any RTCP about them can arrive.
-func (g *streamGuard) ownStream(ssrcs ...uint32) {
+// ownStream records the ids of one stream the server sends on to this
+// participant: its media id and its retransmission id, 0 when it has none.
+// A sender's ids are known when it is added, before any RTCP about them can
+// arrive.
+func (g *streamGuard) ownStream(ssrc, rtxSSRC uint32) {
 	g.ownMu.Lock()
 	defer g.ownMu.Unlock()
 	if g.own == nil {
-		g.own = map[uint32]struct{}{}
+		g.own, g.ownRTX = map[uint32]struct{}{}, map[uint32]struct{}{}
 	}
-	for _, ssrc := range ssrcs {
-		if ssrc != 0 {
-			g.own[ssrc] = struct{}{}
-		}
+	if ssrc != 0 {
+		g.own[ssrc] = struct{}{}
+	}
+	if rtxSSRC != 0 {
+		g.ownRTX[rtxSSRC] = struct{}{}
 	}
 }
 
-func (g *streamGuard) isOwn(ssrc uint32) bool {
+// ownKind reports whether ssrc is one the server sends on, and whether it
+// is a retransmission id. A media id wins: its RTCP is what the router reads.
+func (g *streamGuard) ownKind(ssrc uint32) (own, rtx bool) {
 	g.ownMu.Lock()
 	defer g.ownMu.Unlock()
-	_, ok := g.own[ssrc]
-	return ok
+	if _, ok := g.own[ssrc]; ok {
+		return true, false
+	}
+	_, ok := g.ownRTX[ssrc]
+	return ok, ok
 }
 
 func newStreamGuard() *streamGuard {
@@ -115,16 +141,36 @@ func newStreamGuard() *streamGuard {
 // report runs on its own goroutine.
 func (g *streamGuard) newBuffer(packetType packetio.BufferPacketType, ssrc uint32) io.ReadWriteCloser {
 	live, peak, limit, kind, size := &g.rtp, &g.peakRTP, g.maxRTP, "rtp", rtpBufferLimit
+	discard := false
 	if packetType == packetio.RTCPBufferPacket {
 		live, peak, limit, kind, size = &g.rtcp, &g.peakRTCP, g.maxRTCP, "rtcp", rtcpBufferLimit
-		if g.isOwn(ssrc) {
+		switch own, rtx := g.ownKind(ssrc); {
+		case rtx:
+			// Nothing reads it: pion's sender reads the RTCP of its media
+			// id only (webrtc/v4@v4.2.23 rtpsender.go:325-333, which reads
+			// the stream srtp_writer_future.go:58 opens), and this
+			// stream is accepted as undeclared and kept unread
+			// (peerconnection.go:2326-2349). It is still where a browser's
+			// transport-cc feedback lands when it names the retransmission
+			// stream: the library hands each RTCP packet only to the ids it
+			// names (srtp/v3@v3.1.3 session_srtcp.go:215-257), and a
+			// transport-cc packet names one, its media SSRC.
+			buffer := &guardedBuffer{Buffer: packetio.NewBuffer(), guard: g, live: &g.ownRTCP,
+				discard: true, inspect: g.readRTXFeedback}
+			g.ownRTCP.Add(1)
+			return buffer
+		case own:
+			// The router relays this sender's RTCP, so it reads the buffer.
 			buffer := &guardedBuffer{Buffer: packetio.NewBuffer(), guard: g, live: &g.ownRTCP}
 			buffer.SetLimitSize(size)
 			g.ownRTCP.Add(1)
 			return buffer
 		}
+		// The participant's own ids and ids nobody negotiated: counted and
+		// limited as before, but never read, so nothing is kept.
+		discard = true
 	}
-	buffer := &guardedBuffer{Buffer: packetio.NewBuffer(), guard: g, live: live}
+	buffer := &guardedBuffer{Buffer: packetio.NewBuffer(), guard: g, live: live, discard: discard}
 	buffer.SetLimitSize(size)
 	count := live.Add(1)
 	if count > limit {
@@ -145,12 +191,48 @@ func (g *streamGuard) newBuffer(packetType packetio.BufferPacketType, ssrc uint3
 	return buffer
 }
 
+// readRTXFeedback passes the transport-cc feedback in one RTCP packet
+// written to a retransmission stream's buffer to the downlink meter. It runs
+// on the library's read goroutine, once per RTCP packet naming the stream,
+// and parses only the transport-cc packets.
+func (g *streamGuard) readRTXFeedback(packet []byte) {
+	var now time.Time
+	for len(packet) >= 4 {
+		var header rtcp.Header
+		if header.Unmarshal(packet) != nil {
+			return
+		}
+		size := (int(header.Length) + 1) * 4
+		if size > len(packet) {
+			return
+		}
+		if header.Type == rtcp.TypeTransportSpecificFeedback && header.Count == rtcp.FormatTCC {
+			feedback := &rtcp.TransportLayerCC{}
+			if feedback.Unmarshal(packet[:size]) == nil {
+				g.rtxFeedback.Add(1)
+				if g.onFeedback != nil {
+					if now.IsZero() {
+						now = time.Now()
+					}
+					g.onFeedback(feedback, now)
+				}
+			}
+		}
+		packet = packet[size:]
+	}
+}
+
 // guardedBuffer is the library's packet buffer with the bytes it holds
 // counted against the peer's budget.
 type guardedBuffer struct {
 	*packetio.Buffer
 	guard *streamGuard
 	live  *atomic.Int64
+	// discard keeps nothing written: for a stream nobody reads. A read
+	// waits until the stream is closed, as on an empty buffer. inspect, when
+	// set, sees each packet first.
+	discard bool
+	inspect func(packet []byte)
 
 	mu       sync.Mutex
 	recorded int64
@@ -162,6 +244,20 @@ func (b *guardedBuffer) Write(packet []byte) (int, error) {
 }
 
 func (b *guardedBuffer) WriteWithAttributes(packet []byte, attributes packetio.Attributes) (int, error) {
+	if b.discard {
+		b.mu.Lock()
+		closed := b.closed
+		b.mu.Unlock()
+		if closed {
+			// As the library's buffer answers once closed (a refused
+			// stream's is closed from the start).
+			return 0, io.ErrClosedPipe
+		}
+		if b.inspect != nil {
+			b.inspect(packet)
+		}
+		return len(packet), nil
+	}
 	if b.guard.buffered.Load()+int64(len(packet)) > b.guard.maxBytes {
 		return 0, packetio.ErrFull
 	}

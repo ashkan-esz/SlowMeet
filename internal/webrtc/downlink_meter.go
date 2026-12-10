@@ -64,6 +64,8 @@ type downlinkMeter struct {
 	windowJitterUs float64
 	partialAt      time.Time
 	lastFeedback   time.Time
+	// feedbacks counts the feedback packets accounted (duplicates skipped).
+	feedbacks uint64
 
 	// result and partial are the last complete window and the window in
 	// progress, packed by packDownlink; 0 when there is none.
@@ -187,7 +189,14 @@ func (m *downlinkMeter) BindRTCPReader(reader interceptor.RTCPReader) intercepto
 	})
 }
 
-// onFeedback accounts one transport-cc feedback packet.
+// onFeedback accounts one transport-cc feedback packet. It comes from the
+// senders' RTCP readers (BindRTCPReader) or, for feedback naming one of the
+// server's retransmission streams, from the stream guard (stream_guard.go
+// readRTXFeedback). One feedback reaches only one of them: the library hands
+// an RTCP packet only to the stream it names (srtp/v3@v3.1.3
+// session_srtcp.go:215-257), and a transport-cc packet names one. Were one
+// delivered twice, nothing would be counted twice: a packet's fate is
+// recorded once (noteLostLocked, noteReceivedLocked).
 func (m *downlinkMeter) onFeedback(feedback *rtcp.TransportLayerCC, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -195,6 +204,7 @@ func (m *downlinkMeter) onFeedback(feedback *rtcp.TransportLayerCC, now time.Tim
 		return
 	}
 	m.seenFeedback, m.lastFbCount, m.lastFbBase = true, feedback.FbPktCount, feedback.BaseSequenceNumber
+	m.feedbacks++
 	previous := m.lastFeedback
 	m.lastFeedback = now
 	switch {
@@ -278,6 +288,13 @@ func (m *downlinkMeter) onFeedback(feedback *rtcp.TransportLayerCC, now time.Tim
 		}
 	}
 	m.publishPartialLocked(now)
+}
+
+// feedbackCount returns how many feedback packets onFeedback accounted.
+func (m *downlinkMeter) feedbackCount() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.feedbacks
 }
 
 func (m *downlinkMeter) noteLostLocked(sequence uint16) {

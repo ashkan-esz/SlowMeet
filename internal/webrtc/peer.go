@@ -75,6 +75,9 @@ type Peer struct {
 	// built without it.
 	streams       *streamGuard
 	onStreamLimit atomic.Pointer[func(kind string, streams int)]
+	// logger is the participant's logger (never nil in a peer built by
+	// newPeerWithAddresses).
+	logger *slog.Logger
 	// closedByServer is set by Close before the connection is closed, so a
 	// connection-state handler that sees PeerConnectionStateClosed can tell
 	// a close this server asked for from one the library made on its own
@@ -403,6 +406,11 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	if err != nil {
 		return nil, fmt.Errorf("configure media engine and interceptors: %w", err)
 	}
+	// Transport-cc feedback naming one of the server's retransmission
+	// streams reaches no sender's reader, so the guard hands it to the
+	// meter (stream_guard.go newBuffer). Set before the connection exists,
+	// so before any packet.
+	streams.onFeedback = downlink.onFeedback
 	// It only observes what is read, so it changes nothing that is
 	// negotiated or sent, and it can come last.
 	rtxWake := newRTXWake()
@@ -413,7 +421,10 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	if err != nil {
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
-	peer := &Peer{connection: connection, ciphers: ciphers, downlink: downlink, nacks: nacks, rtxWake: rtxWake, streams: streams}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	peer := &Peer{connection: connection, ciphers: ciphers, downlink: downlink, nacks: nacks, rtxWake: rtxWake, streams: streams, logger: logger}
 	// No packet reaches the guard before the connection is negotiated, so
 	// the handler is in place before it can be called.
 	streams.onExceeded = peer.streamLimitReached
@@ -649,7 +660,9 @@ func (p *Peer) AddTrack(track pion.TrackLocal) (*pion.RTPSender, error) {
 	}
 	if p.streams != nil {
 		// RTCP about the server's own streams is not the participant's to
-		// limit (stream_guard.go maxRTCPReadStreams).
+		// limit (stream_guard.go maxRTCPReadStreams), and the transport-cc
+		// feedback that names a retransmission id goes to the downlink
+		// meter (stream_guard.go newBuffer).
 		for _, encoding := range sender.GetParameters().Encodings {
 			p.streams.ownStream(uint32(encoding.SSRC), uint32(encoding.RTX.SSRC))
 		}
@@ -731,6 +744,23 @@ func (p *Peer) Close() error {
 		// already see that this server asked for it.
 		p.closedByServer.Store(true)
 		err = p.connection.Close()
+		p.logRTXFeedback()
 	})
 	return err
+}
+
+// logRTXFeedback reports, once when the peer closes, how much of the
+// participant's transport-cc feedback named a retransmission stream: the
+// share of the downlink measurement that reached the meter only through the
+// stream guard. Nothing is logged when none did.
+func (p *Peer) logRTXFeedback() {
+	if p.streams == nil || p.downlink == nil || p.logger == nil {
+		return
+	}
+	onRTX := p.streams.rtxFeedback.Load()
+	if onRTX == 0 {
+		return
+	}
+	p.logger.Info("downlink feedback on retransmission streams",
+		"rtx_feedback", onRTX, "feedback", p.downlink.feedbackCount())
 }

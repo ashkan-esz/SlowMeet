@@ -714,7 +714,13 @@ says what should change. Fixing an issue means flipping that assertion.
     and jitter while it is under 3 s old and falls back to
     `selectOwnLinkMeasurements` otherwise (old servers, a peer without
     transport-cc, the first seconds of a call; `chooseOwnLinkQuality`).
-    It drives the quality ladder and, since the fix under
+    A feedback reaches only the RTCP stream of the SSRC it names, and one
+    that names the SFU's retransmission stream (the stream of the last
+    packet the browser got before sending it) reaches no sender's reader;
+    the peer's stream guard hands those to the meter
+    (`stream_guard.go` `readRTXFeedback`), and a peer that got any logs
+    how many when it closes (`downlink feedback on retransmission
+    streams`). It drives the quality ladder and, since the fix under
     `simulcast-mixed-room` above, counts in the receiver's camera layer
     choice too (`cameraLayerLossPct`: the higher of it and the camera's own
     inbound loss, which since the camera-layer change is first discounted by
@@ -2047,7 +2053,10 @@ Commits `30aa0d5` (server) and `411e37b` (client).
     went through the track-swap path on resume, and some got no video from that
     peer in reconnect-under-impairment runs.
   - Draining receiver RTCP so publishers get RTT. Publishers behaved differently
-    under impairment, and reconnect scenarios failed more often.
+    under impairment, and reconnect scenarios failed more often. Since then
+    the stream guard keeps none of the RTCP nobody reads (`stream_guard.go`);
+    reading receiver RTCP again (`ReadSimulcastRTCP`) needs real buffers for
+    those SSRCs.
 
 Still deferred: a per-source keyframe interval, a "reconnecting" signal during
 the grace window, switching layers at a keyframe (a layer change does not wait
