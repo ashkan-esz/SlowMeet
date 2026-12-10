@@ -3180,6 +3180,17 @@ function filteredICEServers(methodID) {
   return window.SlowMeetConnectionMethods.filterICEServers(iceServers, methodID);
 }
 const pendingCandidates = [];
+// Adds the candidates queued while remoteDescriptionSet was false. Every
+// path that restores remoteDescriptionSet after a rolled-back or failed offer
+// must call this, or candidates that arrived during the window stay queued
+// until the next server offer.
+async function flushPendingCandidates(targetPeer) {
+  if (!remoteDescriptionSet) return;
+  await Promise.allSettled(pendingCandidates.splice(0).map((candidate) =>
+    targetPeer.addIceCandidate(candidate).catch((error) => {
+      console.warn("Dropping unusable queued ICE candidate", error);
+    })));
+}
 const participantElements = new Map();
 const participantRemovalTimers = new Map();
 const remoteAudioElements = new Set();
@@ -5327,6 +5338,7 @@ function connectSocket(name, password) {
           if (rejectedPeer.signalingState === "have-local-offer") {
             await rejectedPeer.setLocalDescription({ type: "rollback" }).catch(() => {});
             remoteDescriptionSet = Boolean(rejectedPeer.remoteDescription);
+            await flushPendingCandidates(rejectedPeer);
           }
           if (routing.offerRetry) {
             // Keep the batch queued for the retry timer below instead of failing it.
@@ -5780,6 +5792,7 @@ async function startWebRTC() {
           await currentPeer.setLocalDescription({ type: "rollback" }).catch(() => {});
         }
         remoteDescriptionSet = previousRemoteDescriptionSet;
+        await flushPendingCandidates(currentPeer);
         throw error;
       }
       return true;
