@@ -210,16 +210,17 @@ func (h *Hub) notePublishStats(c *client, reported *PublishStats, now time.Time)
 	// Sent under h.mu so a panel opening (setPublishStatsSubscription) and
 	// this relay cannot both miss or both carry the change. Only open People
 	// panels are sent it: with every panel closed a report costs no traffic.
-	var msg Message
+	var msg *Message
 	for member := range h.roomMembers {
 		if member == c || !member.wantsPublishStats {
 			continue
 		}
-		if msg.raw == nil {
-			msg = publishStatsMessage(participantID, next)
-			msg.prepare()
+		if msg == nil {
+			m := publishStatsMessage(participantID, next)
+			m.prepare()
+			msg = &m
 		}
-		_ = member.writePrepared(&msg)
+		_ = member.writePrepared(msg)
 	}
 }
 
