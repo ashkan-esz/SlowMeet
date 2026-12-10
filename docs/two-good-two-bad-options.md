@@ -42,6 +42,49 @@ participants' cameras and both fast ladders recovered once the tiers were
 lifted. `mixed-quality-room` passed 6 of 6 strict runs before its clean-pair
 checks were made hard asserts, and 2 of 2 after.
 
+## Round 3: master `e2bbf93`, 10 December
+
+The same scenarios on master after about 185 more commits (B29 to B39,
+`networkPriority` taken out again by B33, remote senders judged without the
+viewer's own download loss). `make check` passed and all 8 live runs passed:
+
+| Scenario | Runs | Good pair, camera fps | From the moderate sender (P2) | From the severe or thin sender (P3) |
+| --- | --- | --- | --- | --- |
+| `two-fast-two-bad` | 2 | 15.0 both ways | camera 0.0 to 0.2 fps (paused); audio 30 of 30 | camera 0.1 fps (paused); audio 27, 27 of 30, longest gap 1 to 2 |
+| `two-fast-two-bad-uplinks` | 2 | 15.0 both ways | camera 15.0 fps; audio 30 of 30 | camera 10.9, 14.9 fps; audio 30 of 30 |
+| `two-fast-two-bad-simulcast` | 2 | 15.0 both ways, 180 px and 360 px layers | camera 0.0 fps (paused), capped in 26 to 28 of 30 samples; audio 30 of 30 | camera 0.0 fps (paused), capped in 23 to 27 of 30; audio **18** and 29 of 30, longest gap **4** and 1 |
+| `mixed-quality-room` | 1 | P1 244, P4 242 frames | 28 frames | 23 frames |
+| `simulcast-mixed-room` (strict) | 1 | passed | | |
+
+The good pair is untouched in every run. What is left is on the bad side:
+the moderate sender still pauses its camera (#5), and the severe sender's
+audio dropped to 18 of 30 slices with a 4-slice gap in one simulcast run;
+the scenario passed because its bar for a bad sender's audio is half the
+slices.
+
+### Open options, sorted
+
+Numbers are the item numbers of the full table below; #31 and #32 are new.
+
+| Priority | # | Option | Kind | Impact / effort / risk | Next step |
+| --- | --- | --- | --- | --- | --- |
+| 9 | 31 | The severe sender's audio reached the good pair in 18 of 30 slices with a 4-slice gap in one of two simulcast runs (27 to 30 in the other six runs). Whether two layers starve the audio on a 100 kbit upload, or the run was an outlier, is not known | audio | 4 / 2 / 1 | Run `two-fast-two-bad-simulcast` 6 to 8 times and compare P3's audio and outbound video with the non-simulcast scenario |
+| 6 | 5 | The moderate sender (200 kbit both ways, 8 %) pauses its camera on its bad download, so the good pair gets 0 to 0.2 fps; a sender whose loss is only on the upload keeps 15 fps | client | 4 / 3 / 3 | Pause on send-path trouble only, or keep the floor flowing while the upload estimate carries it; measure audio loss with B33's method before keeping it |
+| 6 | 32 | Raise the bar for a bad sender's audio in the `two-fast-two-bad` scenarios from half the slices to about 24 of 30 with a gap of at most 3, so a drop like #31 fails | test | 3 / 1 / 2 | After #31's runs show the normal range |
+| 6 | 7 | Tighten `mixed-quality-room` (good pair at the top level in 90 % of samples, bad-sender cap in 90 %, bound cap changes) | test | 3 / 1 / 2 | The cap checks run only with simulcast |
+| 5 | 9 | Opus RED for the bad senders' audio | audio | 4 / 4 / 3 | Deferred by the user |
+| 3 | 16 | A floor that leaves room for audio on a 100 kbit upload | client | 3 / 3 / 3 | B31 and B33 measured that the floor's 90 kbit, not its frame rate, is what protects the audio |
+| 3 | 17 | Lower the floor's audio cap from 24 to 16 kbit | audio | 2 / 1 / 2 | Needs a listening check |
+| 3 | 19 | Switch simulcast layers at a keyframe | server | 3 / 3 / 3 | Borderline on delay |
+| 3 | 20 | Count signaling frames per receiver in `two-fast-two-bad` | test | 2 / 2 / 1 | |
+| 2 | 22 | Let a clean-downlink receiver skip a flapping layer's recover window | server | 3 / 3 / 4 | Risk of keyframe ping-pong |
+| 2 | 23 | Zero-loss, thin, delayed upload case with camera-layer and cap asserts | test | 2 / 2 / 2 | |
+| 2 | 24 | Keep a late resend that lands while the next frame is assembling | server | 2 / 2 / 2 | Check whether B30 to B39 changed it |
+| 0 | 26 | Server-side layer ceiling for a lossy receiver | server | 2 / 3 / 3 | Duplicates the client cap |
+| 0 | 27 | Charge repair bytes outside the publication-wide pacer | server | 2 / 3 / 3 | |
+| 0 | 28 | Measure the worsening-relay flap rate of `source_quality` | signaling | 1 / 2 / 1 | |
+| -2 | 29 | Per-receiver audio cap for thin downlinks | audio | 2 / 4 / 4 | DTX already covers silence |
+
 ## Options, sorted by priority
 
 | # | Option | Kind | Impact | Effort | Risk | Priority | Status |
