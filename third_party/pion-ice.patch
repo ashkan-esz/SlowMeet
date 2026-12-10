@@ -1593,7 +1593,7 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
 +++ b/legacy_pair_test.go	2026-12-11 00:51:55.298981303 +0330
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,292 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
 +//go:build !js
@@ -1813,7 +1813,14 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +// stops (not at legacyPairMaxLifetime).
 +func TestLegacyPairDrainsAfterRemoteStops(t *testing.T) {
 +	agent := legacyTestAgent(t)
-+	pair, peer := legacyTestSelectPair(t, agent, nil)
++	// A relay pair, so the release is observable through its OnClose: the
++	// pointer swap alone would pass while the candidates stay open.
++	var onCloseCalls atomic.Int32
++	pair, peer := legacyTestSelectPair(t, agent, func() error {
++		onCloseCalls.Add(1)
++
++		return nil
++	})
 +	if err := agent.Restart("", ""); err != nil {
 +		t.Fatal(err)
 +	}
@@ -1831,12 +1838,15 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	if agent.legacyPair.Load() != pair {
 +		t.Fatal("legacy pair released while the remote was still sending on it")
 +	}
-+	for agent.legacyPair.Load() != nil && time.Since(stopAt) < 3*time.Second {
++	for (agent.legacyPair.Load() != nil || onCloseCalls.Load() == 0) && time.Since(stopAt) < 3*time.Second {
 +		time.Sleep(5 * time.Millisecond)
 +	}
 +	// Wide bounds: the regression this guards is a release at 10 s.
 +	if waited := time.Since(stopAt); waited < 300*time.Millisecond || waited > 2*time.Second {
 +		t.Fatalf("legacy pair released %v after the remote stopped, want about %v", waited, legacyPairDrainTimeout)
++	}
++	if got := onCloseCalls.Load(); got != 1 {
++		t.Fatalf("legacy relay OnClose ran %d times after release, want 1: its candidates were not closed", got)
 +	}
 +}
 +
