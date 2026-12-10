@@ -96,6 +96,9 @@ type nackStream struct {
 	// asked holds, for each packet still missing, how often it has been
 	// asked for and when last.
 	asked map[uint16]nackAsk
+	// present indexes the missing sequence numbers while asked is pruned; it
+	// is reused from look to look.
+	present map[uint16]struct{}
 	// resendTimes holds how long the stream's latest resends took to come,
 	// each from the first request for its packet; resendCount is how many
 	// of them are held and resendNext where the next one goes.
@@ -365,11 +368,7 @@ func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratc
 	missing := s.log.missing(scratch)
 	// A packet that is no longer missing (it came, or the log moved past
 	// it) is forgotten, so the count cannot grow without end.
-	for sequence := range s.asked {
-		if !containsSequence(missing, sequence) {
-			delete(s.asked, sequence)
-		}
-	}
+	s.forgetAsked(missing)
 	count := 0
 	for _, sequence := range missing {
 		ask := s.asked[sequence]
@@ -404,13 +403,27 @@ func (s *nackStream) request(senderSSRC, ssrc uint32, maxRequests uint16, scratc
 	}
 }
 
-func containsSequence(sequences []uint16, sequence uint16) bool {
-	for _, candidate := range sequences {
-		if candidate == sequence {
-			return true
+// forgetAsked deletes from asked every packet that is not in missing. missing is
+// indexed once, so the prune is one pass over each slice. Scanning missing for
+// every asked entry instead cost up to 511 x 511 comparisons per stream on each
+// look, under the stream lock, every 20 ms.
+func (s *nackStream) forgetAsked(missing []uint16) {
+	if len(s.asked) == 0 {
+		return
+	}
+	if s.present == nil {
+		s.present = make(map[uint16]struct{}, len(missing))
+	} else {
+		clear(s.present)
+	}
+	for _, sequence := range missing {
+		s.present[sequence] = struct{}{}
+	}
+	for sequence := range s.asked {
+		if _, ok := s.present[sequence]; !ok {
+			delete(s.asked, sequence)
 		}
 	}
-	return false
 }
 
 // nackReceiveLog remembers which of the latest nackLogSize sequence numbers
