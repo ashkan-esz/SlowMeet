@@ -2146,6 +2146,14 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "offer rate limit exceeded", Code: ErrorCodeOfferRateLimited})
 			return
 		}
+		// Checked after the rate limit, which bounds the parsing, and before
+		// the negotiation lock, which the parse does not need. A refused
+		// offer never reaches pion, so the peer's descriptions are untouched
+		// and the browser can offer again.
+		if err := rejectDataChannelOffer(msg.SDP); err != nil {
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error(), Code: ErrorCodeOfferRejected})
+			return
+		}
 		c.negotiationMu.Lock()
 		if c.offerInFlight {
 			// The server is the impolite offerer. The browser's polite
