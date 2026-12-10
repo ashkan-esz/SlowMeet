@@ -68,6 +68,8 @@ func (s *controllingSelector) ContactCandidates() {
 			}
 
 			s.checkForAutomaticRenomination()
+			s.maybeFailover() // SlowMeet patch: see controlling_failover.go
+			s.maybeFailback() // SlowMeet patch
 		}
 	case s.nominatedPair != nil:
 		s.nominatePair(s.nominatedPair)
@@ -120,10 +122,12 @@ func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local,
 	if pair == nil {
 		pair = s.agent.addPair(local, remote)
 		pair.UpdateRequestReceived()
+		s.maybeFailover() // SlowMeet patch: see controlling_failover.go
 
 		return
 	}
 	pair.UpdateRequestReceived()
+	s.maybeFailover() // SlowMeet patch: see controlling_failover.go
 
 	if pair.state == CandidatePairStateSucceeded && s.nominatedPair == nil && s.agent.getSelectedPair() == nil {
 		bestPair := s.agent.getBestAvailableCandidatePair()
@@ -209,6 +213,8 @@ func (s *controllingSelector) HandleSuccessResponse(
 			s.agent.setSelectedPair(pair)
 		} else if selectedPair == nil {
 			s.agent.setSelectedPair(pair)
+		} else {
+			s.failoverOnResponse(pair) // SlowMeet patch: see controlling_failover.go
 		}
 	}
 
@@ -352,8 +358,18 @@ func (s *controlledSelector) shouldSwitchSelectedPair(pair, selectedPair *Candid
 
 	// Standard ICE nomination without renomination - apply priority rules
 	// Only switch if we don't check priority, OR new pair has strictly higher priority
-	return !s.agent.needsToCheckPriorityOnNominated() ||
-		selectedPair.priority() < pair.priority()
+	if !s.agent.needsToCheckPriorityOnNominated() {
+		return true
+	}
+
+	// SlowMeet patch: follow a browser's nomination by consent, not by
+	// priority alone (see nomination_follow.go).
+	switchNow, verify := s.agent.followNomination(pair, selectedPair, false)
+	if verify {
+		s.agent.verifyNomination(pair)
+	}
+
+	return switchNow
 }
 
 func (s *controlledSelector) ContactCandidates() {
@@ -432,9 +448,14 @@ func (s *controlledSelector) HandleSuccessResponse(
 	pair.state = CandidatePairStateSucceeded
 	s.log.Tracef("Found valid candidate pair: %s", pair)
 	if pair.nominateOnBindingSuccess {
+		// SlowMeet patch: one-shot. A later response on this pair (a late
+		// keepalive response on the pair just left) must not select it
+		// without a new nomination; see nomination_follow.go.
+		pair.nominateOnBindingSuccess = false
 		if selectedPair := s.agent.getSelectedPair(); selectedPair == nil ||
 			(selectedPair != pair &&
-				(!s.agent.needsToCheckPriorityOnNominated() || selectedPair.priority() <= pair.priority())) {
+				(!s.agent.needsToCheckPriorityOnNominated() ||
+					s.agent.followNominationOnResponse(pair, selectedPair))) { // SlowMeet patch
 			s.agent.setSelectedPair(pair)
 		} else if selectedPair != pair {
 			s.log.Tracef("Ignore nominate new pair %s, already nominated pair %s", pair, selectedPair)

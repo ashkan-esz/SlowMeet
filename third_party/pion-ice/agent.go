@@ -137,6 +137,10 @@ type Agent struct {
 	legacyPairTimerMu  sync.Mutex // guards legacyPairRelease
 	legacyPairDeadline time.Time  // agent loop only
 
+	// SlowMeet patch: see nomination_follow.go and controlling_failover.go.
+	nominationFollow    nominationFollowState
+	controllingFailover controllingFailoverState
+
 	urls                   []*stun.URI
 	networkTypes           []NetworkType
 	turnTransportProtocols []NetworkType
@@ -554,6 +558,8 @@ func newAgentWithConfig(agent *Agent, opts ...AgentOption) (*Agent, error) {
 		// already aborted their IO; this runs their full close (a relay
 		// candidate's OnClose releases its TURN client) and stops the timer.
 		agent.releaseLegacyPair()
+		agent.stopNominationFollowTimer() // SlowMeet patch
+		agent.resetControllingFailover()  // SlowMeet patch
 		agent.deleteAllCandidates()
 		agent.startedFn()
 
@@ -1810,7 +1816,10 @@ func (a *Agent) handleInboundBindingSuccess(id [stun.TransactionIDSize]byte) (bo
 
 func (a *Agent) handleRoleConflict(msg *stun.Message, local, remote Candidate, remoteTieBreaker *AttrControl) {
 	localIsGreaterOrEqual := a.tieBreaker >= remoteTieBreaker.Tiebreaker
-	a.log.Warnf("Role conflict local and remote same role(%s), localIsGreaterOrEqual(%t)", a.role(), localIsGreaterOrEqual)
+	// SlowMeet patch: Debug, not Warn. A browser answers every ICE restart the
+	// SFU offers as controlled, so this conflict is expected on each of them.
+	a.log.Debugf("Role conflict local and remote same role(%s), localIsGreaterOrEqual(%t), tiebreakers local %d remote %d",
+		a.role(), localIsGreaterOrEqual, a.tieBreaker, remoteTieBreaker.Tiebreaker)
 
 	// https://datatracker.ietf.org/doc/html/rfc8445#section-7.3.1.1
 	//  An agent MUST examine the Binding request for either the ICE-
@@ -2207,6 +2216,7 @@ func (a *Agent) Restart(ufrag, pwd string) error { //nolint:cyclop
 		// SlowMeet patch: keep the selected pair alive as the legacy pair
 		// before the candidates are torn down.
 		a.retainSelectedPairAsLegacy()
+		a.resetControllingFailover() // the old session's pairs
 		a.setSelectedPair(nil)
 		a.deleteAllCandidates()
 		a.setSelector()

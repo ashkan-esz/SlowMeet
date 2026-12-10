@@ -4,12 +4,13 @@
 
 `go.mod` replaces `github.com/pion/ice/v4` with this directory. It is the
 upstream v4.4.7 source (non-test Go files, `go.mod`, `go.sum`, `LICENSE`)
-plus `pion-ice.patch`, which makes three changes (make-before-break restarts,
-a remote candidate budget and one socket per local address, below) and adds
-their guard tests in `legacy_pair_test.go`, `remote_candidate_budget_test.go`
-and `duplicate_local_address_test.go`.
+plus `pion-ice.patch`, which makes five changes and adds their guard tests
+(`legacy_pair_test.go`, `nomination_follow_test.go`,
+`nomination_follow_wire_test.go`, `controlling_failover_test.go`,
+`remote_candidate_budget_test.go`, `duplicate_local_address_test.go`). No
+exported API changes.
 
-### Make-before-break restarts: why
+### 1. Make-before-break restarts (`legacy_pair.go`)
 
 Upstream `Agent.Restart` is break-before-make: it clears the selected pair and
 closes every candidate at once, so no media can be sent or received until the
@@ -21,11 +22,82 @@ upstream pion that was a 1-2 second audio and video freeze per restart.
 The patch keeps the previously selected pair alive as a "legacy pair" that
 only carries application data until the restarted session selects a new pair
 (and then until the remote stops sending on it). See the comment at the top of
-`pion-ice/legacy_pair.go`. No exported API changes.
+`pion-ice/legacy_pair.go`.
 
 A restart issued before the previous one selected a pair keeps the current
 legacy pair. The legacy pair is released when the agent fails or closes; a
 legacy relay candidate is then closed in full, so its TURN client goes too.
+
+### 2. Following the browser's nomination (`nomination_follow.go`)
+
+A controlled agent upstream only follows a nomination of a higher-priority
+pair. When a direct path died, Chrome moved to its relay pair and nominated
+it, and pion kept sending the downlink on the dead direct pair until it failed
+30 s later; Chrome, receiving on the relay, stayed "connected" and never asked
+for a restart. The patch switches only to a pair that answered pion's own
+check recently (consent, RFC 7675), sending a check first when it has not:
+
+- a lower-priority nominated pair is followed once the selected pair has
+  stopped answering pion's keepalives (its last answer older than two
+  intervals, 4 s: one unanswered keepalive plus jitter). A nomination that
+  arrives while the selected pair still answers is remembered and checked
+  again when that consent runs out, so the switch does not wait for the
+  browser's next check on the pair;
+- a higher-priority nominated pair is followed once it answers, so the
+  browser's repeated nomination of a dead direct pair does not pull the
+  selection back onto it;
+- the deferred decision is one-shot: a late keepalive answer on the pair just
+  left does not select it again without a new nomination.
+
+Lite agents and agents without keepalives keep the upstream rule.
+
+This applies while the SFU's agent is controlled, which it is from the
+browser's first offer until the first ICE restart the SFU offers (for every
+call that never restarts, such as a direct call on "Automatic"). See the next
+section for after that.
+
+### 3. Failover while controlling (`controlling_failover.go`)
+
+pion/webrtc picks the ICE role once: answering the browser's first offer, the
+SFU is controlled, and it stays so when it later offers an ICE restart.
+Chrome answers that restart as controlled (the restart's offerer controls),
+and its checks then carry an ICE-CONTROLLED tiebreaker of 0, so the role
+conflict always makes the SFU controlling, for the rest of the call. Lowering
+pion's tiebreaker cannot change that (measured in `make
+test-relay-rotation-e2e`: every participant's SFU agent switched to
+controlling at its first rotation). The conflict is logged at Debug with both
+tiebreakers.
+
+A controlling agent upstream never leaves its selected pair: without
+renomination nothing moves it, and the controlled browser cannot. The patch
+moves it when the selected pair has stopped answering pion's keepalives
+(the same consent window as change 2) to the highest-priority other pair the
+browser still uses (a check or data from it within that window):
+
+- the selected pair gets one more check of its own and counts as dead only if
+  that check goes unanswered for a grace period (three of its RTTs, at least
+  a check interval, at most 1 s), so after a stall of the whole link (a
+  Wi-Fi roam) the recovered pair stays selected;
+- the other pair must answer too: pion nominates it with a USE-CANDIDATE
+  check and switches on the response. A pair checked for a whole consent
+  window without answering is passed over for one window, so the next one
+  gets its turn. These checks go out at most once per check interval;
+- a failover to a lower-priority pair is undone: pion checks the pair it
+  left once per keepalive and moves back once that pair has answered every
+  check for two consent windows (8 s), so a path that came back, or whose
+  keepalive answers were only lost for a moment, is used again without
+  flapping on one that answers intermittently.
+
+Measured against a fake browser on real sockets at pion's default 2 s
+keepalive, the downlink is on the relay 2-4 s after the direct path dies,
+instead of staying on the dead path until the agent fails 30 s later. Not
+yet measured with a real browser: the failover needs the browser to keep
+checking or sending on another pair. libwebrtc (Chrome, Edge, Safari) checks
+its backup connections, but may drop one that has received nothing for a
+while; Firefox probably does not check them. Where there is no such evidence
+the patch does nothing and the browser's recovery restart takes over, as
+before. A controlling SFU also nominates after pion's acceptance waits,
+shortened in `internal/webrtc/ice_acceptance.go`.
 
 ### Make-before-break limits
 
@@ -40,7 +112,7 @@ legacy relay candidate is then closed in full, so its TURN client goes too.
   two ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range
   for that.
 
-### Remote candidate budget
+### 4. Remote candidate budget (`remote_candidate_budget.go`)
 
 Upstream accepts every remote candidate that passes the IP filter and is not
 an exact duplicate, pairs it with every local candidate and sends Binding
@@ -67,7 +139,7 @@ one with an address the filter cannot read, such as an unresolved host name)
 at debug instead of warn: the remote decides how many there are, and at warn
 one offer full of link-local or multicast addresses was about 1,500 lines.
 
-### One socket per local address
+### 5. One socket per local address (`net.go`)
 
 Upstream's `localInterfaces` (`net.go`) lists every (interface, address) pair
 that passes the filters, and gathering opens a socket and a candidate for
@@ -89,11 +161,17 @@ the candidate set before the restarted session gathers afresh.
 
 ### What guards the patch
 
-- `pion-ice/legacy_pair_test.go` (part of the patch) covers a restart during a
-  restart, inbound data on the legacy pair before any was cached, and the
-  release on close and on failure. `make test-pion-ice-patch` runs it together
-  with upstream's own test suite, taken from the Go module cache, against the
-  patched tree (about two minutes with the race detector).
+- `pion-ice/legacy_pair_test.go`, `pion-ice/nomination_follow_test.go`,
+  `pion-ice/nomination_follow_wire_test.go` and
+  `pion-ice/controlling_failover_test.go` (part of the patch) cover a
+  restart during a restart, inbound data on the legacy pair before any was
+  cached, the drain, the release on close and on failure, the controlling
+  failover (consent needed on both sides, the selected pair's grace period, a
+  recovered whole-link stall, failback after the hold time, passing over a
+  pair that does not answer, rate of checks, no flapping, media-only,
+  single-check and peer-reflexive triggers, Restart during a check), and
+  following, verifying, remembering and not flapping between nominations, the
+  last against a fake browser on real sockets whose paths are cut.
 - `pion-ice/remote_candidate_budget_test.go` (part of the patch) covers the
   signaled and peer-reflexive limits, repeated candidates, the fresh
   budget after a restart that keeps a legacy pair, and that refused remote
@@ -101,8 +179,12 @@ the candidate set before the restarted session gathers afresh.
 - `pion-ice/duplicate_local_address_test.go` (part of the patch) covers an
   IPv4 and a global IPv6 address on two interfaces, link-local IPv6 on both,
   the interface list, and that gathering opens one host candidate on a shared
-  address. `make test` runs all three guard files
-  (`-run 'Legacy|RemoteCandidate|DuplicateLocalAddress'`).
+  address.
+- `make test` runs all six guard files (`-run
+  'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover'`).
+  `make test-pion-ice-patch` runs them together with upstream's own test
+  suite, taken from the Go module cache, against the patched tree (about two
+  minutes with the race detector).
 - `internal/webrtc/peer_test.go`
   `TestNewPeerBehindNATGathersOnlyOnTheRoutedAddress` expects exactly one
   host candidate behind 1:1 NAT.
@@ -114,26 +196,22 @@ the candidate set before the restarted session gathers afresh.
 - `make test-relay-rotation-e2e` asserts no audio or video pause across
   rotations and across a direct-to-relay switch in Chromium.
 
-### Related setting
-
-`internal/webrtc/ice_acceptance.go` shortens pion's acceptance waits. After
-the SFU offers an ICE restart its agent usually becomes the controlling one (a
-role conflict pion/webrtc does not avoid), and the default 2 s relay wait then
-kept every rotation on the legacy pair for over 2 s.
-
 ### Upgrading pion/ice
 
 1. Replace the contents of `pion-ice/` with the new upstream version's
    non-test Go files, `go.mod`, `go.sum`, and `LICENSE`.
 2. From `third_party/`, run `patch -p1 -d pion-ice < pion-ice.patch` and
-   resolve any rejects (the loop teardown in `NewAgent`,
-   `updateConnectionState`, `Restart`, `setSelectedPair`,
-   `validateNonSTUNTraffic`, `addRemoteCandidate`,
-   `shouldAcceptRemoteCandidate` in `agent.go`; `Conn.Write`
-   in `transport.go`; `localInterfaces` in `net.go`; `legacy_pair.go`,
-   `legacy_pair_test.go`, `remote_candidate_budget.go`,
-   `remote_candidate_budget_test.go` and `duplicate_local_address_test.go`
-   are new files).
+   resolve any rejects (the `Agent` fields and the loop teardown in
+   `NewAgent`, `updateConnectionState`, `handleRoleConflict`'s log line,
+   `Restart`, `setSelectedPair`, `validateNonSTUNTraffic`,
+   `addRemoteCandidate`, `shouldAcceptRemoteCandidate` in `agent.go`; the
+   controlled selector's `shouldSwitchSelectedPair` and
+   `HandleSuccessResponse`, and the controlling selector's
+   `ContactCandidates`, `HandleBindingRequest` and `HandleSuccessResponse` in
+   `selection.go`; `Conn.Write` in `transport.go`; `localInterfaces` in
+   `net.go`; `legacy_pair.go`, `nomination_follow.go`,
+   `controlling_failover.go`, `remote_candidate_budget.go`, their tests and
+   `duplicate_local_address_test.go` are new files).
 3. Regenerate `pion-ice.patch` from a pristine copy
    (`diff -ruN a b > pion-ice.patch`), update the version in the heading
    above (`make test-pion-ice-patch` reads it), then run
@@ -141,5 +219,8 @@ kept every rotation on the legacy pair for over 2 s.
    `make test-pion-ice-patch`, `go test ./internal/webrtc/` and
    `make test-relay-rotation-e2e`.
 
-If upstream gains make-before-break restarts, a remote candidate limit and
-one socket per local address, drop the replace and this directory, and keep the `internal/webrtc` tests.
+If upstream gains make-before-break restarts, consent-based nomination
+following, failover while controlling, a remote candidate limit or one socket
+per local address, drop the matching part of the patch and keep its tests
+(and the `internal/webrtc` tests). Once it gains all five, drop the replace
+and this directory.

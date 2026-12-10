@@ -1,7 +1,7 @@
 diff -ruN a/agent.go b/agent.go
---- a/agent.go	2026-12-10 15:48:09.733448350 +0330
-+++ b/agent.go	2026-12-10 15:47:57.798185300 +0330
-@@ -129,6 +129,14 @@
+--- a/agent.go	2026-12-10 21:28:02.927309607 +0330
++++ b/agent.go	2026-12-10 21:28:03.045430734 +0330
+@@ -129,6 +129,18 @@
  
  	selectedPair atomic.Value // *CandidatePair
  
@@ -13,10 +13,14 @@ diff -ruN a/agent.go b/agent.go
 +	legacyPairTimerMu  sync.Mutex // guards legacyPairRelease
 +	legacyPairDeadline time.Time  // agent loop only
 +
++	// SlowMeet patch: see nomination_follow.go and controlling_failover.go.
++	nominationFollow    nominationFollowState
++	controllingFailover controllingFailoverState
++
  	urls                   []*stun.URI
  	networkTypes           []NetworkType
  	turnTransportProtocols []NetworkType
-@@ -541,6 +549,11 @@
+@@ -541,6 +553,13 @@
  		}
  
  		agent.removeUfragFromMux()
@@ -25,10 +29,12 @@ diff -ruN a/agent.go b/agent.go
 +		// already aborted their IO; this runs their full close (a relay
 +		// candidate's OnClose releases its TURN client) and stops the timer.
 +		agent.releaseLegacyPair()
++		agent.stopNominationFollowTimer() // SlowMeet patch
++		agent.resetControllingFailover()  // SlowMeet patch
  		agent.deleteAllCandidates()
  		agent.startedFn()
  
-@@ -761,6 +774,8 @@
+@@ -761,6 +780,8 @@
  			a.pairsByID = make(map[uint64]*CandidatePair)
  			a.pendingBindingRequests = make([]bindingRequest, 0)
  			a.setSelectedPair(nil)
@@ -37,7 +43,7 @@ diff -ruN a/agent.go b/agent.go
  			a.deleteAllCandidates()
  		}
  
-@@ -783,6 +798,10 @@
+@@ -783,6 +804,10 @@
  	a.selectedPair.Store(pair)
  	a.log.Tracef("Set selected candidate pair: %s", pair)
  
@@ -48,7 +54,7 @@ diff -ruN a/agent.go b/agent.go
  	// Signal connected: notify any Connect() calls waiting on onConnected
  	a.onConnectedOnce.Do(func() { close(a.onConnected) })
  
-@@ -1305,6 +1324,12 @@
+@@ -1305,6 +1330,12 @@
  		}
  	}
  
@@ -61,7 +67,7 @@ diff -ruN a/agent.go b/agent.go
  	// RFC 8838 §11.4: If a trickled candidate is redundant with an existing
  	// peer-reflexive candidate (same transport address), prefer the signaled
  	// candidate and replace the peer-reflexive one.
-@@ -1372,15 +1397,18 @@
+@@ -1372,15 +1403,18 @@
  		return true
  	}
  
@@ -82,7 +88,19 @@ diff -ruN a/agent.go b/agent.go
  
  		return false
  	}
-@@ -2026,6 +2054,10 @@
+@@ -1782,7 +1816,10 @@
+ 
+ func (a *Agent) handleRoleConflict(msg *stun.Message, local, remote Candidate, remoteTieBreaker *AttrControl) {
+ 	localIsGreaterOrEqual := a.tieBreaker >= remoteTieBreaker.Tiebreaker
+-	a.log.Warnf("Role conflict local and remote same role(%s), localIsGreaterOrEqual(%t)", a.role(), localIsGreaterOrEqual)
++	// SlowMeet patch: Debug, not Warn. A browser answers every ICE restart the
++	// SFU offers as controlled, so this conflict is expected on each of them.
++	a.log.Debugf("Role conflict local and remote same role(%s), localIsGreaterOrEqual(%t), tiebreakers local %d remote %d",
++		a.role(), localIsGreaterOrEqual, a.tieBreaker, remoteTieBreaker.Tiebreaker)
+ 
+ 	// https://datatracker.ietf.org/doc/html/rfc8445#section-7.3.1.1
+ 	//  An agent MUST examine the Binding request for either the ICE-
+@@ -2026,6 +2063,10 @@
  	var remoteCandidate Candidate
  	if err := a.loop.Run(local.context(), func(context.Context) {
  		remoteCandidate = a.findRemoteCandidate(local.NetworkType(), remote)
@@ -93,19 +111,984 @@ diff -ruN a/agent.go b/agent.go
  		if remoteCandidate == nil && a.lite && a.remoteLite {
  			// with no connectivity checks, a multi-candidate ICE-lite peer cannot
  			// discover that the the other peer emitted a packet from another
-@@ -2172,6 +2204,9 @@
+@@ -2172,6 +2213,10 @@
  		a.checklist = make([]*CandidatePair, 0)
  		a.pairsByID = make(map[uint64]*CandidatePair)
  		a.pendingBindingRequests = make([]bindingRequest, 0)
 +		// SlowMeet patch: keep the selected pair alive as the legacy pair
 +		// before the candidates are torn down.
 +		a.retainSelectedPairAsLegacy()
++		a.resetControllingFailover() // the old session's pairs
  		a.setSelectedPair(nil)
  		a.deleteAllCandidates()
  		a.setSelector()
+diff -ruN a/controlling_failover.go b/controlling_failover.go
+--- a/controlling_failover.go	1970-01-01 03:30:00.000000000 +0330
++++ b/controlling_failover.go	2026-12-10 21:28:03.045449910 +0330
+@@ -0,0 +1,310 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++package ice
++
++import (
++	"context"
++	"sync"
++	"time"
++)
++
++// After the SFU offers an ICE restart its agent is the controlling one for
++// the rest of the call (the browser answers the restart as controlled, see
++// ../README.md). Upstream a controlling agent never leaves its selected pair:
++// without renomination nothing moves it, and the controlled browser cannot.
++// When that pair's path died the downlink stayed on it until the agent
++// failed, 30 s later, even when the browser had already moved its own
++// sending to another pair (its relay) and kept checking it.
++//
++// Failover. When the selected pair has stopped answering keepalives
++// (consent, as in nomination_follow.go), the agent looks at the
++// highest-priority other pair the remote still uses: a check or application
++// data arrived on it within the consent window. It then
++//
++//   - checks the selected pair itself once more, and treats it as dead only
++//     when that check stays unanswered for failoverGrace (a few of its RTTs,
++//     at least one check interval). After a stall of the whole link the
++//     selected pair answers again and stays selected;
++//   - needs the other pair's consent: if it has not answered recently, the
++//     agent nominates it with a USE-CANDIDATE check first and switches on the
++//     response (once the selected pair is dead). A pair checked for a whole
++//     consent window without answering is passed over for one window, so the
++//     next one gets its turn.
++//
++// Checks for this go out at most once per check interval.
++//
++// Failback. A failover to a lower-priority pair is not for good: the agent
++// checks the pair it left once per keepalive and moves back once that pair
++// has answered every check for failbackHold (two consent windows), so a path
++// that came back (or whose keepalive answers were only lost for a moment) is
++// used again, without flapping on one that answers intermittently.
++
++// controllingFailoverState is the failover and failback state (agent loop
++// only, except the timer).
++type controllingFailoverState struct {
++	pending *CandidatePair // pair whose nominating check is in flight
++	sentAt  time.Time      // last nominating check (any pair)
++	probing map[*CandidatePair]time.Time
++
++	selectedCheck     time.Time // first check on the stale selected pair it has not answered
++	selectedCheckSent time.Time // last such check
++
++	left            *CandidatePair // pair a failover moved away from
++	failbackCheckAt time.Time
++	failbackOKSince time.Time
++
++	timerMu sync.Mutex // guards timer
++	timer   *time.Timer
++}
++
++func (s *controllingFailoverState) resetProbe() {
++	s.pending = nil
++	s.probing = nil
++	s.selectedCheck = time.Time{}
++	s.selectedCheckSent = time.Time{}
++}
++
++func (s *controllingFailoverState) resetFailback() {
++	s.left = nil
++	s.failbackCheckAt = time.Time{}
++	s.failbackOKSince = time.Time{}
++}
++
++// unanswered reports whether pair is passed over: it has been checked for
++// longer than window without a response since. It is passed over for one
++// more window and then gets checked again, as its path may have come back.
++func (s *controllingFailoverState) unanswered(pair *CandidatePair, now time.Time, window time.Duration) bool {
++	since, ok := s.probing[pair]
++	if !ok || now.Sub(since) <= window || !pair.LastResponseReceivedAt().Before(since) {
++		return false
++	}
++	if now.Sub(since) > 2*window {
++		delete(s.probing, pair)
++
++		return false
++	}
++
++	return true
++}
++
++// resetControllingFailover (agent loop) drops the state of the session that
++// ends (Restart) or of the agent (close).
++func (a *Agent) resetControllingFailover() {
++	state := &a.controllingFailover
++	state.resetProbe()
++	state.resetFailback()
++	state.timerMu.Lock()
++	defer state.timerMu.Unlock()
++	if state.timer != nil {
++		state.timer.Stop()
++		state.timer = nil
++	}
++}
++
++// remoteStillUses reports whether the remote sent a check or data on pair
++// within the consent window.
++func (a *Agent) remoteStillUses(pair *CandidatePair, now time.Time) bool {
++	window := a.consentStaleAfter()
++	if last := pair.LastRequestReceivedAt(); !last.IsZero() && now.Sub(last) <= window {
++		return true
++	}
++	last := pair.Remote.LastReceived()
++
++	return !last.IsZero() && now.Sub(last) <= window
++}
++
++// failoverGrace is how long a check on the stale selected pair may go
++// unanswered before the pair counts as dead.
++func (a *Agent) failoverGrace(selected *CandidatePair) time.Duration {
++	grace := 3 * time.Duration(selected.CurrentRoundTripTime()*float64(time.Second))
++	if grace < a.checkInterval {
++		grace = a.checkInterval
++	}
++	if grace > time.Second {
++		grace = time.Second
++	}
++
++	return grace
++}
++
++func (a *Agent) failbackHold() time.Duration {
++	return 2 * a.consentStaleAfter()
++}
++
++// maybeFailover (agent loop) runs on every controlling tick and on every
++// check the remote sends while a pair is selected.
++func (s *controllingSelector) maybeFailover() {
++	agent := s.agent
++	if agent.lite || agent.keepaliveInterval <= 0 {
++		return
++	}
++	state := &agent.controllingFailover
++	selected := agent.getSelectedPair()
++	now := time.Now()
++	if selected == nil {
++		state.resetProbe()
++		state.resetFailback()
++
++		return
++	}
++	if agent.pairConsentFresh(selected, now) {
++		state.resetProbe()
++
++		return
++	}
++
++	window := agent.consentStaleAfter()
++	var best *CandidatePair
++	for _, pair := range agent.checklist {
++		if pair == selected || pair.state == CandidatePairStateFailed || !agent.remoteStillUses(pair, now) ||
++			state.unanswered(pair, now, window) {
++			continue
++		}
++		if best == nil || pair.priority() > best.priority() {
++			best = pair
++		}
++	}
++	if best == nil {
++		return
++	}
++
++	s.checkSelected(selected, now)
++	if agent.pairConsentFresh(best, now) {
++		s.switchIfSelectedDead(best, selected, now)
++
++		return
++	}
++	if now.Sub(state.sentAt) < agent.checkInterval {
++		return
++	}
++	if state.probing == nil {
++		state.probing = make(map[*CandidatePair]time.Time)
++	}
++	if _, ok := state.probing[best]; !ok {
++		state.probing[best] = now
++	}
++	state.pending, state.sentAt = best, now
++	s.nominatePair(best)
++}
++
++// checkSelected (agent loop) gives the stale selected pair a chance to show
++// it is alive: a check now (at most once per check interval), remembering
++// the first one it has not answered.
++func (s *controllingSelector) checkSelected(selected *CandidatePair, now time.Time) {
++	state := &s.agent.controllingFailover
++	if !state.selectedCheck.IsZero() && !selected.LastResponseReceivedAt().Before(state.selectedCheck) {
++		state.selectedCheck = time.Time{} // answered since: start over
++	}
++	if !state.selectedCheck.IsZero() && now.Sub(state.selectedCheckSent) < s.agent.checkInterval {
++		return
++	}
++	if state.selectedCheck.IsZero() {
++		state.selectedCheck = now
++	}
++	state.selectedCheckSent = now
++	s.PingCandidate(selected.Local, selected.Remote)
++}
++
++// switchIfSelectedDead (agent loop) moves to pair, which has answered, once
++// the selected pair's own check has gone unanswered for the grace period;
++// before that it decides again when the grace period ends.
++func (s *controllingSelector) switchIfSelectedDead(pair, selected *CandidatePair, now time.Time) {
++	agent := s.agent
++	state := &agent.controllingFailover
++	grace := agent.failoverGrace(selected)
++	if !state.selectedCheck.IsZero() && selected.LastResponseReceivedAt().Before(state.selectedCheck) &&
++		now.Sub(state.selectedCheck) >= grace {
++		s.failoverTo(pair, selected)
++		s.nominatePair(pair) // tell the remote which pair we now use
++
++		return
++	}
++	after := grace + 5*time.Millisecond
++	if !state.selectedCheck.IsZero() {
++		after = state.selectedCheck.Add(grace).Sub(now) + 5*time.Millisecond
++	}
++	state.timerMu.Lock()
++	defer state.timerMu.Unlock()
++	if state.timer != nil {
++		state.timer.Stop()
++	}
++	state.timer = time.AfterFunc(after, func() {
++		// The timer fires off the agent loop; the decision must not.
++		_ = agent.loop.Run(agent.loop, func(context.Context) {
++			if sel, ok := agent.getSelector().(*controllingSelector); ok {
++				sel.maybeFailover()
++			}
++		})
++	})
++}
++
++// failoverOnResponse (agent loop) handles the response to a USE-CANDIDATE
++// check on pair while another pair is selected.
++func (s *controllingSelector) failoverOnResponse(pair *CandidatePair) {
++	agent := s.agent
++	state := &agent.controllingFailover
++	if state.pending != pair {
++		return
++	}
++	state.pending = nil
++	selected := agent.getSelectedPair()
++	now := time.Now()
++	if selected == nil || selected == pair || agent.pairConsentFresh(selected, now) {
++		return // the selected pair answered again meanwhile
++	}
++	s.switchIfSelectedDead(pair, selected, now)
++}
++
++func (s *controllingSelector) failoverTo(pair, selected *CandidatePair) {
++	s.log.Infof("Selected pair %s stopped answering checks; switching to %s, which the remote still uses",
++		selected, pair)
++	state := &s.agent.controllingFailover
++	state.resetProbe()
++	state.resetFailback()
++	if selected.priority() > pair.priority() {
++		state.left = selected
++	}
++	pair.nominated = true
++	s.agent.setSelectedPair(pair)
++}
++
++// maybeFailback (agent loop) runs on every controlling tick while a pair is
++// selected: it checks the pair the last failover left and moves back once
++// that pair has answered every check for failbackHold.
++func (s *controllingSelector) maybeFailback() {
++	agent := s.agent
++	state := &agent.controllingFailover
++	left, selected := state.left, agent.getSelectedPair()
++	if left == nil {
++		return
++	}
++	if selected == nil || selected == left || left.priority() <= selected.priority() ||
++		left.state == CandidatePairStateFailed {
++		state.resetFailback()
++
++		return
++	}
++	now := time.Now()
++	if !agent.pairConsentFresh(selected, now) {
++		return // a failover from the current pair comes first
++	}
++	if !state.failbackCheckAt.IsZero() {
++		if left.LastResponseReceivedAt().Before(state.failbackCheckAt) {
++			state.failbackOKSince = time.Time{}
++		} else if state.failbackOKSince.IsZero() {
++			state.failbackOKSince = state.failbackCheckAt
++		}
++	}
++	if !state.failbackOKSince.IsZero() && now.Sub(state.failbackOKSince) >= agent.failbackHold() {
++		s.log.Infof("Pair %s answered checks for %s again; switching back from %s",
++			left, agent.failbackHold(), selected)
++		state.resetFailback()
++		left.nominated = true
++		agent.setSelectedPair(left)
++		s.nominatePair(left)
++
++		return
++	}
++	state.failbackCheckAt = now
++	s.PingCandidate(left.Local, left.Remote)
++}
+diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
+--- a/controlling_failover_test.go	1970-01-01 03:30:00.000000000 +0330
++++ b/controlling_failover_test.go	2026-12-10 21:28:03.045457745 +0330
+@@ -0,0 +1,646 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++//go:build !js
++
++package ice
++
++// Wire-level guards for controlling_failover.go: the SFU's agent is
++// controlling (as after an ICE restart it offered) and the fake browser of
++// nomination_follow_wire_test.go is controlled, so it checks its pairs but
++// never nominates.
++
++import (
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/pion/stun/v4"
++)
++
++// connectControlling waits for the agent to nominate and select the direct
++// pair by itself, then lets a call run so the relay pair's last response is
++// old, as it is in a call (only the selected pair gets keepalives).
++func (b *wireBrowser) connectControlling(keepalive time.Duration) {
++	b.t.Helper()
++	wireWaitFor(b.t, 2*time.Second, "direct pair selected by the controlling agent",
++		func() bool { return b.selectedPath() == b.direct })
++	wireWaitFor(b.t, 2*time.Second, "relay pair checked", func() bool {
++		pair := b.pair(b.relay)
++
++		return pair != nil && !pair.LastResponseReceivedAt().IsZero()
++	})
++	time.Sleep(4 * keepalive)
++}
++
++// runControlledBrowser emulates a controlled libwebrtc that moved its own
++// sending to the relay: it checks the given paths (no USE-CANDIDATE) and
++// sends media on the relay.
++func (b *wireBrowser) runControlledBrowser(stop <-chan struct{}, interval time.Duration, paths ...*wirePath) {
++	ticker := time.NewTicker(interval)
++	defer ticker.Stop()
++	for {
++		select {
++		case <-stop:
++			return
++		case <-ticker.C:
++			for _, path := range paths {
++				b.check(path, false)
++			}
++			b.sendMedia(b.relay)
++		}
++	}
++}
++
++// The direct path dies both ways. The browser keeps checking its relay pair
++// and sends there; the controlling agent must move its selection, and so its
++// media, to the relay once its keepalives on the direct pair go unanswered,
++// and nominate the relay pair to the browser.
++func TestControllingFailoverAfterDirectPathDies(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, conn := newWireSetupRole(t, keepalive, true)
++	browser.connectControlling(keepalive)
++	directPair := browser.pair(browser.direct)
++
++	var switchedAt atomic.Value
++	if err := browser.agent.OnSelectedCandidatePairChange(func(Candidate, Candidate) {
++		switchedAt.Store(time.Now())
++	}); err != nil {
++		t.Fatal(err)
++	}
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runControlledBrowser(stop, 50*time.Millisecond, browser.relay)
++
++	took := wireWaitFor(t, 20*keepalive, "relay pair selected after the direct path died",
++		func() bool { return browser.selectedPath() == browser.relay })
++	t.Logf("switched to relay %v after the cut (consent window %v)", took, 2*keepalive)
++	wireWaitFor(t, time.Second, "selected-pair change notified", func() bool { return switchedAt.Load() != nil })
++	silent := switchedAt.Load().(time.Time).Sub(directPair.LastResponseReceivedAt()) //nolint:forcetypeassert
++	if silent < 2*keepalive {
++		t.Fatalf("switched when the direct pair had been silent for %v, inside the consent window %v",
++			silent, 2*keepalive)
++	}
++	if browser.relay.gotUseCand.Load() == 0 {
++		t.Fatal("the relay pair was never nominated to the browser")
++	}
++
++	before := browser.relay.media.Load()
++	for range 10 {
++		if _, err := conn.Write([]byte{0x80, 0x60, 0, 2}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	wireWaitFor(t, time.Second, "media from the agent on the relay path",
++		func() bool { return browser.relay.media.Load() >= before+10 })
++}
++
++// While the selected direct pair answers, the browser's checks and media on
++// the relay pair change nothing.
++func TestControllingFailoverStaysWhileSelectedAnswers(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetupRole(t, keepalive, true)
++	browser.connectControlling(keepalive)
++	useCandBefore := browser.relay.gotUseCand.Load()
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runControlledBrowser(stop, 50*time.Millisecond, browser.direct, browser.relay)
++
++	deadline := time.Now().Add(10 * keepalive)
++	for time.Now().Before(deadline) {
++		if browser.selectedPath() != browser.direct {
++			t.Fatal("left a selected pair that still answers")
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	if got := browser.relay.gotUseCand.Load() - useCandBefore; got != 0 {
++		t.Fatalf("%d nominations of the relay pair while the direct pair answered", got)
++	}
++}
++
++// A pair the browser sends on but whose checks go unanswered (no consent) is
++// never selected, and checking it is rate-limited, not a busy loop.
++func TestControllingFailoverNeedsConsent(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetupRole(t, keepalive, true)
++	browser.connectControlling(keepalive)
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	browser.relay.noAnswer.Store(true)
++	useCandBefore := browser.relay.gotUseCand.Load()
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runControlledBrowser(stop, 2*time.Millisecond, browser.relay)
++
++	window := 10 * keepalive
++	deadline := time.Now().Add(window)
++	for time.Now().Before(deadline) {
++		if browser.selectedPath() == browser.relay {
++			t.Fatal("selected a pair that never answered")
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	sent := browser.relay.gotUseCand.Load() - useCandBefore
++	if sent == 0 {
++		t.Fatal("the relay pair was never checked")
++	}
++	// At most one check per check interval (20 ms in newWireSetupRole), even
++	// with the browser's checks arriving every 2 ms.
++	if limit := int64(window/(20*time.Millisecond)) + 5; sent > limit {
++		t.Fatalf("%d nominating checks on the unanswering relay pair in %v, want at most %d", sent, window, limit)
++	}
++
++	// The relay starts answering: the failover completes.
++	browser.relay.noAnswer.Store(false)
++	wireWaitFor(t, 20*keepalive, "relay pair selected once it answers",
++		func() bool { return browser.selectedPath() == browser.relay })
++}
++
++// Only the downlink of the direct path dies: the browser still sends checks
++// and media on it. The agent moves to the relay and stays there: the direct
++// pair is used by the browser but the relay pair answers, so nothing moves
++// the selection back.
++func TestControllingFailoverNoFlapOnHalfDeadDirectPath(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetupRole(t, keepalive, true)
++	browser.connectControlling(keepalive)
++	var changes atomic.Int64
++	if err := browser.agent.OnSelectedCandidatePairChange(func(Candidate, Candidate) { changes.Add(1) }); err != nil {
++		t.Fatal(err)
++	}
++	browser.direct.dropIn.Store(true) // pion -> browser lost on the direct path
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runControlledBrowser(stop, 50*time.Millisecond, browser.direct, browser.relay)
++
++	wireWaitFor(t, 20*keepalive, "relay pair selected", func() bool { return browser.selectedPath() == browser.relay })
++	changesAt := changes.Load()
++	deadline := time.Now().Add(10 * keepalive)
++	for time.Now().Before(deadline) {
++		if browser.selectedPath() != browser.relay {
++			t.Fatal("selection flapped back to the half-dead direct pair")
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	if got := changes.Load(); got != changesAt {
++		t.Fatalf("%d selected-pair changes while the relay pair answered", got-changesAt)
++	}
++}
++
++// Real timings (2 s keepalive): the downlink is on the relay within about
++// the consent window (4 s) plus one keepalive tick after the direct path dies.
++func TestControllingFailoverDefaultTimings(t *testing.T) {
++	if testing.Short() {
++		t.Skip("takes ~10 s")
++	}
++	browser, _ := newWireSetupRole(t, defaultKeepaliveInterval, true)
++	browser.connectControlling(defaultKeepaliveInterval)
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runControlledBrowser(stop, 500*time.Millisecond, browser.relay)
++	took := wireWaitFor(t, 7*time.Second, "relay pair selected",
++		func() bool { return browser.selectedPath() == browser.relay })
++	t.Logf("switched to relay %v after the cut", took)
++}
++
++// addPath gives the browser another candidate (and socket) after setup.
++func (b *wireBrowser) addPath(relay bool) *wirePath {
++	b.t.Helper()
++	path := newWirePath(b.t, relay)
++	b.t.Cleanup(func() { _ = path.conn.Close() }) // runs before the setup's wg.Wait
++	b.wg.Add(1)
++	go b.serve(path)
++	legacyTestOnLoop(b.t, b.agent, func() { b.agent.addRemoteCandidate(path.cand) })
++
++	return path
++}
++
++func (b *wireBrowser) selects(path *wirePath) bool {
++	selected := b.agent.getSelectedPair()
++
++	return selected != nil && selected.Remote.Equal(path.cand)
++}
++
++// A higher-priority pair the browser still sends checks on but whose
++// downlink is dead never answers. After a consent window of checking it the
++// agent tries the next pair the browser uses, instead of checking the dead
++// one forever.
++func TestControllingFailoverSkipsUnansweringPair(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetupRole(t, keepalive, true)
++	browser.connectControlling(keepalive)
++	// A second host path (higher priority than the relay), added after the
++	// direct pair is selected so the two host pairs' equal priority cannot
++	// decide which one gets selected at the start.
++	direct2 := browser.addPath(false)
++	direct2.dropIn.Store(true)
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runControlledBrowser(stop, 50*time.Millisecond, direct2, browser.relay)
++
++	wireWaitFor(t, 30*keepalive, "relay pair selected past the unanswering host pair",
++		func() bool { return browser.selects(browser.relay) })
++	if direct2.gotUseCand.Load() == 0 {
++		t.Fatal("precondition: the higher-priority host pair was never tried")
++	}
++}
++
++// The browser only sends media on the relay, no checks: the agent's own tick
++// still finds the relay in use and moves there.
++func TestControllingFailoverOnMediaOnly(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetupRole(t, keepalive, true)
++	browser.connectControlling(keepalive)
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runControlledBrowser(stop, 50*time.Millisecond) // media on the relay only
++
++	wireWaitFor(t, 20*keepalive, "relay pair selected from media alone",
++		func() bool { return browser.selectedPath() == browser.relay })
++}
++
++// One browser check on the relay after the direct pair's consent ran out:
++// the switch happens on the response to the agent's nominating check, not at
++// the next keepalive tick (1 s here).
++func TestControllingFailoverSwitchesOnResponse(t *testing.T) {
++	const keepalive = time.Second
++	browser, _ := newWireSetupRole(t, keepalive, true)
++	wireWaitFor(t, 2*time.Second, "direct pair selected", func() bool { return browser.selectedPath() == browser.direct })
++	directPair, relayPair := browser.pair(browser.direct), browser.pair(browser.relay)
++	// Only the selected pair gets keepalives: let the relay pair's consent
++	// from the initial checks run out, so the switch needs a fresh response.
++	wireWaitFor(t, 5*keepalive, "relay pair consent stale", func() bool {
++		return time.Since(relayPair.LastResponseReceivedAt()) > 2*keepalive+50*time.Millisecond
++	})
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	wireWaitFor(t, 5*keepalive, "direct pair consent stale", func() bool {
++		return time.Since(directPair.LastResponseReceivedAt()) > 2*keepalive+50*time.Millisecond
++	})
++	if browser.selectedPath() != browser.direct {
++		t.Fatal("precondition: direct pair still selected")
++	}
++	browser.check(browser.relay, false) // a single check, no media
++	took := wireWaitFor(t, 3*keepalive, "relay pair selected",
++		func() bool { return browser.selectedPath() == browser.relay })
++	if took > 300*time.Millisecond {
++		t.Fatalf("switched %v after the browser's check; want it on the response, not a later tick", took)
++	}
++}
++
++// The whole link stalls for longer than the consent window (a Wi-Fi roam)
++// and comes back. The browser's first check on the relay must not move the
++// selection: the recovered direct pair gets its own check first and answers.
++func TestControllingFailoverWholeLinkStallStays(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetupRole(t, keepalive, true)
++	browser.connectControlling(keepalive)
++	var changes atomic.Int64
++	if err := browser.agent.OnSelectedCandidatePairChange(func(Candidate, Candidate) { changes.Add(1) }); err != nil {
++		t.Fatal(err)
++	}
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runControlledBrowser(stop, 20*time.Millisecond, browser.direct, browser.relay)
++
++	for _, path := range []*wirePath{browser.direct, browser.relay} {
++		path.dropIn.Store(true)
++		path.dropOut.Store(true)
++	}
++	time.Sleep(3 * keepalive) // longer than the consent window
++	for _, path := range []*wirePath{browser.direct, browser.relay} {
++		path.dropIn.Store(false)
++		path.dropOut.Store(false)
++	}
++	deadline := time.Now().Add(10 * keepalive)
++	for time.Now().Before(deadline) {
++		if browser.selectedPath() != browser.direct {
++			t.Fatal("moved off the direct pair after a stall it recovered from")
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	if got := changes.Load(); got != 0 {
++		t.Fatalf("%d selected-pair changes across a recovered stall", got)
++	}
++}
++
++// After a failover the pair left behind is checked, and once it has answered
++// for failbackHold the agent moves back to it, not before.
++func TestControllingFailoverFailsBack(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetupRole(t, keepalive, true)
++	browser.connectControlling(keepalive)
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runControlledBrowser(stop, 50*time.Millisecond, browser.relay)
++	wireWaitFor(t, 20*keepalive, "relay pair selected", func() bool { return browser.selectedPath() == browser.relay })
++
++	browser.direct.dropIn.Store(false) // the direct path comes back
++	browser.direct.dropOut.Store(false)
++	var hold time.Duration
++	legacyTestOnLoop(t, browser.agent, func() { hold = browser.agent.failbackHold() })
++	took := wireWaitFor(t, hold+20*keepalive, "direct pair selected again",
++		func() bool { return browser.selectedPath() == browser.direct })
++	t.Logf("back on the direct pair %v after it came back (hold %v)", took, hold)
++	if took < hold-keepalive {
++		t.Fatalf("moved back after %v, before the direct pair had answered for the hold time %v", took, hold)
++	}
++}
++
++// cfUnit drives the controlling selector directly on the agent loop with no
++// ticker, aging pair timestamps instead of sleeping.
++type cfUnit struct {
++	*followTestSetup
++	sel    *controllingSelector
++	window time.Duration
++}
++
++func newCFUnit(t *testing.T) *cfUnit {
++	t.Helper()
++	keepalive := 100 * time.Millisecond
++	check := 20 * time.Millisecond
++	setup := newFollowTestSetup(t, &AgentConfig{KeepaliveInterval: &keepalive, CheckInterval: &check})
++	unit := &cfUnit{followTestSetup: setup, window: 2 * keepalive}
++	legacyTestOnLoop(t, setup.agent, func() {
++		setup.agent.isControlling.Store(true)
++		setup.agent.setSelector()
++		unit.sel = setup.agent.getSelector().(*controllingSelector) //nolint:forcetypeassert
++	})
++
++	return unit
++}
++
++// cfAge sets when pair last got a response to our check and last got a check
++// from the remote (negative: never).
++func cfAge(pair *CandidatePair, responseAgo, requestAgo time.Duration) {
++	now := time.Now()
++	if responseAgo < 0 {
++		pair.lastResponseReceivedAt.Store(time.Time{})
++	} else {
++		pair.lastResponseReceivedAt.Store(now.Add(-responseAgo))
++	}
++	if requestAgo < 0 {
++		pair.lastRequestReceivedAt.Store(time.Time{})
++	} else {
++		pair.lastRequestReceivedAt.Store(now.Add(-requestAgo))
++	}
++}
++
++// cfReadUseCandidate returns the next USE-CANDIDATE check the agent sent to
++// peer, or nil.
++func cfReadUseCandidate(t *testing.T, peer net.PacketConn, within time.Duration) *stun.Message {
++	t.Helper()
++	buf := make([]byte, 1500)
++	deadline := time.Now().Add(within)
++	for {
++		_ = peer.SetReadDeadline(deadline)
++		n, _, err := peer.ReadFrom(buf)
++		if err != nil {
++			return nil
++		}
++		msg := &stun.Message{Raw: append([]byte(nil), buf[:n]...)}
++		if msg.Decode() == nil && msg.Type == stun.BindingRequest && msg.Contains(stun.AttrUseCandidate) {
++			return msg
++		}
++	}
++}
++
++// respond delivers the remote's success response to req on remote.
++func (u *cfUnit) respond(t *testing.T, req *stun.Message, remote Candidate) {
++	t.Helper()
++	resp, err := stun.Build(req, stun.BindingSuccess)
++	if err != nil {
++		t.Fatal(err)
++	}
++	legacyTestOnLoop(t, u.agent, func() {
++		u.sel.HandleSuccessResponse(resp, u.local, remote, remote.addrPort())
++	})
++}
++
++// A stale selected pair and another pair the remote uses whose consent is
++// fresh: the switch needs no check on that pair, only the selected pair's
++// own check going unanswered for the grace period, and the remote is told
++// with USE-CANDIDATE.
++func TestControllingFailoverSwitchesToPairWithFreshConsent(t *testing.T) {
++	u := newCFUnit(t)
++	legacyTestOnLoop(t, u.agent, func() {
++		cfAge(u.direct, time.Second, -1)
++		cfAge(u.relay, 0, 0)
++		u.sel.maybeFailover()
++	})
++	if req, _ := followTestReadCheck(u.directPeer, time.Second); req == nil {
++		t.Fatal("the stale selected pair was not checked before the failover")
++	}
++	if !u.waitSelected(u.relay) {
++		t.Fatalf("selected %v, want the relay pair (fresh consent)", u.selected())
++	}
++	if cfReadUseCandidate(t, u.relayPeer, time.Second) == nil {
++		t.Fatal("the relay pair was not nominated to the remote")
++	}
++}
++
++// The other pair is already fresh, but the stale selected pair gets the grace
++// period to answer its own check: when it answers in time (a stall that just
++// ended), nothing moves.
++func TestControllingFailoverGivesSelectedPairGrace(t *testing.T) {
++	u := newCFUnit(t)
++	var selected *CandidatePair
++	legacyTestOnLoop(t, u.agent, func() {
++		cfAge(u.direct, time.Second, -1)
++		cfAge(u.relay, 0, 0)
++		u.sel.maybeFailover()
++		selected = u.agent.getSelectedPair()
++	})
++	if selected != u.direct {
++		t.Fatalf("switched to %v without waiting for the selected pair's check", selected)
++	}
++	req, from := followTestReadCheck(u.directPeer, time.Second)
++	if req == nil {
++		t.Fatal("the stale selected pair was not checked")
++	}
++	followTestAnswer(t, u.directPeer, req, from)
++	time.Sleep(100 * time.Millisecond) // past the grace period
++	if got := u.selected(); got != u.direct {
++		t.Fatalf("switched to %v although the selected pair answered within the grace period", got)
++	}
++}
++
++// The selected pair answers while the nominating check on the other pair is
++// in flight: the response must not move the selection.
++func TestControllingFailoverNoSwitchWhenSelectedAnsweredMeanwhile(t *testing.T) {
++	u := newCFUnit(t)
++	legacyTestOnLoop(t, u.agent, func() {
++		cfAge(u.direct, time.Second, -1)
++		cfAge(u.relay, time.Second, 0)
++		u.sel.maybeFailover()
++	})
++	req := cfReadUseCandidate(t, u.relayPeer, time.Second)
++	if req == nil {
++		t.Fatal("precondition: no nominating check on the relay pair")
++	}
++	legacyTestOnLoop(t, u.agent, func() { u.direct.UpdateRoundTripTime(time.Millisecond) })
++	u.respond(t, req, u.remoteRelay)
++	time.Sleep(100 * time.Millisecond) // past the grace period
++	var pending *CandidatePair
++	legacyTestOnLoop(t, u.agent, func() { pending = u.agent.controllingFailover.pending })
++	if got := u.selected(); got != u.direct {
++		t.Fatalf("switched to %v although the selected pair answered meanwhile", got)
++	}
++	if pending != nil {
++		t.Fatal("the answered check is still pending")
++	}
++}
++
++// Control for the test above: without the selected pair's answer, the
++// response switches once the grace period ends.
++func TestControllingFailoverSwitchesAfterResponse(t *testing.T) {
++	u := newCFUnit(t)
++	legacyTestOnLoop(t, u.agent, func() {
++		cfAge(u.direct, time.Second, -1)
++		cfAge(u.relay, time.Second, 0)
++		u.sel.maybeFailover()
++	})
++	req := cfReadUseCandidate(t, u.relayPeer, time.Second)
++	if req == nil {
++		t.Fatal("precondition: no nominating check on the relay pair")
++	}
++	if got := u.selected(); got != u.direct {
++		t.Fatalf("switched to %v before the response", got)
++	}
++	u.respond(t, req, u.remoteRelay)
++	if !u.waitSelected(u.relay) {
++		t.Fatalf("selected %v after the response, want the relay pair", u.selected())
++	}
++}
++
++// A pair checked for more than a window without answering is passed over
++// for one more window, then checked again.
++func TestControllingFailoverSkipExpiresAfterTwoWindows(t *testing.T) {
++	u := newCFUnit(t)
++	legacyTestOnLoop(t, u.agent, func() {
++		cfAge(u.direct, time.Second, -1)
++		cfAge(u.relay, time.Second, 0)
++		u.sel.maybeFailover()
++	})
++	if cfReadUseCandidate(t, u.relayPeer, time.Second) == nil {
++		t.Fatal("precondition: first check not sent")
++	}
++	state := &u.agent.controllingFailover
++	legacyTestOnLoop(t, u.agent, func() {
++		state.probing[u.relay] = time.Now().Add(-u.window - 10*time.Millisecond)
++		state.sentAt = time.Now().Add(-time.Hour) // not rate-limited
++		cfAge(u.relay, time.Second, 0)
++		u.sel.maybeFailover()
++	})
++	if cfReadUseCandidate(t, u.relayPeer, 100*time.Millisecond) != nil {
++		t.Fatal("checked a pair inside its skip window")
++	}
++	legacyTestOnLoop(t, u.agent, func() {
++		state.probing[u.relay] = time.Now().Add(-2*u.window - 10*time.Millisecond)
++		state.sentAt = time.Now().Add(-time.Hour)
++		cfAge(u.relay, time.Second, 0)
++		u.sel.maybeFailover()
++	})
++	if cfReadUseCandidate(t, u.relayPeer, time.Second) == nil {
++		t.Fatal("not checked again after two windows")
++	}
++	var since time.Time
++	legacyTestOnLoop(t, u.agent, func() { since = state.probing[u.relay] })
++	if time.Since(since) > u.window {
++		t.Fatalf("probing start not renewed (%v ago)", time.Since(since))
++	}
++}
++
++// A browser check from a new address (a peer-reflexive pair created by the
++// check itself) after the selected pair went stale is checked at once, not at
++// the next keepalive tick, and its response completes the failover.
++func TestControllingFailoverProbesNewPeerReflexivePair(t *testing.T) {
++	u := newCFUnit(t)
++	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = peer.Close() })
++	prflx, err := NewCandidatePeerReflexive(&CandidatePeerReflexiveConfig{
++		Network: "udp", Address: "127.0.0.1", Port: peer.LocalAddr().(*net.UDPAddr).Port, //nolint:forcetypeassert
++		Component: 1, Priority: 1_000_000,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	check, err := stun.Build(stun.BindingRequest, stun.TransactionID, AttrControlled(1),
++		stun.NewUsername(u.agent.localUfrag+":remoteufrag"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	legacyTestOnLoop(t, u.agent, func() {
++		cfAge(u.direct, time.Second, -1)
++		cfAge(u.relay, time.Second, -1) // the browser left the relay too
++		u.agent.remoteCandidates[NetworkTypeUDP4] = append(u.agent.remoteCandidates[NetworkTypeUDP4], prflx)
++		u.sel.HandleBindingRequest(check, u.local, prflx)
++	})
++	req := cfReadUseCandidate(t, peer, time.Second)
++	if req == nil {
++		t.Fatal("the new peer-reflexive pair was not checked on the browser's check")
++	}
++	u.respond(t, req, prflx)
++	onPrflx := func() bool { got := u.selected(); return got != nil && got.Remote.Equal(prflx) }
++	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline) && !onPrflx(); {
++		time.Sleep(5 * time.Millisecond)
++	}
++	if got := u.selected(); !onPrflx() {
++		t.Fatalf("selected %v, want the peer-reflexive pair", got)
++	}
++}
++
++// Restart while a nominating check is pending: the old session's pair is the
++// legacy pair, a late response to the old check is discarded, and the
++// failover state of the old session is dropped.
++func TestControllingFailoverRestartDuringPendingCheck(t *testing.T) {
++	u := newCFUnit(t)
++	legacyTestOnLoop(t, u.agent, func() {
++		cfAge(u.direct, time.Second, -1)
++		cfAge(u.relay, time.Second, 0)
++		u.sel.maybeFailover()
++	})
++	req := cfReadUseCandidate(t, u.relayPeer, time.Second)
++	if req == nil {
++		t.Fatal("precondition: no nominating check on the relay pair")
++	}
++	if err := u.agent.Restart("", ""); err != nil {
++		t.Fatal(err)
++	}
++	var sel *controllingSelector
++	legacyTestOnLoop(t, u.agent, func() { sel = u.agent.getSelector().(*controllingSelector) }) //nolint:forcetypeassert
++	resp, err := stun.Build(req, stun.BindingSuccess)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var pending *CandidatePair
++	var probing int
++	legacyTestOnLoop(t, u.agent, func() {
++		sel.HandleSuccessResponse(resp, u.local, u.remoteRelay, u.remoteRelay.addrPort())
++		pending = u.agent.controllingFailover.pending
++		probing = len(u.agent.controllingFailover.probing)
++	})
++	time.Sleep(100 * time.Millisecond)
++	if got := u.selected(); got != nil {
++		t.Fatalf("a response from before the restart selected %v", got)
++	}
++	if legacy := u.agent.legacyPair.Load(); legacy != u.direct {
++		t.Fatalf("legacy pair %v, want the pair selected before the restart", legacy)
++	}
++	if pending != nil || probing != 0 {
++		t.Errorf("failover state of the old session kept after Restart: pending=%v probing=%d", pending, probing)
++	}
++}
 diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 --- a/duplicate_local_address_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/duplicate_local_address_test.go	2026-12-10 15:47:57.798290907 +0330
++++ b/duplicate_local_address_test.go	2026-12-10 21:28:03.045115955 +0330
 @@ -0,0 +1,143 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -252,7 +1235,7 @@ diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 +}
 diff -ruN a/legacy_pair.go b/legacy_pair.go
 --- a/legacy_pair.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair.go	2026-12-10 15:47:57.796890520 +0330
++++ b/legacy_pair.go	2026-12-10 21:28:03.045268110 +0330
 @@ -0,0 +1,151 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -407,8 +1390,8 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 +}
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair_test.go	2026-12-10 15:47:57.796984045 +0330
-@@ -0,0 +1,250 @@
++++ b/legacy_pair_test.go	2026-12-10 21:28:03.045467813 +0330
+@@ -0,0 +1,282 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
 +//go:build !js
@@ -623,6 +1606,38 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	}
 +}
 +
++// Once the restarted session selects a pair, the legacy pair is kept while the
++// remote still sends on it and released about legacyPairDrainTimeout after it
++// stops (not at legacyPairMaxLifetime).
++func TestLegacyPairDrainsAfterRemoteStops(t *testing.T) {
++	agent := legacyTestAgent(t)
++	pair, peer := legacyTestSelectPair(t, agent, nil)
++	if err := agent.Restart("", ""); err != nil {
++		t.Fatal(err)
++	}
++	localAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: pair.Local.Port()}
++	send := func() { _, _ = peer.WriteTo([]byte{0x80, 1, 2, 3}, localAddr) }
++	send()
++	time.Sleep(20 * time.Millisecond)
++
++	legacyTestSelectPair(t, agent, nil) // the restarted session selects a pair
++	stopAt := time.Now().Add(700 * time.Millisecond)
++	for time.Now().Before(stopAt) {
++		send()
++		time.Sleep(20 * time.Millisecond)
++	}
++	if agent.legacyPair.Load() != pair {
++		t.Fatal("legacy pair released while the remote was still sending on it")
++	}
++	for agent.legacyPair.Load() != nil && time.Since(stopAt) < 3*time.Second {
++		time.Sleep(5 * time.Millisecond)
++	}
++	// Wide bounds: the regression this guards is a release at 10 s.
++	if waited := time.Since(stopAt); waited < 300*time.Millisecond || waited > 2*time.Second {
++		t.Fatalf("legacy pair released %v after the remote stopped, want about %v", waited, legacyPairDrainTimeout)
++	}
++}
++
 +// Writes, restarts, release timers and Close running at once (run with -race).
 +func TestLegacyPairConcurrentRestartWriteClose(t *testing.T) {
 +	for iteration := range 20 {
@@ -660,8 +1675,8 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	}
 +}
 diff -ruN a/net.go b/net.go
---- a/net.go	2026-12-10 15:48:09.712997757 +0330
-+++ b/net.go	2026-12-10 15:47:57.798396034 +0330
+--- a/net.go	2026-12-10 21:28:03.023401003 +0330
++++ b/net.go	2026-12-10 21:28:03.045283358 +0330
 @@ -76,6 +76,14 @@
  		}
  	}
@@ -688,9 +1703,994 @@ diff -ruN a/net.go b/net.go
  			ipAddrs = append(ipAddrs, ifaceAddr{addr: ipAddr, iface: iface.Name})
  		}
  
+diff -ruN a/nomination_follow.go b/nomination_follow.go
+--- a/nomination_follow.go	1970-01-01 03:30:00.000000000 +0330
++++ b/nomination_follow.go	2026-12-10 21:28:03.045476119 +0330
+@@ -0,0 +1,154 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++package ice
++
++import (
++	"context"
++	"sync"
++	"time"
++)
++
++// A controlled full agent upstream switches its selected pair only to a
++// nominated pair of strictly higher priority (the RFC 5245 rule for
++// aggressive nomination, where every checked pair is nominated). Browsers
++// nominate semi-aggressively: libwebrtc puts USE-CANDIDATE on every check of
++// its selected connection, on every connection while its selected one is
++// unwritable, and on every connection of higher priority than its selected
++// one. When a direct path dies Chrome moves to the relay pair and nominates
++// it, and upstream pion keeps sending on the dead direct pair: the uplink
++// recovers, the downlink does not, and Chrome, which still gets our STUN
++// responses on the relay pair, stays "connected" and never asks for a
++// restart. The downlink stayed dead until pion failed, 30 s later.
++//
++// Here a nomination is followed by consent (RFC 7675: a response to our own
++// check within consentStaleAfter, two keepalive intervals, so the selected
++// pair goes stale after one unanswered keepalive plus jitter):
++//
++//   - no switch goes to a pair that has not answered recently: it gets a
++//     triggered check first, and the switch is decided on the response;
++//   - a higher-priority pair that answers is followed (the upstream rule);
++//   - a lower-priority pair that answers is followed once the selected pair
++//     has stopped answering our keepalives. A lower-priority nomination that
++//     arrives while the selected pair still answers is remembered and checked
++//     again when the selected pair's consent would run out, so the switch
++//     does not wait for the browser's next check on that pair.
++//
++// Only a pair that answered can be selected, and moving down needs the
++// selected pair to be silent to our checks, so the selection does not flap.
++// The deferred decision (nominateOnBindingSuccess) is one-shot: a later
++// response on a pair, such as a late keepalive response on the pair just
++// left, does not select it again without a new nomination.
++//
++// Lite agents keep the upstream rule (they must not send checks), and so
++// does an agent without keepalives, whose selected pair's consent cannot be
++// measured.
++
++// nominationFollowState holds a lower-priority nomination that was ignored
++// while the selected pair still answered (agent loop only, except the timer).
++type nominationFollowState struct {
++	pending         *CandidatePair
++	pendingSelected *CandidatePair
++	timerMu         sync.Mutex // guards timer
++	timer           *time.Timer
++}
++
++// pairConsentFresh reports whether a connectivity check on pair got a
++// response within the agent's consent window.
++func (a *Agent) pairConsentFresh(pair *CandidatePair, now time.Time) bool {
++	last := pair.LastResponseReceivedAt()
++
++	return !last.IsZero() && now.Sub(last) <= a.consentStaleAfter()
++}
++
++func (a *Agent) consentStaleAfter() time.Duration {
++	return 2 * a.keepaliveInterval
++}
++
++// followNomination (agent loop) decides on a standard (non-renomination)
++// USE-CANDIDATE for the succeeded pair while selected is selected. It
++// returns whether to switch now, or whether to send a triggered check first
++// and decide again on its response.
++func (a *Agent) followNomination(pair, selected *CandidatePair, justAnswered bool) (switchNow, verify bool) {
++	if a.lite || a.keepaliveInterval <= 0 {
++		return selected.priority() < pair.priority(), false
++	}
++	now := time.Now()
++	pairFresh := justAnswered || a.pairConsentFresh(pair, now)
++
++	if selected.priority() < pair.priority() {
++		return pairFresh, !pairFresh
++	}
++	if a.pairConsentFresh(selected, now) {
++		a.rememberIgnoredNomination(pair, selected, now)
++
++		return false, false
++	}
++	if !pairFresh {
++		return false, true
++	}
++	a.log.Infof("Following nomination of lower-priority pair %s: selected pair %s stopped answering checks",
++		pair, selected)
++
++	return true, false
++}
++
++// followNominationOnResponse (agent loop) decides for a pair whose
++// nomination waited for a triggered check that has just been answered.
++func (a *Agent) followNominationOnResponse(pair, selected *CandidatePair) bool {
++	if selected.priority() <= pair.priority() {
++		return true // upstream rule; the pair has just answered
++	}
++	switchNow, _ := a.followNomination(pair, selected, true)
++
++	return switchNow
++}
++
++// verifyNomination (agent loop) sends a triggered check on pair; its response
++// decides on the nomination (HandleSuccessResponse).
++func (a *Agent) verifyNomination(pair *CandidatePair) {
++	pair.nominateOnBindingSuccess = true
++	a.getSelector().PingCandidate(pair.Local, pair.Remote)
++}
++
++// rememberIgnoredNomination (agent loop) keeps the latest lower-priority
++// nomination ignored while selected still answered, and arms a check for
++// when selected's consent runs out.
++func (a *Agent) rememberIgnoredNomination(pair, selected *CandidatePair, now time.Time) {
++	state := &a.nominationFollow
++	state.pending, state.pendingSelected = pair, selected
++	after := selected.LastResponseReceivedAt().Add(a.consentStaleAfter()).Sub(now) + 10*time.Millisecond
++
++	state.timerMu.Lock()
++	defer state.timerMu.Unlock()
++	if state.timer != nil {
++		state.timer.Stop()
++	}
++	state.timer = time.AfterFunc(after, func() {
++		// The timer fires off the agent loop; the decision must not.
++		_ = a.loop.Run(a.loop, func(context.Context) { a.retryIgnoredNomination(pair, selected) })
++	})
++}
++
++// retryIgnoredNomination (agent loop): if selected is still selected and has
++// stopped answering, verify the remembered nomination; its response follows.
++func (a *Agent) retryIgnoredNomination(pair, selected *CandidatePair) {
++	state := &a.nominationFollow
++	if state.pending != pair || state.pendingSelected != selected {
++		return // replaced by a later nomination
++	}
++	state.pending, state.pendingSelected = nil, nil
++	if a.getSelectedPair() != selected || a.pairConsentFresh(selected, time.Now()) {
++		return // already switched, restarted, or the selected pair answered again
++	}
++	a.verifyNomination(pair)
++}
++
++func (a *Agent) stopNominationFollowTimer() {
++	state := &a.nominationFollow
++	state.timerMu.Lock()
++	defer state.timerMu.Unlock()
++	if state.timer != nil {
++		state.timer.Stop()
++		state.timer = nil
++	}
++}
+diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
+--- a/nomination_follow_test.go	1970-01-01 03:30:00.000000000 +0330
++++ b/nomination_follow_test.go	2026-12-10 21:28:03.045483282 +0330
+@@ -0,0 +1,326 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++//go:build !js
++
++package ice
++
++// Guard tests for nomination_follow.go that drive the
++// selector with single messages. nomination_follow_wire_test.go has the
++// over-time tests against a fake browser. Like legacy_pair_test.go they use
++// no upstream test helpers.
++
++import (
++	"net"
++	"testing"
++	"time"
++
++	"github.com/pion/stun/v4"
++)
++
++const followTestRemotePwd = "remotepasswordremotepassword"
++
++type followTestSetup struct {
++	agent        *Agent
++	direct       *CandidatePair // higher priority (remote host)
++	relay        *CandidatePair // lower priority (remote relay)
++	directPeer   net.PacketConn
++	relayPeer    net.PacketConn
++	local        Candidate
++	remoteDirect Candidate
++	remoteRelay  Candidate
++}
++
++func followTestRemote(t *testing.T, relay bool) (Candidate, net.PacketConn) {
++	t.Helper()
++	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = peer.Close() })
++	port := peer.LocalAddr().(*net.UDPAddr).Port //nolint:forcetypeassert
++	var candidate Candidate
++	if relay {
++		candidate, err = NewCandidateRelay(&CandidateRelayConfig{
++			Network: "udp", Address: "127.0.0.1", Port: port, Component: 1, RelAddr: "127.0.0.1", RelPort: port,
++		})
++	} else {
++		candidate, err = NewCandidateHost(&CandidateHostConfig{
++			Network: "udp", Address: "127.0.0.1", Port: port, Component: 1,
++		})
++	}
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	return candidate, peer
++}
++
++// newFollowTestSetup builds a controlled agent (the SFU answering the
++// browser's offer) with the direct pair selected and a relay pair that
++// succeeded during the initial checks. No ticker runs: nothing is sent
++// unless a test causes it.
++func newFollowTestSetup(t *testing.T, config *AgentConfig) *followTestSetup {
++	t.Helper()
++	if config == nil {
++		config = &AgentConfig{}
++	}
++	config.NetworkTypes = []NetworkType{NetworkTypeUDP4}
++	config.MulticastDNSMode = MulticastDNSModeDisabled
++	agent, err := NewAgent(config)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = agent.Close() })
++	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	local, err := NewCandidateHost(&CandidateHostConfig{
++		Network: "udp", Address: "127.0.0.1", Port: conn.LocalAddr().(*net.UDPAddr).Port, //nolint:forcetypeassert
++		Component: 1,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	setup := &followTestSetup{agent: agent, local: local}
++	setup.remoteDirect, setup.directPeer = followTestRemote(t, false)
++	setup.remoteRelay, setup.relayPeer = followTestRemote(t, true)
++	legacyTestOnLoop(t, agent, func() {
++		if agent.isControlling.Load() {
++			t.Fatal("test agent is controlling")
++		}
++		agent.remoteUfrag, agent.remotePwd = "remoteufrag", followTestRemotePwd
++		initialized := make(chan struct{})
++		close(initialized)
++		local.start(agent, conn, initialized)
++		agent.localCandidates[NetworkTypeUDP4] = append(agent.localCandidates[NetworkTypeUDP4], local)
++		agent.remoteCandidates[NetworkTypeUDP4] = append(agent.remoteCandidates[NetworkTypeUDP4],
++			setup.remoteDirect, setup.remoteRelay)
++		setup.direct = agent.addPair(local, setup.remoteDirect)
++		setup.relay = agent.addPair(local, setup.remoteRelay)
++		for _, pair := range []*CandidatePair{setup.direct, setup.relay} {
++			pair.state = CandidatePairStateSucceeded
++			pair.UpdateRoundTripTime(time.Millisecond)
++		}
++		agent.setSelectedPair(setup.direct)
++	})
++	if setup.direct.priority() <= setup.relay.priority() {
++		t.Fatalf("direct pair priority %d not above relay %d", setup.direct.priority(), setup.relay.priority())
++	}
++
++	return setup
++}
++
++// nominate delivers a browser check with USE-CANDIDATE on the pair to remote.
++func (s *followTestSetup) nominate(t *testing.T, remote Candidate) {
++	t.Helper()
++	msg, err := stun.Build(stun.BindingRequest, stun.TransactionID, UseCandidate(), AttrControlling(1),
++		stun.NewUsername(s.agent.localUfrag+":remoteufrag"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	legacyTestOnLoop(t, s.agent, func() {
++		s.agent.getSelector().HandleBindingRequest(msg, s.local, remote)
++	})
++}
++
++func (s *followTestSetup) selected() *CandidatePair { return s.agent.getSelectedPair() }
++
++// waitSelected polls for want to become the selected pair.
++func (s *followTestSetup) waitSelected(want *CandidatePair) bool {
++	deadline := time.Now().Add(time.Second)
++	for time.Now().Before(deadline) {
++		if s.selected() == want {
++			return true
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++
++	return false
++}
++
++// followTestAge makes pair look as if our last check on it was answered age ago.
++func followTestAge(pair *CandidatePair, age time.Duration) {
++	pair.lastResponseReceivedAt.Store(time.Now().Add(-age))
++}
++
++// followTestReadCheck returns the next Binding request (a check from the
++// agent) on peer, or nil if none arrives within wait.
++func followTestReadCheck(peer net.PacketConn, wait time.Duration) (*stun.Message, net.Addr) {
++	buf := make([]byte, 1500)
++	deadline := time.Now().Add(wait)
++	for {
++		_ = peer.SetReadDeadline(deadline)
++		n, from, err := peer.ReadFrom(buf)
++		if err != nil {
++			return nil, nil
++		}
++		msg := &stun.Message{Raw: append([]byte(nil), buf[:n]...)}
++		if msg.Decode() == nil && msg.Type == stun.BindingRequest {
++			return msg, from
++		}
++	}
++}
++
++// followTestAnswer answers the agent's check req on peer with a Binding
++// success, as the browser does.
++func followTestAnswer(t *testing.T, peer net.PacketConn, req *stun.Message, to net.Addr) {
++	t.Helper()
++	udp := to.(*net.UDPAddr) //nolint:forcetypeassert
++	resp, err := stun.Build(stun.NewTransactionIDSetter(req.TransactionID), stun.BindingSuccess,
++		&stun.XORMappedAddress{IP: udp.IP, Port: udp.Port},
++		stun.NewShortTermIntegrity(followTestRemotePwd), stun.Fingerprint)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := peer.WriteTo(resp.Raw, to); err != nil {
++		t.Fatal(err)
++	}
++}
++
++// followTestVerify expects the agent's triggered check on peer and answers it.
++func followTestVerify(t *testing.T, peer net.PacketConn) {
++	t.Helper()
++	req, from := followTestReadCheck(peer, time.Second)
++	if req == nil {
++		t.Fatal("no triggered check to verify the nominated pair")
++	}
++	followTestAnswer(t, peer, req, from)
++}
++
++// The case upstream gets wrong: the direct path died and Chrome nominated the
++// relay pair. The relay pair gets no keepalives while not selected, so its
++// consent is old: it is verified with a check, and its response switches.
++func TestFollowNominationOfLowerPriorityPairAfterConsentLoss(t *testing.T) {
++	setup := newFollowTestSetup(t, nil)
++	followTestAge(setup.direct, 10*time.Second)
++	followTestAge(setup.relay, 10*time.Second)
++	setup.nominate(t, setup.remoteRelay)
++	if got := setup.selected(); got != setup.direct {
++		t.Fatalf("switched to an unverified pair %v", got)
++	}
++	followTestVerify(t, setup.relayPeer)
++	if !setup.waitSelected(setup.relay) {
++		t.Fatalf("selected after the relay pair answered = %v, want the relay pair", setup.selected())
++	}
++}
++
++// A nominated lower-priority pair that answered recently is followed at once.
++func TestFollowNominationOfFreshLowerPriorityPair(t *testing.T) {
++	setup := newFollowTestSetup(t, nil)
++	followTestAge(setup.direct, 10*time.Second)
++	setup.nominate(t, setup.remoteRelay)
++	if got := setup.selected(); got != setup.relay {
++		t.Fatalf("selected = %v, want the relay pair", got)
++	}
++}
++
++// Chrome keeps USE-CANDIDATE on its higher-priority (dead) direct connection
++// while it is unwritable. That must not pull the selection back: the pair is
++// verified with a check first, whether or not the selected pair still
++// answers, and followed only on its response.
++func TestFollowNominationVerifiesUnansweredHigherPriorityPair(t *testing.T) {
++	for _, selectedAnswers := range []bool{true, false} {
++		setup := newFollowTestSetup(t, nil)
++		legacyTestOnLoop(t, setup.agent, func() { setup.agent.setSelectedPair(setup.relay) })
++		followTestAge(setup.direct, 10*time.Second)
++		if !selectedAnswers {
++			followTestAge(setup.relay, 10*time.Second)
++		}
++		setup.nominate(t, setup.remoteDirect)
++		if got := setup.selected(); got != setup.relay {
++			t.Fatalf("selected answers=%t: moved to the unanswered direct pair %v", selectedAnswers, got)
++		}
++		followTestVerify(t, setup.directPeer)
++		if !setup.waitSelected(setup.direct) {
++			t.Fatalf("selected answers=%t: answered higher-priority pair not followed", selectedAnswers)
++		}
++	}
++}
++
++// Upstream behaviour kept: with the selected pair answering, a lower-priority
++// nomination is not followed, and a higher-priority pair that answers is.
++func TestFollowNominationKeepsUpstreamRules(t *testing.T) {
++	setup := newFollowTestSetup(t, nil)
++	setup.nominate(t, setup.remoteRelay)
++	if got := setup.selected(); got != setup.direct {
++		t.Fatalf("lower-priority nomination moved a live selected pair to %v", got)
++	}
++
++	legacyTestOnLoop(t, setup.agent, func() { setup.agent.setSelectedPair(setup.relay) })
++	setup.nominate(t, setup.remoteDirect)
++	if got := setup.selected(); got != setup.direct {
++		t.Fatalf("higher-priority answered nomination not followed, selected %v", got)
++	}
++}
++
++// The consent window is two keepalive intervals.
++func TestFollowNominationConsentWindow(t *testing.T) {
++	keepalive := 500 * time.Millisecond
++	for _, tc := range []struct {
++		age    time.Duration
++		follow bool
++	}{{age: 700 * time.Millisecond, follow: false}, {age: 1300 * time.Millisecond, follow: true}} {
++		setup := newFollowTestSetup(t, &AgentConfig{KeepaliveInterval: &keepalive})
++		followTestAge(setup.direct, tc.age)
++		setup.nominate(t, setup.remoteRelay)
++		if got := setup.selected() == setup.relay; got != tc.follow {
++			t.Fatalf("selected pair answered %v ago (keepalive %v): followed=%t, want %t",
++				tc.age, keepalive, got, tc.follow)
++		}
++	}
++}
++
++// After following the relay pair, a late response to a keepalive that was in
++// flight on the direct pair must not select it again: no nomination came.
++func TestFollowNominationLateResponseDoesNotRevert(t *testing.T) {
++	setup := newFollowTestSetup(t, nil)
++	keepalive := func() (*stun.Message, net.Addr) {
++		legacyTestOnLoop(t, setup.agent, setup.agent.checkKeepalive)
++
++		return followTestReadCheck(setup.directPeer, time.Second)
++	}
++	// The browser nominated the direct pair before it succeeded, as at the
++	// start of a call: the flag is set and decided by the next response.
++	legacyTestOnLoop(t, setup.agent, func() { setup.direct.nominateOnBindingSuccess = true })
++	firstReq, firstFrom := keepalive()
++	if firstReq == nil {
++		t.Fatal("no keepalive on the direct pair")
++	}
++	followTestAnswer(t, setup.directPeer, firstReq, firstFrom)
++	time.Sleep(50 * time.Millisecond)
++	heldReq, heldFrom := keepalive() // in flight, answered late
++	if heldReq == nil {
++		t.Fatal("no keepalive on the direct pair")
++	}
++
++	followTestAge(setup.direct, 10*time.Second)
++	followTestAge(setup.relay, 10*time.Second)
++	setup.nominate(t, setup.remoteRelay)
++	followTestVerify(t, setup.relayPeer)
++	if !setup.waitSelected(setup.relay) {
++		t.Fatalf("precondition: relay pair not followed, selected %v", setup.selected())
++	}
++
++	followTestAnswer(t, setup.directPeer, heldReq, heldFrom) // the late response
++	time.Sleep(100 * time.Millisecond)
++	if got := setup.selected(); got != setup.relay {
++		t.Fatalf("a late keepalive response re-selected %v without a nomination", got)
++	}
++}
++
++// Lite agents keep the upstream rule and never send checks.
++func TestFollowNominationLiteAgentSendsNoCheck(t *testing.T) {
++	setup := newFollowTestSetup(t, &AgentConfig{
++		Lite: true, CandidateTypes: []CandidateType{CandidateTypeHost}, EnableUseCandidateCheckPriority: true,
++	})
++	followTestAge(setup.direct, 10*time.Second)
++	followTestAge(setup.relay, 10*time.Second)
++	setup.nominate(t, setup.remoteRelay)
++	if req, _ := followTestReadCheck(setup.relayPeer, 200*time.Millisecond); req != nil {
++		t.Fatal("lite agent sent a connectivity check")
++	}
++	if got := setup.selected(); got != setup.direct {
++		t.Fatalf("lite agent moved to a lower-priority pair %v", got)
++	}
++}
+diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
+--- a/nomination_follow_wire_test.go	1970-01-01 03:30:00.000000000 +0330
++++ b/nomination_follow_wire_test.go	2026-12-10 21:28:03.045490626 +0330
+@@ -0,0 +1,493 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++//go:build !js
++
++package ice
++
++// Wire-level guards for nomination_follow.go: a fake
++// libwebrtc peer on real UDP sockets answers pion's checks, nominates with
++// USE-CANDIDATE, and paths are cut by dropping packets. Nothing is called on
++// the selector directly; every decision is reached through handleInbound and
++// the agent's own keepalive ticker.
++
++import (
++	"math"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/pion/stun/v4"
++)
++
++const (
++	wireBrowserUfrag = "browserufrag"
++	wireBrowserPwd   = "browserpasswordbrowserpassword"
++)
++
++// wirePath is one browser-side socket (a direct host path or a relay path).
++type wirePath struct {
++	conn       net.PacketConn
++	cand       Candidate
++	dropIn     atomic.Bool // drop everything pion sends here (downlink dead)
++	dropOut    atomic.Bool // browser stops sending here (uplink dead)
++	noAnswer   atomic.Bool // browser keeps sending here but ignores pion's checks
++	media      atomic.Int64
++	gotChecks  atomic.Int64
++	gotUseCand atomic.Int64 // pion's checks with USE-CANDIDATE (pion controlling)
++	gotSuccess atomic.Int64
++}
++
++type wireBrowser struct {
++	t          *testing.T
++	agent      *Agent
++	agentAddr  *net.UDPAddr
++	agentUfrag string
++	agentPwd   string
++	tieBreaker uint64
++	controlled bool // pion is controlling: ICE-CONTROLLED, no USE-CANDIDATE
++	direct     *wirePath
++	relay      *wirePath
++	wg         sync.WaitGroup
++}
++
++func newWirePath(t *testing.T, relay bool) *wirePath {
++	t.Helper()
++	cand, conn := followTestRemote(t, relay)
++
++	return &wirePath{conn: conn, cand: cand}
++}
++
++// serve answers pion's checks on the path like libwebrtc does, unless the
++// downlink is cut.
++func (b *wireBrowser) serve(path *wirePath) {
++	defer b.wg.Done()
++	buf := make([]byte, 1500)
++	for {
++		n, from, err := path.conn.ReadFrom(buf)
++		if err != nil {
++			return
++		}
++		raw := append([]byte(nil), buf[:n]...)
++		msg := &stun.Message{Raw: raw}
++		isCheck := stun.IsMessage(raw) && msg.Decode() == nil && msg.Type == stun.BindingRequest
++		if isCheck {
++			// A check for someone else (a stale datagram from an earlier
++			// test's agent on a reused port) is ignored, as a browser does.
++			var username stun.Username
++			if username.GetFrom(msg) != nil || username.String() != wireBrowserUfrag+":"+b.agentUfrag {
++				continue
++			}
++			// Counted as sent by pion, delivered or not.
++			path.gotChecks.Add(1)
++			if msg.Contains(stun.AttrUseCandidate) {
++				path.gotUseCand.Add(1)
++			}
++		}
++		if path.dropIn.Load() {
++			continue
++		}
++		if !stun.IsMessage(raw) {
++			path.media.Add(1)
++
++			continue
++		}
++		if !isCheck && msg.Decode() != nil {
++			continue
++		}
++		switch msg.Type {
++		case stun.BindingRequest:
++			if stun.MessageIntegrity([]byte(wireBrowserPwd)).Check(msg) != nil {
++				b.t.Errorf("pion check with bad integrity from %s", from)
++
++				continue
++			}
++			if path.dropOut.Load() || path.noAnswer.Load() {
++				continue
++			}
++			udp := from.(*net.UDPAddr) //nolint:forcetypeassert
++			resp, err := stun.Build(msg, stun.BindingSuccess,
++				&stun.XORMappedAddress{IP: udp.IP, Port: udp.Port},
++				stun.NewShortTermIntegrity(wireBrowserPwd), stun.Fingerprint)
++			if err != nil {
++				b.t.Error(err)
++
++				continue
++			}
++			_, _ = path.conn.WriteTo(resp.Raw, from)
++		case stun.BindingSuccess:
++			path.gotSuccess.Add(1)
++		}
++	}
++}
++
++// check sends one browser connectivity check on path.
++func (b *wireBrowser) check(path *wirePath, useCandidate bool) {
++	if path.dropOut.Load() {
++		return
++	}
++	setters := []stun.Setter{
++		stun.BindingRequest, stun.TransactionID,
++		stun.NewUsername(b.agentUfrag + ":" + wireBrowserUfrag),
++		PriorityAttr(path.cand.Priority()),
++	}
++	if b.controlled {
++		setters = append(setters, AttrControlled(b.tieBreaker))
++	} else {
++		setters = append(setters, AttrControlling(b.tieBreaker)) // the browser offered
++	}
++	if useCandidate {
++		setters = append(setters, UseCandidate())
++	}
++	setters = append(setters, stun.NewShortTermIntegrity(b.agentPwd), stun.Fingerprint)
++	msg, err := stun.Build(setters...)
++	if err != nil {
++		b.t.Error(err)
++
++		return
++	}
++	_, _ = path.conn.WriteTo(msg.Raw, b.agentAddr)
++}
++
++func (b *wireBrowser) sendMedia(path *wirePath) {
++	if !path.dropOut.Load() {
++		_, _ = path.conn.WriteTo([]byte{0x80, 0x60, 0, 1}, b.agentAddr)
++	}
++}
++
++// newWireSetup starts a controlled agent (the SFU answering the browser's
++// offer) with one local host candidate and the browser's direct and relay
++// candidates, with keepalive as configured.
++func newWireSetup(t *testing.T, keepalive time.Duration) (*wireBrowser, *Conn) {
++	t.Helper()
++
++	return newWireSetupRole(t, keepalive, false)
++}
++
++// newWireSetupRole is newWireSetup with the SFU controlling when controlling
++// is set, as after an ICE restart the SFU offered; the browser is then
++// controlled and never nominates.
++func newWireSetupRole(t *testing.T, keepalive time.Duration, controlling bool) (*wireBrowser, *Conn) {
++	t.Helper()
++	checkInterval := 20 * time.Millisecond
++	agent, err := NewAgent(&AgentConfig{
++		NetworkTypes:      []NetworkType{NetworkTypeUDP4},
++		MulticastDNSMode:  MulticastDNSModeDisabled,
++		KeepaliveInterval: &keepalive,
++		CheckInterval:     &checkInterval,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	agentAddr := conn.LocalAddr().(*net.UDPAddr) //nolint:forcetypeassert
++	local, err := NewCandidateHost(&CandidateHostConfig{
++		Network: "udp", Address: "127.0.0.1", Port: agentAddr.Port, Component: 1,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	ufrag, pwd, err := agent.GetLocalUserCredentials()
++	if err != nil {
++		t.Fatal(err)
++	}
++	browser := &wireBrowser{
++		t: t, agent: agent, agentAddr: agentAddr, agentUfrag: ufrag, agentPwd: pwd,
++		tieBreaker: math.MaxUint64 - 7,
++		controlled: controlling,
++		direct:     newWirePath(t, false),
++		relay:      newWirePath(t, true),
++	}
++	t.Cleanup(func() {
++		_ = agent.Close()
++		_ = browser.direct.conn.Close()
++		_ = browser.relay.conn.Close()
++		browser.wg.Wait()
++	})
++	browser.wg.Add(2)
++	go browser.serve(browser.direct)
++	go browser.serve(browser.relay)
++
++	legacyTestOnLoop(t, agent, func() {
++		initialized := make(chan struct{})
++		close(initialized)
++		local.start(agent, conn, initialized)
++		agent.localCandidates[NetworkTypeUDP4] = append(agent.localCandidates[NetworkTypeUDP4], local)
++	})
++	if err := agent.startConnectivityChecks(controlling, wireBrowserUfrag, wireBrowserPwd); err != nil {
++		t.Fatal(err)
++	}
++	legacyTestOnLoop(t, agent, func() {
++		agent.addRemoteCandidate(browser.direct.cand)
++		agent.addRemoteCandidate(browser.relay.cand)
++	})
++
++	return browser, &Conn{agent: agent}
++}
++
++func (b *wireBrowser) pair(path *wirePath) *CandidatePair {
++	var pair *CandidatePair
++	legacyTestOnLoop(b.t, b.agent, func() {
++		for _, p := range b.agent.checklist {
++			if p.Remote.Equal(path.cand) {
++				pair = p
++			}
++		}
++	})
++
++	return pair
++}
++
++func (b *wireBrowser) selectedPath() *wirePath {
++	selected := b.agent.getSelectedPair()
++	switch {
++	case selected == nil:
++		return nil
++	case selected.Remote.Equal(b.direct.cand):
++		return b.direct
++	case selected.Remote.Equal(b.relay.cand):
++		return b.relay
++	}
++
++	return nil
++}
++
++func wireWaitFor(t *testing.T, within time.Duration, what string, cond func() bool) time.Duration {
++	t.Helper()
++	start := time.Now()
++	for !cond() {
++		if time.Since(start) > within {
++			t.Fatalf("%s: not within %v", what, within)
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++
++	return time.Since(start)
++}
++
++// connectDirect runs the initial checks (both pairs succeed) and lets the
++// browser nominate the direct pair, as Chrome does on a LAN.
++func (b *wireBrowser) connectDirect() {
++	b.t.Helper()
++	wireWaitFor(b.t, 2*time.Second, "both pairs succeeded", func() bool {
++		ok := false
++		legacyTestOnLoop(b.t, b.agent, func() {
++			succeeded := 0
++			for _, p := range b.agent.checklist {
++				if p.state == CandidatePairStateSucceeded {
++					succeeded++
++				}
++			}
++			ok = succeeded == 2
++		})
++
++		return ok
++	})
++	b.check(b.direct, true)
++	wireWaitFor(b.t, time.Second, "direct pair selected", func() bool { return b.selectedPath() == b.direct })
++}
++
++// runBrowser emulates libwebrtc after it moved to the relay: USE-CANDIDATE
++// on every check of its selected connection, and on the higher-priority
++// direct connection while it is unwritable; media on the relay.
++func (b *wireBrowser) runBrowser(stop <-chan struct{}, interval time.Duration, alsoNominateDirect bool) {
++	ticker := time.NewTicker(interval)
++	defer ticker.Stop()
++	for {
++		select {
++		case <-stop:
++			return
++		case <-ticker.C:
++			b.check(b.relay, true)
++			if alsoNominateDirect {
++				b.check(b.direct, true)
++			}
++			b.sendMedia(b.relay)
++		}
++	}
++}
++
++// The direct path dies both ways; the browser moves to the relay and
++// nominates it. pion must follow once its own keepalives on the direct pair
++// go unanswered, and its media must arrive on the relay.
++func TestFollowNominationWireAfterDirectPathDies(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, conn := newWireSetup(t, keepalive)
++	browser.connectDirect()
++	// A call in progress: only the selected pair gets keepalives, so the
++	// relay pair's last response is old when the browser nominates it.
++	time.Sleep(4 * keepalive)
++
++	directPair, relayPair := browser.pair(browser.direct), browser.pair(browser.relay)
++	if age := time.Since(relayPair.LastResponseReceivedAt()); age <= 2*keepalive {
++		t.Fatalf("precondition: relay pair answered %v ago; the verify-then-follow path would be skipped", age)
++	}
++	var switchedAt atomic.Value
++	if err := browser.agent.OnSelectedCandidatePairChange(func(Candidate, Candidate) {
++		switchedAt.Store(time.Now())
++	}); err != nil {
++		t.Fatal(err)
++	}
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runBrowser(stop, 50*time.Millisecond, false)
++
++	// Stale after 2*keepalive from the last answered keepalive, plus a
++	// nomination interval, plus the triggered check's round trip.
++	took := wireWaitFor(t, 20*keepalive, "relay pair selected after the direct path died",
++		func() bool { return browser.selectedPath() == browser.relay })
++	t.Logf("switched to relay %v after the cut (consent window %v)", took, 2*keepalive)
++	wireWaitFor(t, time.Second, "selected-pair change notified", func() bool { return switchedAt.Load() != nil })
++	silent := switchedAt.Load().(time.Time).Sub(directPair.LastResponseReceivedAt()) //nolint:forcetypeassert
++	if silent < 2*keepalive {
++		t.Fatalf("switched when the direct pair had been silent for %v, inside the consent window %v",
++			silent, 2*keepalive)
++	}
++
++	before := browser.relay.media.Load()
++	for range 10 {
++		if _, err := conn.Write([]byte{0x80, 0x60, 0, 2}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	wireWaitFor(t, time.Second, "media from pion on the relay path",
++		func() bool { return browser.relay.media.Load() >= before+10 })
++}
++
++// The downlink of the direct path dies but the uplink still works: the
++// browser's checks with USE-CANDIDATE on the (unwritable for it) direct pair
++// still reach pion. pion must move to the relay and not flap back to the
++// direct pair, whose triggered checks go unanswered.
++func TestFollowNominationWireNoFlapOnHalfDeadDirectPath(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetup(t, keepalive)
++	browser.connectDirect()
++	time.Sleep(4 * keepalive)
++
++	var changes atomic.Int64
++	if err := browser.agent.OnSelectedCandidatePairChange(func(Candidate, Candidate) { changes.Add(1) }); err != nil {
++		t.Fatal(err)
++	}
++	browser.direct.dropIn.Store(true) // downlink only
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runBrowser(stop, 50*time.Millisecond, true)
++
++	wireWaitFor(t, 20*keepalive, "relay pair selected", func() bool { return browser.selectedPath() == browser.relay })
++	checksBefore := browser.direct.gotChecks.Load()
++	changesAt := changes.Load()
++	deadline := time.Now().Add(10 * keepalive)
++	for time.Now().Before(deadline) {
++		if browser.selectedPath() != browser.relay {
++			t.Fatal("selection flapped back to the half-dead direct pair")
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	if got := changes.Load(); got != changesAt {
++		t.Fatalf("%d selected-pair changes while the direct pair stayed unanswered", got-changesAt)
++	}
++	// Each USE-CANDIDATE on the direct pair costs one triggered check; the
++	// verification is not a busy loop.
++	sent := browser.direct.gotChecks.Load() - checksBefore
++	if limit := int64(10*keepalive/(50*time.Millisecond)) + 5; sent > limit {
++		t.Fatalf("%d checks on the dead direct pair in %v, want at most %d", sent, 10*keepalive, limit)
++	}
++
++	// The direct downlink comes back: the browser's next USE-CANDIDATE on it
++	// is verified and followed (upstream rule, higher priority).
++	browser.direct.dropIn.Store(false)
++	wireWaitFor(t, 20*keepalive, "direct pair re-selected once it answers",
++		func() bool { return browser.selectedPath() == browser.direct })
++}
++
++// With both pairs answering, a lower-priority nomination is not followed.
++func TestFollowNominationWireIgnoresLowerPriorityWhileSelectedAnswers(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetup(t, keepalive)
++	browser.connectDirect()
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runBrowser(stop, 50*time.Millisecond, false)
++	deadline := time.Now().Add(10 * keepalive)
++	for time.Now().Before(deadline) {
++		if browser.selectedPath() != browser.direct {
++			t.Fatal("followed a lower-priority nomination while the selected pair answered")
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++}
++
++// Real timings (2 s keepalive): the downlink is back on the relay within
++// about consentStaleAfter (4 s) plus one Chrome check interval.
++func TestFollowNominationWireDefaultTimings(t *testing.T) {
++	if testing.Short() {
++		t.Skip("takes ~5 s")
++	}
++	browser, _ := newWireSetup(t, defaultKeepaliveInterval)
++	browser.connectDirect()
++	time.Sleep(5 * time.Second) // the relay pair's consent goes old, as in a call
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	stop := make(chan struct{})
++	defer close(stop)
++	go browser.runBrowser(stop, 500*time.Millisecond, false)
++	took := wireWaitFor(t, 6*time.Second, "relay pair selected",
++		func() bool { return browser.selectedPath() == browser.relay })
++	t.Logf("switched to relay %v after the cut", took)
++}
++
++// One USE-CANDIDATE on a relay pair with old consent, after the selected
++// pair went silent: the switch must happen on the triggered check's response
++// (HandleSuccessResponse), not wait for the browser's next nomination, which
++// Chrome sends only with its next check on that connection (~2.5 s later).
++func TestFollowNominationWireOnTriggeredCheckResponse(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetup(t, keepalive)
++	browser.connectDirect()
++	time.Sleep(4 * keepalive)
++	directPair := browser.pair(browser.direct)
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	wireWaitFor(t, 20*keepalive, "direct pair consent stale", func() bool {
++		return time.Since(directPair.LastResponseReceivedAt()) > 2*keepalive+20*time.Millisecond
++	})
++	if browser.selectedPath() != browser.direct {
++		t.Fatal("precondition: direct pair still selected")
++	}
++	browser.check(browser.relay, true) // a single nomination
++	wireWaitFor(t, 20*keepalive, "relay selected on the triggered check's response",
++		func() bool { return browser.selectedPath() == browser.relay })
++}
++
++// One relay nomination arrives while the direct pair still answers (Chrome
++// moved first), then the direct path dies and no further nomination comes.
++// The ignored nomination is remembered and checked again once the direct
++// pair's consent runs out, so the downlink follows without waiting for the
++// browser's next check on the relay connection.
++func TestFollowNominationWireRetriesIgnoredNomination(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetup(t, keepalive)
++	browser.connectDirect()
++	time.Sleep(4 * keepalive)
++	browser.check(browser.relay, true) // a single nomination, ignored for now
++	wireWaitFor(t, time.Second, "nomination received", func() bool {
++		ignored := false
++		legacyTestOnLoop(t, browser.agent, func() { ignored = browser.agent.nominationFollow.pending != nil })
++
++		return ignored
++	})
++	if browser.selectedPath() != browser.direct {
++		t.Fatal("followed a lower-priority nomination while the direct pair answered")
++	}
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	took := wireWaitFor(t, 20*keepalive, "relay pair selected from the remembered nomination",
++		func() bool { return browser.selectedPath() == browser.relay })
++	t.Logf("switched %v after the cut, with no second nomination", took)
++}
 diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 --- a/remote_candidate_budget.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget.go	2026-12-10 15:47:57.798319280 +0330
++++ b/remote_candidate_budget.go	2026-12-10 21:28:03.045306552 +0330
 @@ -0,0 +1,77 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -771,7 +2771,7 @@ diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 +}
 diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 --- a/remote_candidate_budget_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget_test.go	2026-12-10 15:47:57.798355799 +0330
++++ b/remote_candidate_budget_test.go	2026-12-10 21:28:03.045313555 +0330
 @@ -0,0 +1,301 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1074,9 +3074,80 @@ diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 +		t.Errorf("logged %d candidate refusals at debug, want %d", got, want)
 +	}
 +}
+diff -ruN a/selection.go b/selection.go
+--- a/selection.go	2026-12-10 21:28:02.982304298 +0330
++++ b/selection.go	2026-12-10 21:28:03.045499703 +0330
+@@ -68,6 +68,8 @@
+ 			}
+ 
+ 			s.checkForAutomaticRenomination()
++			s.maybeFailover() // SlowMeet patch: see controlling_failover.go
++			s.maybeFailback() // SlowMeet patch
+ 		}
+ 	case s.nominatedPair != nil:
+ 		s.nominatePair(s.nominatedPair)
+@@ -120,10 +122,12 @@
+ 	if pair == nil {
+ 		pair = s.agent.addPair(local, remote)
+ 		pair.UpdateRequestReceived()
++		s.maybeFailover() // SlowMeet patch: see controlling_failover.go
+ 
+ 		return
+ 	}
+ 	pair.UpdateRequestReceived()
++	s.maybeFailover() // SlowMeet patch: see controlling_failover.go
+ 
+ 	if pair.state == CandidatePairStateSucceeded && s.nominatedPair == nil && s.agent.getSelectedPair() == nil {
+ 		bestPair := s.agent.getBestAvailableCandidatePair()
+@@ -209,6 +213,8 @@
+ 			s.agent.setSelectedPair(pair)
+ 		} else if selectedPair == nil {
+ 			s.agent.setSelectedPair(pair)
++		} else {
++			s.failoverOnResponse(pair) // SlowMeet patch: see controlling_failover.go
+ 		}
+ 	}
+ 
+@@ -352,8 +358,18 @@
+ 
+ 	// Standard ICE nomination without renomination - apply priority rules
+ 	// Only switch if we don't check priority, OR new pair has strictly higher priority
+-	return !s.agent.needsToCheckPriorityOnNominated() ||
+-		selectedPair.priority() < pair.priority()
++	if !s.agent.needsToCheckPriorityOnNominated() {
++		return true
++	}
++
++	// SlowMeet patch: follow a browser's nomination by consent, not by
++	// priority alone (see nomination_follow.go).
++	switchNow, verify := s.agent.followNomination(pair, selectedPair, false)
++	if verify {
++		s.agent.verifyNomination(pair)
++	}
++
++	return switchNow
+ }
+ 
+ func (s *controlledSelector) ContactCandidates() {
+@@ -432,9 +448,14 @@
+ 	pair.state = CandidatePairStateSucceeded
+ 	s.log.Tracef("Found valid candidate pair: %s", pair)
+ 	if pair.nominateOnBindingSuccess {
++		// SlowMeet patch: one-shot. A later response on this pair (a late
++		// keepalive response on the pair just left) must not select it
++		// without a new nomination; see nomination_follow.go.
++		pair.nominateOnBindingSuccess = false
+ 		if selectedPair := s.agent.getSelectedPair(); selectedPair == nil ||
+ 			(selectedPair != pair &&
+-				(!s.agent.needsToCheckPriorityOnNominated() || selectedPair.priority() <= pair.priority())) {
++				(!s.agent.needsToCheckPriorityOnNominated() ||
++					s.agent.followNominationOnResponse(pair, selectedPair))) { // SlowMeet patch
+ 			s.agent.setSelectedPair(pair)
+ 		} else if selectedPair != pair {
+ 			s.log.Tracef("Ignore nominate new pair %s, already nominated pair %s", pair, selectedPair)
 diff -ruN a/transport.go b/transport.go
---- a/transport.go	2026-12-10 15:48:09.981485778 +0330
-+++ b/transport.go	2026-12-10 15:47:57.796501022 +0330
+--- a/transport.go	2026-12-10 21:28:02.887673494 +0330
++++ b/transport.go	2026-12-10 21:28:03.045382103 +0330
 @@ -156,6 +156,11 @@
  
  	pair := c.agent.getSelectedPair()

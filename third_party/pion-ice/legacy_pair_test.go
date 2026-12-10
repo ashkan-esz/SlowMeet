@@ -212,6 +212,38 @@ func TestLegacyPairReleasedOnFailed(t *testing.T) {
 	}
 }
 
+// Once the restarted session selects a pair, the legacy pair is kept while the
+// remote still sends on it and released about legacyPairDrainTimeout after it
+// stops (not at legacyPairMaxLifetime).
+func TestLegacyPairDrainsAfterRemoteStops(t *testing.T) {
+	agent := legacyTestAgent(t)
+	pair, peer := legacyTestSelectPair(t, agent, nil)
+	if err := agent.Restart("", ""); err != nil {
+		t.Fatal(err)
+	}
+	localAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: pair.Local.Port()}
+	send := func() { _, _ = peer.WriteTo([]byte{0x80, 1, 2, 3}, localAddr) }
+	send()
+	time.Sleep(20 * time.Millisecond)
+
+	legacyTestSelectPair(t, agent, nil) // the restarted session selects a pair
+	stopAt := time.Now().Add(700 * time.Millisecond)
+	for time.Now().Before(stopAt) {
+		send()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if agent.legacyPair.Load() != pair {
+		t.Fatal("legacy pair released while the remote was still sending on it")
+	}
+	for agent.legacyPair.Load() != nil && time.Since(stopAt) < 3*time.Second {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Wide bounds: the regression this guards is a release at 10 s.
+	if waited := time.Since(stopAt); waited < 300*time.Millisecond || waited > 2*time.Second {
+		t.Fatalf("legacy pair released %v after the remote stopped, want about %v", waited, legacyPairDrainTimeout)
+	}
+}
+
 // Writes, restarts, release timers and Close running at once (run with -race).
 func TestLegacyPairConcurrentRestartWriteClose(t *testing.T) {
 	for iteration := range 20 {

@@ -39,7 +39,7 @@ build: ## Build the application binary
 
 test: ## Run all Go tests with the race detector
 	$(GO) test -race ./...
-	cd third_party/pion-ice && $(GO) test -race -run 'Legacy|RemoteCandidate|DuplicateLocalAddress' .
+	cd third_party/pion-ice && $(GO) test -race -run 'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover' .
 
 cover: ## Run Go tests with a coverage report
 	$(GO) test -race -coverprofile=coverage.out ./...
