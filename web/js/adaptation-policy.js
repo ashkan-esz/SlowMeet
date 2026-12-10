@@ -135,26 +135,79 @@ function nextSilentRemoteBadge(silentSamples, quality) {
   return { silentSamples: next, reset: false };
 }
 
-function stabilizeParticipantQuality(current, candidate, poorSamples = 0, goodSamples = 0) {
+// Quality samples arrive once a second. A warning needs this many in a row:
+// a one- or two-second loss or RTT burst that the video rides through must
+// not paint the badge yellow or red.
+const qualityWarningSamples = 3;
+
+// warningLevel is the shared rule for a warning streak: `warnSamples` counts
+// samples in a row at either warning level and `severeSamples` those in a row
+// at the severe one. The severe level shows only once severeSamples reaches
+// qualityWarningSamples (or it is already shown and the sample is severe
+// again); a mixed streak shows the milder level. Below the threshold the
+// shown level stays.
+function warningLevel(shown, candidate, warnSamples, severeSamples, mild, severe) {
+  if (severeSamples >= qualityWarningSamples) return severe;
+  if (warnSamples < qualityWarningSamples) return shown;
+  return shown === severe && candidate === severe ? severe : mild;
+}
+
+function stabilizeParticipantQuality(current, candidate, poorSamples = 0, goodSamples = 0, severeSamples = 0) {
   const quality = ["good", "degraded", "poor", "unknown"].includes(current) ? current : "unknown";
   if (candidate === "unknown") {
-    return { quality, poorSamples: 0, goodSamples: 0 };
+    return { quality, poorSamples: 0, goodSamples: 0, severeSamples: 0 };
   }
   if (candidate === "good") {
     const nextGoodSamples = goodSamples + 1;
     return {
       quality: nextGoodSamples >= 5 ? "good" : quality,
       poorSamples: 0,
-      goodSamples: nextGoodSamples
+      goodSamples: nextGoodSamples,
+      severeSamples: 0
     };
   }
   if (candidate !== "degraded" && candidate !== "poor") {
-    return { quality, poorSamples: 0, goodSamples: 0 };
+    return { quality, poorSamples: 0, goodSamples: 0, severeSamples: 0 };
   }
   const nextPoorSamples = poorSamples + 1;
+  const nextSevereSamples = candidate === "poor" ? (severeSamples || 0) + 1 : 0;
   return {
-    quality: nextPoorSamples >= 2 ? candidate : quality,
+    quality: warningLevel(quality, candidate, nextPoorSamples, nextSevereSamples, "degraded", "poor"),
     poorSamples: nextPoorSamples,
+    goodSamples: 0,
+    severeSamples: nextSevereSamples
+  };
+}
+
+// stabilizeConnectionLevel smooths the measured connection chip (good, fair,
+// poor) the same way as a tile badge: fair after qualityWarningSamples
+// unhealthy samples in a row, poor after that many poor ones, and back to
+// good after connectionClearSamples healthy ones. `samples` is the previous
+// result's { warnSamples, severeSamples, goodSamples }.
+const connectionClearSamples = 2;
+
+function stabilizeConnectionLevel(current, candidate, samples = {}) {
+  const warnSamples = samples.warnSamples || 0;
+  const severeSamples = samples.severeSamples || 0;
+  const goodSamples = samples.goodSamples || 0;
+  if (candidate === "good") {
+    const nextGoodSamples = goodSamples + 1;
+    return {
+      level: nextGoodSamples >= connectionClearSamples ? "good" : current,
+      warnSamples: 0,
+      severeSamples: 0,
+      goodSamples: nextGoodSamples
+    };
+  }
+  if (candidate !== "fair" && candidate !== "poor") {
+    return { level: current, warnSamples: 0, severeSamples: 0, goodSamples: 0 };
+  }
+  const nextWarnSamples = warnSamples + 1;
+  const nextSevereSamples = candidate === "poor" ? severeSamples + 1 : 0;
+  return {
+    level: warningLevel(current, candidate, nextWarnSamples, nextSevereSamples, "fair", "poor"),
+    warnSamples: nextWarnSamples,
+    severeSamples: nextSevereSamples,
     goodSamples: 0
   };
 }
@@ -1218,6 +1271,7 @@ if (typeof module !== "undefined") {
     reportedSenderLossPct,
     nextSilentRemoteBadge,
     stabilizeParticipantQuality,
+    stabilizeConnectionLevel,
     chooseAdaptationLevel,
     createClimbBackoff,
     shouldRecoverVideo,

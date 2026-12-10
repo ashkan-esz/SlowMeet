@@ -10,6 +10,7 @@ const {
   reportedSenderLossPct,
   nextSilentRemoteBadge,
   stabilizeParticipantQuality,
+  stabilizeConnectionLevel,
   chooseAdaptationLevel,
   createClimbBackoff,
   countLadderRecoverySamples,
@@ -235,45 +236,107 @@ participantQuality = stabilizeParticipantQuality(participantQuality.quality, "go
 if (participantQuality.quality !== "unknown" || participantQuality.poorSamples !== 0) {
   throw new Error("a healthy sample must reset a pending poor streak");
 }
-participantQuality = stabilizeParticipantQuality(participantQuality.quality, "degraded", participantQuality.poorSamples, participantQuality.goodSamples);
-participantQuality = stabilizeParticipantQuality(participantQuality.quality, "degraded", participantQuality.poorSamples, participantQuality.goodSamples);
-if (participantQuality.quality !== "degraded") {
-  throw new Error("two consecutive degraded samples should mark participant tiles degraded");
+const stepQuality = (state, candidate) => stabilizeParticipantQuality(
+  state.quality, candidate, state.poorSamples, state.goodSamples, state.severeSamples
+);
+participantQuality = stepQuality(participantQuality, "poor");
+participantQuality = stepQuality(participantQuality, "poor");
+if (participantQuality.quality !== "unknown") {
+  throw new Error("a two-second poor burst must not mark participant tiles unstable");
 }
-participantQuality = stabilizeParticipantQuality(participantQuality.quality, "poor", participantQuality.poorSamples, participantQuality.goodSamples);
-participantQuality = stabilizeParticipantQuality(participantQuality.quality, "poor", participantQuality.poorSamples, participantQuality.goodSamples);
+participantQuality = stepQuality(participantQuality, "good");
+participantQuality = stepQuality(participantQuality, "degraded");
+participantQuality = stepQuality(participantQuality, "degraded");
+if (participantQuality.quality !== "unknown") {
+  throw new Error("two degraded samples must not mark participant tiles degraded");
+}
+participantQuality = stepQuality(participantQuality, "degraded");
+if (participantQuality.quality !== "degraded") {
+  throw new Error("three consecutive degraded samples should mark participant tiles degraded");
+}
+participantQuality = stepQuality(participantQuality, "poor");
+participantQuality = stepQuality(participantQuality, "poor");
+if (participantQuality.quality !== "degraded") {
+  throw new Error("a degraded tile must not turn poor before three poor samples in a row");
+}
+participantQuality = stepQuality(participantQuality, "poor");
 if (participantQuality.quality !== "poor") {
-  throw new Error("two consecutive poor samples should mark participant tiles poor");
+  throw new Error("three consecutive poor samples should mark participant tiles poor");
 }
 for (let sample = 0; sample < 4; sample += 1) {
-  participantQuality = stabilizeParticipantQuality(participantQuality.quality, "good", participantQuality.poorSamples, participantQuality.goodSamples);
+  participantQuality = stepQuality(participantQuality, "good");
 }
 if (participantQuality.quality !== "poor") {
   throw new Error("participant warnings should remain until five healthy samples arrive");
 }
-participantQuality = stabilizeParticipantQuality(participantQuality.quality, "good", participantQuality.poorSamples, participantQuality.goodSamples);
+participantQuality = stepQuality(participantQuality, "good");
 if (participantQuality.quality !== "good") {
   throw new Error("five consecutive healthy samples should clear participant warnings");
 }
 
 // A flapping link: degraded and poor samples count toward one warning
-// streak, a short clean blip must not clear the warning early, and the
-// five-healthy-sample rule still governs clearance across flapping windows.
+// streak that shows the milder level, a short clean blip must not clear the
+// warning early, and the five-healthy-sample rule still governs clearance
+// across flapping windows.
 let flapQuality = stabilizeParticipantQuality("good", "poor");
-flapQuality = stabilizeParticipantQuality(flapQuality.quality, "degraded", flapQuality.poorSamples, flapQuality.goodSamples);
-if (flapQuality.quality !== "degraded") {
-  throw new Error("mixed degraded and poor samples should count toward one warning streak");
+flapQuality = stepQuality(flapQuality, "degraded");
+if (flapQuality.quality !== "good") {
+  throw new Error("two mixed warning samples must not mark a tile");
 }
-flapQuality = stabilizeParticipantQuality(flapQuality.quality, "good", flapQuality.poorSamples, flapQuality.goodSamples);
-flapQuality = stabilizeParticipantQuality(flapQuality.quality, "good", flapQuality.poorSamples, flapQuality.goodSamples);
+flapQuality = stepQuality(flapQuality, "poor");
+if (flapQuality.quality !== "degraded") {
+  throw new Error("mixed degraded and poor samples should count toward one degraded warning streak");
+}
+flapQuality = stepQuality(flapQuality, "good");
+flapQuality = stepQuality(flapQuality, "good");
 if (flapQuality.quality !== "degraded") {
   throw new Error("a clean blip inside a flapping link must not clear the warning early");
 }
 for (let sample = 0; sample < 3; sample += 1) {
-  flapQuality = stabilizeParticipantQuality(flapQuality.quality, "good", flapQuality.poorSamples, flapQuality.goodSamples);
+  flapQuality = stepQuality(flapQuality, "good");
 }
 if (flapQuality.quality !== "good") {
   throw new Error("warning clearance still requires five consecutive healthy samples across flapping windows");
+}
+
+// The measured connection chip: one sample a second, yellow or red only
+// after three unhealthy samples in a row, back to green after two healthy.
+const stepChip = (state, candidate) => stabilizeConnectionLevel(state.level, candidate, state);
+let chip = { level: "good" };
+chip = stepChip(chip, "poor");
+chip = stepChip(chip, "poor");
+if (chip.level !== "good") {
+  throw new Error("a two-second poor burst must not turn the connection chip red");
+}
+chip = stepChip(chip, "good");
+chip = stepChip(chip, "poor");
+chip = stepChip(chip, "fair");
+chip = stepChip(chip, "poor");
+if (chip.level !== "fair") {
+  throw new Error("a mixed three-sample warning streak should show fair, not poor");
+}
+chip = stepChip(chip, "poor");
+chip = stepChip(chip, "poor");
+if (chip.level !== "poor") {
+  throw new Error("three poor samples in a row should turn the connection chip red");
+}
+chip = stepChip(chip, "fair");
+if (chip.level !== "fair") {
+  throw new Error("a red chip should ease to fair on a fair sample in a warning streak");
+}
+chip = stepChip(chip, "good");
+if (chip.level !== "fair") {
+  throw new Error("one healthy sample must not clear the connection chip");
+}
+chip = stepChip(chip, "good");
+if (chip.level !== "good") {
+  throw new Error("two healthy samples should clear the connection chip");
+}
+chip = stepChip({ level: "" }, "fair");
+chip = stepChip(chip, "fair");
+chip = stepChip(chip, "fair");
+if (chip.level !== "fair") {
+  throw new Error("a chip with no measured level should take fair after three samples");
 }
 
 // B12: Chrome keeps only the lowest simulcast encodings a capture size allows

@@ -2555,8 +2555,7 @@ let speakerAnimationFrame;
 let speakerUpdateTimer;
 let lastSpeakerUpdateAt = 0;
 let lastConnectionLevel = "";
-let pendingConnectionLevel = "";
-let pendingConnectionSamples = 0;
+let connectionLevelSamples = {};
 let connectionPopoverFocusTrigger;
 const speakerAnalyzers = new Map();
 const activeSpeakers = new Set();
@@ -4611,7 +4610,8 @@ function setParticipantQualityFromSample(element, participantID, candidate) {
     current,
     candidate,
     previous.poorSamples,
-    previous.goodSamples
+    previous.goodSamples,
+    previous.severeSamples
   );
   participantQualitySamples.set(participantID, next);
   setParticipantQuality(element, next.quality);
@@ -6126,8 +6126,7 @@ function setConnection(level, label) {
   lastConnectionLevel = normalizedLevel;
   connectionMetrics.status = normalizedLabel;
   updateConnectionMetrics({ ice: peer?.iceConnectionState });
-  pendingConnectionLevel = "";
-  pendingConnectionSamples = 0;
+  connectionLevelSamples = {};
 }
 
 function isPeerConnectionConnected(targetPeer) {
@@ -6790,18 +6789,15 @@ function hasNewRemoteICECredentials(previousDescription, nextSDP) {
 
 function setMeasuredConnection(level, label) {
   if (label === "Connected" && !isPeerConnectionConnected(peer)) return;
-  if (level === lastConnectionLevel) {
-    pendingConnectionLevel = "";
-    pendingConnectionSamples = 0;
-    updateConnectionSummary(level, connectionMetrics.status || label);
+  // One sample a second: a short burst must last qualityWarningSamples
+  // samples before the chip turns yellow or red (stabilizeConnectionLevel).
+  const next = stabilizeConnectionLevel(lastConnectionLevel, level, connectionLevelSamples);
+  connectionLevelSamples = next;
+  if (next.level === lastConnectionLevel) {
+    if (level === lastConnectionLevel) updateConnectionSummary(level, connectionMetrics.status || label);
     return;
   }
-  if (pendingConnectionLevel === level) pendingConnectionSamples += 1;
-  else {
-    pendingConnectionLevel = level;
-    pendingConnectionSamples = 1;
-  }
-  if (pendingConnectionSamples >= 2) setConnection(level, label);
+  setConnection(next.level, next.level === "good" ? "Connected" : "Unstable connection");
 }
 
 // Each stat's enclosing row is fixed in the markup, so the closest("div")
@@ -9413,8 +9409,7 @@ leave.addEventListener("click", () => {
   closeOpenPanel(false);
   setConnection("", "Connecting");
   lastConnectionLevel = "";
-  pendingConnectionLevel = "";
-  pendingConnectionSamples = 0;
+  connectionLevelSamples = {};
   connectionDiagnosticHistory.splice(0);
   latestDiagnosticValues = null;
   diagnostics.textContent = "Waiting for media statistics…";

@@ -262,7 +262,7 @@ function runLadder(ticks, sampleAt, {
     for (const [participantID, candidate] of badgeCandidates) {
       const previous = badges.get(participantID) || { quality: "unknown", poorSamples: 0, goodSamples: 0 };
       badges.set(participantID, stabilizeParticipantQuality(
-        previous.quality, candidate, previous.poorSamples, previous.goodSamples
+        previous.quality, candidate, previous.poorSamples, previous.goodSamples, previous.severeSamples
       ));
     }
     // As app.js (noteSilentRemoteSample): a remote badge with no verdict this
@@ -815,8 +815,11 @@ for (const [name, uplinkLossPcts] of [
     { local: "unknown", "remote-1": "unknown", "remote-2": "unknown", "remote-3": "unknown" },
     "one sample must not mark any tile yet");
   assert.deepEqual(sampleOf(twoBad, 2).badges,
+    { local: "unknown", "remote-1": "unknown", "remote-2": "unknown", "remote-3": "unknown" },
+    "a two-second poor burst must not mark any tile yet");
+  assert.deepEqual(sampleOf(twoBad, 3).badges,
     { local: "unknown", "remote-1": "unknown", "remote-2": "poor", "remote-3": "poor" },
-    "two consecutive poor samples must mark the bad senders' tiles poor");
+    "three consecutive poor samples must mark the bad senders' tiles poor");
   assert.deepEqual(sampleOf(twoBad, 4).badges,
     { local: "unknown", "remote-1": "unknown", "remote-2": "poor", "remote-3": "poor" },
     "four healthy samples must not mark the local and the clean sender's tiles good yet");
@@ -882,7 +885,7 @@ for (const [name, uplinkLossPcts] of [
   assert.equal(sampleOf(wentSilent, 12).badges["remote-1"], "good", "silence of one sender leaves the others alone");
 
   // Degraded, not poor: a 3 % uplink marks its sender degraded only.
-  assert.equal(sampleOf(badgesFor([0, 3, 12]), 2).badges["remote-2"], "degraded",
+  assert.equal(sampleOf(badgesFor([0, 3, 12]), 3).badges["remote-2"], "degraded",
     "a sender losing 3 % must be marked degraded, not poor");
 
   // Four-person room, all three remote senders bad: the badges mark the three
