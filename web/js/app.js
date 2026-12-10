@@ -7575,7 +7575,11 @@ async function runDiagnosticsUpdate() {
       addChatSystem("Auto quality dropped to audio only");
       showToast("Your video paused to protect audio");
     }
-  } else if (!critical && videoSuspended && shouldRecoverVideo(recoverySamples, recoverable)) {
+  } else if (!critical && videoSuspended && !audioOnly?.checked && shouldRecoverVideo(recoverySamples, recoverable)) {
+    // Audio-only keeps the camera off on purpose (setVideoSending(true) would
+    // leave it off again); recovering here only rewrote the sender and sent a
+    // room-wide media_state every few samples. Leaving audio-only resumes the
+    // camera through its own change handler.
     recoverySamples = 0;
     await setVideoSending(true);
   }
