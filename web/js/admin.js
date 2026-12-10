@@ -259,9 +259,12 @@ let lastRecordedServiceState = "";
 
 function setServiceState(level, label, detail, record = true) {
   signalRail.className = `signal-rail ${level}`;
+  // The transient checking state only restyles the rail. Its text stays out of the
+  // aria-live labels, or screen readers would hear "Checking service" on every refresh.
+  if (label === "Checking service") return;
   serviceLabel.textContent = label;
   serviceDetail.textContent = detail;
-  if (!record || label === "Checking service") return;
+  if (!record) return;
   const settledState = `${level}\u0000${label}\u0000${detail}`;
   if (settledState === lastRecordedServiceState) return;
   lastRecordedServiceState = settledState;
@@ -534,7 +537,7 @@ async function refreshStatus() {
     const [healthResult, metricsResult] = await Promise.allSettled([refreshHealth(), refreshMetrics()]);
     if (metricsResult.status === "fulfilled") renderNetworkRail(latestMetrics);
     if (healthResult.status === "rejected") {
-      if (serviceLabel.textContent === "Checking service") {
+      if (serviceAvailability === "checking") {
         serviceAvailability = "unavailable";
         setServiceState("danger", "Service unavailable", healthResult.reason.message);
       }

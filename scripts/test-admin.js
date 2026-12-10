@@ -332,4 +332,9 @@ assert.match(adminSource, /if \(settledState === lastRecordedServiceState\) retu
   'an unchanged settled service state is not logged again');
 assert.doesNotMatch(adminSource, /changed && record && label !== "Checking service"/,
   'the activity log is not gated on the transient label text');
+// The transient checking text must not reach the aria-live #service-label or #service-detail.
+assert.match(adminSource, /function setServiceState[\s\S]*?if \(label === "Checking service"\) return;[\s\S]*?serviceLabel\.textContent = label;/,
+  'the transient checking state returns before the aria-live label is written');
+assert.doesNotMatch(adminSource, /serviceLabel\.textContent === "Checking service"/,
+  'the refresh failure check does not read the transient label text');
 console.log('Admin dashboard tests passed');
