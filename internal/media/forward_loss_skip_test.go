@@ -371,8 +371,13 @@ func TestRepairNobodyNeededIsNotAStretchNobodyWasSent(t *testing.T) {
 	feed.arrive(frame...)
 	feed.runPacer(t, func() bool { return len(viewer.pending) == 3 })
 
+	// The repair's packet is ahead of the last one forwarded (102), so the
+	// meter would start a stretch for it unless the router says nobody was
+	// left to want it. A resend of 101 would be behind 102 and never reach
+	// the stretch logic, so the test could not tell the guard is missing.
+	ahead := vp8TestFrame(12_000, 103, 1, false)
 	left := newPublicationTarget(nil, targetVideoQueueDepth)
-	feed.frames <- videoFrame{single: frame[1], repairTargets: []*publicationTarget{left}}
+	feed.frames <- videoFrame{single: ahead[0], repairTargets: []*publicationTarget{left}}
 	feed.runPacer(t, feed.queueEmpty)
 	if feed.pub.forwardLoss.skipped {
 		t.Fatal("a repair nobody needed was noted as a stretch that was not to be forwarded")

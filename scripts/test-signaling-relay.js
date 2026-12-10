@@ -111,8 +111,13 @@ function waitForClose(socket, ms) {
   // Delay: a round trip crosses the relay twice.
   relay.setDelay(150);
   const sentAt = Date.now();
-  first.write("slow");
-  assert.equal(await receive(first, 800), "slow");
+  // The echo must take about two crossings of 150 ms. The lower bound is what
+  // catches a setDelay() that does nothing: the echo would then return in ~1 ms.
+  const { text: slowText, firstAt: slowReply } = await sendAndReceiveTimed(
+    first, 800, () => first.write("slow"));
+  assert.equal(slowText, "slow");
+  assert.notEqual(slowReply, null, "delay set: no echo chunk arrived");
+  assert.ok(slowReply >= 250, `delay set: round trip ${slowReply} ms, want at least 250 ms`);
   relay.setDelay(0);
   // With the delay at 150 ms per crossing the echo would take about 300 ms,
   // so the arrival bound below separates a removed delay from one still in place.

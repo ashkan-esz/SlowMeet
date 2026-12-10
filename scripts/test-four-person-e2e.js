@@ -1444,12 +1444,21 @@ async function scenarioChatSystemMessages() {
       [...document.querySelectorAll("#chat-messages .chat-message--system")]
         .some((item) => item.textContent.includes("Drew left the room")), null, { timeout: 10000 });
   }
+  // The first join's notice is still in each observer's chat, so the rejoin
+  // is seen only as a new one: count them before Drew comes back.
+  const joinNoticeCount = () =>
+    [...document.querySelectorAll("#chat-messages .chat-message--system")]
+      .filter((item) => item.textContent.includes("Drew joined the room")).length;
+  const noticesBefore = new Map();
+  for (const [role, page] of observers) noticesBefore.set(role, await page.evaluate(joinNoticeCount));
   await join("P4");
   for (const page of pages.values()) await roster(page, names);
   for (const [role, page] of observers) {
-    await page.waitForFunction(() =>
-      [...document.querySelectorAll("#chat-messages .chat-message--system")]
-        .some((item) => item.textContent.includes("Drew joined the room")), null, { timeout: 10000 });
+    await page.waitForFunction((before) => {
+      const count = [...document.querySelectorAll("#chat-messages .chat-message--system")]
+        .filter((item) => item.textContent.includes("Drew joined the room")).length;
+      return count > before;
+    }, noticesBefore.get(role), { timeout: 10000 });
   }
 }
 
@@ -4632,6 +4641,7 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
   let badArmer;
   let sampler;
   let capSampling = null;
+  let impairedGainRun = null;
   let restoreQuality = null;
   installRoomQdisc({ include });
   try {
@@ -4720,7 +4730,7 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     // leaving the sampling rejection unhandled.
     capSampling?.catch(() => {});
     sampler = startAdaptationSampler(fastRoles);
-    const impairedGainRun = simulcast
+    impairedGainRun = simulcast
       ? Promise.all(pairs.map(([observer, sender]) => tileVideoFrameGain(observers[observer], peerIDOn[observer][sender], 30000)))
       : null;
     // Read after the audio loop; this keeps an earlier failure from leaving the
@@ -4871,6 +4881,8 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
     // Wait for the 30 s cap sampling so it cannot run into the next scenario
     // when an assertion above throws; a sampling rejection is handled here.
     if (capSampling) await capSampling.catch(() => {});
+    // The same for the 30 s frame-gain sampling of the simulcast run.
+    if (impairedGainRun) await impairedGainRun.catch(() => {});
     if (badArmer) badArmer.stopped = true;
     if (armer) armer.stopped = true;
     clearRoomProfiles();
