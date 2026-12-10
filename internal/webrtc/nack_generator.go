@@ -295,6 +295,11 @@ func (g *nackGenerator) loop(writer interceptor.RTCPWriter) {
 // writer is done with the slice when Write returns, so it can be reused.
 // A failed write is a request not made; the next look asks again if the
 // limit allows.
+//
+// The attributes are nil, as pion's transport-cc sender passes them
+// (interceptor@v0.1.49 twcc/sender_interceptor.go:254): the writer at the end,
+// PeerConnection.writeRTCP, ignores them and nothing between reads or writes
+// them, and an empty map literal escaped to the heap at every write.
 func writeNackBatches(writer interceptor.RTCPWriter, requests []*rtcp.TransportLayerNack, batch []rtcp.Packet) []rtcp.Packet {
 	batch = batch[:0]
 	size := 0
@@ -302,7 +307,7 @@ func writeNackBatches(writer interceptor.RTCPWriter, requests []*rtcp.TransportL
 		if len(batch) == 0 {
 			return
 		}
-		_, _ = writer.Write(batch, interceptor.Attributes{})
+		_, _ = writer.Write(batch, nil)
 		clear(batch)
 		batch = batch[:0]
 		size = 0
