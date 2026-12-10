@@ -247,12 +247,23 @@ function renderPolicySummary(values) {
   summaryValues[2].textContent = `${screenShareLabel} · ${retentionLabel}`;
 }
 
+// The last settled service state that was written to the activity log. Compared
+// against settled states only, so the transient "Checking service" text between
+// refreshes does not make an unchanged state look new.
+let lastRecordedServiceState = "";
+
 function setServiceState(level, label, detail, record = true) {
-  const changed = serviceLabel.textContent !== label || serviceDetail.textContent !== detail;
   signalRail.className = `signal-rail ${level}`;
+  // The transient checking state only restyles the rail. Its text stays out of the
+  // aria-live labels, or screen readers would hear "Checking service" on every refresh.
+  if (label === "Checking service") return;
   serviceLabel.textContent = label;
   serviceDetail.textContent = detail;
-  if (changed && record && label !== "Checking service") recordEvent(label, level);
+  if (!record) return;
+  const settledState = `${level}\u0000${label}\u0000${detail}`;
+  if (settledState === lastRecordedServiceState) return;
+  lastRecordedServiceState = settledState;
+  recordEvent(label, level);
 }
 
 function setServiceCheck(element, labelElement, detailElement, level, label, detail) {
@@ -523,7 +534,7 @@ async function refreshStatus() {
     const [healthResult, metricsResult] = await Promise.allSettled([refreshHealth(), refreshMetrics()]);
     if (metricsResult.status === "fulfilled") renderNetworkRail(latestMetrics);
     if (healthResult.status === "rejected") {
-      if (serviceLabel.textContent === "Checking service") {
+      if (serviceAvailability === "checking") {
         serviceAvailability = "unavailable";
         setServiceState("danger", "Service unavailable", healthResult.reason.message);
       }

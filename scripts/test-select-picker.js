@@ -76,8 +76,8 @@ const found = {};
 for (const match of sidebarSource.matchAll(/<select id="([^"]+)"([^>]*)>/g)) {
   found[match[1]] = /data-picker="([^"]+)"/.exec(match[2])?.[1] || "";
 }
-assert.deepEqual(found, Object.fromEntries(sidebarSelects.map((id) => [id, "row"])),
-  "each sidebar select must be shown as a row, in this order");
+assert.deepEqual(Object.keys(found), sidebarSelects, "the sidebar selects must appear in this order");
+assert.deepEqual(Object.values(found), sidebarSelects.map(() => "row"), "each sidebar select must be shown as a row");
 // A row's help note is found through the select's aria-describedby, so each
 // note a select names has to exist.
 for (const match of sidebarSource.matchAll(/<select id="([^"]+)"[^>]*aria-describedby="([^"]+)"/g)) {
@@ -94,4 +94,9 @@ assert.ok(appScriptAt > moduleScriptAt, "select-picker.js must load before app.j
 const appSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "app.js"), "utf8");
 assert.ok(appSource.includes("element.tabIndex >= 0 && element.offsetParent !== null && !hiddenByClosedDetails(element)"),
   "the sidebar focus trap must skip elements that Tab cannot reach");
+// app.js focuses some native selects directly (cameraQuality.focus()). Focus must
+// reach the visible row button instead of the hidden, aria-hidden select.
+const pickerSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "select-picker.js"), "utf8");
+assert.match(pickerSource, /select\.addEventListener\("focus", \(\) => picker\.root\.querySelector\("\.picker__button"\)\?\.focus\(\)\);/,
+  "focus on a hidden native select must move to the row button");
 console.log("Select picker tests passed");
