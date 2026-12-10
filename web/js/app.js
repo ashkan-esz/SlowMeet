@@ -2358,6 +2358,9 @@ let methodSwitchSettled = false;
 // "Automatic" hands off to a relay at once instead of spending more cycles.
 const earlyDirectDeathWindowMs = 20000;
 let peerFirstConnectedAtMs = null;
+// The last measured path round-trip time, held across a relay rotation's
+// candidate-pair switch so the readouts do not blink (holdPathRTT).
+let pathRTTHold = null;
 // Plain-relay probe (plain-relay-probe.js): while "Automatic" is on a rotating
 // relay, test in the background whether a plain relay holds up; if it does,
 // rotation is suspended, guarded by the live call's round-trip time.
@@ -5517,6 +5520,7 @@ async function startWebRTC() {
   relayRotation?.reset();
   appliedConnectionMethod = effectiveMethod;
   peerFirstConnectedAtMs = null;
+  pathRTTHold = null;
   clearTimeout(methodSwitchTimer);
   methodSwitchTimer = undefined;
   resetPlainRelayProbe();
@@ -6544,7 +6548,9 @@ function setTextIfChanged(node, text) {
   if (node && node.textContent !== text) node.textContent = text;
 }
 
-function updateConnectionMetrics(values) {
+// displayRttMs, when given, is the round-trip time to show in place of
+// values.rttMs (the stats loop's held value, see holdPathRTT).
+function updateConnectionMetrics(values, displayRttMs) {
   // Only the changed fields are built; every field here reads its own old
   // value (or `values`) before the single assign, so the result matches a
   // full copy of connectionMetrics with these fields overwritten.
@@ -6553,7 +6559,8 @@ function updateConnectionMetrics(values) {
     // Only a stats sample (which carries its own timestamp) marks the
     // connection as sampled; status-only updates keep the previous value.
     lastSampleAt: values.timestamp || connectionMetrics.lastSampleAt,
-    rttMs: values.rttMs === undefined ? connectionMetrics.rttMs : values.rttMs,
+    rttMs: displayRttMs !== undefined ? displayRttMs
+      : values.rttMs === undefined ? connectionMetrics.rttMs : values.rttMs,
     jitterMs: values.jitterMs === undefined ? connectionMetrics.jitterMs : values.jitterMs,
     packetLossPct: values.packetLoss === undefined ? connectionMetrics.packetLossPct : values.packetLoss,
     availableOutgoingKbps: values.availableOutgoingKbps === undefined
@@ -7147,7 +7154,12 @@ async function runDiagnosticsUpdate() {
       setMeasuredConnection("good", "Connected");
     }
   }
-  setStatValue(statRTT, formatRTT(values.rttMs));
+  // The readouts hold the last measured round-trip time across a relay
+  // rotation's pair switch; the quality checks above and the adaptation
+  // below judge only the fresh sample in values.rttMs.
+  const heldRTT = holdPathRTT(pathRTTHold, values.rttMs, Date.now(), isPeerConnectionConnected(currentPeer));
+  pathRTTHold = heldRTT.state;
+  setStatValue(statRTT, formatRTT(heldRTT.rttMs));
   setStatValue(statJitter, values.jitterMs == null ? null : `${values.jitterMs} ms`);
   setStatValue(statLoss, values.packetLoss == null ? null : `${values.packetLoss.toFixed(1)}%`);
   setStatValue(statBitrate, values.inboundKbps == null && values.outboundKbps == null
@@ -7158,7 +7170,7 @@ async function runDiagnosticsUpdate() {
   connectionMetrics.incomingCameraFps = values.cameraFps ?? connectionMetrics.incomingCameraFps;
   connectionMetrics.incomingScreenResolution = values.screenResolution || connectionMetrics.incomingScreenResolution;
   connectionMetrics.incomingScreenFps = values.screenFps ?? connectionMetrics.incomingScreenFps;
-  updateConnectionMetrics(values);
+  updateConnectionMetrics(values, heldRTT.rttMs);
   participantElements.forEach((element, id) => {
     if (element.item.dataset.debugPoorConnection === "true") {
       participantQualitySamples.delete(id);

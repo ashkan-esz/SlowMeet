@@ -801,6 +801,23 @@ for (const invalidRTT of [null, undefined, NaN, Infinity, -0.1]) {
     throw new Error("invalid selected-pair RTT samples must remain unavailable");
   }
 }
+{
+  // A relay rotation switches to a fresh pair with no round-trip time for
+  // about a second: the readout holds the last value across that gap.
+  const assert = require("node:assert/strict");
+  const { holdPathRTT } = require("../web/js/adaptation-policy.js");
+  let step = holdPathRTT(null, 42, 1000, true);
+  assert.deepEqual(step, { state: { rttMs: 42, atMs: 1000 }, rttMs: 42 }, "a fresh sample is shown and remembered");
+  step = holdPathRTT(step.state, null, 2000, true);
+  assert.equal(step.rttMs, 42, "a pair switch on a connected peer keeps the last round-trip time");
+  assert.equal(holdPathRTT(step.state, null, 6000, true).rttMs, 42, "the hold lasts holdMs from the last sample");
+  assert.deepEqual(holdPathRTT(step.state, null, 6001, true), { state: null, rttMs: null },
+    "a gap longer than holdMs drops the held value");
+  assert.deepEqual(holdPathRTT(step.state, null, 2000, false), { state: null, rttMs: null },
+    "a peer that is not connected shows no round-trip time");
+  assert.equal(holdPathRTT(step.state, 55, 2000, true).rttMs, 55, "a new sample replaces the held one");
+  assert.equal(holdPathRTT(null, null, 2000, true).rttMs, null, "nothing measured yet shows nothing");
+}
 if (formatRTT(0) !== "<1 ms" || formatRTT(0.4) !== "<1 ms" ||
     formatRTT(1) !== "1 ms" || formatRTT(12.34) !== "12.3 ms" ||
     formatRTT(-1) !== null || formatRTT(NaN) !== null) {
@@ -1236,6 +1253,10 @@ if (!appSource.includes("const selectedPair = selectedCandidatePair(report);") |
     !appSource.includes("values.rttMs = selectedCandidatePairRTT(report);") ||
     appSource.includes("!selectedCandidatePair")) {
   throw new Error("connection metrics must derive RTT and capacity from selected ICE pair stats only");
+}
+if (!appSource.includes("holdPathRTT(pathRTTHold, values.rttMs,") ||
+    !appSource.includes("updateConnectionMetrics(values, heldRTT.rttMs);")) {
+  throw new Error("the connection readouts must hold the path round-trip time across a relay rotation's pair switch");
 }
 const policySource = fs.readFileSync(path.join(__dirname, "..", "web/js/adaptation-policy.js"), "utf8");
 if (!appSource.includes("stepAdaptationLadder(") ||
