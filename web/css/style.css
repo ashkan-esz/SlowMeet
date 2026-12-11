@@ -1296,8 +1296,6 @@ button.control-button:disabled { color: #77808c; background: transparent; border
 @media (max-height: 520px) and (orientation: landscape) {
   .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 64px; }
   .meeting-header { min-height: 48px; }
-  .meeting-sidebar { inset-block-start: 48px; inset-block-end: 64px; }
-  .sidebar-backdrop { inset-block-start: 48px; inset-block-end: 64px; }
   .controls { min-height: 64px; padding-block: 4px; }
   .control-button { height: 48px; }
 }
@@ -2034,11 +2032,16 @@ button.control-button:disabled { color: var(--lm-text-subtle); background: trans
 @media (max-height: 520px) and (orientation: landscape) {
   .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 64px; }
   .meeting-header { min-height: 48px; }
-  .meeting-sidebar { inset-block-start: 48px; inset-block-end: 64px; }
-  .sidebar-backdrop { inset-block-start: 48px; inset-block-end: 64px; }
   .meeting-toolbar,
   .controls { min-height: 64px; padding-block: 4px; }
   .control-button { height: 48px; }
+}
+
+/* Above 900px the sidebar is an in-flow rail, so these overlay insets would
+   shift it down instead of placing it. */
+@media (max-width: 900px) and (max-height: 520px) and (orientation: landscape) {
+  .meeting-sidebar { inset-block-start: 48px; inset-block-end: 64px; }
+  .sidebar-backdrop { inset-block-start: 48px; inset-block-end: 64px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3242,19 +3245,33 @@ body { overflow-x: hidden; }
   background: #1a222c;
 }
 
+/* The avatar scales with its tile, not the viewport: a short landscape tile
+   must fit it between the top status chip and the bottom name tag. */
+.participant-video { container: tile / size; }
+.participant-avatar { --avatar-size: clamp(40px, 45cqmin, 132px); }
+@container tile (max-height: 169px) {
+  /* Fit between the 38px status chip band and the 47px name tag band. */
+  .participant-avatar { --avatar-size: clamp(40px, min(45cqmin, 100cqh - 94px), 132px); --avatar-top: calc(50% - 4px); }
+}
+@container tile (max-height: 135px) {
+  /* Too short for the chip: the avatar already says the camera is off. */
+  .participant-tile[data-camera="off"][data-connection="connected"] .participant-state { display: none; }
+  .participant-tile[data-camera="off"][data-connection="connected"] .participant-avatar { --avatar-size: clamp(40px, 45cqmin, 132px); --avatar-top: calc(50% - 23px); }
+}
+
 .participant-tile[data-camera="off"] .participant-avatar,
 .participant-tile[data-camera="paused"] .participant-avatar,
 .participant-tile[data-camera="on"]:not([data-receive-video="true"]) .participant-avatar,
 .participant-tile[data-video-stalled="true"] .participant-avatar {
-  inset: 50% auto auto 50%;
-  width: clamp(72px, 13vw, 132px);
-  height: clamp(72px, 13vw, 132px);
+  inset: var(--avatar-top, 50%) auto auto 50%;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
   color: #eef4fb;
   background: #30445d;
   border: 1px solid rgba(255, 255, 255, .18);
   border-radius: 50%;
   box-shadow: 0 12px 28px rgba(0, 0, 0, .22), inset 0 1px 0 rgba(255, 255, 255, .12);
-  font-size: clamp(24px, 4vw, 48px);
+  font-size: calc(var(--avatar-size) * .33);
   letter-spacing: .04em;
   transform: translate(-50%, -50%);
 }
@@ -4871,6 +4888,14 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 }
 @media (min-width: 701px) and (max-width: 900px) {
   .meeting-shell { grid-template-rows: 52px minmax(0, 1fr) 76px; }
+}
+/* Landscape phones keep the compact rows the sidebar insets assume; the
+   60px dock still fits the 64px bar row. */
+@media (min-width: 701px) and (max-height: 520px) and (orientation: landscape) {
+  .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 64px; }
+}
+@media (min-width: 701px) and (max-width: 900px) and (max-height: 520px) and (orientation: landscape) {
+  .chat-rail { inset-block-start: 48px; inset-block-end: 64px; }
 }
 
 /* Phones: a 44px single-line header ("Room · 2 participants") with a smaller
