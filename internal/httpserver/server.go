@@ -518,6 +518,7 @@ func buildStaticAssets(appName string) *staticAssets {
 	// the bytes can never drift from the asset they were built from.
 	precompressed := make(map[string][]byte)
 	compressedEtags := make(map[string]string)
+	var gzipper staticGzipper
 	err := fs.WalkDir(webassets.Files, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -541,7 +542,7 @@ func buildStaticAssets(appName string) *staticAssets {
 		if name == "index.html" {
 			etags["/"] = etag
 		}
-		if compressed, ok := gzipBytes(contents); ok {
+		if compressed, ok := gzipper.compress(contents); ok {
 			key := "/" + name
 			precompressed[key] = compressed
 			compressedEtags[key] = fmt.Sprintf("\"%x-gz\"", sha256.Sum256(compressed))
@@ -644,22 +645,43 @@ func newStaticFileHandler(appName string) http.Handler {
 	})
 }
 
-// gzipBytes returns the level-9 gzip encoding of data when it is actually
+// staticGzipper encodes the embedded assets one after another with a single
+// level-9 writer and output buffer. Such a writer carries close to a megabyte
+// of state, and one per asset left about 39 MB of garbage behind at every
+// start, for the first collections to clear inside the container's memory
+// limit. Reset returns the writer to the state of a new one, so the bytes are
+// those a writer per asset produces
+// (TestPrecompressedAssetsMatchAFreshWriter).
+type staticGzipper struct {
+	writer *gzip.Writer
+	buf    bytes.Buffer
+}
+
+// compress returns the level-9 gzip encoding of data when it is actually
 // smaller; tiny assets (like the 189-byte SVG favicon) are served identity.
-func gzipBytes(data []byte) ([]byte, bool) {
-	var buf bytes.Buffer
-	writer, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-	if err != nil {
+// The result is a copy of exactly its length: it is kept for the life of the
+// process, and the shared buffer's spare capacity must not be kept with it.
+func (g *staticGzipper) compress(data []byte) ([]byte, bool) {
+	g.buf.Reset()
+	if g.writer == nil {
+		writer, err := gzip.NewWriterLevel(&g.buf, gzip.BestCompression)
+		if err != nil {
+			return nil, false
+		}
+		g.writer = writer
+	} else {
+		g.writer.Reset(&g.buf)
+	}
+	if _, err := g.writer.Write(data); err != nil {
 		return nil, false
 	}
-	if _, err := writer.Write(data); err != nil {
+	if err := g.writer.Close(); err != nil {
 		return nil, false
 	}
-	if err := writer.Close(); err != nil {
-		return nil, false
-	}
-	if buf.Len() < len(data) {
-		return buf.Bytes(), true
+	if g.buf.Len() < len(data) {
+		compressed := make([]byte, g.buf.Len())
+		copy(compressed, g.buf.Bytes())
+		return compressed, true
 	}
 	return nil, false
 }
