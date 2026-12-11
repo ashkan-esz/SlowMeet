@@ -2702,18 +2702,7 @@ async function scenarioColdJoinUnderImpairment() {
     // the same trickle-or-degradation shape all-distinct-qualities accepts.
     // (Per-receiver aggregate comparisons are meaningless here: only P4
     // receives a clean stream at all.)
-    const p1IDForP4 = await participantIDFor(pages.get("P4"), names[0]);
-    const p1FramesOnP4Start = await tileVideoFrames(pages.get("P4"), p1IDForP4);
-    assert.ok(p1FramesOnP4Start >= 0, "P1's camera tile on the capped receiver exposes no frame counter");
-    await delay(5000);
-    const p1FramesOnP4End = await tileVideoFrames(pages.get("P4"), p1IDForP4);
-    const cleanDelta = p1FramesOnP4End - p1FramesOnP4Start;
-    if (cleanDelta > 0) {
-      console.log(`[cold-join] P1's clean camera decoded ${cleanDelta} frames on the capped receiver over the impaired window`);
-    } else {
-      await waitForDegradedCameraTile([pages.get("P4")], p1IDForP4);
-      console.log("[cold-join] the capped receiver's view of the clean camera shows the degradation reaction");
-    }
+    await assertCameraTrickleOrDegraded("P4", 0, "cold-join");
     // No camera-"on" tile wait here: a capped receiver may legitimately
     // pause P1's video to protect its own audio during the impairment —
     // the trickle-or-degradation check above is the in-window contract.
@@ -2850,18 +2839,7 @@ async function scenarioAllDistinctQualities() {
     // protect-audio pause / quality badge) — three inbound streams
     // oversubscribe the 150kbit class, so raw decode progress can sit at
     // zero while the room still honors the contract.
-    const p1IDForP4 = await participantIDFor(pages.get("P4"), names[0]);
-    const p1FramesOnP4Start = await tileVideoFrames(pages.get("P4"), p1IDForP4);
-    assert.ok(p1FramesOnP4Start >= 0, "P1's camera tile on the capped receiver exposes no frame counter");
-    await delay(5000);
-    const p1FramesOnP4End = await tileVideoFrames(pages.get("P4"), p1IDForP4);
-    const cleanDelta = p1FramesOnP4End - p1FramesOnP4Start;
-    if (cleanDelta > 0) {
-      console.log(`[distinct] P1's clean camera decoded ${cleanDelta} frames on the capped receiver`);
-    } else {
-      await waitForDegradedCameraTile([pages.get("P4")], p1IDForP4);
-      console.log("[distinct] the capped receiver's view of the clean camera shows the degradation reaction");
-    }
+    await assertCameraTrickleOrDegraded("P4", 0, "distinct");
     // No camera-"on" tile wait on the capped observer: with its own link
     // capped, protect-audio may legitimately pause P1's tile during the
     // impairment — the trickle-or-degradation check above is the contract.
@@ -4112,22 +4090,58 @@ async function waitForAdvancingAudioStreams(page, minimumStreams, label, timeout
 
 // A camera crossing an impaired link is acceptable in exactly two observable
 // shapes on its observer (the contract all-distinct-qualities documents):
-// frames still trickling through, or the visible degradation reaction — a
-// protect-audio pause or a degraded/poor quality badge.
-async function assertCameraTrickleOrDegraded(observerRole, senderIndex, tag) {
+// frames still trickling through, or the visible reaction to frames that
+// stopped. For a healthy sender seen through the observer's own impaired
+// download that reaction is the "Video stalled" chip (data-video-stalled: a
+// camera that is on but decoded no frame for 3 s), not the sender's badge:
+// the badge leaves the viewer's own download loss out of the sender's verdict
+// (af6cead, docs/network-testing.md "Remote tile badges" and "Video
+// stalled"). The sender-side reactions (protect-audio pause, degraded/poor
+// badge) still count. Polled over the whole window: a trickle of a frame
+// every few seconds can leave any single 5 s window empty.
+async function assertCameraTrickleOrDegraded(observerRole, senderIndex, tag, timeoutMs = 45000) {
   const observer = pages.get(observerRole);
   const participantID = await participantIDFor(observer, names[senderIndex]);
-  const framesStart = await tileVideoFrames(observer, participantID);
-  if (framesStart >= 0) {
-    await delay(5000);
-    const delta = await tileVideoFrames(observer, participantID) - framesStart;
-    if (delta > 0) {
-      console.log(`[${tag}] ${roles[senderIndex]}'s camera decoded ${delta} frames on ${observerRole} in 5s`);
-      return;
+  const deadline = Date.now() + timeoutMs;
+  let framesStart = null;
+  let last = null;
+  for (;;) {
+    const state = await observer.evaluate((id) => {
+      const tile = document.querySelector(`li[data-participant-id='${id}']`);
+      if (!tile) return { missing: true };
+      const video = tile.querySelector("video:not(.screen-video)");
+      const quality = tile.dataset.quality || "unknown";
+      return {
+        missing: false,
+        frames: video && typeof video.getVideoPlaybackQuality === "function"
+          ? video.getVideoPlaybackQuality().totalVideoFrames : -1,
+        camera: tile.dataset.camera,
+        quality,
+        stalled: tile.dataset.videoStalled === "true",
+        degraded: tile.dataset.camera === "paused" ||
+          tile.classList.contains("is-poor-connection") ||
+          quality === "degraded" || quality === "poor"
+      };
+    }, participantID);
+    last = state;
+    if (!state.missing) {
+      if (framesStart === null) {
+        assert.ok(state.frames >= 0, `${observerRole}'s tile for ${roles[senderIndex]} exposes no frame counter`);
+        framesStart = state.frames;
+      } else if (state.frames !== framesStart) {
+        console.log(`[${tag}] ${roles[senderIndex]}'s camera trickled ${state.frames - framesStart} frames on ${observerRole}`);
+        return;
+      }
+      if ((state.stalled && state.camera === "on") || state.degraded) {
+        console.log(`[${tag}] ${observerRole}'s view of ${roles[senderIndex]}'s camera shows the ${state.stalled ? "video-stalled" : "degradation"} reaction`);
+        return;
+      }
     }
+    if (Date.now() > deadline) {
+      throw new Error(`${observerRole}'s view of ${roles[senderIndex]}'s camera neither trickled nor showed a stalled or degraded tile in ${timeoutMs / 1000}s: ${JSON.stringify(last)}`);
+    }
+    await delay(500);
   }
-  await waitForDegradedCameraTile([observer], participantID);
-  console.log(`[${tag}] ${observerRole}'s view of ${roles[senderIndex]}'s camera shows the degradation reaction`);
 }
 
 // How many peer connections and signaling sockets a page has created so far,

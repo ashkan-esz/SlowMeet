@@ -839,6 +839,18 @@ if (selectedCandidatePair([nominatedPair]) !== nominatedPair) {
   if (selectedCandidatePair([transportFor("t-failed", "pair-failed"), failedSelected, selectedOnly]) !== selectedOnly) {
     throw new Error("a transport pointing at a non-succeeded pair must fall back to a succeeded pair");
   }
+  // Chrome sets the pair carrying media to "in-progress" while a consent
+  // check is in flight; on a link with a queue of seconds that is nearly every
+  // sample, and dropping the pair dropped the round trip and the send
+  // estimate exactly when they mattered (severe netem profile).
+  const checking = candidatePair("pair-checking", { state: "in-progress", responsesReceived: 4, currentRoundTripTime: 7.5 });
+  const neverAnswered = candidatePair("pair-new", { state: "in-progress", responsesReceived: 0 });
+  if (selectedCandidatePair([transportFor("t-c", "pair-checking"), checking]) !== checking ||
+      selectedCandidatePairRTT([transportFor("t-c", "pair-checking"), checking]) !== 7500 ||
+      selectedCandidatePair(new Map([["t-c", transportFor("t-c", "pair-checking")], ["pair-checking", checking]])) !== checking ||
+      selectedCandidatePair([transportFor("t-n", "pair-new"), neverAnswered]) !== null) {
+    throw new Error("a selected pair being re-checked keeps its RTT and estimate; a pair never answered does not count");
+  }
   if (selectedCandidatePair([selectedOnly, transportFor("t-a", "pair-a"), pairA]) !== pairA) {
     throw new Error("a transport-selected pair must take precedence over a selected-flag fallback");
   }
