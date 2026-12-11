@@ -791,7 +791,17 @@ function updateRaisedHandsUI() {
   }
 }
 
+function acceptHandStateVersion(message) {
+  const version = Number(message.hand_version);
+  if (!Number.isFinite(version) || version <= 0) return true;
+  const newest = handStateVersions.get(message.participant_id);
+  if (newest !== undefined && version < newest) return false;
+  handStateVersions.set(message.participant_id, version);
+  return true;
+}
+
 function updateParticipantHandState(message) {
+  if (!acceptHandStateVersion(message)) return;
   const element = participantElements.get(message.participant_id);
   if (!element) return;
   const raised = message.hand_raised === true;
@@ -2339,6 +2349,10 @@ let localParticipantID;
 let pendingHandState;
 let handStatePendingTimer;
 const handStatePendingTimeout = 5000;
+// Newest server hand_version applied per participant_id. A hand_state older
+// than that participant's newest applied version is a reordered echo and is
+// dropped; a message without a version is always applied.
+const handStateVersions = new Map();
 let reconnectToken;
 let screenShareOwner;
 let screenShareRequest;
@@ -5611,6 +5625,7 @@ function connectSocket(name, password) {
           element.item.dataset.handRaised = "false";
           element.item.dataset.handOrder = "0";
           normalizeRaisedHandOrders();
+          handStateVersions.delete(leftParticipant.id);
         }
         element.micIndicator.setAttribute("aria-label", `${leftName} ${reconnecting ? "reconnecting" : "disconnected"}`);
         updateParticipantTileState(element);
@@ -5675,6 +5690,7 @@ function resetMediaConnection() {
   participants.replaceChildren();
   tileFitObserver?.disconnect();
   participantElements.clear();
+  handStateVersions.clear();
   remoteTrackMemory?.clear();
   remoteSourceQuality.clear();
   remotePublishStats.clear();
@@ -9316,6 +9332,7 @@ leave.addEventListener("click", () => {
   directPathWatchdogTimer = undefined;
   clearTimeout(handStatePendingTimer);
   handStatePendingTimer = undefined;
+  handStateVersions.clear();
   renegotiationQueue?.close(new Error("meeting left"));
   renegotiationQueue = undefined;
   remoteTrackMemory?.clear();
