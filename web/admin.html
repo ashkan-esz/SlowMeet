@@ -16,14 +16,14 @@
         <span class="brand-tag" aria-hidden="true">Admin</span>
       </a>
       <nav class="admin-nav" aria-label="Admin views">
-        <a class="nav-link nav-link--active" href="#overview" aria-current="page">Overview</a>
+        <a class="nav-link" href="#overview">Overview</a>
         <a class="nav-link" href="#settings">Settings</a>
         <a class="nav-link" href="#diagnostics">Diagnostics</a>
       </nav>
       <aside class="signal-rail" aria-label="Service status">
         <p class="eyebrow">Service status</p>
         <div class="signal-state"><span class="signal-dot" aria-hidden="true"></span><strong id="service-label" aria-live="polite">Checking service</strong></div>
-        <small id="service-detail" aria-live="polite">Waiting for readiness</small>
+        <small id="service-detail">Waiting for readiness</small>
         <div class="service-checks" aria-label="Service checks">
           <div id="health-check" class="service-check" data-level="checking">
             <span class="service-check__dot" aria-hidden="true"></span>
@@ -42,13 +42,13 @@
         <header class="view-header">
           <div>
             <p class="view-kicker">Live meeting</p>
-            <h1 id="overview-title">Overview</h1>
+            <h1 id="overview-title" tabindex="-1">Overview</h1>
             <p class="view-intro">Service health, meeting capacity, and the media policy in force.</p>
           </div>
           <div class="header-actions">
             <button id="refresh" class="button-primary" type="button">Refresh status</button>
             <a class="button-secondary header-action-link" href="/">Open meeting</a>
-            <span id="updated-at" class="updated-at" aria-live="polite">Not refreshed</span>
+            <span id="updated-at" class="updated-at">Not refreshed</span>
           </div>
         </header>
 
@@ -80,7 +80,7 @@
         <div class="overview-grid">
           <section id="network" class="admin-card network-card" aria-labelledby="network-title" data-empty="true">
             <div class="card-heading">
-              <h2 id="network-title">Latest signal</h2>
+              <h2 id="network-title" tabindex="-1">Latest signal</h2>
               <span id="network-health-status" class="status-chip" data-level="unknown">No sample</span>
             </div>
             <p id="network-sample-age" class="metric-note">No network sample collected.</p>
@@ -112,7 +112,7 @@
 
           <section id="activity" class="admin-card events-card" aria-labelledby="events-title">
             <div class="card-heading">
-              <h2 id="events-title">Recent activity</h2>
+              <h2 id="events-title" tabindex="-1">Recent activity</h2>
             </div>
             <p class="card-copy">In-memory events from this session, not a durable audit log.</p>
             <ol id="recent-events" class="recent-events">
@@ -126,7 +126,7 @@
         <header class="view-header">
           <div>
             <p class="view-kicker">Configuration</p>
-            <h1 id="settings-title">Meeting settings</h1>
+            <h1 id="settings-title" tabindex="-1">Meeting settings</h1>
             <p class="view-intro">Changes apply to the active meeting; media policy is broadcast to connected clients.</p>
           </div>
         </header>
@@ -135,10 +135,14 @@
           <div class="unlock-bar">
             <div class="form-field">
               <label for="password">Admin password</label>
-              <input id="password" type="password" autocomplete="current-password" aria-describedby="password-help">
-              <span id="password-help" class="field-help">Required when the service is protected; never stored or logged.</span>
+              <div class="unlock-row">
+                <input id="password" type="password" autocomplete="current-password" aria-describedby="password-help">
+                <button id="unlock" class="button-secondary" type="button">Unlock</button>
+              </div>
+              <span id="password-help" class="field-help">Settings are read-only until unlocked. The password is never stored or logged.</span>
+              <p id="unlock-status" class="unlock-status" role="status"></p>
             </div>
-            <span id="save-state" class="status-chip">Protected</span>
+            <span id="save-state" class="status-chip">Locked</span>
           </div>
           <p id="validation-summary" class="validation-summary" role="alert" hidden></p>
 
@@ -152,7 +156,8 @@
               <button id="tab-network" class="settings-tab" type="button" role="tab" aria-controls="panel-network" aria-selected="false" tabindex="-1">Network</button>
             </div>
 
-            <div class="settings-panels">
+            <fieldset id="settings-fields" class="settings-panels" disabled>
+              <legend class="sr-only">Meeting settings</legend>
               <section id="panel-room" class="settings-panel" role="tabpanel" aria-labelledby="tab-room">
                 <h2 class="panel-title">Room</h2>
                 <p class="panel-intro">Who can join and what the room keeps.</p>
@@ -221,22 +226,22 @@
                   <div class="pair-row" role="group" aria-labelledby="row-video-bitrate">
                     <div class="pair-name"><strong id="row-video-bitrate">Bitrate</strong><small id="help-video-bitrate">Default: 0 means Automatic. Maximum is the ceiling for each participant's video.</small></div>
                     <div class="pair-cell">
-                      <label for="default-video-bitrate"><span class="pair-col">Default</span><span class="sr-only"> video bitrate</span></label>
+                      <label for="default-video-bitrate"><span class="pair-col">Default</span><span class="sr-only"> video bitrate, in kilobytes per second</span></label>
                       <div class="input-with-unit"><input id="default-video-bitrate" type="number" min="0" step="any" inputmode="decimal" value="0" aria-describedby="help-video-bitrate"><span aria-hidden="true">kB/s</span></div>
                     </div>
                     <div class="pair-cell">
-                      <label for="video-bitrate"><span class="pair-col">Maximum</span><span class="sr-only"> video bitrate</span></label>
+                      <label for="video-bitrate"><span class="pair-col">Maximum</span><span class="sr-only"> video bitrate, in kilobytes per second</span></label>
                       <div class="input-with-unit"><input id="video-bitrate" type="number" min="0.125" step="any" inputmode="decimal" value="62.5" aria-describedby="help-video-bitrate"><span aria-hidden="true">kB/s</span></div>
                     </div>
                   </div>
                   <div class="pair-row" role="group" aria-labelledby="row-video-fps">
                     <div class="pair-name"><strong id="row-video-fps">Frame rate</strong><small id="help-video-fps">1–60; the default cannot pass the maximum.</small></div>
                     <div class="pair-cell">
-                      <label for="default-video-fps"><span class="pair-col">Default</span><span class="sr-only"> video FPS</span></label>
+                      <label for="default-video-fps"><span class="pair-col">Default</span><span class="sr-only"> video FPS, in frames per second</span></label>
                       <div class="input-with-unit"><input id="default-video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="15" aria-describedby="help-video-fps"><span aria-hidden="true">fps</span></div>
                     </div>
                     <div class="pair-cell">
-                      <label for="video-fps"><span class="pair-col">Maximum</span><span class="sr-only"> video FPS</span></label>
+                      <label for="video-fps"><span class="pair-col">Maximum</span><span class="sr-only"> video FPS, in frames per second</span></label>
                       <div class="input-with-unit"><input id="video-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30" aria-describedby="help-video-fps"><span aria-hidden="true">fps</span></div>
                     </div>
                   </div>
@@ -251,22 +256,22 @@
                   <div class="pair-row" role="group" aria-labelledby="row-screen-fps">
                     <div class="pair-name"><strong id="row-screen-fps">Frame rate</strong><small id="help-screen-fps">Default: 0 means Automatic, otherwise 1 up to the maximum. Maximum: 1–60.</small></div>
                     <div class="pair-cell">
-                      <label for="default-screen-fps"><span class="pair-col">Default</span><span class="sr-only"> screen share FPS</span></label>
+                      <label for="default-screen-fps"><span class="pair-col">Default</span><span class="sr-only"> screen share FPS, in frames per second</span></label>
                       <div class="input-with-unit"><input id="default-screen-fps" type="number" min="0" max="60" step="1" inputmode="numeric" value="0" aria-describedby="help-screen-fps"><span aria-hidden="true">fps</span></div>
                     </div>
                     <div class="pair-cell">
-                      <label for="max-screen-fps"><span class="pair-col">Maximum</span><span class="sr-only"> screen share FPS</span></label>
+                      <label for="max-screen-fps"><span class="pair-col">Maximum</span><span class="sr-only"> screen share FPS, in frames per second</span></label>
                       <div class="input-with-unit"><input id="max-screen-fps" type="number" min="1" max="60" step="1" inputmode="numeric" value="30" aria-describedby="help-screen-fps"><span aria-hidden="true">fps</span></div>
                     </div>
                   </div>
                   <div class="pair-row" role="group" aria-labelledby="row-screen-bitrate">
                     <div class="pair-name"><strong id="row-screen-bitrate">Bitrate</strong><small id="help-screen-bitrate">Default: 0 means Automatic, otherwise 12.5 kB/s up to the maximum. Maximum: 12.5–1000 kB/s.</small></div>
                     <div class="pair-cell">
-                      <label for="default-screen-bitrate"><span class="pair-col">Default</span><span class="sr-only"> screen share bitrate</span></label>
+                      <label for="default-screen-bitrate"><span class="pair-col">Default</span><span class="sr-only"> screen share bitrate, in kilobytes per second</span></label>
                       <div class="input-with-unit"><input id="default-screen-bitrate" type="number" min="0" max="1000" step="any" inputmode="decimal" value="0" aria-describedby="help-screen-bitrate"><span aria-hidden="true">kB/s</span></div>
                     </div>
                     <div class="pair-cell">
-                      <label for="max-screen-bitrate"><span class="pair-col">Maximum</span><span class="sr-only"> screen share bitrate</span></label>
+                      <label for="max-screen-bitrate"><span class="pair-col">Maximum</span><span class="sr-only"> screen share bitrate, in kilobytes per second</span></label>
                       <div class="input-with-unit"><input id="max-screen-bitrate" type="number" min="12.5" max="1000" step="any" inputmode="decimal" value="375" aria-describedby="help-screen-bitrate"><span aria-hidden="true">kB/s</span></div>
                     </div>
                   </div>
@@ -281,11 +286,11 @@
                   <div class="pair-row" role="group" aria-labelledby="row-audio-bitrate">
                     <div class="pair-name"><strong id="row-audio-bitrate">Bitrate</strong><small id="help-audio-bitrate">What browsers send by default; the default cannot pass the maximum.</small></div>
                     <div class="pair-cell">
-                      <label for="default-audio-bitrate"><span class="pair-col">Default</span><span class="sr-only"> audio bitrate</span></label>
+                      <label for="default-audio-bitrate"><span class="pair-col">Default</span><span class="sr-only"> audio bitrate, in kilobytes per second</span></label>
                       <div class="input-with-unit"><input id="default-audio-bitrate" type="number" min="0.125" step="any" inputmode="decimal" value="4" aria-describedby="help-audio-bitrate"><span aria-hidden="true">kB/s</span></div>
                     </div>
                     <div class="pair-cell">
-                      <label for="audio-bitrate"><span class="pair-col">Maximum</span><span class="sr-only"> audio bitrate</span></label>
+                      <label for="audio-bitrate"><span class="pair-col">Maximum</span><span class="sr-only"> audio bitrate, in kilobytes per second</span></label>
                       <div class="input-with-unit"><input id="audio-bitrate" type="number" min="0.125" step="any" inputmode="decimal" value="32" aria-describedby="help-audio-bitrate"><span aria-hidden="true">kB/s</span></div>
                     </div>
                   </div>
@@ -295,7 +300,7 @@
               <section id="panel-codecs" class="settings-panel" role="tabpanel" aria-labelledby="tab-codecs" hidden>
                 <h2 class="panel-title">Codecs</h2>
                 <p class="panel-intro">A room only uses a codec every participant's device can play, so VP8 always stays on as the common fallback.</p>
-                <div class="option-grid">
+                <div class="option-grid option-grid--codecs">
                   <label class="checkbox-row" for="codec-av1"><input id="codec-av1" type="checkbox" checked> <span><strong>AV1</strong><small>Best quality on slow links. Heaviest on phone CPUs and missing on many phones.</small></span></label>
                   <label class="checkbox-row" for="codec-vp9"><input id="codec-vp9" type="checkbox" checked> <span><strong>VP9</strong><small>Better quality than VP8 at the same bitrate, supported by current browsers.</small></span></label>
                   <label class="checkbox-row" for="codec-vp8"><input id="codec-vp8" type="checkbox" checked disabled> <span><strong>VP8</strong><small>Works in every browser. Always enabled.</small></span></label>
@@ -325,12 +330,12 @@
                   <label class="checkbox-row" for="connection-turn-tls-rotate"><input id="connection-turn-tls-rotate" type="checkbox" checked> <span><strong>TURN over TLS (rotating)</strong><small>Secure TURN that moves media to fresh connections every few seconds.</small></span></label>
                 </div>
               </section>
-            </div>
+            </fieldset>
           </div>
 
           <div class="form-actions">
             <p id="status" role="status" class="form-status"></p>
-            <span id="dirty-state" class="dirty-state" hidden>Unsaved changes</span>
+            <span id="dirty-state" class="dirty-state">Unlock to change settings</span>
             <button id="save" class="button-primary" type="submit">Save settings</button>
           </div>
         </form>
@@ -340,7 +345,7 @@
         <header class="view-header">
           <div>
             <p class="view-kicker">Support</p>
-            <h1 id="diagnostics-title">Diagnostics</h1>
+            <h1 id="diagnostics-title" tabindex="-1">Diagnostics</h1>
             <p class="view-intro">A redacted snapshot of current service, network, and non-secret policy values.</p>
           </div>
         </header>
@@ -351,7 +356,7 @@
           </div>
           <button id="copy-diagnostics" class="button-secondary" type="button">Copy diagnostics</button>
           <p id="diagnostics-status" class="form-status" role="status"></p>
-          <pre id="diagnostics-preview" class="diagnostics-preview" hidden></pre>
+          <pre id="diagnostics-preview" class="diagnostics-preview" tabindex="0" aria-label="Diagnostics snapshot" hidden></pre>
         </div>
         <div class="admin-card endpoints-card">
           <h2>Endpoints</h2>

@@ -123,6 +123,16 @@ assert.match(diagnostics, /screen_share_enabled/);
 assert.match(diagnostics, /last_network_sample_timestamp_seconds/);
 assert.ok(!diagnostics.includes('password'));
 assert.ok(!diagnostics.includes('reconnect_token'));
+// A bug report carries the service state and the room settings most likely to matter.
+const roomDiagnostics = JSON.parse(buildDiagnostics({
+  capturedAt: '2026-12-11T00:00:00Z',
+  serviceStatus: 'Service ready',
+  settings: {max_participants: 8, retain_chat_history: true, enabled_connection_methods: ['direct', 'turn-tls']}
+}));
+assert.equal(roomDiagnostics.service.status, 'Service ready');
+assert.equal(roomDiagnostics.policy.max_participants, 8);
+assert.equal(roomDiagnostics.policy.retain_chat_history, true);
+assert.deepEqual(roomDiagnostics.policy.enabled_connection_methods, ['direct', 'turn-tls']);
 
 const adminSource = fs.readFileSync(path.join(__dirname, '..', 'web/js/admin.js'), 'utf8');
 const adminMarkup = fs.readFileSync(path.join(__dirname, '..', 'web/admin.html'), 'utf8');

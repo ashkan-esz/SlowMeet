@@ -87,6 +87,10 @@ let publicPolicyRequest;
 let formBaseline = null;
 // Bumped when a save starts or succeeds so a settings GET that began earlier cannot overwrite it.
 let settingsGeneration = 0;
+// The first status load shows the "checking" state; later timer refreshes are quiet.
+let hasRefreshed = false;
+// Settings stay read-only until the admin config has loaded with the password.
+let adminSettingsLoaded = false;
 
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
@@ -94,14 +98,40 @@ const adminViews = [...document.querySelectorAll(".admin-view")];
 const settingsTabs = [...document.querySelectorAll(".settings-tab")];
 const settingsPanels = settingsTabs.map((tab) => document.getElementById(tab.getAttribute("aria-controls")));
 const dirtyState = document.querySelector("#dirty-state");
+const formActions = document.querySelector(".form-actions");
+const settingsFields = document.querySelector("#settings-fields");
+const unlockButton = document.querySelector("#unlock");
+const unlockStatus = document.querySelector("#unlock-status");
+const settingsNavLink = adminNavLinks.find((link) => link.getAttribute("href") === "#settings");
+const topBar = document.querySelector(".admin-topbar");
+const baseTitle = document.title;
+const clockFormat = {hour: "2-digit", minute: "2-digit", second: "2-digit"};
 // Cards inside a view keep their old anchors: they open the view that holds them.
 const viewAliases = {"#network": "#overview", "#activity": "#overview"};
 
+function formatClock(date) {
+  return date.toLocaleTimeString([], clockFormat);
+}
+
+// The element a hash names, or null. A hash that is not a plain id must not
+// stop the page from loading.
+function elementForHash(hash) {
+  try {
+    return document.getElementById(decodeURIComponent(hash.slice(1)));
+  } catch (_) {
+    return null;
+  }
+}
+
 // Each nav link opens one view; the others are hidden, so no view is a long scroll.
+// A hash naming an element inside a view (a card, a field) opens that view.
 function showView(hash) {
-  const target = viewAliases[hash] || hash;
-  const view = adminViews.find((item) => `#${item.id}` === target) || adminViews[0];
+  const target = elementForHash(viewAliases[hash] || hash);
+  const view = adminViews.find((item) => item === target || item.contains(target)) || adminViews[0];
   adminViews.forEach((item) => { item.hidden = item !== view; });
+  const heading = view.querySelector("h1");
+  document.title = heading ? `${heading.textContent} · ${baseTitle}` : baseTitle;
+  if (view.id === "diagnostics") renderDiagnosticsPreview();
   adminNavLinks.forEach((link) => {
     const active = link.getAttribute("href") === `#${view.id}`;
     link.classList.toggle("nav-link--active", active);
@@ -111,12 +141,17 @@ function showView(hash) {
   return view;
 }
 
-function updateActiveNav() {
+// On a view change (not the first load) focus moves to the view's heading, so
+// keyboard and screen reader users land in the new view.
+function updateActiveNav(event) {
   const hash = location.hash || "#overview";
   const view = showView(hash);
-  const anchor = hash !== `#${view.id}` ? document.querySelector(hash) : null;
+  const anchor = hash !== `#${view.id}` ? elementForHash(hash) : null;
   if (anchor) anchor.scrollIntoView({block: "start"});
-  else window.scrollTo(0, 0);
+  else window.scrollTo({top: 0, left: 0, behavior: "instant"});
+  if (!event) return;
+  const heading = anchor?.querySelector("h2") || view.querySelector("h1");
+  heading?.focus({preventScroll: true});
 }
 
 function selectSettingsTab(tab, {focus = false} = {}) {
@@ -133,7 +168,13 @@ function selectSettingsTab(tab, {focus = false} = {}) {
 function wireSettingsTabs() {
   const steps = {ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1};
   settingsTabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => selectSettingsTab(tab));
+    tab.addEventListener("click", () => {
+      selectSettingsTab(tab);
+      // After scrolling down a long group, a new group starts at its top.
+      const panel = settingsPanels[index];
+      const offset = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+      if (panel.getBoundingClientRect().top < offset) panel.scrollIntoView({block: "start"});
+    });
     tab.addEventListener("keydown", (event) => {
       let next = null;
       if (event.key in steps) next = settingsTabs[(index + steps[event.key] + settingsTabs.length) % settingsTabs.length];
@@ -159,12 +200,120 @@ function revealField(field) {
 function markInvalidPanels() {
   settingsPanels.forEach((panel, index) => {
     settingsTabs[index].toggleAttribute("data-invalid", Boolean(panel.querySelector('[aria-invalid="true"]')));
+    describeMarker(settingsTabs[index]);
   });
 }
 
+// The form controls whose value differs from the last loaded or saved settings.
+function changedFieldElements() {
+  if (!formBaseline || !hasUnsavedEdits()) return [];
+  const baseline = JSON.parse(formBaseline);
+  const current = collectSettings();
+  const changed = [];
+  Object.keys(current).forEach((key) => {
+    if (JSON.stringify(current[key]) === JSON.stringify(baseline[key])) return;
+    if (key === "video_codecs") changed.push(...Object.values(videoCodecFields));
+    else if (key === "enabled_connection_methods") changed.push(...Object.values(connectionMethodFields));
+    else if (fields[key]) changed.push(fields[key]);
+  });
+  return changed;
+}
+
+// The save bar always says where the form stands, each group with an edit gets
+// an amber dot, and so does the Settings link, so the edit is visible from any view.
 function updateDirtyState() {
-  if (!dirtyState) return;
-  dirtyState.hidden = !(Boolean(formBaseline) && hasUnsavedEdits());
+  const changed = changedFieldElements();
+  settingsPanels.forEach((panel, index) => {
+    settingsTabs[index].toggleAttribute("data-dirty", changed.some((field) => panel.contains(field)));
+    describeMarker(settingsTabs[index]);
+  });
+  settingsNavLink?.toggleAttribute("data-dirty", changed.length > 0);
+  if (settingsNavLink) describeMarker(settingsNavLink);
+  const state = changed.length ? "dirty" : adminSettingsLoaded ? "clean" : "locked";
+  if (formActions) formActions.dataset.state = state;
+  if (dirtyState) {
+    dirtyState.textContent = state === "dirty" ? (adminSettingsLoaded ? "Unsaved changes" : "Unsaved changes; unlock to save")
+      : state === "clean" ? "No unsaved changes" : "Unlock to change settings";
+  }
+}
+
+// The dots on group tabs and the Settings link are also read out, not shown by colour alone.
+function describeMarker(element) {
+  let note = element.querySelector(".marker-note");
+  if (!note) {
+    note = document.createElement("span");
+    note.className = "sr-only marker-note";
+    element.append(note);
+  }
+  const parts = [];
+  if (element.hasAttribute("data-invalid")) parts.push("has errors");
+  if (element.hasAttribute("data-dirty")) parts.push("unsaved changes");
+  const text = parts.length ? `, ${parts.join(", ")}` : "";
+  if (note.textContent !== text) note.textContent = text;
+}
+
+function setUnlocked(unlocked) {
+  const hadFocus = Boolean(settingsFields?.contains(document.activeElement));
+  adminSettingsLoaded = unlocked;
+  if (settingsFields) settingsFields.disabled = !unlocked;
+  if (!unlocked && hadFocus) password.focus();
+  updateDirtyState();
+}
+
+function setUnlockStatus(message, level) {
+  if (!unlockStatus) return;
+  unlockStatus.textContent = message;
+  if (level) unlockStatus.dataset.level = level;
+  else delete unlockStatus.dataset.level;
+}
+
+// A field's validation message sits under it and is read with it.
+function setFieldError(field, message) {
+  const id = `${field.id}-error`;
+  let note = document.getElementById(id);
+  const describedBy = (field.getAttribute("aria-describedby") || "").split(" ").filter((value) => value && value !== id);
+  if (message) {
+    if (!note) {
+      note = document.createElement("span");
+      note.id = id;
+      note.className = "field-error";
+      (field.closest(".pair-cell, .form-field, .checkbox-row") || field.parentElement).append(note);
+    }
+    note.textContent = message;
+    describedBy.push(id);
+  } else {
+    note?.remove();
+  }
+  if (describedBy.length) field.setAttribute("aria-describedby", describedBy.join(" "));
+  else field.removeAttribute("aria-describedby");
+}
+
+// The top bar's height changes with width and service state; sticky bars and
+// jump targets below it read it from this property.
+function trackTopBarHeight() {
+  if (!topBar) return;
+  const publish = () => {
+    document.documentElement.style.setProperty("--admin-topbar-h", `${Math.ceil(topBar.getBoundingClientRect().height)}px`);
+  };
+  publish();
+  if ("ResizeObserver" in window) new ResizeObserver(publish).observe(topBar);
+  else window.addEventListener("resize", publish);
+}
+
+function diagnosticsReport() {
+  return buildDiagnostics({
+    capturedAt: new Date().toISOString(),
+    metrics: latestMetrics,
+    settings: settingsValues,
+    serviceStatus: serviceLabel.textContent
+  });
+}
+
+// The Diagnostics view shows the current snapshot, not the one from the last copy.
+function renderDiagnosticsPreview() {
+  if (!diagnosticsPreview) return;
+  diagnosticsPreview.hidden = false;
+  diagnosticsPreview.textContent = diagnosticsReport();
 }
 
 function setFormStatus(message, level) {
@@ -212,7 +361,7 @@ function recordEvent(label, level = activityLevel(label)) {
   const now = new Date();
   eventLabel.textContent = label;
   timestamp.dateTime = now.toISOString();
-  timestamp.textContent = now.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  timestamp.textContent = formatClock(now);
   content.append(indicator, levelLabel, eventLabel);
   item.append(content, timestamp);
   recentEvents.prepend(item);
@@ -257,8 +406,9 @@ function setServiceState(level, label, detail, record = true) {
   // The transient checking state only restyles the rail. Its text stays out of the
   // aria-live labels, or screen readers would hear "Checking service" on every refresh.
   if (label === "Checking service") return;
-  serviceLabel.textContent = label;
-  serviceDetail.textContent = detail;
+  // Text is only rewritten when it changes, so the live region speaks on real transitions.
+  if (serviceLabel.textContent !== label) serviceLabel.textContent = label;
+  if (serviceDetail.textContent !== detail) serviceDetail.textContent = detail;
   if (!record) return;
   const settledState = `${level}\u0000${label}\u0000${detail}`;
   if (settledState === lastRecordedServiceState) return;
@@ -291,6 +441,10 @@ function renderServiceChecks(health, ready) {
   const level = !healthOK ? "danger" : !readyOK ? "warning" : "success";
   const label = !healthOK ? "Service unavailable" : !readyOK ? "Service degraded" : "Service ready";
   const detail = !healthOK ? health.detail : !readyOK ? ready.detail : "Meeting path is available";
+  if (serviceAvailability === "available") {
+    renderNetworkRail(latestMetrics);
+    return;
+  }
   setServiceState(level, label, detail);
 }
 
@@ -425,15 +579,17 @@ function syncDefaultCodecOptions() {
 function renderValidation(errors) {
   Object.entries(fields).forEach(([name, field]) => {
     if (!field) return;
-    const invalid = Boolean(errors[name]);
-    field.setAttribute("aria-invalid", String(invalid));
     field.setCustomValidity(errors[name] || "");
+    const message = errors[name] || (field.validity.valid ? "" : field.validationMessage);
+    field.setAttribute("aria-invalid", String(Boolean(message)));
+    setFieldError(field, message);
   });
   markInvalidPanels();
   const messages = Object.values(errors);
   if (!validationSummary) return messages.length;
+  const text = messages.join(" ");
   validationSummary.hidden = messages.length === 0;
-  validationSummary.textContent = messages.length ? messages.join(" ") : "";
+  if (validationSummary.textContent !== text) validationSummary.textContent = text;
   return messages.length;
 }
 
@@ -520,16 +676,24 @@ async function refreshMetrics() {
   const response = await fetch("/metrics", {cache: "no-store"});
   if (!response.ok) throw new Error(`Metrics unavailable (${response.status})`);
   renderMetrics(parseMetrics(await response.text()));
-  updatedAt.textContent = `Updated ${latestMetricsAt.toLocaleTimeString()}`;
+  updatedAt.textContent = `Updated ${formatClock(latestMetricsAt)}`;
+  const previewInUse = document.activeElement === diagnosticsPreview ||
+    Boolean(diagnosticsPreview && window.getSelection()?.containsNode(diagnosticsPreview, true));
+  if (!previewInUse && adminViews.find((view) => view.id === "diagnostics")?.hidden === false) renderDiagnosticsPreview();
 }
 
-async function refreshStatus() {
+// Only the first load and a click on Refresh show the checking state. Timer
+// refreshes keep the last known state until results arrive, so a healthy page
+// does not blink, and the button keeps focus because it is never disabled.
+async function refreshStatus({manual = false} = {}) {
   if (refreshInFlight) return refreshInFlight;
-  refresh.disabled = true;
-  refresh.textContent = "Refreshing…";
-  serviceAvailability = "checking";
-  setChecksChecking();
-  setServiceState("checking", "Checking service", "Refreshing health and readiness", false);
+  if (manual || !hasRefreshed) {
+    refresh.setAttribute("aria-busy", "true");
+    refresh.textContent = "Refreshing…";
+    serviceAvailability = "checking";
+    setChecksChecking();
+    setServiceState("checking", "Checking service", "Refreshing health and readiness", false);
+  }
   refreshInFlight = (async () => {
     const [healthResult, metricsResult] = await Promise.allSettled([refreshHealth(), refreshMetrics()]);
     if (metricsResult.status === "fulfilled") renderNetworkRail(latestMetrics);
@@ -541,12 +705,12 @@ async function refreshStatus() {
     }
     if (metricsResult.status === "rejected") {
       updatedAt.textContent = latestMetricsAt ?
-        `Stale · last updated ${latestMetricsAt.toLocaleTimeString()}` : "Metrics unavailable";
+        `Stale · last updated ${formatClock(latestMetricsAt)}` : "Metrics unavailable";
       metricFields.network.textContent = "Metrics unavailable; retry refresh";
       if (networkSampleAge) {
         networkSampleAge.classList.add("is-stale");
         networkSampleAge.textContent = latestMetricsAt
-          ? `Showing last known values from ${latestMetricsAt.toLocaleTimeString()}`
+          ? `Showing last known values from ${formatClock(latestMetricsAt)}`
           : "No network sample available; retry refresh.";
       }
       if (!metricsStale) recordEvent("Metrics unavailable; showing last known values");
@@ -556,7 +720,8 @@ async function refreshStatus() {
       metricsStale = false;
     }
   })().finally(() => {
-    refresh.disabled = false;
+    hasRefreshed = true;
+    refresh.removeAttribute("aria-busy");
     refresh.textContent = "Refresh status";
     refreshInFlight = undefined;
     scheduleRefresh();
@@ -582,13 +747,18 @@ function loadSettings({silent = false} = {}) {
       });
       if (response.status === 401) {
         renderPolicySummary(settingsValues);
-        setSaveState("Protected");
+        setSaveState("Locked");
+        setUnlocked(false);
         password.value = "";
-        if (!silent) setFormStatus("Admin password rejected.", "danger");
+        if (!silent) setUnlockStatus("Admin password rejected, or admin editing is off on this server.", "danger");
+        return false;
+      }
+      if (response.status === 429) {
+        if (!silent) setUnlockStatus("Too many attempts; wait a minute and try again.", "warning");
         return false;
       }
       if (!response.ok) {
-        if (!silent) setFormStatus(`Could not load settings (${response.status}).`, "danger");
+        if (!silent) setUnlockStatus(`Could not load settings (${response.status}).`, "danger");
         return false;
       }
       const values = await response.json();
@@ -598,12 +768,13 @@ function loadSettings({silent = false} = {}) {
       const applied = applyLoadedSettings(values);
       renderValidation({});
       renderPolicySummary(values);
-      if (!silent) setFormStatus(applied ? "Loaded." : "Loaded. Unsaved edits were kept.");
-      setSaveState("Authenticated", "info");
+      setUnlocked(true);
+      if (!silent) setUnlockStatus(applied ? "Unlocked. Settings loaded." : "Unlocked. Unsaved edits were kept.", "success");
+      setSaveState("Unlocked", "info");
       recordEvent("Settings loaded");
       return true;
     } catch (_) {
-      if (!silent) setFormStatus("Could not reach the service. Settings were not loaded.", "danger");
+      if (!silent) setUnlockStatus("Could not reach the service. Settings were not loaded.", "danger");
       return false;
     }
   })().finally(() => {
@@ -614,6 +785,17 @@ function loadSettings({silent = false} = {}) {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  // Nothing is saved until the admin settings are loaded; a submit before
+  // that unlocks instead.
+  if (!adminSettingsLoaded) {
+    if (password.value) loadSettings();
+    else {
+      setUnlockStatus("Enter the admin password first.", "warning");
+      password.focus();
+    }
+    return;
+  }
+  if (save.getAttribute("aria-disabled") === "true") return;
   const body = collectSettings();
   const errors = validateSettings(body, settingsValues);
   if (renderValidation(errors)) {
@@ -625,13 +807,15 @@ form.addEventListener("submit", async (event) => {
   // a hidden group; run it here and open the group that holds the problem.
   const outOfRange = form.querySelector("input:invalid, select:invalid");
   if (outOfRange) {
+    outOfRange.setAttribute("aria-invalid", "true");
+    setFieldError(outOfRange, outOfRange.validationMessage);
+    markInvalidPanels();
     revealField(outOfRange);
-    outOfRange.reportValidity();
     setFormStatus("Review the highlighted settings before saving.", "danger");
     return;
   }
   settingsGeneration += 1;
-  save.disabled = true;
+  save.setAttribute("aria-disabled", "true");
   setFormStatus("Saving…");
   save.textContent = "Saving settings…";
   try {
@@ -641,9 +825,13 @@ form.addEventListener("submit", async (event) => {
       body: JSON.stringify(body)
     });
     if (response.status === 401) {
-      setFormStatus("Admin password rejected.", "danger");
+      setFormStatus("Admin password rejected. Your edits are kept; unlock again to save.", "danger");
+      setUnlockStatus("Admin password rejected. Enter it again to unlock.", "danger");
       password.value = "";
-      setSaveState("Protected");
+      setSaveState("Locked");
+      setUnlocked(false);
+    } else if (response.status === 429) {
+      setFormStatus("Too many attempts; wait a minute and try again.", "warning");
     } else if (response.status === 400) {
       setFormStatus(`Settings rejected: ${await response.text()}`, "danger");
       recordEvent("Settings rejected", "danger");
@@ -671,34 +859,57 @@ form.addEventListener("submit", async (event) => {
   } catch (_) {
     setFormStatus("Could not reach the service. Settings were not changed.", "danger");
   } finally {
-    save.disabled = false;
+    save.removeAttribute("aria-disabled");
     save.textContent = "Save settings";
   }
 });
 
-password.addEventListener("change", loadSettings);
-password.addEventListener("blur", loadSettings);
+// Enter in the password field unlocks; it never saves.
+password.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  loadSettings();
+});
+unlockButton?.addEventListener("click", () => {
+  if (password.value) loadSettings();
+  else {
+    setUnlockStatus("Enter the admin password first.", "warning");
+    password.focus();
+  }
+});
+// Once a save has shown errors, each edit re-checks the form, so fixed fields
+// clear and groups that still have problems keep their marks.
 Object.values(fields).forEach((field) => field?.addEventListener("input", () => {
-  if (validationSummary && !validationSummary.hidden) renderValidation({});
+  const showingErrors = (validationSummary && !validationSummary.hidden) || field.getAttribute("aria-invalid") === "true";
+  if (showingErrors) renderValidation(validateSettings(collectSettings(), settingsValues));
 }));
+window.addEventListener("beforeunload", (event) => {
+  if (!changedFieldElements().length) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
 Object.values(videoCodecFields).forEach((field) => field?.addEventListener("change", syncDefaultCodecOptions));
-refresh.addEventListener("click", refreshStatus);
+refresh.addEventListener("click", () => refreshStatus({manual: true}));
 document.querySelector("#copy-diagnostics").addEventListener("click", async () => {
-  const report = buildDiagnostics({
-    capturedAt: latestMetricsAt ? latestMetricsAt.toISOString() : null,
-    metrics: latestMetrics,
-    settings: settingsValues
-  });
+  const report = diagnosticsReport();
+  const diagnosticsStatus = document.querySelector("#diagnostics-status");
+  diagnosticsStatus.textContent = "";
   if (diagnosticsPreview) {
     diagnosticsPreview.hidden = false;
     diagnosticsPreview.textContent = report;
   }
   try {
     await navigator.clipboard.writeText(report);
-    document.querySelector("#diagnostics-status").textContent = "Diagnostics copied.";
+    diagnosticsStatus.dataset.level = "success";
+    diagnosticsStatus.textContent = "Diagnostics copied.";
   } catch (_) {
-    document.querySelector("#diagnostics-status").textContent =
-      "Clipboard unavailable; select the redacted snapshot below and copy it manually.";
+    // Select the snapshot so one more Ctrl+C (Cmd+C) or a long-press copies it.
+    diagnosticsStatus.dataset.level = "warning";
+    diagnosticsStatus.textContent = "Clipboard unavailable; the snapshot below is selected, so press Ctrl+C (Cmd+C) to copy it.";
+    if (diagnosticsPreview) {
+      diagnosticsPreview.focus();
+      window.getSelection()?.selectAllChildren(diagnosticsPreview);
+    }
   }
 });
 document.addEventListener("visibilitychange", () => {
@@ -712,8 +923,10 @@ window.addEventListener("hashchange", updateActiveNav);
 form.addEventListener("input", updateDirtyState);
 form.addEventListener("change", updateDirtyState);
 wireSettingsTabs();
-updateActiveNav();
+trackTopBarHeight();
+setUnlocked(false);
 // Snapshot the form before any async load can run, so early edits are seen as unsaved.
 captureFormBaseline();
 loadPublicPolicy();
+updateActiveNav();
 refreshStatus();

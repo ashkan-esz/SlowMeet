@@ -201,6 +201,7 @@
     return JSON.stringify({
       captured_at: input.capturedAt,
       service: {
+        status: input.serviceStatus ?? null,
         active_participants: metrics.active_participants ?? null,
         max_participants: metrics.max_participants ?? null,
         peer_connections: metrics.peer_connections ?? null,
@@ -234,7 +235,10 @@
         default_screen_bitrate: settings.default_screen_bitrate ?? null,
         screen_share_enabled: settings.screen_share_enabled ?? null,
         video_codecs: settings.video_codecs ?? null,
-        default_video_codec: settings.default_video_codec ?? null
+        default_video_codec: settings.default_video_codec ?? null,
+        max_participants: settings.max_participants ?? null,
+        retain_chat_history: settings.retain_chat_history ?? null,
+        enabled_connection_methods: settings.enabled_connection_methods ?? null
       }
     }, null, 2);
   }
