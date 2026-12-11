@@ -7,10 +7,14 @@ import (
 	"github.com/pion/rtp"
 )
 
+// nackResponderSize is how many of a stream's packets the NACK responder
+// keeps to resend.
+const nackResponderSize = 1024
+
 // resendBudgetMax is the most resends a stream can have saved up, and what it
 // starts with. It is the size of the NACK responder's buffer: a receiver
 // coming out of an outage can ask for all the responder still holds, once.
-const resendBudgetMax = 1024
+const resendBudgetMax = nackResponderSize
 
 // resendLimiter bounds the resends a receiver can draw from the NACK
 // responder. The responder answers every request with whatever its buffer

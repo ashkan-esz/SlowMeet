@@ -30,16 +30,24 @@ import (
 // The meter must be registered before the header extension interceptor: the
 // last interceptor added wraps the others, so the stamper writes the sequence
 // number before this meter's writer reads it. Both must be registered before
-// the NACK responder, so a resend gets a number and a record of its own (see
-// newMediaEngineAndRegistry) and the loss it repairs stays counted.
+// the NACK responder, so a resend on an RTX stream gets a number and a record
+// of its own (see newMediaEngineAndRegistry) and the loss it repairs stays
+// counted. A resend on a stream without RTX repeats the transport number of
+// the packet it resends (transportStamper), so it is not a packet of its own
+// here: its slot is written again with the resend's send time, and feedback
+// that then reports the number received takes back the loss while the
+// window that counted it is open.
 type downlinkMeter struct {
 	interceptor.NoOp
 
 	start time.Time
 	// sent holds, per sequence number modulo the ring, the sequence number
 	// in its top 16 bits and the send time in microseconds since start (plus
-	// one, so zero means empty) below. One writer per slot: the stamper hands
-	// out each sequence number once.
+	// one, so zero means empty) below. A slot can have more than one
+	// writer: a resend on a stream without RTX goes out with its original's
+	// number and writes that slot again, from the responder's goroutine. The
+	// stores are atomic and carry the same sequence number, so a reader sees
+	// one send time or the other.
 	sent [downlinkRingSize]atomic.Uint64
 
 	mu sync.Mutex

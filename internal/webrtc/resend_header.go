@@ -1,7 +1,9 @@
 package webrtc
 
 import (
+	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
@@ -14,6 +16,19 @@ import (
 // stamper, and copies only what can be a resend: with an RTX stream those are
 // the packets on its SSRC; without one a resend cannot be told from the
 // packet it repeats, so every packet is copied.
+//
+// On the RTX stream the copy also gets its sequence number here, when it is
+// sent. pion's responder numbers an RTX packet when it stores the original,
+// from one counter for all of the peer's streams, and sends that number with
+// every resend of it. A resend sent twice then had one SRTP index, and so one
+// nonce, for two headers that the stamper had given different transport
+// numbers: under AEAD_AES_128_GCM that gives away the authentication key. And
+// the numbers on one RTX SSRC jumped by everything sent since; past half the
+// sequence space the receiver takes a resend for an old packet and its replay
+// check drops it, so NACK repair stopped after a spell without loss. The
+// limiter is above, so a resend it refuses takes no number. The original's
+// sequence number stays in the first two bytes of the payload, where the
+// receiver reads it.
 type resendHeaderCloner struct {
 	interceptor.NoOp
 }
@@ -36,6 +51,10 @@ func (c *resendHeaderCloner) BindLocalStream(info *interceptor.StreamInfo, write
 		return writer
 	}
 	ssrc, separate := info.SSRC, info.SSRCRetransmission != 0 && info.PayloadTypeRetransmission != 0
+	// rtxSequence is the last sequence number sent on the RTX stream. It
+	// starts at random, as RFC 3550 asks of a new stream.
+	var rtxSequence atomic.Uint32
+	rtxSequence.Store(rand.Uint32())
 	return interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
 		if separate && header.SSRC == ssrc {
 			return writer.Write(header, payload, attributes)
@@ -46,11 +65,17 @@ func (c *resendHeaderCloner) BindLocalStream(info *interceptor.StreamInfo, write
 		copied, ok := pooled.copyOf(header)
 		if !ok {
 			pooledHeaders.Put(pooled)
+			pooled = nil
 			clone := header.Clone()
-			return writer.Write(&clone, payload, attributes)
+			copied = &clone
+		}
+		if separate {
+			copied.SequenceNumber = uint16(rtxSequence.Add(1))
 		}
 		n, err := writer.Write(copied, payload, attributes)
-		pooledHeaders.Put(pooled)
+		if pooled != nil {
+			pooledHeaders.Put(pooled)
+		}
 		return n, err
 	})
 }

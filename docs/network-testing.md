@@ -770,7 +770,11 @@ says what should change. Fixing an issue means flipping that assertion.
     also read as jitter. The meter, the stamper and a header copy for resends
     (`resendHeaderCloner`) are now registered before the responder, so a
     resend is numbered and recorded as a packet of its own; the sender reports
-    stay after it. With a video-only download, three runs before read medians
+    stay after it. (Only on the RTX stream: a resend on the media stream, sent
+    when no RTX was negotiated, repeats the lost packet's SRTP index and so
+    must repeat its bytes, transport number included, or it reuses an
+    AES-GCM nonce for a different message. `transportStamper` keeps it the
+    same, and the meter does not see the loss it repairs.) With a video-only download, three runs before read medians
     of 4.8, 4.8 and 10.3 % and 7, 7 and 14 ms; ten runs after, 10.9-15.6 % and
     0 ms (the browser's own estimate: 9.7-11.7 %). In
     `bad-downlink-among-bad-senders` the lossy download now reads 13.6-14.2 %

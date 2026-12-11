@@ -237,14 +237,13 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	// arrived, and the loss disappeared from the download measurement. The
 	// meter reads the numbers the stamper writes, so it comes first of all.
 	// The sender reports stay after the responder: they must not count
-	// resends.
+	// resends. The stamper is pion's twcc.HeaderExtensionInterceptor, except
+	// that a resend on a stream without RTX keeps the transport number it was
+	// first sent with (transport_stamper.go); on the RTX stream the cloner
+	// gives each resend a sequence number of its own (resend_header.go).
 	downlink := newDownlinkMeter()
 	registry.Add(downlink)
-	stamper, err := twcc.NewHeaderExtensionInterceptor()
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	registry.Add(stamper)
+	registry.Add(transportStamperFactory{})
 	registry.Add(resendHeaderCloner{})
 	// The limiter is the writer the responder resends through, so a resend
 	// it refuses costs nothing further down (resend_limit.go).
@@ -252,7 +251,8 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	// What pion.ConfigureNackWithOptions does, with the generator replaced
 	// by one that can be told a resend arrived (nack_generator.go). The
 	// responder, which answers the receivers' requests, is the library's.
-	responder, err := nack.NewResponderInterceptor(nack.WithResponderLoggerFactory(loggerFactory))
+	responder, err := nack.NewResponderInterceptor(nack.ResponderSize(nackResponderSize),
+		nack.WithResponderLoggerFactory(loggerFactory))
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}

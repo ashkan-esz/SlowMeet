@@ -1,7 +1,9 @@
 package webrtc
 
 import (
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,12 +20,14 @@ const resendTestExtension = 5
 // resendChain is the peer's own interceptor chain bound to one video stream,
 // with what it puts on the wire captured.
 type resendChain struct {
-	meter  *downlinkMeter
-	write  interceptor.RTPWriter
-	rtcp   chan []byte
-	mu     sync.Mutex
-	wire   []rtp.Header
-	report []*rtcp.SenderReport
+	meter   *downlinkMeter
+	built   interceptor.Interceptor
+	write   interceptor.RTPWriter
+	rtcp    chan []byte
+	mu      sync.Mutex
+	wire    []rtp.Header
+	payload [][]byte
+	report  []*rtcp.SenderReport
 }
 
 func newResendChain(t *testing.T, ssrc, rtxSSRC uint32) *resendChain {
@@ -36,19 +40,11 @@ func newResendChain(t *testing.T, ssrc, rtxSSRC uint32) *resendChain {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain := &resendChain{meter: meter, rtcp: make(chan []byte, 64)}
+	chain := &resendChain{meter: meter, built: built, rtcp: make(chan []byte, 64)}
 	t.Cleanup(func() {
 		close(chain.rtcp)
 		_ = built.Close()
 	})
-	info := &interceptor.StreamInfo{
-		SSRC: ssrc, ClockRate: 90000, MimeType: pion.MimeTypeVP8, PayloadType: 96,
-		RTPHeaderExtensions: []interceptor.RTPHeaderExtension{{URI: sdp.TransportCCURI, ID: resendTestExtension}},
-		RTCPFeedback:        []interceptor.RTCPFeedback{{Type: "nack"}},
-	}
-	if rtxSSRC != 0 {
-		info.SSRCRetransmission, info.PayloadTypeRetransmission = rtxSSRC, 97
-	}
 	built.BindRTCPWriter(interceptor.RTCPWriterFunc(func(packets []rtcp.Packet, _ interceptor.Attributes) (int, error) {
 		chain.mu.Lock()
 		defer chain.mu.Unlock()
@@ -59,13 +55,7 @@ func newResendChain(t *testing.T, ssrc, rtxSSRC uint32) *resendChain {
 		}
 		return 0, nil
 	}))
-	chain.write = built.BindLocalStream(info, interceptor.RTPWriterFunc(
-		func(header *rtp.Header, payload []byte, _ interceptor.Attributes) (int, error) {
-			chain.mu.Lock()
-			defer chain.mu.Unlock()
-			chain.wire = append(chain.wire, header.Clone())
-			return len(payload), nil
-		}))
+	chain.write = chain.bind(ssrc, rtxSSRC)
 	reader := built.BindRTCPReader(interceptor.RTCPReaderFunc(
 		func(buf []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
 			return copy(buf, <-chain.rtcp), attributes, nil
@@ -82,10 +72,37 @@ func newResendChain(t *testing.T, ssrc, rtxSSRC uint32) *resendChain {
 	return chain
 }
 
+// bind adds a video stream to the chain, with an RTX stream when rtxSSRC is
+// not zero, and returns the writer its packets are sent through.
+func (c *resendChain) bind(ssrc, rtxSSRC uint32) interceptor.RTPWriter {
+	info := &interceptor.StreamInfo{
+		SSRC: ssrc, ClockRate: 90000, MimeType: pion.MimeTypeVP8, PayloadType: 96,
+		RTPHeaderExtensions: []interceptor.RTPHeaderExtension{{URI: sdp.TransportCCURI, ID: resendTestExtension}},
+		RTCPFeedback:        []interceptor.RTCPFeedback{{Type: "nack"}},
+	}
+	if rtxSSRC != 0 {
+		info.SSRCRetransmission, info.PayloadTypeRetransmission = rtxSSRC, 97
+	}
+	return c.built.BindLocalStream(info, interceptor.RTPWriterFunc(
+		func(header *rtp.Header, payload []byte, _ interceptor.Attributes) (int, error) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.wire = append(c.wire, header.Clone())
+			c.payload = append(c.payload, append([]byte(nil), payload...))
+			return len(payload), nil
+		}))
+}
+
 func (c *resendChain) send(t *testing.T, ssrc uint32, sequence uint16) {
 	t.Helper()
+	sendOn(t, c.write, ssrc, sequence)
+}
+
+// sendOn writes one media packet through a stream's writer.
+func sendOn(t *testing.T, write interceptor.RTPWriter, ssrc uint32, sequence uint16) {
+	t.Helper()
 	header := &rtp.Header{Version: 2, PayloadType: 96, SSRC: ssrc, SequenceNumber: sequence, Timestamp: uint32(sequence) * 3000}
-	if _, err := c.write.Write(header, []byte{0x10, 1, 2, 3}, interceptor.Attributes{}); err != nil {
+	if _, err := write.Write(header, []byte{0x10, 1, 2, 3}, interceptor.Attributes{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -134,37 +151,32 @@ func transportNumber(t *testing.T, header rtp.Header) uint16 {
 
 // A resend that repeats the lost packet's transport-wide number makes the
 // receiver report that number as arrived, so the loss it repaired disappears
-// from the download measurement. Each resend must be a packet of its own.
+// from the download measurement. Each resend on the RTX stream must be a
+// packet of its own. (A resend on the media stream has to repeat the lost
+// packet whole: TestMediaStreamResendRepeatsTheLostPacket.)
 func TestResentPacketsGetTheirOwnTransportNumber(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name    string
-		rtxSSRC uint32
-	}{{"on the RTX stream", 2222}, {"on the media stream", 0}} {
-		t.Run(test.name, func(t *testing.T) {
-			const ssrc = 1111
-			chain := newResendChain(t, ssrc, test.rtxSSRC)
-			chain.send(t, ssrc, 10)
-			chain.send(t, ssrc, 11)
-			chain.requestResend(t, ssrc, 10)
-			wire := chain.waitWire(t, 3)
-			chain.requestResend(t, ssrc, 10)
-			wire = chain.waitWire(t, 4)
-			if test.rtxSSRC != 0 && (wire[2].SSRC != test.rtxSSRC || wire[2].PayloadType != 97) {
-				t.Fatalf("resent as SSRC %d payload type %d", wire[2].SSRC, wire[2].PayloadType)
-			}
-			seen := map[uint16]int{}
-			for index, header := range wire {
-				number := transportNumber(t, header)
-				if earlier, repeated := seen[number]; repeated {
-					t.Fatalf("wire packet %d repeats transport number %d of packet %d", index, number, earlier)
-				}
-				seen[number] = index
-				if _, known := chain.meter.sentAt(number); !known {
-					t.Fatalf("the meter did not record wire packet %d (transport number %d)", index, number)
-				}
-			}
-		})
+	const ssrc, rtxSSRC = 1111, 2222
+	chain := newResendChain(t, ssrc, rtxSSRC)
+	chain.send(t, ssrc, 10)
+	chain.send(t, ssrc, 11)
+	chain.requestResend(t, ssrc, 10)
+	wire := chain.waitWire(t, 3)
+	chain.requestResend(t, ssrc, 10)
+	wire = chain.waitWire(t, 4)
+	if wire[2].SSRC != rtxSSRC || wire[2].PayloadType != 97 {
+		t.Fatalf("resent as SSRC %d payload type %d", wire[2].SSRC, wire[2].PayloadType)
+	}
+	seen := map[uint16]int{}
+	for index, header := range wire {
+		number := transportNumber(t, header)
+		if earlier, repeated := seen[number]; repeated {
+			t.Fatalf("wire packet %d repeats transport number %d of packet %d", index, number, earlier)
+		}
+		seen[number] = index
+		if _, known := chain.meter.sentAt(number); !known {
+			t.Fatalf("the meter did not record wire packet %d (transport number %d)", index, number)
+		}
 	}
 }
 
@@ -217,7 +229,9 @@ func TestDownlinkMeterSeesLossThatResendsRepair(t *testing.T) {
 }
 
 // Every NACK is served in its own goroutine from one stored packet, so
-// stamping a resend must not write to that packet's header; run with -race.
+// stamping or renumbering a resend must not write to that packet's header;
+// run with -race. On the RTX stream every resend is a packet of its own; on
+// the media stream every one repeats the packet it resends.
 func TestConcurrentResendsOfOnePacketDoNotShareItsHeader(t *testing.T) {
 	t.Parallel()
 	for _, rtxSSRC := range []uint32{2222, 0} {
@@ -227,13 +241,24 @@ func TestConcurrentResendsOfOnePacketDoNotShareItsHeader(t *testing.T) {
 		for range resends {
 			chain.requestResend(t, ssrc, 10)
 		}
-		seen := map[uint16]bool{}
-		for _, header := range chain.waitWire(t, 1+resends) {
+		wire := chain.waitWire(t, 1+resends)
+		original := transportNumber(t, wire[0])
+		numbers, sequences := map[uint16]bool{}, map[uint16]bool{}
+		for _, header := range wire[1:] {
 			number := transportNumber(t, header)
-			if seen[number] {
+			if rtxSSRC == 0 {
+				if number != original {
+					t.Fatalf("a resend on the media stream has transport number %d, want packet 10's %d", number, original)
+				}
+				continue
+			}
+			if numbers[number] || number == original {
 				t.Fatalf("transport number %d used twice", number)
 			}
-			seen[number] = true
+			if sequences[header.SequenceNumber] {
+				t.Fatalf("RTX sequence number %d used twice", header.SequenceNumber)
+			}
+			numbers[number], sequences[header.SequenceNumber] = true, true
 		}
 	}
 }
@@ -267,5 +292,162 @@ func TestResendsStayOutOfSenderReports(t *testing.T) {
 			t.Fatal("no sender report")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// pion's responder takes a packet from its buffer and writes it after letting
+// go of the buffer's lock, so the stream can send more before the resend
+// reaches the stamper. Each case is what the stamper of a stream without RTX
+// sees then: the resend arrives after packets that were stored behind it. A
+// sequence number must never go out with two transport numbers, whatever was
+// sent in between, since that is one nonce for two different headers; a
+// resend whose number the stamper can no longer vouch for is dropped.
+func TestStamperNeverRenumbersASequenceNumber(t *testing.T) {
+	t.Parallel()
+	upTo := func(last uint16, then ...uint16) []uint16 {
+		sequences := make([]uint16, 0, int(last)+1+len(then))
+		for sequence := range int(last) + 1 {
+			sequences = append(sequences, uint16(sequence))
+		}
+		return append(sequences, then...)
+	}
+	tests := []struct {
+		name      string
+		sequences []uint16
+		dropped   []int // indexes into sequences not sent
+	}{
+		// The responder still holds 10 when 1033 is its newest; 1034 is
+		// stored while the resend of 10 is on its way, in 10's slot of a
+		// ring as large as the responder's buffer.
+		{"resend of the oldest packet after one more", upTo(1034, 10), nil},
+		{"resend after the packet one buffer newer", []uint16{10, 10 + nackResponderSize, 10}, nil},
+		{"resend after a whole buffer more", upTo(10+2*nackResponderSize-1, 10), nil},
+		{"resend after the packet two buffers newer", upTo(10+2*nackResponderSize, 10), []int{2*nackResponderSize + 11}},
+		{"resend whose slot was never overwritten", []uint16{10, 10 + 2*nackResponderSize, 10}, []int{2}},
+		{"resend before its original", []uint16{10, 10}, nil},
+		{"late packet never sent", []uint16{2000, 10}, nil},
+		{"late packet two buffers behind", []uint16{10 + 2*nackResponderSize, 10}, []int{1}},
+		{"newer across the wrap", []uint16{65535 - 2*nackResponderSize + 1, 0, 65535 - 2*nackResponderSize + 1}, []int{2}},
+		{"half the sequence space behind", []uint16{10, 10 + 1<<14, 10 + 1<<15, 10}, []int{3}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			stamper, _ := transportStamperFactory{}.NewInterceptor("")
+			var wire []rtp.Header
+			write := stamper.BindLocalStream(&interceptor.StreamInfo{
+				SSRC:                1111,
+				RTPHeaderExtensions: []interceptor.RTPHeaderExtension{{URI: sdp.TransportCCURI, ID: resendTestExtension}},
+				RTCPFeedback:        []interceptor.RTCPFeedback{{Type: "nack"}},
+			}, interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, _ interceptor.Attributes) (int, error) {
+				wire = append(wire, header.Clone())
+				return len(payload), nil
+			}))
+			var want []uint16
+			for index, sequence := range test.sequences {
+				header := &rtp.Header{Version: 2, SSRC: 1111, SequenceNumber: sequence}
+				if _, err := write.Write(header, []byte{1}, interceptor.Attributes{}); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Contains(test.dropped, index) {
+					want = append(want, sequence)
+				}
+			}
+			numbers := map[uint16]uint16{}
+			for index, header := range wire {
+				if index >= len(want) {
+					t.Fatalf("%d packets sent, want %v", len(wire), want)
+				}
+				if header.SequenceNumber != want[index] {
+					t.Fatalf("packet %d sent is sequence number %d, want %d", index, header.SequenceNumber, want[index])
+				}
+				number := transportNumber(t, header)
+				if earlier, seen := numbers[header.SequenceNumber]; seen && earlier != number {
+					t.Fatalf("sequence number %d sent with transport numbers %d and %d", header.SequenceNumber, earlier, number)
+				}
+				numbers[header.SequenceNumber] = number
+			}
+			if len(wire) != len(want) {
+				t.Fatalf("%d packets sent, want %v", len(wire), want)
+			}
+		})
+	}
+}
+
+// The same through the peer's chain, with a receiver that keeps asking for
+// the oldest packets the responder holds while video is being sent, as one
+// coming out of an outage does.
+func TestResendsOfTheOldestPacketsKeepTheirTransportNumbers(t *testing.T) {
+	t.Parallel()
+	const ssrc, packets = 1111, 8000
+	chain := newResendChain(t, ssrc, 0)
+	var newest atomic.Int32
+	newest.Store(-1)
+	done := make(chan struct{})
+	asked := make(chan struct{})
+	go func() {
+		defer close(asked)
+		// Paced and capped: each NACK asks for 17 packets and every resend
+		// is kept in chain.wire, so an unpaced loop grows without bound.
+		for range 2000 {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			sent := newest.Load()
+			if sent < nackResponderSize {
+				time.Sleep(time.Millisecond)
+				continue
+			}
+			nack := &rtcp.TransportLayerNack{MediaSSRC: ssrc, Nacks: []rtcp.NackPair{
+				{PacketID: uint16(sent - nackResponderSize + 1), LostPackets: 0xffff},
+			}}
+			raw, err := nack.Marshal()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			chain.rtcp <- raw
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	for sequence := range packets {
+		sendOn(t, chain.write, ssrc, uint16(sequence))
+		newest.Store(int32(sequence))
+		if sequence%8 == 7 {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	close(done)
+	<-asked
+	// Let the resends already taken from the buffer reach the wire.
+	time.Sleep(50 * time.Millisecond)
+
+	chain.mu.Lock()
+	wire := append([]rtp.Header(nil), chain.wire...)
+	chain.mu.Unlock()
+	numbers := map[uint16]uint16{}
+	resent, renumbered := 0, 0
+	for _, header := range wire {
+		number := transportNumber(t, header)
+		earlier, seen := numbers[header.SequenceNumber]
+		if !seen {
+			numbers[header.SequenceNumber] = number
+			continue
+		}
+		resent++
+		if earlier != number {
+			if renumbered < 5 {
+				t.Errorf("sequence number %d sent with transport numbers %d and %d", header.SequenceNumber, earlier, number)
+			}
+			renumbered++
+		}
+	}
+	if renumbered > 0 {
+		t.Errorf("%d of %d resends sent with a transport number of their own", renumbered, resent)
+	}
+	if resent == 0 {
+		t.Fatal("nothing was resent")
 	}
 }
