@@ -358,6 +358,11 @@ function mediaAccessMessage(kind, error) {
   const continueLabel = kind === "audio"
     ? "You can still join without audio."
     : "You can still join audio-only.";
+  // Browsers hide navigator.mediaDevices outside a secure context, so the
+  // capture call fails with a TypeError that says nothing useful.
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return `${deviceLabel} access needs a secure connection. Open this meeting with an https:// address.`;
+  }
   if (denied) {
     return kind === "audio"
       ? "Microphone access was denied. Check your browser permissions or join muted."
@@ -377,6 +382,22 @@ function mediaAccessMessage(kind, error) {
   return kind === "audio"
     ? "Microphone unavailable; continuing without audio."
     : "Camera unavailable; continuing audio-only.";
+}
+
+// Once in the call the join-time advice ("join muted") no longer applies; the
+// Mic button tries the capture again.
+function microphoneUnavailableMessage(error) {
+  if (!navigator.mediaDevices?.getUserMedia) return mediaAccessMessage("audio", error);
+  if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
+    return "Microphone access is blocked. Allow it in the browser's site settings, then select Mic to try again.";
+  }
+  if (error?.name === "NotReadableError" || error?.name === "TrackStartError") {
+    return "Microphone is busy or reported a hardware error. Close other apps using it, then select Mic to try again.";
+  }
+  if (error?.name === "NotFoundError" || error?.name === "DevicesNotFoundError") {
+    return "No microphone found. Connect one, then select Mic to try again.";
+  }
+  return "Microphone could not be started. Select Mic to try again.";
 }
 
 const { hashName, initialsFor } = window.SlowMeetParticipantIdentity;
@@ -1610,6 +1631,9 @@ const statusRouter = window.SlowMeetMeetingStatus
 // media-recovery messages pass kind "recovery" so a reconnected peer clears
 // them.
 const statusConfirmationOptions = Object.freeze({ duration: 4000 });
+// A failed microphone is reported once; the message goes as soon as a capture
+// works, and the Mic button keeps showing the state.
+const microphoneStatusOptions = Object.freeze({ kind: "microphone", duration: 10000 });
 function showStatus(message, options) {
   if (statusRouter) {
     statusRouter.show(message, options);
@@ -2248,6 +2272,7 @@ document.addEventListener("keydown", (event) => {
   else if (plainKey && key === "c") chatToggle?.click();
   else if (plainKey && key === "s") screen.click();
   else if (event.key === " " && !event.repeat && mic.getAttribute("aria-pressed") === "false" &&
+      !microphoneCaptureMissing() &&
       !event.target.closest("button, [role='button'], a, summary")) {
     // Space also activates a focused button; keep push-to-talk from firing
     // both actions when something like the leave button has focus.
@@ -2277,7 +2302,7 @@ document.addEventListener("pointerdown", (event) => {
 document.addEventListener("keyup", (event) => {
   if (event.key === " " && pushToTalkActive) {
     event.preventDefault();
-    mic.click();
+    releasePushToTalkMicrophone();
     pushToTalkActive = false;
   }
 });
@@ -2286,7 +2311,7 @@ document.addEventListener("keyup", (event) => {
 window.addEventListener("blur", () => {
   if (!pushToTalkActive) return;
   pushToTalkActive = false;
-  mic.click();
+  releasePushToTalkMicrophone();
 });
 
 function mountDebugParticipants() {
@@ -2602,6 +2627,7 @@ let recoverySamples = 0;
 let videoSuspended = false;
 let videoSuspendedAutomatically = false;
 let microphoneRequested = false;
+let microphoneRetryPending = false;
 let cameraRequested = false;
 let receiveVideoEnabled = true;
 let selfViewVisible = readStoredValue("meeting.showSelfView") !== "false";
@@ -3519,12 +3545,17 @@ async function setSpeakerOutput(deviceID) {
 async function replaceLocalDevice(kind, deviceID, options = {}) {
   setSelectedDevice(kind, deviceID);
   if (!localStream || !navigator.mediaDevices?.getUserMedia) return false;
+  // With the camera off (a share turns it off too) only the choice is saved:
+  // opening the device now would light the camera while the button says off.
+  // Turning the camera on opens the saved device. A capture kept while video
+  // is paused (audio-only) is still replaced.
+  if (kind === "video" && (!localCameraTrack || screenStream)) {
+    await refreshDeviceSelectors();
+    return false;
+  }
   const targetStream = localStream;
   const targetPeer = peer;
   const targetParticipantID = localParticipantID;
-  if (kind === "video" && screenStream) {
-    showToast("The camera will switch after screen sharing stops.");
-  }
   const constraints = kind === "audio"
     ? audioCaptureConstraints(deviceID)
     : { video: { ...cameraConstraints, ...(deviceID ? { deviceId: { exact: deviceID } } : {}) } };
@@ -3607,6 +3638,7 @@ async function replaceLocalDevice(kind, deviceID, options = {}) {
     return true;
   } catch (error) {
     if (!options.quietFailure) showToast(mediaAccessMessage(kind, error));
+    else options.onFailure?.(error);
     await refreshDeviceSelectors();
     return false;
   }
@@ -3755,11 +3787,22 @@ async function flipCameraOnce() {
 }
 
 // Ends of the local camera that the app did not cause (the OS took the camera
-// back, the device was unplugged) refresh the controls, so the flip button
-// does not stay up over a dead capture. track.stop() fires no "ended".
+// back, the device was unplugged) turn the camera off, so the button and
+// everyone else stop showing a camera that sends nothing. track.stop() fires
+// no "ended". A flip in progress replaces the dead capture itself.
 function watchLocalCameraEnded(track) {
   track?.addEventListener?.("ended", () => {
-    if (track === localCameraTrack) setLocalMediaControls();
+    if (track !== localCameraTrack) return;
+    if (cameraFlipOperation || meeting.hidden) {
+      setLocalMediaControls();
+      return;
+    }
+    // Audio-only keeps the capture with the camera intent parked; a dead
+    // capture must not come back as "camera on" when audio-only ends.
+    const wasWanted = cameraRequested || (audioOnly?.checked && cameraBeforeAudioOnly);
+    if (audioOnly?.checked) cameraBeforeAudioOnly = false;
+    if (wasWanted) showToast("Camera disconnected. Select Camera to turn it on again.", "warning");
+    void requestCameraState(false, { force: true });
   }, { once: true });
 }
 
@@ -3972,13 +4015,23 @@ function setLocalMediaControls() {
   const videoAvailable = Boolean(videoTrack);
   const audioOn = audioAvailable && audioTrack.enabled;
   const cameraOn = videoAvailable && cameraRequested && !videoSuspended && !audioOnly?.checked;
-  mic.disabled = !audioAvailable;
+  // With no working capture the Mic button tries again (retryMicrophoneCapture)
+  // once the call's media is set up.
+  mic.disabled = !audioAvailable && (!localStream || !peer || meeting.hidden);
   camera.disabled = meeting.hidden || !peer || Boolean(screenShareStartPromise || screenStream || screenShareStopPromise);
   updateControlLabel(mic, audioOn ? "Mute microphone" : "Unmute microphone");
   mic.setAttribute("aria-pressed", String(audioAvailable && audioTrack.enabled));
   updateControlLabel(camera, cameraOn ? "Turn camera off" : "Turn camera on");
   camera.setAttribute("aria-pressed", String(cameraOn));
-  if (!audioAvailable) updateControlLabel(mic, "Microphone unavailable");
+  if (!audioAvailable) {
+    updateControlLabel(mic, microphoneRetryPending ? "Starting microphone" :
+      (mic.disabled ? "Microphone unavailable" : "Microphone unavailable, select to try again"));
+  } else {
+    statusRouter?.clear("microphone");
+  }
+  mic.classList.toggle("control-button--pending", microphoneRetryPending);
+  if (microphoneRetryPending) mic.setAttribute("aria-busy", "true");
+  else mic.removeAttribute("aria-busy");
   if (!videoAvailable) updateControlLabel(camera, "Turn camera on");
   const local = participantElements.get(localParticipantID);
   if (local) {
@@ -6054,7 +6107,7 @@ async function startWebRTC() {
       });
       if (abortIfStale()) return;
     } catch (error) {
-      showStatus(mediaAccessMessage("audio", error));
+      showStatus(microphoneUnavailableMessage(error), microphoneStatusOptions);
     }
     if (abortIfStale()) return;
     localStream = setupStream;
@@ -9353,10 +9406,64 @@ function handleWebRTCMessage(message, generation = socketGeneration) {
   }
 }
 
+// True when the call has no working microphone capture: the join-time capture
+// failed, or the microphone ended with no other one to switch to.
+function microphoneCaptureMissing() {
+  const track = localStream?.getAudioTracks()[0];
+  return !track || track.readyState === "ended";
+}
+
+// The Mic button of a call without a working microphone opens the selected
+// microphone again, unmuted: the user pressed it to talk. A failure keeps the
+// previous mute intent and says why.
+function retryMicrophoneCapture() {
+  if (microphoneRetryPending || !localStream || !peer || meeting.hidden) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showStatus(mediaAccessMessage("audio"), microphoneStatusOptions);
+    return;
+  }
+  const previousRequested = microphoneRequested;
+  microphoneRequested = true;
+  microphoneRetryPending = true;
+  setLocalMediaControls();
+  queueAudioCapture(async () => {
+    try {
+      // Device recovery or a Settings pick may have brought one back already.
+      if (!microphoneCaptureMissing() || meeting.hidden) return;
+      let failure;
+      await replaceLocalDevice("audio", selectedDeviceIDs.audio, {
+        quietFailure: true,
+        onFailure: (error) => { failure = error; }
+      });
+      if (failure && microphoneCaptureMissing() && !meeting.hidden) {
+        microphoneRequested = previousRequested;
+        showStatus(microphoneUnavailableMessage(failure), microphoneStatusOptions);
+      }
+    } finally {
+      microphoneRetryPending = false;
+      setLocalMediaControls();
+    }
+  });
+}
+
+// Ends a push-to-talk hold. A microphone lost mid-hold must not turn the
+// release into a capture retry, which would leave the next microphone unmuted.
+function releasePushToTalkMicrophone() {
+  if (!microphoneCaptureMissing()) {
+    mic.click();
+    return;
+  }
+  microphoneRequested = false;
+  setLocalMediaControls();
+}
+
 mic.addEventListener("click", () => {
   audioContext?.resume().catch(() => {});
-  const track = localStream?.getAudioTracks()[0];
-  if (!track) return;
+  if (microphoneCaptureMissing()) {
+    retryMicrophoneCapture();
+    return;
+  }
+  const track = localStream.getAudioTracks()[0];
   microphoneRequested = !track.enabled;
   track.enabled = microphoneRequested;
   setLocalMediaControls();

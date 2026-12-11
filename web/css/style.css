@@ -3002,12 +3002,14 @@ body { overflow-x: hidden; }
   border-color: var(--lm-accent);
 }
 .meeting-toolbar .control-button:active { background: var(--lm-surface-3); }
-.meeting-toolbar #camera.control-button--pending {
+.meeting-toolbar #camera.control-button--pending,
+.meeting-toolbar #mic.control-button--pending {
   color: var(--lm-warning);
   background-color: rgba(242, 198, 109, .12);
   border-color: rgba(242, 198, 109, .24);
 }
-.meeting-toolbar #camera.control-button--pending .control-icon { color: var(--lm-warning); }
+.meeting-toolbar #camera.control-button--pending .control-icon,
+.meeting-toolbar #mic.control-button--pending .control-icon { color: var(--lm-warning); }
 .meeting-toolbar .control-button--danger,
 .meeting-toolbar > #leave { flex-basis: 68px; width: 68px; min-width: 60px; }
 .meeting-toolbar > #leave { margin-inline-start: 0; }
@@ -4603,7 +4605,8 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   transform: translate(-50%, -50%) rotate(-45deg);
   pointer-events: none;
 }
-.meeting-toolbar #camera.control-button--pending .control-icon::after { display: none; }
+.meeting-toolbar #camera.control-button--pending .control-icon::after,
+.meeting-toolbar #mic.control-button--pending .control-icon::after { display: none; }
 
 /* Incoming video paused: amber, same weight as the other off states. */
 .meeting-toolbar #receive-video[aria-pressed="false"] {

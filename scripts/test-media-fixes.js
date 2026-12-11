@@ -496,8 +496,19 @@ assert.ok(tileKeydownSource.indexOf("innerControl) return;") < tileKeydownSource
 // otherwise the microphone stays open and the next tap toggles the wrong way.
 const pushToTalkBlurSource = slice(appSource, "window.addEventListener(\"blur\", () => {\n  if (!pushToTalkActive)",
   "\nfunction mountDebugParticipants(");
-assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTalkActive = false;\s*mic\.click\(\);/,
+assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTalkActive = false;\s*releasePushToTalkMicrophone\(\);/,
   "losing window focus must end an active push-to-talk and mute the microphone");
+const pushToTalkKeyupSource = slice(appSource, "document.addEventListener(\"keyup\", (event) => {",
+  "\n});");
+assert.match(pushToTalkKeyupSource, /releasePushToTalkMicrophone\(\);/,
+  "releasing Space must end push-to-talk through the release helper");
+assert.doesNotMatch(pushToTalkKeyupSource + pushToTalkBlurSource, /mic\.click\(\)/,
+  "a push-to-talk release must not click Mic directly, which retries a missing capture");
+const pushToTalkReleaseSource = slice(appSource, "function releasePushToTalkMicrophone() {", "\n}\n");
+assert.match(pushToTalkReleaseSource, /if \(!microphoneCaptureMissing\(\)\) \{\s*mic\.click\(\);\s*return;\s*\}\s*microphoneRequested = false;/,
+  "a push-to-talk release with no working microphone must mute the intent instead of retrying");
+assert.doesNotMatch(pushToTalkReleaseSource, /retryMicrophoneCapture/,
+  "a push-to-talk release must never retry the microphone capture");
 
 // A screen share on another page reveals that page once; Previous and Next must
 // still move the user afterwards instead of snapping back on every pass.
@@ -613,6 +624,60 @@ assert.doesNotMatch(appSource, /if \(!refreshed\) return;/,
 assert.match(appSource, /    if \(!welcomeGrid\.hidden\) refreshRoomRoster\(\);\n  \}\);/);
 assert.match(appSource, /function resolveVideoProfile\(name, targetStream = localStream, \{ forScreen = targetStream === screenStream \} = \{\}\)/);
 
+
+// A camera picked in Settings while the camera is off (or a share turned it
+// off) is only saved: opening it would light the camera while the button
+// says off. A capture kept while video is paused is still replaced.
+const cameraOffGuard = replaceLocalDevice.indexOf('if (kind === "video" && (!localCameraTrack || screenStream)) {');
+assert.ok(cameraOffGuard >= 0 && cameraOffGuard < replaceLocalDevice.indexOf("getUserMediaWithDeviceFallback("),
+  "a camera switch with the camera off must return before opening the device");
+assert.match(replaceLocalDevice.slice(cameraOffGuard, cameraOffGuard + 200), /await refreshDeviceSelectors\(\);\s*return false;/,
+  "a saved-only camera choice still refreshes the pickers");
+assert.doesNotMatch(appSource, /The camera will switch after screen sharing stops\./,
+  "no toast promises a switch that a share never performs");
+
+// A camera that ends on its own turns the camera off, so the button and the
+// other participants stop showing a camera that sends nothing.
+const watchCameraEnded = slice(appSource, "function watchLocalCameraEnded(", "\n}\n");
+assert.match(watchCameraEnded, /if \(track !== localCameraTrack\) return;/,
+  "only the current camera's end matters");
+assert.match(watchCameraEnded, /void requestCameraState\(false, \{ force: true \}\);/,
+  "an ended camera must be turned off, which also tells the others");
+assert.match(watchCameraEnded, /if \(audioOnly\?\.checked\) cameraBeforeAudioOnly = false;/,
+  "a dead capture must not come back as camera on when audio-only ends");
+assert.match(watchCameraEnded, /showToast\("Camera disconnected\./);
+assert.match(replaceLocalDevice, /\} else \{\s*watchLocalCameraEnded\(nextTrack\);/,
+  "a camera adopted from Settings is watched too");
+
+// A microphone that failed at join, or ended with no other one, leaves the
+// Mic button usable: it retries the capture instead of doing nothing.
+const localControls = slice(appSource, "function setLocalMediaControls() {", "\nfunction enqueuePeerNegotiation(");
+assert.match(localControls, /mic\.disabled = !audioAvailable && \(!localStream \|\| !peer \|\| meeting\.hidden\);/,
+  "the Mic button stays enabled in a call without a microphone");
+assert.match(localControls, /statusRouter\?\.clear\("microphone"\);/,
+  "the microphone failure message goes once a capture works");
+assert.match(microphoneHandler, /if \(microphoneCaptureMissing\(\)\) \{\s*retryMicrophoneCapture\(\);\s*return;\s*\}/,
+  "the Mic button retries a missing capture");
+assert.match(appSource, /mic\.getAttribute\("aria-pressed"\) === "false" &&\s*!microphoneCaptureMissing\(\) &&/,
+  "holding Space must not start a microphone retry that stays live after release");
+const retryMicrophone = slice(appSource, "function retryMicrophoneCapture() {", "\n}\n");
+assert.match(retryMicrophone, /if \(microphoneRetryPending \|\|/, "one retry at a time");
+assert.match(retryMicrophone, /microphoneRequested = previousRequested;\s*showStatus\(microphoneUnavailableMessage\(failure\), microphoneStatusOptions\);/,
+  "a failed retry restores the mute intent and says why");
+assert.match(appSource, /\} catch \(error\) \{\s*showStatus\(microphoneUnavailableMessage\(error\), microphoneStatusOptions\);/,
+  "the join-time microphone failure uses in-call copy that clears itself");
+const messageContext = { navigator: {} };
+vm.runInNewContext(`${slice(appSource, "function mediaAccessMessage(", "\nconst { hashName")}
+this.mediaAccessMessage = mediaAccessMessage; this.microphoneUnavailableMessage = microphoneUnavailableMessage;`,
+messageContext);
+assert.match(messageContext.microphoneUnavailableMessage(new TypeError("x")), /secure connection/,
+  "an insecure origin names HTTPS as the cause");
+messageContext.navigator.mediaDevices = { getUserMedia() {} };
+for (const name of ["NotAllowedError", "NotReadableError", "NotFoundError", "AbortError"]) {
+  const message = messageContext.microphoneUnavailableMessage({ name });
+  assert.match(message, /select Mic to try again\.$/i, `${name} points at the Mic button`);
+  assert.doesNotMatch(message, /join/i, `${name} gives no pre-join advice in the call`);
+}
 
 checkSpeakerOutputSinks().then(() => {
   console.log("Media fix checks passed (pass 4)");
