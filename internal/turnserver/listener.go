@@ -181,6 +181,9 @@ const (
 	// stunMagicCookie follows the first four bytes of every STUN message.
 	stunMagicCookie = 0x2112A442
 	stunCookieEnd   = turnFrameHeaderSize + 4
+	// stunTransactionIDSize is the length of the transaction ID that ends
+	// the STUN header.
+	stunTransactionIDSize = stunHeaderSize - stunCookieEnd
 	// framedReadSize is how much a framedConn reads from its connection at a
 	// time: enough for a frame of any size it passes on.
 	framedReadSize = 2048
@@ -226,12 +229,29 @@ type framedConn struct {
 	pending []byte
 
 	idle streamIdleTimeouts
+	// start is when the connection was accepted (after the handshake, for
+	// TLS). allocationEnds counts from it, which keeps that on the monotonic
+	// clock in a value an atomic can hold.
+	start time.Time
 	// allocateBy is when a connection that has no allocation yet is closed.
 	allocateBy time.Time
-	// allocated is set once the relay answered an Allocate request with
-	// success on this connection. Written by whichever goroutine writes the
-	// response, read by the read loop.
-	allocated atomic.Bool
+	// allocationEnds is when the allocation on this connection runs out, in
+	// nanoseconds after start, or 0 while it has none. The relay's Allocate
+	// and Refresh success responses set it from their LIFETIME. Written by
+	// whichever goroutine writes the response, read by the read loop.
+	//
+	// The TURN library deletes an allocation whose lifetime ran out without
+	// telling the connection, and the deletion frees the subject's quota. A
+	// sticky "allocated" flag would then keep the connection on the long
+	// idle timeout with nothing behind it, so a single credential could hold
+	// every slot of the listener's limit.
+	allocationEnds atomic.Int64
+	// allocateMu guards allocateID, the transaction ID of the last Allocate
+	// success response written. The library answers a retransmitted Allocate
+	// with a copy of that response, LIFETIME and all, without extending the
+	// allocation, so the copy must not move allocationEnds.
+	allocateMu sync.Mutex
+	allocateID [stunTransactionIDSize]byte
 }
 
 // streamIdleTimeouts are how long a TURN stream connection may go without
@@ -241,6 +261,10 @@ type streamIdleTimeouts struct {
 	// TLS) a connection has to obtain an allocation. Frames do not extend it:
 	// a browser allocates within its first round trips, and a client that
 	// only sends Binding requests must not hold a slot.
+	//
+	// Once an allocation's lifetime has run out, the connection has this long
+	// again, counted from the end of the lifetime and not extended by frames,
+	// to obtain a new one.
 	allocate time.Duration
 	// allocated is how long a connection holding an allocation may stay
 	// silent. A client refreshes its allocation within the allocation's
@@ -276,66 +300,109 @@ const stunRefreshSuccess = 0x0104
 // stunAttrLifetime is the STUN LIFETIME attribute type.
 const stunAttrLifetime = 0x000D
 
-// stunLifetimeIsZero reports whether a STUN message carries a LIFETIME
-// attribute of zero. The message must be at least stunHeaderSize long.
-func stunLifetimeIsZero(msg []byte) bool {
+// stunLifetime returns the seconds of a STUN message's LIFETIME attribute,
+// and false when it has none. The message must be at least stunHeaderSize
+// long.
+func stunLifetime(msg []byte) (uint32, bool) {
 	attrs := msg[stunHeaderSize:]
 	for len(attrs) >= 4 {
 		attrType := binary.BigEndian.Uint16(attrs)
 		length := int(binary.BigEndian.Uint16(attrs[2:]))
 		padded := 4 + (length+3)&^3
 		if 4+length > len(attrs) {
-			return false
+			return 0, false
 		}
 		if attrType == stunAttrLifetime && length == 4 {
-			return binary.BigEndian.Uint32(attrs[4:]) == 0
+			return binary.BigEndian.Uint32(attrs[4:]), true
 		}
 		if padded > len(attrs) {
-			return false
+			return 0, false
 		}
 		attrs = attrs[padded:]
 	}
-	return false
+	return 0, false
 }
 
 func newFramedConn(conn net.Conn, idle streamIdleTimeouts) *framedConn {
-	c := &framedConn{Conn: conn, reader: bufio.NewReaderSize(conn, framedReadSize), idle: idle}
+	c := &framedConn{Conn: conn, reader: bufio.NewReaderSize(conn, framedReadSize), idle: idle, start: time.Now()}
 	if idle.allocate > 0 {
-		c.allocateBy = time.Now().Add(idle.allocate)
+		c.allocateBy = c.start.Add(idle.allocate)
 	}
 	return c
 }
 
-// Write passes data to the connection and notes a successful Allocate, or a
-// Refresh that deallocates (LIFETIME 0). The TURN library writes every
-// message to a stream connection with one Write.
+// Write passes data to the connection and notes the lifetime of an
+// allocation the relay granted or refreshed; a Refresh with LIFETIME 0
+// deallocates. The TURN library writes every message to a stream connection
+// with one Write.
 func (c *framedConn) Write(data []byte) (int, error) {
 	n, err := c.Conn.Write(data)
-	if err != nil || len(data) < stunCookieEnd ||
+	if err != nil || len(data) < stunHeaderSize ||
 		binary.BigEndian.Uint32(data[turnFrameHeaderSize:stunCookieEnd]) != stunMagicCookie {
 		return n, err
 	}
-	switch binary.BigEndian.Uint16(data) {
-	case stunAllocateSuccess:
-		c.allocated.Store(true)
-	case stunRefreshSuccess:
-		if len(data) >= stunHeaderSize && stunLifetimeIsZero(data) {
-			c.allocated.Store(false)
-		}
+	messageType := binary.BigEndian.Uint16(data)
+	if messageType != stunAllocateSuccess && messageType != stunRefreshSuccess {
+		return n, err
+	}
+	now := time.Since(c.start)
+	if messageType == stunAllocateSuccess && !c.grantsAllocation(data, now) {
+		return n, err
+	}
+	seconds, ok := stunLifetime(data)
+	if !ok {
+		// The library always sends one; without it, assume the longest
+		// lifetime it grants.
+		seconds = uint32(maximumAllocationLifetime / time.Second)
+	}
+	if seconds == 0 {
+		c.allocationEnds.Store(0)
+	} else {
+		// Counted from now, a little after the library started the
+		// lifetime, so the connection never runs out before the allocation
+		// does.
+		c.allocationEnds.Store(int64(now + time.Duration(seconds)*time.Second))
 	}
 	return n, err
 }
 
+// grantsAllocation reports whether an Allocate success response, written now
+// (after start), granted an allocation rather than repeating the response to
+// a retransmitted Allocate, and remembers its transaction ID.
+//
+// The library repeats the response only while the allocation it created
+// exists, which is no longer than allocationEnds. Without this check a client
+// could resend its Allocate just before the lifetime ran out and keep the
+// connection open for another lifetime after the allocation was deleted.
+func (c *framedConn) grantsAllocation(msg []byte, now time.Duration) bool {
+	var id [stunTransactionIDSize]byte
+	copy(id[:], msg[stunCookieEnd:stunHeaderSize])
+	c.allocateMu.Lock()
+	defer c.allocateMu.Unlock()
+	if id == c.allocateID && now < time.Duration(c.allocationEnds.Load()) {
+		return false
+	}
+	c.allocateID = id
+	return true
+}
+
 // armReadDeadline sets the read deadline for the next frame.
 func (c *framedConn) armReadDeadline() error {
+	ends := time.Duration(c.allocationEnds.Load())
+	if ends == 0 {
+		return c.Conn.SetReadDeadline(c.allocateBy)
+	}
+	// Past the end of its lifetime the allocation is gone and can no longer
+	// be refreshed, so this deadline is fixed: frames do not extend it.
 	var deadline time.Time
-	switch {
-	case c.allocated.Load():
-		if c.idle.allocated > 0 {
-			deadline = time.Now().Add(c.idle.allocated)
+	if c.idle.allocate > 0 {
+		deadline = c.start.Add(ends + c.idle.allocate)
+	}
+	// Until then, a frame keeps the connection open for the idle timeout.
+	if now := time.Now(); c.idle.allocated > 0 && now.Before(c.start.Add(ends)) {
+		if idle := now.Add(c.idle.allocated); deadline.IsZero() || idle.Before(deadline) {
+			deadline = idle
 		}
-	default:
-		deadline = c.allocateBy
 	}
 	return c.Conn.SetReadDeadline(deadline)
 }

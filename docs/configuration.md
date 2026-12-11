@@ -168,10 +168,16 @@ What to expect from it:
   requests and other frames do not extend that time, so connections opened
   and left idle cannot fill the cap. A connection that holds an allocation is
   closed after 61 minutes without a frame (the longest allocation lifetime
-  plus a minute); a browser refreshes far sooner. A connection whose
-  allocation is released (a Refresh with lifetime 0) is back under the
-  30-second limit counted from when it was accepted, which has normally
-  passed, so it closes. TURN over UDP and direct calls are unaffected.
+  plus a minute); a browser refreshes far sooner. The relay follows the
+  lifetime it granted or last refreshed (a resent Allocate request, which the
+  relay answers again without extending the allocation, does not move it):
+  once that runs out, the allocation is gone and no longer counts against
+  the quota, so the connection has 30 seconds from the end of the lifetime
+  to allocate again and is then closed, whatever frames it sends. A client
+  cannot hold slots by letting short allocations lapse. A connection whose allocation is released (a
+  Refresh with lifetime 0) is back under the 30-second limit counted from
+  when it was accepted, which has normally passed, so it closes. TURN over
+  UDP and direct calls are unaffected.
 - **A client that vanishes is given up after a minute.** A phone that left
   Wi-Fi or a laptop that went to sleep does not close its TURN-over-TCP or TLS
   connection. The relay stops waiting once data it sent has gone
