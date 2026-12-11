@@ -136,6 +136,10 @@ type Agent struct {
 	legacyPairRelease  *time.Timer
 	legacyPairTimerMu  sync.Mutex // guards legacyPairRelease
 	legacyPairDeadline time.Time  // agent loop only
+	// The credentials of the session the legacy pair was selected in: the
+	// remote keeps checking the pair with them. Agent loop only.
+	legacyUsername string
+	legacyLocalPwd string
 
 	// SlowMeet patch: see nomination_follow.go and controlling_failover.go.
 	nominationFollow    nominationFollowState
@@ -703,7 +707,10 @@ func (a *Agent) connectivityChecks() { //nolint:cyclop
 				}
 
 				// The initial checking deadline has elapsed, so set the connection to Failed.
-				if checkingTimeout != 0 && time.Since(checkingDuration) > checkingTimeout {
+				// SlowMeet patch: not while the remote still uses the path from
+				// before a restart; see legacy_pair.go.
+				if checkingTimeout != 0 && time.Since(checkingDuration) > checkingTimeout &&
+					a.legacyPair.Load() == nil {
 					a.updateConnectionState(ConnectionStateFailed)
 
 					return
@@ -1860,6 +1867,11 @@ func (a *Agent) handleInbound(msg *stun.Message, local Candidate, remote netip.A
 		return
 	}
 
+	// SlowMeet patch: the remote's checks of the legacy pair.
+	if a.handleLegacyBindingRequest(msg, local, remote) {
+		return
+	}
+
 	remoteCandidate := a.findRemoteCandidate(local.NetworkType(), remote)
 
 	switch msg.Type.Class {
@@ -2206,6 +2218,8 @@ func (a *Agent) Restart(ufrag, pwd string) error { //nolint:cyclop
 		if a.constructed {
 			a.removeUfragFromMux()
 		}
+		// SlowMeet patch: the session being replaced, for its legacy pair.
+		previousUsername, previousLocalPwd := a.localUfrag+":"+a.remoteUfrag, a.localPwd
 		a.localUfrag = ufrag
 		a.localPwd = pwd
 		a.remoteUfrag = ""
@@ -2216,7 +2230,7 @@ func (a *Agent) Restart(ufrag, pwd string) error { //nolint:cyclop
 		a.pendingBindingRequests = make([]bindingRequest, 0)
 		// SlowMeet patch: keep the selected pair alive as the legacy pair
 		// before the candidates are torn down.
-		a.retainSelectedPairAsLegacy()
+		a.retainSelectedPairAsLegacy(previousUsername, previousLocalPwd)
 		a.resetControllingFailover() // the old session's pairs
 		a.backupKeepalive = backupKeepaliveState{}
 		a.setSelectedPair(nil)

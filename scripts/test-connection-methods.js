@@ -175,9 +175,10 @@ assert.match(appSource, /if \(connectionMethodSetAside\) \{\s*connectionMethodSe
   "a successful response must bring the set-aside method back before the selectors are validated");
 
 // A rotation gathers only on the selected relay's TURN URL; a recovery
-// restart and a method switch go back to the method's full list.
-assert.match(appSource, /narrowRotationServers\(targetPeer, relayServerURL\);\s*targetSocket\.send\(JSON\.stringify\(\{ version: 1, type: "ice_restart", reason: "rotate" \}\)\);/,
-  "the server list is narrowed just before a rotation restart is requested");
+// restart, a method switch and the rotation after one that did not land go
+// back to the method's full list.
+assert.match(appSource, /if \(relayRotation\.gatherWide\(\)\) \{[^}]*restoreRotationServers\(targetPeer\);\s*\} else \{\s*narrowRotationServers\(targetPeer, relayServerURL\);\s*\}\s*targetSocket\.send\(JSON\.stringify\(\{ version: 1, type: "ice_restart", reason: "rotate" \}\)\);/,
+  "the server list is narrowed, or put back after a rotation that did not land, just before a rotation restart is requested");
 assert.match(appSource, /function narrowRotationServers\(targetPeer, relayServerURL\) \{[\s\S]{0,400}narrowICEServersToURL\(\s*filteredICEServers\(appliedConnectionMethod\), relayServerURL\);[\s\S]{0,300}rotationNarrowedPeer = targetPeer;/,
   "narrowing starts from the applied method's servers and is remembered per peer");
 assert.match(appSource, /restoreRotationServers\(targetPeer\);\s*targetSocket\.send\(JSON\.stringify\(\{ version: 1, type: "ice_restart" \}\)\);/,

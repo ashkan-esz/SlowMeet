@@ -28,6 +28,28 @@ A restart issued before the previous one selected a pair keeps the current
 legacy pair. The legacy pair is released when the agent fails or closes; a
 legacy relay candidate is then closed in full, so its TURN client goes too.
 
+A restarted session may find no path at all: a rotation's fresh TURN
+connection can fail while the old one is fine. The legacy pair then stays the
+call's path for as long as the browser uses it:
+
+- the browser keeps checking its old pair with the old session's
+  credentials. While the restarted session has selected no pair, those
+  Binding requests are answered with the old credentials. Unanswered, Chrome
+  gave the pair up 7 s after the restart and stopped sending, and the legacy
+  pair was released at 10 s. Once a pair is selected the answers stop, as
+  before: a browser whose old pair outranks the new one (a direct pair
+  replaced by a relay, or a relay candidate of a TURN server that was first
+  in a longer list) only leaves it when its checks there fail;
+- the legacy pair is released when the browser has been silent on it for
+  10 s, not 10 s after the restart;
+- the agent does not fail from "checking" while it holds a legacy pair.
+
+Measured with real Chromium on a rotating TURN/TCP call whose TURN server
+refused every new connection for 30 s: before, the participant's media
+stopped 7 s after the next rotation and came back only with a rejoin after
+the server recovered (15 s without media); now there is no gap, and rotations
+resume when the server does.
+
 ### Make-before-break limits
 
 - **No ICE mux.** `Restart` removes the old ufrag from a UDP/TCP mux before
@@ -37,9 +59,10 @@ legacy relay candidate is then closed in full, so its TURN client goes too.
   `releaseLegacyPair`, plus a mux variant of the guard tests.
 - **Ports.** Without a mux each restart holds the legacy pair's UDP port until
   the legacy pair is released (from 500 ms after the new pair is selected, at
-  most 10 s after the restart), so a participant on a rotating method can use
-  two ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range
-  for that.
+  most 10 s after the restart; without a new pair, until the browser has been
+  silent on it for 10 s), so a participant on a rotating method can use two
+  ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range for
+  that.
 
 ### 2. Following the browser's nomination (`nomination_follow.go`)
 

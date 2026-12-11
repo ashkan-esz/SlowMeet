@@ -310,6 +310,17 @@ first connection and every recovery restart use all configured URLs of the
 method, so listing two `turns:` URLs as fallbacks for each other costs one TLS
 handshake and one allocation per rotation, not two.
 
+A rotation that cannot set up its fresh TURN connection (the server takes no
+new connection at that moment, or refuses the allocation because a quota or
+its relay port range is used up) leaves the call on the connection it has:
+the server keeps answering on the previous ICE pair for as long as the browser
+uses it. The browser notices that the call did not move within 6 seconds and
+rotates again 5 seconds later, this time on every configured URL of the
+method, so a second server takes over when the first one is the problem.
+Further tries wait 10 and 20 seconds, and never longer than the rotation
+interval. Until one succeeds the call stays on an ageing connection, which is
+what a plain TURN method does all the time.
+
 Administrators enable or disable each method on the admin page. A settings
 file saved before the rotating methods existed enables each rotating method
 whose plain counterpart was enabled.

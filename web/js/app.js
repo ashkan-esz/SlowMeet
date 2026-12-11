@@ -6686,6 +6686,7 @@ function startPlainRelayProbe(relayProtocol, forPeer) {
 // two TURN/TLS URLs every rotation was two TLS handshakes and two allocations
 // for one used pair. Before a rotation the peer's server list is reduced to
 // the selected relay's URL; a recovery restart puts the full list back first,
+// and so does the rotation after one that did not land (see relay-rotation.js),
 // so a server that stopped working can still be replaced by another one.
 let rotationNarrowedPeer = null;
 
@@ -6731,6 +6732,7 @@ async function checkRelayRotation() {
     const connected = isPeerConnectionConnected(targetPeer);
     let relayProtocol = null;
     let relayServerURL = null;
+    let relayCandidateId = null;
     let rttMs = null;
     if (connected) {
       const shared = lastDiagnosticsStats;
@@ -6744,6 +6746,7 @@ async function checkRelayRotation() {
       const relayInfo = window.SlowMeetRelayRotation.selectedRelayInfo(report, shared && report === shared.report ? shared.entries : undefined);
       relayProtocol = relayInfo.protocol;
       relayServerURL = relayInfo.url;
+      relayCandidateId = relayInfo.candidateId;
       rttMs = selectedCandidatePairRTT(report);
     }
     const nowMs = Date.now();
@@ -6767,8 +6770,14 @@ async function checkRelayRotation() {
     const rotatable = wanted && !plainRelaySuspended;
     if (connected) setRelayRotationActive(rotatable);
     const busy = restartRequested || targetSocket.readyState !== WebSocket.OPEN;
-    if (!relayRotation.observe({ rotatable, connected, busy, nowMs })) return;
-    narrowRotationServers(targetPeer, relayServerURL);
+    if (!relayRotation.observe({ rotatable, connected, busy, nowMs, relayCandidateId })) return;
+    if (relayRotation.gatherWide()) {
+      // The last rotation did not land: the server it was narrowed to may
+      // not take a new connection, so this one may use any of them.
+      restoreRotationServers(targetPeer);
+    } else {
+      narrowRotationServers(targetPeer, relayServerURL);
+    }
     targetSocket.send(JSON.stringify({ version: 1, type: "ice_restart", reason: "rotate" }));
     relayRotation.rotationSent(nowMs);
   } catch (_) {

@@ -70,11 +70,14 @@ assert.equal(rotatableRelayProtocol(new Map([
     ["P1", {id: "P1", type: "candidate-pair", localCandidateId: "L1", state: "succeeded"}],
     ["L1", {id: "L1", type: "local-candidate", candidateType: "relay", relayProtocol: "tcp", url: "turn:tcp"}],
   ]);
-  assert.deepEqual({...selectedRelayInfo(mixed)}, {protocol: "tcp", url: "turn:tcp"});
+  assert.deepEqual({...selectedRelayInfo(mixed)}, {protocol: "tcp", url: "turn:tcp", candidateId: "L1"});
+  assert.equal(selectedRelayInfo(report({candidateType: "host", protocol: "udp"})).candidateId, null,
+    "only a relay candidate is tracked across rotations");
   // The shared object is overwritten on the next call.
   const first = selectedRelayInfo(report({candidateType: "relay", relayProtocol: "tcp", url: "turn:x"}));
   selectedRelayInfo(new Map());
-  assert.deepEqual({...first}, {protocol: null, url: null}, "scratch result is overwritten by the next call");
+  assert.deepEqual({...first}, {protocol: null, url: null, candidateId: null},
+    "scratch result is overwritten by the next call");
 }
 
 // Scheduling: one rotation per interval while on a TCP/TLS relay.
@@ -212,6 +215,137 @@ const live = {rotatable: true, connected: true, busy: false};
   assert.equal(disabled.observe({...live, nowMs: 2000}), false, "expedite cannot enable a disabled rotation");
 }
 
+// Landing: a settled rotation must move the call onto a fresh relay
+// candidate. One that leaves it where it was is retried sooner and wide.
+{
+  const onA = {...live, relayCandidateId: "A"};
+  const onB = {...live, relayCandidateId: "B"};
+  const rotated = () => {
+    const rotation = createRelayRotation();
+    rotation.setIntervalSeconds(15);
+    rotation.observe({...onA, nowMs: 0});
+    assert.equal(rotation.observe({...onA, nowMs: 15000}), true);
+    rotation.rotationSent(15000);
+    rotation.rotationSettled(15500);
+    return rotation;
+  };
+
+  // The usual case: on the fresh candidate a second later.
+  let rotation = rotated();
+  assert.equal(rotation.observe({...onA, nowMs: 16000}), false);
+  assert.equal(rotation.observe({...onB, nowMs: 17000}), false);
+  assert.equal(rotation.gatherWide(), false, "a rotation that landed keeps the next one narrow");
+  assert.equal(rotation.observe({...onB, nowMs: 30000}), false);
+  assert.equal(rotation.observe({...onB, nowMs: 30500}), true, "and leaves the schedule alone");
+
+  // Still on the old candidate 6 s after settling: retry 5 s later, wide.
+  rotation = rotated();
+  assert.equal(rotation.observe({...onA, nowMs: 21000}), false);
+  assert.equal(rotation.gatherWide(), false, "not judged before the landing wait is over");
+  assert.equal(rotation.observe({...onA, nowMs: 21500}), false);
+  assert.equal(rotation.gatherWide(), true, "a rotation that did not land makes the next one gather wide");
+  assert.equal(rotation.observe({...onA, nowMs: 26000}), false);
+  assert.equal(rotation.observe({...onA, nowMs: 26500}), true, "and is retried after the short delay, not a whole interval");
+  rotation.rotationSent(26500);
+  rotation.rotationSettled(27000);
+  assert.equal(rotation.gatherWide(), true, "still wide until a rotation lands");
+
+  // Misses in a row: the wait after each doubles (5, 10, 20 s after the 6 s
+  // landing wait) until the rotation is simply due again.
+  {
+    const slow = createRelayRotation();
+    slow.setIntervalSeconds(30);
+    slow.observe({...onA, nowMs: 0});
+    let settledAt = 0;
+    const rotateAt = (nowMs, message) => {
+      assert.equal(slow.observe({...onA, nowMs: nowMs - 500}), false, message);
+      assert.equal(slow.observe({...onA, nowMs}), true, message);
+      slow.rotationSent(nowMs);
+      slow.rotationSettled(nowMs);
+      settledAt = nowMs;
+      // Sampled every second, like the page does.
+      for (let at = nowMs + 1000; at <= nowMs + 6000; at += 1000) {
+        assert.equal(slow.observe({...onA, nowMs: at}), false);
+      }
+    };
+    rotateAt(30000, "the first rotation is on schedule");
+    rotateAt(settledAt + 11000, "after one miss: 6 s landing wait + 5 s");
+    rotateAt(settledAt + 16000, "after two misses: 6 s + 10 s");
+    rotateAt(settledAt + 26000, "after three misses: 6 s + 20 s");
+    rotateAt(settledAt + 30000, "after four misses the rotation is due anyway, and is never later than that");
+    rotateAt(settledAt + 30000, "and stays on the rotation interval");
+    assert.equal(slow.gatherWide(), true);
+    // This one lands: back to narrow rotations, and a later miss starts
+    // again from the short delay.
+    assert.equal(slow.observe({...onB, nowMs: settledAt + 7000}), false);
+    assert.equal(slow.gatherWide(), false, "a landed rotation ends the wide retries");
+    assert.equal(slow.observe({...onB, nowMs: settledAt + 29500}), false);
+    assert.equal(slow.observe({...onB, nowMs: settledAt + 30000}), true, "and the schedule is the interval again");
+    slow.rotationSent(settledAt + 30000);
+    slow.rotationSettled(settledAt + 30000);
+    settledAt += 30000;
+    assert.equal(slow.observe({...onB, nowMs: settledAt + 6000}), false);
+    assert.equal(slow.observe({...onB, nowMs: settledAt + 10500}), false);
+    assert.equal(slow.observe({...onB, nowMs: settledAt + 11000}), true, "a later miss starts again from the short delay");
+  }
+
+  // At the smallest interval a miss cannot make the next rotation later.
+  {
+    const fast = createRelayRotation();
+    fast.setIntervalSeconds(10);
+    fast.observe({...onA, nowMs: 0});
+    fast.observe({...onA, nowMs: 10000});
+    fast.rotationSent(10000);
+    fast.rotationSettled(10000);
+    assert.equal(fast.observe({...onA, nowMs: 16000}), false);
+    assert.equal(fast.gatherWide(), true);
+    assert.equal(fast.observe({...onA, nowMs: 19500}), false);
+    assert.equal(fast.observe({...onA, nowMs: 20000}), true, "the retry is due with the interval, not 6 s + 5 s after it");
+  }
+
+  // A slow link lands after the wait ran out: that is still a landing.
+  rotation = rotated();
+  assert.equal(rotation.observe({...onA, nowMs: 21500}), false);
+  assert.equal(rotation.gatherWide(), true);
+  assert.equal(rotation.observe({...onB, nowMs: 23000}), false);
+  assert.equal(rotation.gatherWide(), false, "a late landing is a landing");
+  assert.equal(rotation.observe({...onB, nowMs: 27000}), false, "and cancels the early retry");
+  assert.equal(rotation.observe({...onB, nowMs: 30000}), false);
+  assert.equal(rotation.observe({...onB, nowMs: 30500}), true, "its window counts from when the rotation settled");
+
+  // A disconnect, or a path that left the relay, forgets a missed landing.
+  rotation = rotated();
+  rotation.observe({...onA, nowMs: 21500});
+  assert.equal(rotation.gatherWide(), true);
+  rotation.observe({...onA, connected: false, nowMs: 22000});
+  assert.equal(rotation.gatherWide(), false, "recovery puts the full server list back by itself");
+  rotation = rotated();
+  rotation.observe({...onA, nowMs: 21500});
+  for (let nowMs = 31000; nowMs <= 36000; nowMs += 1000) rotation.observe({...live, rotatable: false, nowMs});
+  assert.equal(rotation.gatherWide(), false);
+
+  // A refused rotation restarted nothing, so there is no landing to wait for.
+  rotation = createRelayRotation();
+  rotation.setIntervalSeconds(15);
+  rotation.observe({...onA, nowMs: 0});
+  rotation.observe({...onA, nowMs: 15000});
+  rotation.rotationSent(15000);
+  rotation.rotationFailed(15200);
+  assert.equal(rotation.observe({...onA, nowMs: 22000}), true, "the refusal's own retry still applies");
+  assert.equal(rotation.gatherWide(), false);
+
+  // A browser whose stats name no candidate is never judged.
+  rotation = createRelayRotation();
+  rotation.setIntervalSeconds(15);
+  rotation.observe({...live, nowMs: 0});
+  rotation.observe({...live, nowMs: 15000});
+  rotation.rotationSent(15000);
+  rotation.rotationSettled(15500);
+  assert.equal(rotation.observe({...live, nowMs: 29000}), false);
+  assert.equal(rotation.gatherWide(), false, "without a candidate id nothing counts as a miss");
+  assert.equal(rotation.observe({...live, nowMs: 30500}), true);
+}
+
 // Wiring: the browser loads the module before app.js, and app.js keeps the
 // rotation separate from bounded recovery restarts.
 const index = fs.readFileSync(path.join(__dirname, "..", "web/index.html"), "utf8");
@@ -234,6 +368,10 @@ assert.match(app, /lastDiagnosticsStats = \{ report, peer: currentPeer, atMs: Da
   "the diagnostics loop publishes its stats report for reuse");
 assert.match(check, /const wanted = relayProtocol !== null && relayRotationWanted\(relayProtocol\);/,
   "rotation is gated on the connection method, not only on the relay protocol");
+assert.match(check, /relayRotation\.observe\(\{ rotatable, connected, busy, nowMs, relayCandidateId \}\)/,
+  "the rotation check reports the selected relay candidate so a landing can be told from a miss");
+assert.match(check, /if \(relayRotation\.gatherWide\(\)\) \{[\s\S]{0,250}restoreRotationServers\(targetPeer\);\s+\} else \{\s+narrowRotationServers\(targetPeer, relayServerURL\);/,
+  "the rotation after one that did not land gathers on every TURN URL of the method");
 assert.ok(!check.includes("iceRestartAttempts"), "rotation must not consume recovery restart attempts");
 assert.ok(!check.includes("restartRequested ="), "rotation must not latch the recovery restart flag");
 assert.ok(!/status\.textContent|setConnection\(/.test(check), "rotation must not change the visible connection status");
