@@ -250,6 +250,9 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	if frame.oversized != oversized {
 		pub.videoDrops.FrameTooLarge()
 		history.throwAway(packet.Timestamp)
+		// A keyframe too large for the buffers is never passed on, as one
+		// refused by the limits below: forget its arrival now.
+		pub.keyFrameThrownAway(packet.Timestamp)
 	}
 	if frame.discarded != discarded {
 		// A newer frame began before this one's marker came: its last packet
@@ -269,6 +272,7 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	case !complete:
 	case !pub.limiter.allowFrame(packets[0].Timestamp):
 		history.throwAway(packets[0].Timestamp)
+		pub.keyFrameThrownAway(packets[0].Timestamp)
 		frame.packetPool.put(packets)
 		pub.videoDrops.FrameFPSLimit()
 		pub.keyFrameAfterDrop.Store(true)
@@ -285,6 +289,7 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 			recycle:       true,
 		}) {
 			history.throwAway(frameTimestamp)
+			pub.keyFrameThrownAway(frameTimestamp)
 			frame.packetPool.put(packets)
 			pub.videoDrops.FrameQueueFull()
 			pub.keyFrameAfterDrop.Store(true)
@@ -315,6 +320,7 @@ func forwardFrameWithoutEnd(pub *publication, frame *videoFrameBuffer, history *
 ) {
 	if !pub.limiter.allowFrame(timestamp) {
 		history.throwAway(timestamp)
+		pub.keyFrameThrownAway(timestamp)
 		frame.packetPool.put(packets)
 		pub.videoDrops.FrameFPSLimit()
 		pub.keyFrameAfterDrop.Store(true)
@@ -331,6 +337,7 @@ func forwardFrameWithoutEnd(pub *publication, frame *videoFrameBuffer, history *
 		recycle:       true,
 	}) {
 		history.throwAway(timestamp)
+		pub.keyFrameThrownAway(timestamp)
 		frame.packetPool.put(packets)
 		pub.videoDrops.FrameQueueFull()
 		pub.keyFrameAfterDrop.Store(true)
@@ -429,6 +436,17 @@ func (pub *publication) keyFrameInTransit(now time.Time) bool {
 // this keyframe's.
 func (pub *publication) keyFrameWentToNobody(started int64) {
 	pub.lastKeyFrameStart.CompareAndSwap(started, 0)
+}
+
+// keyFrameThrownAway is called where the server throws a whole frame away
+// itself (the frame-rate limit or a full pacing queue). A keyframe that is
+// thrown away never goes out, so it is forgotten as keyFrameWentToNobody does;
+// any other frame leaves the recorded arrival alone. Only the read loop calls
+// it, as it records keyframe arrivals.
+func (pub *publication) keyFrameThrownAway(timestamp uint32) {
+	if pub.keyFrameTimestamp.Load() == keyFrameStamp(timestamp) {
+		pub.keyFrameWentToNobody(pub.lastKeyFrameStart.Load())
+	}
 }
 
 // passOnLatePacket queues a late packet as a one-packet frame and reports
