@@ -466,7 +466,8 @@ text and shrink to about a tenth, which matters most with the rotating
 methods' offer/answer pair every `TURN_TCP_ROTATE_SECONDS`.
 
 `ICE_IPV4_ONLY=true` is the default. Set it to `false` only after testing IPv6
-on the target networks. `ICE_PUBLIC_IP` can rewrite host ICE candidates for a
+on the target networks; the SFU then uses IPv4 and IPv6, still over UDP only,
+and never dials out to a client's ICE-TCP candidate. `ICE_PUBLIC_IP` can rewrite host ICE candidates for a
 server behind 1:1 NAT; the VPS installer detects and sets the public IPv4
 address. The rewrite advertises every gathered address under the public one,
 so the server gathers on one IPv4 address only: `ICE_PUBLIC_IP` itself when

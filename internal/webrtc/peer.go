@@ -421,8 +421,24 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 			return nil, fmt.Errorf("configure ICE UDP port range: %w", err)
 		}
 	}
+	// The SFU carries media over UDP only, and says so instead of relying on
+	// pion/webrtc's default. That default is UDP4 and UDP6 today (webrtc/v4@
+	// v4.2.23 networktype.go lists TCP as not supported yet), but the ice
+	// agent's own default adds TCP4 and TCP6 with active ICE-TCP on. With
+	// those, every remote "tcptype passive" candidate a client signals makes
+	// the agent dial a TCP connection to it from each local address (the
+	// forked ice agent.go, addRemotePassiveTCPCandidate): a connection to an
+	// address the client names, which an ICE restart does not cancel
+	// (active_tcp.go). The SFU has no TCP mux, so such a pair through a
+	// browser's NAT would practically never succeed. Turning active ICE-TCP
+	// off alone prevents the dials whatever the network types. TURN over TCP
+	// and TLS is not affected: relay candidates are of the UDP types, and the
+	// transport to the TURN server is chosen from its URL.
+	settingEngine.DisableActiveTCP(true)
 	if ipv4Only {
 		settingEngine.SetNetworkTypes([]pion.NetworkType{pion.NetworkTypeUDP4})
+	} else {
+		settingEngine.SetNetworkTypes([]pion.NetworkType{pion.NetworkTypeUDP4, pion.NetworkTypeUDP6})
 	}
 	// Every remote candidate the agent accepts is paired with each local
 	// candidate and probed with STUN Binding Requests from the media port, so
