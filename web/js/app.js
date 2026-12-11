@@ -2059,7 +2059,13 @@ connectionPopoverRetry?.addEventListener("click", () => {
     return;
   }
   if (!meeting.hidden) {
+    // The same teardown the backoff timer does: the new socket's open
+    // cancels that timer, and its join would otherwise start a second peer
+    // over the old one and its still-running capture.
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
     intentionalClose = false;
+    resetMediaConnection();
     connectSocket(nameInput.value.trim(), passwordInput.value);
   }
 });
@@ -5165,6 +5171,8 @@ let roomRosterController;
 let roomRosterRequestVersion = 0;
 let roomRosterCanRefresh = false;
 let roomRosterHasLoaded = false;
+let roomRosterPasswordRejected = false;
+const roomRosterWrongPassword = "That password is not correct. Check it and try again.";
 
 function clearRoomRoster() {
   roomRosterCount.textContent = "";
@@ -5227,10 +5235,10 @@ function renderRoomRoster(activeParticipants) {
   roomRosterHasLoaded = true;
 }
 
-function scheduleRoomRosterRefresh() {
+function scheduleRoomRosterRefresh(delay = 10000) {
   stopRoomRosterRefresh();
   if (!roomRosterCanRefresh || document.hidden || welcomeGrid.hidden) return;
-  roomRosterRefreshTimer = setTimeout(refreshRoomRoster, 10000);
+  roomRosterRefreshTimer = setTimeout(refreshRoomRoster, delay);
 }
 
 async function refreshRoomRoster() {
@@ -5241,6 +5249,7 @@ async function refreshRoomRoster() {
   const controller = new AbortController();
   roomRosterController = controller;
   const requestVersion = ++roomRosterRequestVersion;
+  let nextRefreshDelay;
   if (!roomRosterHasLoaded) setRoomRosterStatus("Loading participants...");
 
   try {
@@ -5256,16 +5265,27 @@ async function refreshRoomRoster() {
 
     if (response.status === 401 || response.status === 403) {
       roomRosterCanRefresh = false;
-      const message = response.status === 401
-        ? "Enter the meeting password to see who is in the room."
-        : "That password is not correct. Check it and try again.";
-      setRoomRosterStatus(message, true);
+      // A check after a typing pause must not call a half-typed password
+      // wrong; that is said once the user leaves the field.
+      roomRosterPasswordRejected = response.status === 403;
+      setRoomRosterStatus(roomRosterPasswordRejected && document.activeElement !== passwordInput
+        ? roomRosterWrongPassword
+        : "Enter the meeting password to see who is in the room.", true);
+      return;
+    }
+    if (response.status === 429) {
+      // Each wrong password uses up the per-minute check budget; polling
+      // waits for it to refill instead of reporting a load failure.
+      roomRosterCanRefresh = true;
+      nextRefreshDelay = 60000;
+      setRoomRosterStatus("Too many password checks. Trying again in a minute.");
       return;
     }
     if (!response.ok || !Array.isArray(payload?.participants)) {
       throw new Error("participant preview unavailable");
     }
 
+    roomRosterPasswordRejected = false;
     renderRoomRoster(payload.participants);
     roomRosterCanRefresh = true;
   } catch (error) {
@@ -5277,22 +5297,37 @@ async function refreshRoomRoster() {
     setRoomRosterStatus(message);
   } finally {
     if (roomRosterController === controller) roomRosterController = undefined;
-    if (requestVersion === roomRosterRequestVersion) scheduleRoomRosterRefresh();
+    if (requestVersion === roomRosterRequestVersion) scheduleRoomRosterRefresh(nextRefreshDelay);
   }
 }
 
 function queueRoomRosterRefresh() {
   clearTimeout(roomRosterDebounceTimer);
   roomRosterCanRefresh = false;
+  roomRosterPasswordRejected = false;
   stopRoomRosterRefresh();
   cancelRoomRosterRequest();
+  // A non-empty password check uses the per-minute budget, so it waits for
+  // a longer pause in typing (or for the field to lose focus).
   roomRosterDebounceTimer = setTimeout(() => {
     roomRosterDebounceTimer = undefined;
     refreshRoomRoster();
-  }, 450);
+  }, passwordInput.value ? 1500 : 450);
 }
 
 passwordInput.addEventListener("input", queueRoomRosterRefresh);
+passwordInput.addEventListener("blur", () => {
+  // The window losing focus (a password manager, another app) keeps the
+  // field focused and is not the user leaving it.
+  if (document.activeElement === passwordInput) return;
+  if (roomRosterDebounceTimer !== undefined) {
+    clearTimeout(roomRosterDebounceTimer);
+    roomRosterDebounceTimer = undefined;
+    refreshRoomRoster();
+  } else if (roomRosterPasswordRejected) {
+    setRoomRosterStatus(roomRosterWrongPassword, true);
+  }
+});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopRoomRosterRefresh();
@@ -5352,6 +5387,25 @@ settingsConnectionMethod?.addEventListener("change", () => selectConnectionMetho
 iceConfigReady.then(() => {
   if (loginURLPreferences.autoLogin) form.requestSubmit();
 });
+
+// A reconnect the server refuses for good (the password changed, or the room
+// filled during the drop) would otherwise wait out the admission timeout and
+// then back off for minutes. It ends the meeting and the join form says why.
+function returnToJoinForm(refusal) {
+  intentionalClose = true;
+  // Closed first, so leaving sends no "leave" on the refused socket.
+  socket?.close();
+  leave.click();
+  rejoin?.click();
+  if (refusal === "password") {
+    passwordField.hidden = false;
+    showStatus("You were disconnected, and the meeting password has changed. Enter the new password to rejoin.");
+    passwordInput.focus();
+    passwordInput.select();
+    return;
+  }
+  showStatus("You were disconnected, and the room is now full. Try again after someone leaves.");
+}
 
 function connectSocket(name, password) {
   const generation = ++socketGeneration;
@@ -5549,6 +5603,10 @@ function connectSocket(name, password) {
       const errorText = message.error === "meeting is full"
         ? "This room is full. Try again after someone leaves."
         : message.error;
+      if (routing.joinRefused && !meeting.hidden) {
+        returnToJoinForm(routing.joinRefused);
+        return;
+      }
       if (message.code === "chat_rate_limited") {
         // The client budget normally stops this first (a reconnect or a clock
         // jump can still get here). The error does not say which message was
@@ -8589,8 +8647,12 @@ function addParticipant(participant) {
       updateParticipantAriaLabel(existing);
       updateParticipantCount();
       // A quick rejoin keeps the pin the leave dropped, as long as the user has
-      // not changed the pins meanwhile (the plan above checked that).
-      if (reset.restorePin) setPinnedParticipant(participant.id);
+      // not changed the pins meanwhile (the plan above checked that). The
+      // automatic 1:1 spotlight may have pinned it again in
+      // updateParticipantCount; setPinnedParticipant toggles, so skip it then.
+      if (reset.restorePin && !pinnedParticipantIDs.includes(participant.id)) {
+        setPinnedParticipant(participant.id);
+      }
     }
     if (localParticipantID) updateParticipantPagination();
     return;

@@ -69,4 +69,32 @@ assert.match(appSource, /videoSuspended && !audioOnly\?\.checked && shouldRecove
     "the stats tick must serialize only when the dump is visible");
 }
 
+// "Retry connection" while the socket is down must tear the old peer and
+// capture down like the backoff timer does, or the new join starts a second
+// peer over them (and the camera stays on after Leave).
+{
+  const retry = slice(appSource, "connectionPopoverRetry?.addEventListener(\"click\", () => {", "\n});");
+  assert.match(retry, /if \(!meeting\.hidden\) \{[\s\S]*clearTimeout\(reconnectTimer\);\s*reconnectTimer = undefined;\s*intentionalClose = false;\s*resetMediaConnection\(\);\s*connectSocket\(/,
+    "the socket-down retry must clear the backoff timer and reset media before reconnecting");
+}
+
+// The automatic 1:1 spotlight re-pins a resumed participant in
+// updateParticipantCount; the pin restore toggles, so it must not run again.
+assert.match(appSource, /updateParticipantCount\(\);\s*(\/\/[^\n]*\n\s*)*if \(reset\.restorePin && !pinnedParticipantIDs\.includes\(participant\.id\)\) \{\s*setPinnedParticipant\(participant\.id\);/,
+  "the rejoin pin restore must skip a participant that is already pinned");
+
+// The pre-join roster must not call a half-typed password wrong, and a rate
+// limit is not a load failure.
+{
+  const refresh = slice(appSource, "async function refreshRoomRoster() {", "\nfunction queueRoomRosterRefresh");
+  assert.match(refresh, /roomRosterPasswordRejected && document\.activeElement !== passwordInput\s*\? roomRosterWrongPassword/,
+    "a wrong password is reported only when the password field is not focused");
+  assert.match(refresh, /response\.status === 429\) \{[\s\S]*?nextRefreshDelay = 60000;[\s\S]*?Too many password checks/,
+    "a rate-limited check needs its own copy and a slower retry");
+  const queue = slice(appSource, "function queueRoomRosterRefresh() {", "\ndocument.addEventListener(\"visibilitychange\"");
+  assert.match(queue, /passwordInput\.value \? 1500 : 450\);/, "a non-empty password waits for a longer typing pause");
+  assert.match(queue, /passwordInput\.addEventListener\("blur", \(\) => \{\s*(\/\/[^\n]*\n\s*)*if \(document\.activeElement === passwordInput\) return;[\s\S]*?setRoomRosterStatus\(roomRosterWrongPassword, true\);/,
+    "leaving the password field checks it now, or reports the held wrong-password result");
+}
+
 console.log("connection UI fixes: ok");

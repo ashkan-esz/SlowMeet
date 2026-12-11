@@ -15,7 +15,8 @@ function errorAffects(message) {
       offerRetry: false,
       mediaStateRetry: false,
       statusText: true,
-      joinReset: true
+      joinReset: true,
+      joinRefused: ""
     };
   }
   // A rejected or rate-limited offer leaves the peer in have-local-offer, so
@@ -33,9 +34,18 @@ function errorAffects(message) {
     // media_state is resent once by the caller.
     mediaStateRetry: requestType === "media_state" && message.code === "room_state_rate_limited",
     statusText: requestType !== "media_state" && requestType !== "network_state",
-    joinReset: requestType === "join"
+    joinReset: requestType === "join",
+    // A join the server will refuse again however often it is retried:
+    // "password" (wrong or changed password) or "full". "too many password
+    // attempts" is left out: the per-IP budget refills, so backoff gets back in.
+    joinRefused: requestType === "join" ? (joinRefusals.get(message.error) || "") : ""
   };
 }
+
+const joinRefusals = new Map([
+  ["invalid meeting password", "password"],
+  ["meeting is full", "full"]
+]);
 
 if (typeof module !== "undefined") {
   module.exports = { errorAffects };
