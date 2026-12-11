@@ -6,6 +6,8 @@ package ratelimit
 
 import (
 	"container/list"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"net/netip"
@@ -159,11 +161,30 @@ func ClientIP(r *http.Request) string {
 	return ClientIPWithTrustedProxyCIDRs(r, nil)
 }
 
+// maxForwardedHops bounds how many X-Forwarded-For entries are examined from
+// the right, so work stays bounded however long the header is. A chain that is
+// still on trusted hops when the bound runs out is unidentified.
+const maxForwardedHops = 32
+
+// unidentifiedForwardedKey keys a trusted peer's request whose forwarded chain
+// holds only trusted hops, so no client address was recorded. It is a fixed
+// value rather than a proxy address, and it cannot collide with a
+// malformedForwardedKey digest because it is not 64 hex digits.
+const unidentifiedForwardedKey = "malformed-xff:no-client"
+
 // ClientIPWithTrustedProxyCIDRs resolves an X-Forwarded-For chain only when
-// the immediate socket peer matches one of trustedProxyCIDRs. It walks from
-// the nearest hop toward the client, stopping at the first untrusted address.
-// Invalid proxy CIDRs or forwarded values are ignored safely. The result is the
-// rate-limit key: IPv4 addresses as-is, IPv6 addresses as their /64 prefix.
+// the immediate socket peer matches one of trustedProxyCIDRs. It walks the chain
+// from the right, the hop the trusted peer appended, skipping trusted hops, and
+// stops at the first untrusted address, which is the client. Invalid proxy CIDRs
+// are ignored safely. The result is the rate-limit key: IPv4 addresses as-is,
+// IPv6 addresses as their /64 prefix.
+//
+// A trusted peer's request never keys on the peer's own socket address, which
+// any client could force into a shared key. Unusable chains use fixed keys
+// instead: an entry that does not parse, including an absent, empty, or
+// whitespace-only header, keys on a digest of that raw entry; a chain with only
+// trusted hops, or with more than maxForwardedHops trusted hops, keys on
+// unidentifiedForwardedKey. Untrusted peers always key on their socket address.
 func ClientIPWithTrustedProxyCIDRs(r *http.Request, trustedProxyCIDRs []string) string {
 	peer := socketPeerIP(r.RemoteAddr)
 	if peer == nil {
@@ -174,25 +195,29 @@ func ClientIPWithTrustedProxyCIDRs(r *http.Request, trustedProxyCIDRs []string) 
 		return limitKey(peer)
 	}
 
-	forwarded := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
-	if len(forwarded) == 0 || len(forwarded) > 8192 {
-		return limitKey(peer)
-	}
-	parts := strings.Split(forwarded, ",")
-	chain := make([]net.IP, 0, len(parts))
-	for _, part := range parts {
-		ip := net.ParseIP(strings.TrimSpace(part))
+	remaining := strings.TrimSpace(strings.Join(r.Header.Values("X-Forwarded-For"), ","))
+	for hops := 1; ; hops++ {
+		i := strings.LastIndexByte(remaining, ',')
+		raw := strings.TrimSpace(remaining[i+1:])
+		ip := net.ParseIP(raw)
 		if ip == nil {
-			return limitKey(peer)
+			return malformedForwardedKey(raw)
 		}
-		chain = append(chain, ip)
+		if !isTrusted(ip, trusted) {
+			return limitKey(ip)
+		}
+		if i < 0 || hops == maxForwardedHops {
+			return unidentifiedForwardedKey
+		}
+		remaining = remaining[:i]
 	}
+}
 
-	client := peer
-	for i := len(chain) - 1; i >= 0 && isTrusted(client, trusted); i-- {
-		client = chain[i]
-	}
-	return limitKey(client)
+// malformedForwardedKey keys an unusable forwarded entry on its raw value. The
+// prefix keeps it apart from every address key, and hashing bounds the key size.
+func malformedForwardedKey(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return "malformed-xff:" + hex.EncodeToString(sum[:])
 }
 
 // limitKey maps a client address to the key its rate-limit budget is charged
