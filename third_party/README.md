@@ -211,9 +211,13 @@ the container's CPU quota throttled it about half as often. On one pinned
 laptop core, without a hypervisor, the same call took 3.6% with upstream's
 calls and 2.9% with the patch.
 
-`ICE_UDP_RAW_SYSCALLS=0` (also `false` or `off`) in the environment turns the
+`MEDIA_RAW_SYSCALLS=0` (also `false` or `off`) in the environment turns the
 path off: reads and writes then go through `net.UDPConn` as upstream's do.
 Other platforms, zoned IPv6 destinations and empty datagrams always do.
+SlowMeet's own `internal/rawsock` does the same for the built-in TURN
+relay's sockets and reads the same variable; without it a relayed
+participant's packets pass three of the relay's sockets on `net`'s calls and
+the monitor thread is woken as before.
 
 ### What guards the patch
 
@@ -302,6 +306,6 @@ following, failover while controlling, a remote candidate limit, one socket
 per local address or backup-pair keepalives, drop the matching part of the
 patch and keep its tests (and the `internal/webrtc` tests). Change 7 is a
 cost measure with no upstream counterpart: before dropping it, compare a call
-with `ICE_UDP_RAW_SYSCALLS=0` and without on a one-CPU host. Once upstream
+with `MEDIA_RAW_SYSCALLS=0` and without on a one-CPU host. Once upstream
 gains the other six and change 7 is no longer wanted, drop the replace and
 this directory.

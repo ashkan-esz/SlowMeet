@@ -1,6 +1,6 @@
 diff -ruN a/addr.go b/addr.go
---- a/addr.go	2026-12-12 00:34:01.455441206 +0330
-+++ b/addr.go	2026-12-12 00:34:01.672215298 +0330
+--- a/addr.go	2026-12-12 02:14:06.405425368 +0330
++++ b/addr.go	2026-12-12 02:14:06.645844410 +0330
 @@ -165,6 +165,9 @@
  // raw *net.UDPConn to the transport-neutral AddrPortReaderWriter interface.
  type udpAddrPortReaderWriter struct {
@@ -32,8 +32,8 @@ diff -ruN a/addr.go b/addr.go
  
  	addrPortConn, _ := conn.(AddrPortReaderWriter)
 diff -ruN a/agent.go b/agent.go
---- a/agent.go	2026-12-12 00:34:01.527260309 +0330
-+++ b/agent.go	2026-12-12 00:34:01.671024501 +0330
+--- a/agent.go	2026-12-12 02:14:06.485025041 +0330
++++ b/agent.go	2026-12-12 02:14:06.644206836 +0330
 @@ -129,6 +129,19 @@
  
  	selectedPair atomic.Value // *CandidatePair
@@ -159,7 +159,7 @@ diff -ruN a/agent.go b/agent.go
  		a.setSelector()
 diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 --- a/backup_keepalive.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive.go	2026-12-12 00:34:01.671130660 +0330
++++ b/backup_keepalive.go	2026-12-12 02:14:06.644502008 +0330
 @@ -0,0 +1,77 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -240,7 +240,7 @@ diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 +}
 diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 --- a/backup_keepalive_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive_test.go	2026-12-12 00:34:01.671143113 +0330
++++ b/backup_keepalive_test.go	2026-12-12 02:14:06.644535381 +0330
 @@ -0,0 +1,114 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -358,7 +358,7 @@ diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 +}
 diff -ruN a/controlling_failover.go b/controlling_failover.go
 --- a/controlling_failover.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover.go	2026-12-12 00:34:01.671327728 +0330
++++ b/controlling_failover.go	2026-12-12 02:14:06.644822277 +0330
 @@ -0,0 +1,311 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -673,7 +673,7 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +}
 diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 --- a/controlling_failover_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover_test.go	2026-12-12 00:34:01.671351563 +0330
++++ b/controlling_failover_test.go	2026-12-12 02:14:06.644847475 +0330
 @@ -0,0 +1,646 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1323,7 +1323,7 @@ diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 +}
 diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 --- a/duplicate_local_address_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/duplicate_local_address_test.go	2026-12-12 00:34:01.671368414 +0330
++++ b/duplicate_local_address_test.go	2026-12-12 02:14:06.644868945 +0330
 @@ -0,0 +1,143 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1469,8 +1469,8 @@ diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 +	}
 +}
 diff -ruN a/ecn_unix.go b/ecn_unix.go
---- a/ecn_unix.go	2026-12-12 00:34:01.488701905 +0330
-+++ b/ecn_unix.go	2026-12-12 00:34:01.670988334 +0330
+--- a/ecn_unix.go	2026-12-12 02:14:06.442183968 +0330
++++ b/ecn_unix.go	2026-12-12 02:14:06.644164206 +0330
 @@ -40,9 +40,12 @@
  	}
  
@@ -1487,7 +1487,7 @@ diff -ruN a/ecn_unix.go b/ecn_unix.go
  				attrs.Set(ecnAttributeKey, ecn)
 diff -ruN a/legacy_pair.go b/legacy_pair.go
 --- a/legacy_pair.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair.go	2026-12-12 00:34:01.671723839 +0330
++++ b/legacy_pair.go	2026-12-12 02:14:06.645295212 +0330
 @@ -0,0 +1,151 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1642,7 +1642,7 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 +}
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair_test.go	2026-12-12 00:34:01.671738927 +0330
++++ b/legacy_pair_test.go	2026-12-12 02:14:06.645315360 +0330
 @@ -0,0 +1,292 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1937,8 +1937,8 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	}
 +}
 diff -ruN a/net.go b/net.go
---- a/net.go	2026-12-12 00:34:01.482650551 +0330
-+++ b/net.go	2026-12-12 00:34:01.671767901 +0330
+--- a/net.go	2026-12-12 02:14:06.436645968 +0330
++++ b/net.go	2026-12-12 02:14:06.645352810 +0330
 @@ -76,6 +76,14 @@
  		}
  	}
@@ -1967,7 +1967,7 @@ diff -ruN a/net.go b/net.go
  
 diff -ruN a/nomination_follow.go b/nomination_follow.go
 --- a/nomination_follow.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow.go	2026-12-12 00:34:01.671795303 +0330
++++ b/nomination_follow.go	2026-12-12 02:14:06.645392695 +0330
 @@ -0,0 +1,154 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2125,7 +2125,7 @@ diff -ruN a/nomination_follow.go b/nomination_follow.go
 +}
 diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 --- a/nomination_follow_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_test.go	2026-12-12 00:34:01.671820660 +0330
++++ b/nomination_follow_test.go	2026-12-12 02:14:06.645411730 +0330
 @@ -0,0 +1,326 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2455,7 +2455,7 @@ diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 +}
 diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 --- a/nomination_follow_wire_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_wire_test.go	2026-12-12 00:34:01.671844945 +0330
++++ b/nomination_follow_wire_test.go	2026-12-12 02:14:06.645432108 +0330
 @@ -0,0 +1,493 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2952,7 +2952,7 @@ diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 +}
 diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 --- a/raw_udp_linux.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_linux.go	2026-12-12 00:34:01.672230987 +0330
++++ b/raw_udp_linux.go	2026-12-12 02:14:06.644085750 +0330
 @@ -0,0 +1,322 @@
 +// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
 +// SPDX-License-Identifier: MIT
@@ -2995,7 +2995,7 @@ diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 +
 +// rawUDPSyscallsEnv turns this file's path off when set to "0", "false" or
 +// "off": sends and receives then go through net.UDPConn as upstream's do.
-+const rawUDPSyscallsEnv = "ICE_UDP_RAW_SYSCALLS"
++const rawUDPSyscallsEnv = "MEDIA_RAW_SYSCALLS"
 +
 +var rawUDPSyscallsEnabled = func() bool { //nolint:gochecknoglobals
 +	switch os.Getenv(rawUDPSyscallsEnv) {
@@ -3278,7 +3278,7 @@ diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 +}
 diff -ruN a/raw_udp_linux_test.go b/raw_udp_linux_test.go
 --- a/raw_udp_linux_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_linux_test.go	2026-12-12 00:34:01.672249853 +0330
++++ b/raw_udp_linux_test.go	2026-12-12 02:14:06.645867473 +0330
 @@ -0,0 +1,353 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3610,7 +3610,7 @@ diff -ruN a/raw_udp_linux_test.go b/raw_udp_linux_test.go
 +	}
 +}
 +
-+// ICE_UDP_RAW_SYSCALLS=0 restores net.UDPConn's own sends and reads.
++// MEDIA_RAW_SYSCALLS=0 restores net.UDPConn's own sends and reads.
 +func TestRawUDPSwitchedOff(t *testing.T) {
 +	enabled := rawUDPSyscallsEnabled
 +	rawUDPSyscallsEnabled = false
@@ -3635,7 +3635,7 @@ diff -ruN a/raw_udp_linux_test.go b/raw_udp_linux_test.go
 +}
 diff -ruN a/raw_udp_other.go b/raw_udp_other.go
 --- a/raw_udp_other.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_other.go	2026-12-12 00:34:01.672201702 +0330
++++ b/raw_udp_other.go	2026-12-12 02:14:06.645828931 +0330
 @@ -0,0 +1,22 @@
 +// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
 +// SPDX-License-Identifier: MIT
@@ -3661,7 +3661,7 @@ diff -ruN a/raw_udp_other.go b/raw_udp_other.go
 +}
 diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 --- a/remote_candidate_budget.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget.go	2026-12-12 00:34:01.671891232 +0330
++++ b/remote_candidate_budget.go	2026-12-12 02:14:06.645480799 +0330
 @@ -0,0 +1,77 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3742,7 +3742,7 @@ diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 +}
 diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 --- a/remote_candidate_budget_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget_test.go	2026-12-12 00:34:01.671910618 +0330
++++ b/remote_candidate_budget_test.go	2026-12-12 02:14:06.645499013 +0330
 @@ -0,0 +1,301 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4046,8 +4046,8 @@ diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 +	}
 +}
 diff -ruN a/selection.go b/selection.go
---- a/selection.go	2026-12-12 00:34:01.420602757 +0330
-+++ b/selection.go	2026-12-12 00:34:01.671954110 +0330
+--- a/selection.go	2026-12-12 02:14:06.374506542 +0330
++++ b/selection.go	2026-12-12 02:14:06.645548566 +0330
 @@ -68,6 +68,9 @@
  			}
  
@@ -4126,8 +4126,8 @@ diff -ruN a/selection.go b/selection.go
  		} else if selectedPair != pair {
  			s.log.Tracef("Ignore nominate new pair %s, already nominated pair %s", pair, selectedPair)
 diff -ruN a/transport.go b/transport.go
---- a/transport.go	2026-12-12 00:34:01.599884698 +0330
-+++ b/transport.go	2026-12-12 00:34:01.672081017 +0330
+--- a/transport.go	2026-12-12 02:14:06.563921394 +0330
++++ b/transport.go	2026-12-12 02:14:06.645699478 +0330
 @@ -156,6 +156,11 @@
  
  	pair := c.agent.getSelectedPair()

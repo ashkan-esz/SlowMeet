@@ -328,7 +328,7 @@ func TestRawUDPDoesNotAllocate(t *testing.T) {
 	}
 }
 
-// ICE_UDP_RAW_SYSCALLS=0 restores net.UDPConn's own sends and reads.
+// MEDIA_RAW_SYSCALLS=0 restores net.UDPConn's own sends and reads.
 func TestRawUDPSwitchedOff(t *testing.T) {
 	enabled := rawUDPSyscallsEnabled
 	rawUDPSyscallsEnabled = false

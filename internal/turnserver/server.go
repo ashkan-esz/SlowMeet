@@ -27,6 +27,7 @@ import (
 	"golang.org/x/net/netutil"
 
 	"SlowMeet/internal/config"
+	"SlowMeet/internal/rawsock"
 )
 
 // Server is a running built-in TURN relay. The zero value is a relay that was
@@ -194,7 +195,7 @@ func startWith(cfg config.Config, logger *slog.Logger, options startOptions) (_ 
 	}
 	for _, conn := range server.udp {
 		turnConfig.PacketConnConfigs = append(turnConfig.PacketConnConfigs, turn.PacketConnConfig{
-			PacketConn:            conn,
+			PacketConn:            rawUDPListenConn(conn),
 			RelayAddressGenerator: generator,
 			PermissionHandler:     permit,
 		})
@@ -474,7 +475,9 @@ func (l userTimeoutListener) Accept() (net.Conn, error) {
 	_ = setStreamUserTimeout(conn, streamUserTimeout)
 	// Best effort too: without it, media queues in the send buffer as before.
 	_ = setStreamNotSentLowat(conn, streamNotSentLowat)
-	return conn, nil
+	// Reads and writes without the scheduler's system call bookkeeping
+	// (internal/rawsock); the connection is otherwise the one accepted.
+	return rawsock.Stream(conn), nil
 }
 
 // udpListenReadBuffer is the receive buffer asked for on each TURN/UDP listen

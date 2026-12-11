@@ -39,7 +39,7 @@ import (
 
 // rawUDPSyscallsEnv turns this file's path off when set to "0", "false" or
 // "off": sends and receives then go through net.UDPConn as upstream's do.
-const rawUDPSyscallsEnv = "ICE_UDP_RAW_SYSCALLS"
+const rawUDPSyscallsEnv = "MEDIA_RAW_SYSCALLS"
 
 var rawUDPSyscallsEnabled = func() bool { //nolint:gochecknoglobals
 	switch os.Getenv(rawUDPSyscallsEnv) {

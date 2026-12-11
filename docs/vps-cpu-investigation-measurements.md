@@ -106,13 +106,36 @@ than sixteen `sendto` calls (8.5–9.1% against 7.3–8.0%). An SFU forwards eac
 packet when it arrives, so it cannot choose the back-to-back pattern without
 adding delay.
 
+### Relayed participants and the time of day
+
+The same deployed build was measured again some hours later, with every
+participant forced onto the built-in relay (TURN over UDP, the only relay
+method that VPS's settings enable) and then direct, 150 seconds each:
+
+| Path | Container CPU | Host steal | Datagrams in / out per second |
+| --- | ---: | ---: | --- |
+| relayed, three runs | 34.7%, 38.5%, 34.6% | 11.8%, 16.2%, 11.6% | about 2,500 / 3,580 |
+| relayed, two runs an hour later | 32.5%, 31.2% | 9.2%, 7.8% | about 2,510 / 3,590 |
+| direct, right after those | 26.7% | 7.5% | 787 / 1,867 |
+
+A relayed packet crosses three of the relay's sockets inside the server, two
+of them over the loopback interface, so the datagram count more than doubles
+while the CPU rises by about a fifth: the loopback legs wake nothing and pass
+no virtual network device. The direct figure, 26.7%, is the build and
+workload that took 42.9% in the evening; what changed is the host's steal
+time, 29% then and 7.5% now. On this host the neighbours move the figure more
+than anything in the server does.
+
+In the five days before the measurements, 86 of the 193 paths that VPS's
+participants connected on were relayed.
+
 ### Raw UDP system calls (change 7 of `third_party/README.md`)
 
 Sending and receiving media datagrams without the scheduler's system call
 bookkeeping keeps the monitor thread asleep between packets. Three
 interleaved pairs of 150-second calls and one pair of 5-minute calls on a
 second copy of the server on the same VPS (same limits,
-`ICE_UDP_RAW_SYSCALLS=0` for "standard"):
+`MEDIA_RAW_SYSCALLS=0` for "standard"):
 
 | Pair | Standard calls | Raw calls | Context switches (standard → raw) | Throttled periods | Host steal |
 | --- | ---: | ---: | --- | --- | --- |
@@ -130,6 +153,15 @@ laptop core, where nothing but the server moves the figure, was 3.66% and
 3.56% with standard calls against 2.88% and 2.88% with raw calls (20% less),
 and 3,850 and 3,570 context switches a second against 910 and 930.
 
+With raw calls on the SFU's sockets only, a relayed call gained nothing: on
+the pinned laptop core it took 4.76% with standard calls and 5.62% with raw
+ones, with about 4,000 context switches a second either way, because the
+relay's own sockets still made `net`'s calls. With the relay's sockets on raw
+calls as well (`internal/rawsock`), two interleaved pairs of relayed calls
+took 4.96% and 4.66% with standard calls against 3.92% and 3.74% with raw
+ones (20% less), and 3,150 and 4,335 context switches a second against 964
+and 1,035.
+
 Both modes logged the same kinds of warnings, and only while participants
 joined or left (`media_publication_read_stopped` and a transport-cc write on
 a closed transport at leave, an RTCP stream that could not be opened and an
@@ -142,3 +174,38 @@ Every participant decoded all four cameras in every 30-second report of every
 run; frame rates and packet loss moved with the laptop's uplink from run to
 run in both modes (13.7–14.6 fps encoded with standard calls, 14.5–15.0 with
 raw calls), with no pattern by mode.
+
+### What that VPS's own configuration adds
+
+Read on December 12, 2026 (Ubuntu 24.04, kernel 6.8.0-35, one vCPU); nothing
+was changed.
+
+- **The CPU figure includes stolen time.** The kernel is built without
+  `CONFIG_PARAVIRT_TIME_ACCOUNTING`, so time the hypervisor takes from the
+  vCPU while the server runs is charged to the server. `docker stats`, `htop`
+  and the container's CPU quota all count it. Host-wide, `/proc/stat` shows
+  it apart, as steal.
+- **The container's CPU limit throttles the server during calls.**
+  `SLOWMEET_CPUS=0.75` on a one-vCPU host: 15–107 throttled periods in each
+  call measured here, each one a pause of up to a quarter of a 100 ms period
+  for every participant. The limit also counts the stolen time above.
+- **Every idle moment is an exit to the hypervisor.** No cpuidle driver is
+  loaded (`current_driver` is `none`), so the vCPU halts as soon as it has
+  nothing to run, some 500 times a second during a call. The
+  `cpuidle-haltpoll` module, which polls briefly in the guest before
+  halting, is present and not loaded; its default polling time (0.2 ms) is
+  shorter than most gaps between packets here.
+- **Page-table isolation and IBRS are on** (Skylake guest), which makes
+  every system call and interrupt dearer. Turning mitigations off needs a
+  reboot and trades away protection between processes on the VPS.
+- The network path is short: `ufw` accepts media packets on its
+  established-connection rule, the queue discipline is `fq`, and the network
+  queue has dropped nothing. The virtio network device has one queue, sends
+  a completion interrupt per packet (`tx-frames 1`) and has no UDP
+  segmentation offload.
+- `tuned` runs the `virtual-guest` profile. The other services are light:
+  `xray`, the busiest, had used 33 minutes of CPU in five days.
+
+None of these is a setting of the server. Which of them are worth changing
+on a given VPS has to be measured there; the largest factor seen, the host's
+steal time, is the provider's.
