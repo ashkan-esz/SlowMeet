@@ -1492,12 +1492,13 @@ participantMenu?.addEventListener("keydown", (event) => {
     closeParticipantMenu(true);
   } else if (event.key === "Tab") {
     closeParticipantMenu(false);
-  } else if (event.key.length === 1 && /\S/.test(event.key)) {
+  } else if (event.key.length === 1 && /\S/.test(event.key) && !(event.ctrlKey || event.metaKey || event.altKey)) {
+    // Letters here are type-ahead even without a match, never page shortcuts.
+    event.stopPropagation();
     const match = items.find((item) => item.textContent.trim().toLowerCase()
       .startsWith(event.key.toLowerCase()));
     if (match) {
       event.preventDefault();
-      event.stopPropagation();
       match.focus();
     }
   }
@@ -1969,10 +1970,18 @@ function setChatOpen(open, trigger = null, restoreFocus = true) {
     updateControlLabel(chatToggle, open ? "Close chat" : "Open chat");
   }
   if (open) {
+    const hadUnread = unreadMessages > 0;
     unreadMessages = 0;
     if (chatBadge) chatBadge.hidden = true;
     chatToggle?.classList.remove("has-unread");
     setTimeout(() => chatInput?.focus(), 0);
+    // A hidden rail cannot scroll, so messages that arrived while it was
+    // closed are caught up here once it is laid out again.
+    requestAnimationFrame(() => {
+      if (!chatMessages || chatRail.hidden) return;
+      if (chatPinnedToBottom) chatMessages.scrollTop = chatMessages.scrollHeight;
+      else if (hadUnread && newMessages) newMessages.hidden = false;
+    });
   }
 }
 
@@ -2090,7 +2099,14 @@ newMessages?.addEventListener("click", () => {
   newMessages.hidden = true;
 });
 chatInput?.addEventListener("input", autoGrowChat);
+// An IME commits a candidate with Enter and cancels it with Escape; those keys
+// belong to the composition. Safari sends the committing keydown after
+// compositionend, with isComposing false but keyCode 229.
+function isImeKeyEvent(event) {
+  return event.isComposing || event.keyCode === 229;
+}
 chatInput?.addEventListener("keydown", (event) => {
+  if (isImeKeyEvent(event)) return;
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     chatForm?.requestSubmit();
@@ -2202,8 +2218,33 @@ mobileScreen?.addEventListener("click", () => screen?.click());
 fullscreenToggle?.addEventListener("click", toggleMeetingFullscreen);
 mobileFullscreenToggle?.addEventListener("click", toggleMeetingFullscreen);
 mobileReceiveVideo?.addEventListener("click", () => receiveVideo?.click());
+// Single-key shortcuts can be turned off (WCAG 2.1.4), for speech input or
+// stray key presses; Ctrl/Cmd+D still toggles the mic.
+const keyShortcutsSwitch = document.querySelector("#key-shortcuts");
+const singleKeyShortcutButtons = [[mic, "M", "Control+D Meta+D"], [camera, "V", ""], [chatToggle, "C", ""], [screen, "S", ""]];
+let singleKeyShortcutsEnabled = true;
+function applySingleKeyShortcuts(enabled) {
+  singleKeyShortcutsEnabled = enabled;
+  if (keyShortcutsSwitch) keyShortcutsSwitch.checked = enabled;
+  for (const [button, key, chords] of singleKeyShortcutButtons) {
+    if (!button) continue;
+    if (enabled) button.dataset.shortcut = key;
+    else delete button.dataset.shortcut;
+    const keys = [enabled ? key : "", chords].filter(Boolean).join(" ");
+    if (keys) button.setAttribute("aria-keyshortcuts", keys);
+    else button.removeAttribute("aria-keyshortcuts");
+  }
+}
+applySingleKeyShortcuts(readStoredValue("meeting.keyShortcuts") !== "false");
+keyShortcutsSwitch?.addEventListener("change", () => {
+  applySingleKeyShortcuts(keyShortcutsSwitch.checked);
+  writeStoredValue("meeting.keyShortcuts", String(keyShortcutsSwitch.checked));
+});
+// Pickers, menus and the chat log read letters and Space themselves.
+const keyOwningWidgets = "[role='combobox'], [role='listbox'], [role='menu'], [role='log']";
 document.addEventListener("keydown", (event) => {
   if (meeting.hidden) return;
+  if (isImeKeyEvent(event)) return;
   const isFormField = event.target.matches("input, textarea, select");
   if (event.key === "Escape") {
     if (stageFocusParticipantID) {
@@ -2241,16 +2282,17 @@ document.addEventListener("keydown", (event) => {
   }
   if (isFormField) return;
   const key = event.key.toLowerCase();
+  const singleKeys = singleKeyShortcutsEnabled && !event.target.closest(keyOwningWidgets);
   // Letter shortcuts must not fire on browser chords such as Ctrl+C or Cmd+S.
-  const plainKey = !(event.ctrlKey || event.metaKey || event.altKey);
+  const plainKey = singleKeys && !(event.ctrlKey || event.metaKey || event.altKey);
   if (plainKey && key === "m") mic.click();
   else if (plainKey && key === "v") camera.click();
   else if (plainKey && key === "c") chatToggle?.click();
   else if (plainKey && key === "s") screen.click();
-  else if (event.key === " " && !event.repeat && mic.getAttribute("aria-pressed") === "false" &&
-      !event.target.closest("button, [role='button'], a, summary")) {
-    // Space also activates a focused button; keep push-to-talk from firing
-    // both actions when something like the leave button has focus.
+  else if (singleKeys && event.key === " " && !event.repeat && mic.getAttribute("aria-pressed") === "false" &&
+      !event.target.closest("button, [role='button'], a, summary, #chat-rail, #meeting-sidebar")) {
+    // Space also activates a focused button and scrolls the open panels (the
+    // People list gets focus when it opens); keep push-to-talk out of both.
     event.preventDefault();
     mic.click();
     pushToTalkActive = true;

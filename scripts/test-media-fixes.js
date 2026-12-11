@@ -80,7 +80,7 @@ assert.equal((appSource.match(/Promise\.allSettled\(pendingCandidates/g) || []).
 // Small bug fixes.
 assert.match(appSource, /isFullscreen \? "Exit full screen" : "Full screen"/,
   "fullscreen controls must expose an exit label");
-assert.match(appSource, /!event\.target\.closest\("button, \[role='button'\], a, summary"\)/,
+assert.match(appSource, /!event\.target\.closest\("button, \[role='button'\], a, summary[,"]/,
   "push-to-talk must not trigger while an activatable control has focus");
 assert.match(appSource, /for \(const trackID of element\?\.trackIDs \|\| \[\]\) \{[\s\S]*?remoteTrackRoles\.delete\(trackID\);/,
   "forgotten participants must prune their remote track roles");
@@ -498,6 +498,40 @@ const pushToTalkBlurSource = slice(appSource, "window.addEventListener(\"blur\",
   "\nfunction mountDebugParticipants(");
 assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTalkActive = false;\s*mic\.click\(\);/,
   "losing window focus must end an active push-to-talk and mute the microphone");
+
+// Space scrolls the chat log and the People list, and pickers, menus and the
+// chat log read letters themselves: none of them may toggle the mic. The
+// single-key shortcuts can be turned off; Ctrl/Cmd+D keeps working.
+const shortcutSource = slice(appSource, "const keyOwningWidgets =", "\ndocument.addEventListener(\"pointerdown\"");
+assert.match(shortcutSource, /const singleKeys = singleKeyShortcutsEnabled && !event\.target\.closest\(keyOwningWidgets\);/,
+  "single-key shortcuts must honour the setting and skip widgets that own their keys");
+assert.match(shortcutSource, /const plainKey = singleKeys && !\(event\.ctrlKey/,
+  "letter shortcuts must be gated by the single-key check");
+assert.match(shortcutSource, /else if \(singleKeys && event\.key === " "[\s\S]*?#chat-rail, #meeting-sidebar"\)\)/,
+  "push-to-talk must not fire from the chat rail or the sidebar");
+assert.match(shortcutSource, /else if \(\(event\.ctrlKey \|\| event\.metaKey\) && key === "d"\)/,
+  "Ctrl/Cmd+D must stay outside the single-key setting");
+assert.match(appSource, /const keyOwningWidgets = "\[role='combobox'\], \[role='listbox'\], \[role='menu'\], \[role='log'\]";/,
+  "comboboxes, listboxes, menus and the chat log must own their keys");
+assert.match(appSource, /applySingleKeyShortcuts\(readStoredValue\("meeting\.keyShortcuts"\) !== "false"\);/,
+  "the single-key shortcut choice must be restored from storage");
+const participantMenuKeys = slice(appSource, "participantMenu?.addEventListener(\"keydown\"",
+  "\ndocument.addEventListener(\"pointerdown\"");
+assert.match(participantMenuKeys, /!\(event\.ctrlKey \|\| event\.metaKey \|\| event\.altKey\)\) \{[\s\S]*?event\.stopPropagation\(\);\s*const match =/,
+  "every printable key in the participant menu is type-ahead, even without a match");
+
+// IME composition keys (Enter commits, Escape cancels) must not send chat or
+// close panels; Safari reports the committing Enter as keyCode 229.
+const imeSource = slice(appSource, "function isImeKeyEvent(event) {", "\n}");
+const imeContext = {};
+vm.runInNewContext(`${imeSource}\n}\nthis.isImeKeyEvent = isImeKeyEvent;`, imeContext);
+assert.equal(imeContext.isImeKeyEvent({ isComposing: true, keyCode: 13 }), true);
+assert.equal(imeContext.isImeKeyEvent({ isComposing: false, keyCode: 229 }), true);
+assert.equal(imeContext.isImeKeyEvent({ isComposing: false, keyCode: 13 }), false);
+assert.match(appSource, /chatInput\?\.addEventListener\("keydown", \(event\) => \{\n\s*if \(isImeKeyEvent\(event\)\) return;/,
+  "the chat composer must ignore IME composition keys");
+assert.match(appSource, /if \(meeting\.hidden\) return;\n\s*if \(isImeKeyEvent\(event\)\) return;/,
+  "the meeting-wide key handler must ignore IME composition keys");
 
 // A screen share on another page reveals that page once; Previous and Next must
 // still move the user afterwards instead of snapping back on every pass.
