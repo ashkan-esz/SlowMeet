@@ -11,7 +11,6 @@ import (
 
 	ice "github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
-	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/interceptor/pkg/report"
 	"github.com/pion/interceptor/pkg/twcc"
 	"github.com/pion/logging"
@@ -249,16 +248,12 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	// it refuses costs nothing further down (resend_limit.go).
 	registry.Add(&resendLimiter{})
 	// What pion.ConfigureNackWithOptions does, with the generator replaced
-	// by one that can be told a resend arrived (nack_generator.go). The
-	// responder, which answers the receivers' requests, is the library's.
-	responder, err := nack.NewResponderInterceptor(nack.ResponderSize(nackResponderSize),
-		nack.WithResponderLoggerFactory(loggerFactory))
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
+	// by one that can be told a resend arrived (nack_generator.go) and the
+	// responder, which answers the receivers' requests, by one that lets go
+	// of packets no request can still name (nack_responder.go).
 	mediaEngine.RegisterFeedback(pion.RTCPFeedback{Type: "nack"}, pion.RTPCodecTypeVideo)
 	mediaEngine.RegisterFeedback(pion.RTCPFeedback{Type: "nack", Parameter: "pli"}, pion.RTPCodecTypeVideo)
-	registry.Add(responder)
+	registry.Add(nackResponderFactory{loggerFactory: loggerFactory})
 	nacks := newNackGenerator(MaxNacksPerLostPacket)
 	registry.Add(nacks)
 	if err := pion.ConfigureRTCPReportsWithOptions(registry,

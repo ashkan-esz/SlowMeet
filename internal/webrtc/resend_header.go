@@ -10,25 +10,28 @@ import (
 )
 
 // resendHeaderCloner gives the NACK responder's resends a header of their
-// own. The responder serves each NACK in its own goroutine and hands on the
-// header it stored, so two NACKs for one packet would have the transport-cc
-// stamper write to one header at once. It sits between the responder and the
-// stamper, and copies only what can be a resend: with an RTX stream those are
-// the packets on its SSRC; without one a resend cannot be told from the
-// packet it repeats, so every packet is copied.
+// own. pion's responder, which SlowMeet used before nack_responder.go, served
+// each NACK in its own goroutine and handed on the header it stored, so two
+// NACKs for one packet had the transport-cc stamper write to one header at
+// once; the cloner keeps the stamper off whatever header the responder hands
+// on. It sits between the responder and the stamper, and copies only what can
+// be a resend: with an RTX stream those are the packets on its SSRC; without
+// one a resend cannot be told from the packet it repeats, so every packet is
+// copied.
 //
 // On the RTX stream the copy also gets its sequence number here, when it is
-// sent. pion's responder numbers an RTX packet when it stores the original,
-// from one counter for all of the peer's streams, and sends that number with
+// sent. pion's responder numbered an RTX packet when it stored the original,
+// from one counter for all of the peer's streams, and sent that number with
 // every resend of it. A resend sent twice then had one SRTP index, and so one
 // nonce, for two headers that the stamper had given different transport
 // numbers: under AEAD_AES_128_GCM that gives away the authentication key. And
 // the numbers on one RTX SSRC jumped by everything sent since; past half the
 // sequence space the receiver takes a resend for an old packet and its replay
 // check drops it, so NACK repair stopped after a spell without loss. The
-// limiter is above, so a resend it refuses takes no number. The original's
-// sequence number stays in the first two bytes of the payload, where the
-// receiver reads it.
+// limiter is above, so a resend it refuses takes no number; the number the
+// responder gives a resend is above the limiter and would leave a gap. The
+// original's sequence number stays in the first two bytes of the payload,
+// where the receiver reads it.
 type resendHeaderCloner struct {
 	interceptor.NoOp
 }

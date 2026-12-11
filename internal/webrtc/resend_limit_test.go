@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
-	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )
@@ -306,17 +305,13 @@ func TestResendFloodDrawsNoMoreThanWasSent(t *testing.T) {
 	}
 }
 
-// The same flood through the responder as the library gives it, to show what
-// the limiter is there for: this is the test above with the limiter left out
-// of the chain, and it must draw far more.
+// The same flood through the responder alone, to show what the limiter is
+// there for: this is the test above with the limiter left out of the chain,
+// and it must draw far more.
 func TestResendFloodWithoutTheLimiter(t *testing.T) {
 	t.Parallel()
 	const ssrc, rtxSSRC, packets = 1111, 2222, 1500
-	factory, err := nack.NewResponderInterceptor()
-	if err != nil {
-		t.Fatal(err)
-	}
-	responder, err := factory.NewInterceptor("")
+	responder, err := nackResponderFactory{}.NewInterceptor("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +376,7 @@ func TestResendFloodWithoutTheLimiter(t *testing.T) {
 	t.Logf("without the limiter: %d packets sent, %d resends asked for, %d resent: %.1f resends for each packet sent",
 		media.Load(), asked, resent.Load(), float64(resent.Load())/float64(media.Load()))
 	if got := resent.Load(); got < 100*packets {
-		t.Fatalf("the library's responder resent %d for %d packets sent: if it limits resends itself now, the limiter may no longer be needed", got, packets)
+		t.Fatalf("the responder resent %d for %d packets sent: if it limits resends itself now, the limiter may no longer be needed", got, packets)
 	}
 }
 

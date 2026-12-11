@@ -86,7 +86,7 @@ func (s *transportStamper) BindLocalStream(info *interceptor.StreamInfo, writer 
 // recent sequence numbers went out with.
 //
 // It must know every packet the NACK responder can still resend, and it
-// cannot ask the responder: pion's resendPackets takes the packet from its
+// cannot ask the responder: its resendPackets takes the packet from its
 // buffer under the buffer's lock and writes it after letting go, so the
 // stream's own goroutine can store and send more packets before the resend
 // gets here. With only as many slots as the responder holds, a resend of the
