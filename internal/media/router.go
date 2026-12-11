@@ -1517,14 +1517,16 @@ func senderNegotiated(peer *webrtc.Peer, sender *pion.RTPSender) bool {
 // would ask: without this request the receivers decode nothing from the new
 // source until its own keyframe. The migrated targets' flags are cleared,
 // since this request covers them. A simulcast layer is asked only when some
-// receiver is selected on it, as in requestVideoKeyFrame.
+// receiver is selected on it, as in requestVideoKeyFrame. Only camera and
+// screen publications carry video to key-frame; an audio swap asks nothing.
 func (r *Router) requestReplacementKeyFrame(pub *publication) {
 	r.mu.Lock()
 	for _, target := range pub.tracks {
 		target.needsNegotiationKeyFrame.Store(false)
 	}
 	var request *videoKeyFrameRetry
-	if pub.source != nil && pub.remote != nil && len(pub.tracks) > 0 &&
+	if (pub.role == SourceRoleCamera || pub.role == SourceRoleScreen) &&
+		pub.source != nil && pub.remote != nil && len(pub.tracks) > 0 &&
 		(pub.layer == "" || r.hasSelectedCameraLayerSubscriberLocked(pub, time.Now())) {
 		request = r.scheduleVideoKeyFrameRetryLocked(pub, "", nil)
 	}
