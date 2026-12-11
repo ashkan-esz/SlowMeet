@@ -35,8 +35,12 @@ func backupTestCheck(t *testing.T, setup *followTestSetup, onRelay bool, wait ti
 func backupTestAge(t *testing.T, agent *Agent, age time.Duration) {
 	t.Helper()
 	legacyTestOnLoop(t, agent, func() {
-		for pair, last := range agent.backupKeepalive.lastAt {
-			agent.backupKeepalive.lastAt[pair] = last.Add(-age)
+		for pair, check := range agent.backupKeepalive.checks {
+			check.lastAt = check.lastAt.Add(-age)
+			if !check.unansweredSince.IsZero() {
+				check.unansweredSince = check.unansweredSince.Add(-age)
+			}
+			agent.backupKeepalive.checks[pair] = check
 		}
 	})
 }
@@ -144,7 +148,8 @@ func TestBackupKeepaliveChecksRelayPairWhileDirectSelected(t *testing.T) {
 }
 
 // A backup pair that appears later (the remote's relay candidate arrives
-// after the selection) is checked at once, not an interval later.
+// after the selection) is checked at once while the budget has room, not an
+// interval later.
 func TestBackupKeepaliveChecksNewPairAtOnce(t *testing.T) {
 	setup := newFollowTestSetup(t, nil)
 	legacyTestOnLoop(t, setup.agent, func() {
@@ -228,15 +233,20 @@ func TestBackupKeepaliveChecksEveryRelayConnection(t *testing.T) {
 func TestBackupKeepaliveCapsPairsAndRate(t *testing.T) {
 	setup := newFollowTestSetup(t, nil)
 	legacyTestOnLoop(t, setup.agent, func() { setup.relay.state = CandidatePairStateFailed })
+	pairs := make([]*CandidatePair, 4)
 	peers := make([]net.PacketConn, 4)
 	for i := range peers {
-		_, peers[i] = backupTestRemote(t, setup, CandidateTypeRelay, backupTestRelayPriority(uint32(4-i)), CandidatePairStateSucceeded)
+		pairs[i], peers[i] = backupTestRemote(t, setup, CandidateTypeRelay, backupTestRelayPriority(uint32(4-i)),
+			CandidatePairStateSucceeded)
 	}
 	want := []bool{true, true, true, false}
 
 	legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
 	if got := backupTestChecked(t, peers, 200*time.Millisecond); !slices.Equal(got, want) {
 		t.Fatalf("checked %v, want the best three %v", got, want)
+	}
+	for _, pair := range pairs {
+		followTestAge(pair, 0) // the relays answered
 	}
 	for range 3 {
 		legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
@@ -258,5 +268,125 @@ func TestBackupKeepaliveCapsPairsAndRate(t *testing.T) {
 	got := backupTestChecked(t, append([]net.PacketConn{betterPeer}, peers...), 200*time.Millisecond)
 	if want := []bool{true, true, true, false, false}; !slices.Equal(got, want) {
 		t.Fatalf("after the interval checked %v, want %v", got, want)
+	}
+}
+
+// With a relay pair selected, the direct path's backup is the browser's
+// server-reflexive pair, which answered, not its private host address
+// (192.168.x.y), which outranks it but which nothing answers on. Only when
+// the path has nothing that answered is the unanswered pair checked.
+func TestBackupKeepaliveSkipsPairThatNeverAnswered(t *testing.T) {
+	setup := newFollowTestSetup(t, nil)
+	host, hostPeer := backupTestRemote(t, setup, CandidateTypeHost, 126<<24|0xffff<<8|255, CandidatePairStateInProgress)
+	srflx, srflxPeer := backupTestRemote(t, setup, CandidateTypeServerReflexive, 100<<24|0xffff<<8|255,
+		CandidatePairStateSucceeded)
+	if host.priority() <= srflx.priority() {
+		t.Fatalf("host pair priority %d not above srflx %d", host.priority(), srflx.priority())
+	}
+	legacyTestOnLoop(t, setup.agent, func() {
+		setup.direct.state = CandidatePairStateFailed
+		setup.agent.setSelectedPair(setup.relay)
+		setup.agent.maybeBackupKeepalive()
+	})
+	got := backupTestChecked(t, []net.PacketConn{srflxPeer, hostPeer}, 200*time.Millisecond)
+	if !got[0] || got[1] {
+		t.Fatalf("checks srflx=%t private host=%t, want the srflx pair only", got[0], got[1])
+	}
+
+	legacyTestOnLoop(t, setup.agent, func() {
+		srflx.state = CandidatePairStateFailed
+		setup.agent.maybeBackupKeepalive()
+	})
+	if got := backupTestChecked(t, []net.PacketConn{hostPeer}, time.Second); !got[0] {
+		t.Fatal("the only direct pair left was not checked")
+	}
+}
+
+// A backup pair whose check goes unanswered for a consent window is passed
+// over for a window, so the next pair of its path gets a check; then it is
+// tried again, since its path may have come back. Here the higher-priority
+// direct pair answered once and then died.
+func TestBackupKeepalivePassesOverUnansweredPair(t *testing.T) {
+	setup := newFollowTestSetup(t, nil)
+	_, srflxPeer := backupTestRemote(t, setup, CandidateTypeServerReflexive, 100<<24|0xffff<<8|255,
+		CandidatePairStateSucceeded)
+	followTestAge(setup.direct, time.Minute)
+	window := setup.agent.consentStaleAfter()
+	legacyTestOnLoop(t, setup.agent, func() {
+		setup.agent.setSelectedPair(setup.relay)
+		setup.agent.maybeBackupKeepalive()
+	})
+	got := backupTestChecked(t, []net.PacketConn{setup.directPeer, srflxPeer}, 200*time.Millisecond)
+	if !got[0] || got[1] {
+		t.Fatalf("checks host=%t srflx=%t, want the host pair first", got[0], got[1])
+	}
+
+	backupTestAge(t, setup.agent, window+time.Millisecond)
+	legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
+	got = backupTestChecked(t, []net.PacketConn{setup.directPeer, srflxPeer}, 200*time.Millisecond)
+	if got[0] || !got[1] {
+		t.Fatalf("host unanswered for a window: checks host=%t srflx=%t, want the srflx pair", got[0], got[1])
+	}
+
+	// The pass-over ends an interval and a window after the host pair's
+	// check, and the host pair is checked again.
+	backupTestAge(t, setup.agent, backupKeepaliveInterval)
+	legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
+	got = backupTestChecked(t, []net.PacketConn{setup.directPeer, srflxPeer}, 200*time.Millisecond)
+	if !got[0] || got[1] {
+		t.Fatalf("after the pass-over: checks host=%t srflx=%t, want the host pair again", got[0], got[1])
+	}
+}
+
+// With three backup paths kept (a relay pair selected, two more relays, and
+// the direct path) the budget is full, so the pass-over must outlast the
+// budget slot the dead pair's own check holds. Otherwise its path's turn went
+// straight back to the dead pair once that slot freed, and the working
+// server-reflexive pair behind it was never checked. Here the direct host
+// pair answered once and then died; the srflx pair answers.
+func TestBackupKeepalivePassOverWithFullBudget(t *testing.T) {
+	setup := newFollowTestSetup(t, nil)
+	srflx, srflxPeer := backupTestRemote(t, setup, CandidateTypeServerReflexive, 100<<24|0xffff<<8|255,
+		CandidatePairStateSucceeded)
+	backupTestRemote(t, setup, CandidateTypeRelay, backupTestRelayPriority(1), CandidatePairStateSucceeded)
+	backupTestRemote(t, setup, CandidateTypeRelay, backupTestRelayPriority(0), CandidatePairStateSucceeded)
+	followTestAge(setup.direct, time.Minute)
+	legacyTestOnLoop(t, setup.agent, func() {
+		setup.agent.setSelectedPair(setup.relay)
+		setup.agent.maybeBackupKeepalive()
+	})
+	if got := backupTestChecked(t, []net.PacketConn{setup.directPeer}, 200*time.Millisecond); !got[0] {
+		t.Fatal("precondition: the host pair was not checked first")
+	}
+
+	// Simulated time in one-second ticks, for three intervals.
+	const tick = time.Second
+	ticks := int(3 * backupKeepaliveInterval / tick)
+	var srflxAt []int
+	for i := 1; i <= ticks; i++ {
+		backupTestAge(t, setup.agent, tick)
+		legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
+		req, from := followTestReadCheck(srflxPeer, 30*time.Millisecond)
+		if req == nil {
+			continue
+		}
+		srflxAt = append(srflxAt, i)
+		answered := srflx.LastResponseReceivedAt()
+		followTestAnswer(t, srflxPeer, req, from)
+		deadline := time.Now().Add(time.Second)
+		for !srflx.LastResponseReceivedAt().After(answered) && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	// The srflx pair gets a check within an interval of the host pair's
+	// and, as the two take turns, at least every two intervals after.
+	gap := int(backupKeepaliveInterval / tick)
+	last := 0
+	for _, at := range append(srflxAt, ticks) {
+		if limit := 2 * gap; at-last > limit || (last == 0 && at > gap) {
+			t.Fatalf("srflx pair checked at ticks %v of %d, want the first by %d and then at most %d apart",
+				srflxAt, ticks, gap, limit)
+		}
+		last = at
 	}
 }

@@ -195,8 +195,9 @@ a minute into a call on the direct path its relay connection was gone,
 although its TURN allocation was still there. When the direct path then died
 there was nothing for changes 2 and 3 to switch to: the e2e test measured
 11-17 s until the app's recovery restart. The patch sends one plain check (no
-USE-CANDIDATE) every 10 s on the highest-priority pair of every path other
-than the selected pair's, and at once when such a pair first appears. A path
+USE-CANDIDATE) every 10 s on the best pair of every path other than the
+selected pair's, and at once when such a pair first appears if the budget
+below allows (otherwise within 10 s). A path
 is the direct one or one relay connection, told apart by the relay
 candidate's address and port: a browser given TURN over UDP, TCP and TLS has
 three relay candidates, all UDP addresses on the TURN server, and keeping
@@ -206,9 +207,29 @@ the TURN/UDP connection down together. The type preference in the relay
 candidate's priority is not used to tell them apart, because its values are
 libwebrtc's. The browser's connections keep receiving, so they are kept and
 their TURN permissions stay refreshed, and the answers keep the pairs'
-consent fresh. At most three paths are kept alive, the best ones, and at
-most three STUN checks go out per 10 s per participant (a pair that replaces
-another on its path waits for that budget); lite agents send none.
+consent fresh.
+
+The best pair of a path is the highest-priority one with evidence that it
+works (it answered a check, or the browser still sends on it); a pair that
+never answered is checked only when its path has nothing better. By priority
+alone the browser's private host address (192.168.x.y), which outranks its
+server-reflexive one, was checked for the whole call while its real direct
+connection was dropped: pion marks a pair failed only during the checks
+before a selection. A pair whose backup check goes unanswered for a consent
+window (4 s) is passed over, ranked below every other pair, until 10 s and a
+window after that check, so the next pair of its path gets a check; then it
+is tried again. The pass-over outlasts the budget slot the dead pair's own
+check holds: when it ended after one more window, three kept paths filled
+the budget until then and the path's turn went straight back to the dead
+pair, so the working pair behind it was never checked. With three paths
+kept, a pair that answered once and then died and the working pair behind
+it now take turns, each checked every 20 s, inside Chromium's 30 s. A pair
+alone on its path keeps its 10 s checks while passed over.
+
+At most three paths are kept alive, the best ones, and at most three STUN
+checks go out per 10 s per participant (a pair that takes another's turn on
+its path, or a path that pushes another out of the best three, waits for
+that budget, at most 10 s); lite agents send none.
 
 ### What guards the patch
 
@@ -218,7 +239,9 @@ another on its path waits for that budget); lite agents send none.
   `pion-ice/backup_keepalive_test.go` (part of the patch) cover the backup
   keepalive (pair choice, every relay connection of a browser given TURN
   over UDP, TCP and TLS, the cap of three paths, rate, no nomination, a pair
-  that appears later), a
+  that appears later, a pair that never answered next to one that did,
+  passing over a pair that stops answering, also with the budget full of
+  three paths), a
   restart during a restart, inbound data on the legacy pair before any was
   cached, the drain, the release on close and on failure, the controlling
   failover (consent needed on both sides, the selected pair's grace period, a
