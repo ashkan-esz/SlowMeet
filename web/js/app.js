@@ -1543,6 +1543,37 @@ function showToast(message, variant) {
   setTimeout(() => toast.remove(), 4000);
 }
 
+// One toast with a button at a time: a repeat replaces it rather than stacking.
+let actionToast = null;
+function showActionToast(message, actionLabel, onAction, returnFocus) {
+  if (!toastRegion) return;
+  actionToast?.remove();
+  const toast = document.createElement("div");
+  toast.className = "toast toast--action";
+  const text = document.createElement("span");
+  text.textContent = message;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "toast__action";
+  button.textContent = actionLabel;
+  button.addEventListener("click", () => {
+    const hadFocus = toast.contains(document.activeElement);
+    toast.remove();
+    onAction();
+    // Removing the focused button would drop keyboard focus to the page.
+    if (hadFocus) returnFocus?.focus();
+  });
+  toast.append(text, button);
+  actionToast = toast;
+  toastRegion.append(toast);
+  // A toast being read or about to be clicked stays until it is left.
+  const expire = () => {
+    if (toast.matches(":hover, :focus-within")) setTimeout(expire, 2000);
+    else toast.remove();
+  };
+  setTimeout(expire, 8000);
+}
+
 // The muted-speech warning is one toast with an Unmute action, not a stack of
 // plain lines: a repeat warning restarts its timer, and unmuting (here or from
 // the control bar) dismisses it.
@@ -3393,6 +3424,12 @@ let selectedAudioUploadQuality = isAudioUploadQuality(storedAudioUploadQuality) 
 // The last camera quality that was not "off": Custom keeps its size from it
 // while the camera is off (screen share still resolves the Custom ladder).
 let lastCameraQuality = selectedCameraQuality === "off" ? "360p" : selectedCameraQuality;
+// The resolution a fixed upload quality replaced (fillCameraCapsFromProfile).
+// Automatic caps its capture at the resolution, so it gets this one back
+// instead of keeping a Slow profile's 240p for good.
+const storedCameraQualityBeforeFixed = readStoredValue("meeting.cameraQualityBeforeFixed");
+let cameraQualityBeforeFixed = storedCameraQualityBeforeFixed !== "off" &&
+  cameraQualityOptions.includes(storedCameraQualityBeforeFixed) ? storedCameraQualityBeforeFixed : "";
 // The two lowest profiles protect the audio by their bitrate, not by their
 // frame rate. They sent 5 and 10 frames a second; a sender the ladder had
 // walked down on heavy upload loss then gave its viewers a third of the
@@ -3460,7 +3497,7 @@ function setDeviceOptions(select, devices, defaultLabel, preferredDeviceID = "")
     const option = new Option(device.label || `${defaultLabel.replace("System ", "")} ${index + 1}`, device.deviceId);
     select.append(option);
   });
-  const desired = preferredDeviceID || previous;
+  const desired = preferredDeviceID ?? previous;
   select.value = [...select.options].some((option) => option.value === desired) ? desired : "";
 }
 
@@ -3476,17 +3513,42 @@ function setSelectedDevice(kind, deviceID) {
   writeStoredValue(deviceStorageKeys[kind], normalized);
 }
 
+// Kinds ("audio", "video") whose capture is the system default because the
+// chosen device was missing (getUserMediaWithDeviceFallback). The choice stays
+// saved, but the picker shows the device in use, so picking the chosen one
+// again is a real change that switches to it.
+const deviceFallbackKinds = new Set();
+const deviceReturnOffered = new Set();
+
+function shownDeviceID(kind) {
+  return deviceFallbackKinds.has(kind) ? "" : selectedDeviceIDs[kind];
+}
+
 async function refreshDeviceSelectors() {
-  if (!navigator.mediaDevices?.enumerateDevices) return;
+  if (!navigator.mediaDevices?.enumerateDevices) return [];
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
   const videoInputs = devices.filter((device) => device.kind === "videoinput");
-  setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "System default", selectedDeviceIDs.audio);
-  setDeviceOptions(settingsCamera, videoInputs, "System default", selectedDeviceIDs.video);
+  setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "System default", shownDeviceID("audio"));
+  setDeviceOptions(settingsCamera, videoInputs, "System default", shownDeviceID("video"));
   setDeviceOptions(settingsSpeaker, devices.filter((device) => device.kind === "audiooutput"), "System default", selectedDeviceIDs.speaker);
   // Before camera permission a browser lists at most one placeholder camera,
   // so the count is re-read once the camera starts (enableCameraOnce).
   videoInputCount = videoInputs.length;
   updateFlipCameraButton();
+  return devices;
+}
+
+// A chosen device that comes back while the default stands in for it is
+// offered once, not switched to: the call may rely on the default by now.
+function offerReturnedDevices(devices) {
+  if (meeting.hidden) return;
+  for (const kind of deviceFallbackKinds) {
+    const device = devices.find((item) => item.kind === `${kind}input` && item.deviceId === selectedDeviceIDs[kind]);
+    if (!device || deviceReturnOffered.has(kind)) continue;
+    deviceReturnOffered.add(kind);
+    const noun = kind === "audio" ? "microphone" : "camera";
+    showToast(`${device.label || `Your chosen ${noun}`} is connected again. Pick it in Settings > Devices to switch back.`);
+  }
 }
 
 function isUnavailableDeviceError(error) {
@@ -3512,16 +3574,42 @@ function audioProcessingSettings(track) {
   };
 }
 
+// The picker already shows System default while it stands in, so the toast
+// carries the only way to stop retrying the missing device on every join.
+function showDeviceFallbackToast() {
+  const nouns = [...deviceFallbackKinds].sort().map((kind) => kind === "audio" ? "microphone" : "camera");
+  const subject = nouns.length > 1 ? `Your chosen ${nouns.join(" and ")} are` : `Your chosen ${nouns[0]} is`;
+  showActionToast(`${subject} not available, so the system default is used.`, "Use system default", () => {
+    for (const kind of deviceFallbackKinds) setSelectedDevice(kind, "");
+    deviceFallbackKinds.clear();
+    deviceReturnOffered.clear();
+    void refreshDeviceSelectors();
+  }, deviceFallbackKinds.has("audio") ? mic : camera);
+}
+
 async function getUserMediaWithDeviceFallback(kind, deviceID, preferredConstraints, fallbackConstraints) {
+  let stream;
   try {
-    return await navigator.mediaDevices.getUserMedia(preferredConstraints);
+    stream = await navigator.mediaDevices.getUserMedia(preferredConstraints);
   } catch (error) {
     if (!deviceID || !isUnavailableDeviceError(error)) throw error;
-    return navigator.mediaDevices.getUserMedia(fallbackConstraints);
+    stream = await navigator.mediaDevices.getUserMedia(fallbackConstraints);
+    if (!deviceFallbackKinds.has(kind)) {
+      deviceFallbackKinds.add(kind);
+      showDeviceFallbackToast();
+      void refreshDeviceSelectors();
+    }
+    return stream;
   }
+  if (deviceFallbackKinds.delete(kind)) {
+    deviceReturnOffered.delete(kind);
+    void refreshDeviceSelectors();
+  }
+  return stream;
 }
 
 async function setSpeakerOutput(deviceID) {
+  const previousDeviceID = selectedDeviceIDs.speaker;
   setSelectedDevice("speaker", deviceID);
   let unsupported = false;
   for (const audio of remoteAudioElements) {
@@ -3540,12 +3628,18 @@ async function setSpeakerOutput(deviceID) {
       await audioContext.setSinkId(deviceID || "").catch(() => { unsupported = true; });
     }
   }
-  if (unsupported && deviceID) showToast("This browser cannot change the speaker output.");
+  if (unsupported && deviceID) {
+    // The picker must not name a speaker the sound is not going to.
+    setSelectedDevice("speaker", previousDeviceID);
+    await refreshDeviceSelectors();
+    showToast("This browser cannot change the speaker output.");
+  }
 }
 
 // Returns true once the new capture is in use. options.quietFailure leaves
 // reporting a failed capture to the caller.
 async function replaceLocalDevice(kind, deviceID, options = {}) {
+  const previousDeviceID = selectedDeviceIDs[kind];
   setSelectedDevice(kind, deviceID);
   if (!localStream || !navigator.mediaDevices?.getUserMedia) return false;
   // With the camera off (a share turns it off too) only the choice is saved:
@@ -3553,6 +3647,8 @@ async function replaceLocalDevice(kind, deviceID, options = {}) {
   // Turning the camera on opens the saved device. A capture kept while video
   // is paused (audio-only) is still replaced.
   if (kind === "video" && (!localCameraTrack || screenStream)) {
+    // No camera capture runs, so the picker shows the choice itself.
+    deviceFallbackKinds.delete("video");
     await refreshDeviceSelectors();
     return false;
   }
@@ -3565,6 +3661,7 @@ async function replaceLocalDevice(kind, deviceID, options = {}) {
   const fallbackConstraints = kind === "audio"
     ? audioCaptureConstraints()
     : { video: { ...cameraConstraints } };
+  const trackBeforeSwitch = kind === "audio" ? localStream.getAudioTracks()[0] : localCameraTrack;
   try {
     const stream = await getUserMediaWithDeviceFallback(kind, deviceID, constraints, fallbackConstraints);
     if (localStream !== targetStream || peer !== targetPeer ||
@@ -3642,6 +3739,13 @@ async function replaceLocalDevice(kind, deviceID, options = {}) {
   } catch (error) {
     if (!options.quietFailure) showToast(mediaAccessMessage(kind, error));
     else options.onFailure?.(error);
+    // A failed switch keeps the old capture running: the picker, and the
+    // device tried first next time, go back to it. A failure after the new
+    // track was adopted (renegotiation, applyProfile) keeps the new choice.
+    const currentTrack = kind === "audio" ? localStream?.getAudioTracks()[0] : localCameraTrack;
+    if (currentTrack && currentTrack === trackBeforeSwitch && currentTrack.readyState === "live") {
+      setSelectedDevice(kind, previousDeviceID);
+    }
     await refreshDeviceSelectors();
     return false;
   }
@@ -3999,7 +4103,7 @@ settingsCamera?.addEventListener("change", () => {
 });
 settingsSpeaker?.addEventListener("change", () => setSpeakerOutput(settingsSpeaker.value));
 navigator.mediaDevices?.addEventListener?.("devicechange", () => {
-  void refreshDeviceSelectors();
+  void refreshDeviceSelectors().then(offerReturnedDevices);
   // A microphone plugged in after the last one ended is picked up.
   const audioTrack = localStream?.getAudioTracks()[0];
   if (audioTrack?.readyState === "ended" && !meeting.hidden) recoverEndedMicrophone(audioTrack, false);
@@ -8342,6 +8446,7 @@ profile.addEventListener("change", async () => {
     adaptationLevel = Math.min(adaptationLevel, automaticProfileCount - 1);
     poorSamples = 0;
     goodSamples = 0;
+    restoreCameraQualityBeforeFixed();
   } else if (usesCustomLimits(profile.value)) {
     adaptationLevel = activeLadder().length - 1;
     poorSamples = 0;
@@ -8385,12 +8490,46 @@ function fillCameraCapsFromProfile(selected) {
   // show a size that is not the one sent. A camera turned off stays off.
   const quality = videoQuality.cameraQualityForHeight(cameraQualityPresets, selected.height, maxCameraHeight());
   if (quality && selectedCameraQuality !== "off" && quality !== selectedCameraQuality) {
+    // Only the participant's own choice is kept: a hop from one fixed
+    // quality to another must not save the first one's size.
+    if (!cameraQualityBeforeFixed) setCameraQualityBeforeFixed(selectedCameraQuality);
     selectedCameraQuality = quality;
     lastCameraQuality = quality;
     if (cameraQuality) cameraQuality.value = quality;
     writeStoredValue("meeting.cameraQuality", quality);
   }
   refreshVideoCapSelects();
+}
+
+function setCameraQualityBeforeFixed(value) {
+  cameraQualityBeforeFixed = value;
+  writeStoredValue("meeting.cameraQualityBeforeFixed", value);
+}
+
+// Back on Automatic, the resolution a fixed quality replaced returns. A
+// camera turned off stays off and comes back on at it.
+function restoreCameraQualityBeforeFixed() {
+  const saved = cameraQualityBeforeFixed;
+  if (!saved) return;
+  setCameraQualityBeforeFixed("");
+  lastCameraQuality = saved;
+  if (selectedCameraQuality === "off" || selectedCameraQuality === saved) return;
+  selectedCameraQuality = saved;
+  if (cameraQuality) cameraQuality.value = saved;
+  writeStoredValue("meeting.cameraQuality", saved);
+}
+
+// Resolution "Off" is saved across meetings, so the camera button turns the
+// camera on at the last resolution instead of refusing over a setting the
+// participant may not remember choosing.
+function leaveCameraResolutionOff() {
+  if (selectedCameraQuality !== "off") return;
+  selectedCameraQuality = lastCameraQuality;
+  if (cameraQuality) cameraQuality.value = lastCameraQuality;
+  writeStoredValue("meeting.cameraQuality", lastCameraQuality);
+  if (usesCustomLimits(profile.value)) adaptationLevel = activeLadder().length - 1;
+  refreshCameraConstraints();
+  showToast(`Camera resolution set to ${lastCameraQuality}`);
 }
 
 // The Settings selects show the stored ceilings; options above the server's
@@ -8578,7 +8717,11 @@ receiveQualitySelect?.addEventListener("change", () => {
 cameraQuality?.addEventListener("change", async () => {
   const value = cameraQualityOptions.includes(cameraQuality.value) ? cameraQuality.value : "360p";
   selectedCameraQuality = value;
-  if (value !== "off") lastCameraQuality = value;
+  if (value !== "off") {
+    lastCameraQuality = value;
+    // A resolution chosen by hand is the one Automatic keeps.
+    setCameraQualityBeforeFixed("");
+  }
   if (usesCustomLimits(profile.value)) adaptationLevel = activeLadder().length - 1;
   refreshCameraConstraints();
   writeStoredValue("meeting.cameraQuality", value);
@@ -9096,7 +9239,8 @@ function updateScreenShareUI() {
   screen.hidden = !screenCaptureSupported;
   screen.disabled = !screenShareEnabled || !screenCaptureSupported || ownedByOther || Boolean(audioOnly?.checked);
   screen.setAttribute("aria-pressed", String(Boolean(screenStream)));
-  const screenLabel = ownedByOther ? "In use" : screenStream ? "Stop sharing" : "Share screen";
+  const screenLabel = ownedByOther ? "In use" : screenStream ? "Stop sharing"
+    : audioOnly?.checked && screenShareEnabled ? "Share screen: off while Protect audio is on" : "Share screen";
   updateControlLabel(screen, screenLabel);
   if (mobileScreen) {
     mobileScreen.hidden = screen.hidden;
@@ -9557,14 +9701,18 @@ camera.addEventListener("click", async (event) => {
   const cameraOn = camera.getAttribute("aria-pressed") === "true";
   const requestedTarget = !(cameraRequestedTarget ?? cameraOn);
   if (requestedTarget && audioOnly?.checked) {
-    showToast("Turn off Protect audio before enabling the camera");
+    showActionToast("Protect audio is on, so your camera stays off.", "Turn off and start camera", () => {
+      if (meeting.hidden || !peer) return;
+      if (audioOnly.checked) {
+        audioOnly.checked = false;
+        audioOnly.dispatchEvent(new Event("change"));
+      }
+      leaveCameraResolutionOff();
+      void requestCameraState(true);
+    }, camera);
     return;
   }
-  if (requestedTarget && selectedCameraQuality === "off") {
-    cameraQuality?.focus();
-    showToast("Choose a camera quality before turning the camera on");
-    return;
-  }
+  if (requestedTarget) leaveCameraResolutionOff();
   await requestCameraState(requestedTarget, {
     force: requestedTarget && videoSuspendedAutomatically
   });
