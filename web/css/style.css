@@ -279,8 +279,9 @@ input:hover, select:hover { border-color: var(--primary); }
   align-content: center;
 }
 .button-secondary:hover { background: #d4e9f6; }
-.status-message { min-height: 1.35rem; margin: .7rem 0 0; color: var(--danger); font-size: .82rem; line-height: 1.45; }
+.status-message { min-height: 1.35rem; margin: .7rem 0 0; color: var(--text); font-size: .82rem; line-height: 1.45; }
 .status-message[data-level="warning"] { color: var(--warning); }
+.status-message[data-level="error"] { color: var(--danger); }
 .form-note { display: block; margin: .75rem 0 0; line-height: 1.45; }
 .device-test {
   margin-top: 1.25rem;
@@ -502,7 +503,8 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-video video[hidden] { display: none; }
 .participant-avatar { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: linear-gradient(var(--avatar-angle, 135deg), #7c3aed, #ec4899); font-size: 48px; font-weight: 700; letter-spacing: .02em; }
 .participant-avatar[hidden] { display: none; }
-.participant-tile[data-camera="on"]:not([data-video-stalled="true"]) .participant-avatar { display: none; }
+/* Keyed on receive-video so an unreceived camera (incoming video off, no live track yet) keeps its avatar instead of a blank box. */
+.participant-tile[data-camera="on"][data-receive-video="true"]:not([data-video-stalled="true"]) .participant-avatar { display: none; }
 /* A stalled camera keeps decoding (the element is never paused or display:none'd); only its pixels are hidden so the avatar shows. */
 .participant-tile[data-video-stalled="true"] .camera-video { visibility: hidden; }
 .participant-video::after { content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none; background: linear-gradient(to top, rgba(0,0,0,.72), transparent 34%); }
@@ -520,7 +522,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-tile[data-quality="good"] .participant-quality { background: #22c55e; }
 .participant-tile[data-quality="degraded"] .participant-quality { background: #facc15; }
 .participant-tile[data-quality="poor"] .participant-quality { background: #ef4444; }
-.toast-region { position: absolute; inset-inline-start: 16px; inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 16px); z-index: 5; display: grid; width: max-content; max-width: min(420px, calc(100vw - 32px)); gap: 8px; pointer-events: none; }
+.toast-region { position: absolute; inset-inline-start: 16px; inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 16px); z-index: 5; display: grid; grid-template-columns: minmax(0, max-content); width: max-content; max-width: min(420px, calc(100vw - 32px)); gap: 8px; pointer-events: none; }
 .toast { box-sizing: border-box; width: max-content; min-width: min(280px, 100%); max-width: 100%; padding: 12px 16px; color: var(--lm-text); background: var(--lm-surface-active); border: 1px solid var(--lm-border); border-inline-start: 3px solid var(--lm-accent); border-radius: var(--lm-r-md); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; box-shadow: 0 12px 32px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.05); }
 .toast--warning { color: var(--lm-warning); border-color: var(--lm-warning); border-inline-start-color: var(--lm-warning); }
 .toast.toast--muted-speech {
@@ -705,7 +707,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
   font-size: 12px;
   transform: translateX(-50%);
 }
-.status-message { color: var(--lm-text-dim); font-size: 11px; }
+.meeting-shell .status-message { color: var(--lm-text-dim); font-size: 11px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
 @media (max-width: 900px) {
@@ -816,6 +818,12 @@ html:has(.meeting-shell:not([hidden])) #root {
   display: grid;
   gap: 12px;
   width: min(360px, calc(100% - 32px));
+  /* Ends above the tallest toolbar row, so on a landscape phone Retry and
+     Meeting controls scroll into reach instead of sitting off screen. */
+  max-height: calc(100vh - 52px - 84px - 12px);
+  max-height: calc(100dvh - 52px - 84px - 12px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px;
   color: var(--lm-text);
   background: var(--lm-surface);
@@ -873,7 +881,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 .meeting-alert[data-level="poor"] { color: var(--lm-danger); border-color: rgba(239, 102, 109, .35); }
 /* The path-fallback banner carries buttons, so it sits below the meeting
    alert pill as a rounded row instead of reusing its single-line shape. */
-.path-fallback-banner { inset-block-start: 56px; border-radius: 12px; }
+.path-fallback-banner { border-radius: 12px; }
 .path-fallback-banner:not([hidden]) { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 2px 12px; }
 .path-fallback-banner .text-button { color: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
 
@@ -893,6 +901,28 @@ html:has(.meeting-shell:not([hidden])) #root {
   line-height: 1.35;
   text-align: center;
   transform: translateX(-50%);
+}
+/* The stage banners stack in one column instead of at fixed offsets, which
+   overlapped (a wrapped alert covered the fallback buttons on phones). Only
+   the banners themselves take clicks. */
+.stage-banners {
+  position: absolute;
+  inset-block-start: 14px;
+  inset-inline: 16px;
+  /* Under the connection popover, which shares --lm-z-popover and precedes the stage in the DOM. */
+  z-index: calc(var(--lm-z-popover, 1100) - 1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.stage-banners > .meeting-alert,
+.stage-banners > .meeting-status {
+  position: static;
+  max-width: min(460px, 100%);
+  transform: none;
+  pointer-events: auto;
 }
 
 .participant-grid {
@@ -1270,8 +1300,6 @@ button.control-button:disabled { color: #77808c; background: transparent; border
 @media (max-height: 520px) and (orientation: landscape) {
   .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 64px; }
   .meeting-header { min-height: 48px; }
-  .meeting-sidebar { inset-block-start: 48px; inset-block-end: 64px; }
-  .sidebar-backdrop { inset-block-start: 48px; inset-block-end: 64px; }
   .controls { min-height: 64px; padding-block: 4px; }
   .control-button { height: 48px; }
 }
@@ -1492,15 +1520,22 @@ html:has(.meeting-shell:not([hidden])) #root {
   border-radius: var(--lm-radius-sm);
   backdrop-filter: none;
 }
+/* Long names wrap at spaces and stop at two lines, so a small tile never
+   stacks name fragments over the avatar or past the tile's top edge. */
 .participant-name {
+  display: -webkit-box;
   min-width: 0;
   max-width: 100%;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  overflow-wrap: break-word;
   color: var(--lm-text);
   font-size: 13px;
   line-height: 1.25;
   text-shadow: 0 1px 2px rgba(0, 0, 0, .45);
   white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 .participant-you { flex: 0 0 auto; color: var(--lm-text-muted); font-size: 10px; font-weight: 700; }
 .participant-you::before { margin-inline-end: 4px; color: var(--lm-text-subtle); content: "·"; }
@@ -2001,11 +2036,16 @@ button.control-button:disabled { color: var(--lm-text-subtle); background: trans
 @media (max-height: 520px) and (orientation: landscape) {
   .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 64px; }
   .meeting-header { min-height: 48px; }
-  .meeting-sidebar { inset-block-start: 48px; inset-block-end: 64px; }
-  .sidebar-backdrop { inset-block-start: 48px; inset-block-end: 64px; }
   .meeting-toolbar,
   .controls { min-height: 64px; padding-block: 4px; }
   .control-button { height: 48px; }
+}
+
+/* Above 900px the sidebar is an in-flow rail, so these overlay insets would
+   shift it down instead of placing it. */
+@media (max-width: 900px) and (max-height: 520px) and (orientation: landscape) {
+  .meeting-sidebar { inset-block-start: 48px; inset-block-end: 64px; }
+  .sidebar-backdrop { inset-block-start: 48px; inset-block-end: 64px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3211,18 +3251,33 @@ body { overflow-x: hidden; }
   background: #1a222c;
 }
 
+/* The avatar scales with its tile, not the viewport: a short landscape tile
+   must fit it between the top status chip and the bottom name tag. */
+.participant-video { container: tile / size; }
+.participant-avatar { --avatar-size: clamp(40px, 45cqmin, 132px); }
+@container tile (max-height: 169px) {
+  /* Fit between the 38px status chip band and the 47px name tag band. */
+  .participant-avatar { --avatar-size: clamp(40px, min(45cqmin, 100cqh - 94px), 132px); --avatar-top: calc(50% - 4px); }
+}
+@container tile (max-height: 135px) {
+  /* Too short for the chip: the avatar already says the camera is off. */
+  .participant-tile[data-camera="off"][data-connection="connected"] .participant-state { display: none; }
+  .participant-tile[data-camera="off"][data-connection="connected"] .participant-avatar { --avatar-size: clamp(40px, 45cqmin, 132px); --avatar-top: calc(50% - 23px); }
+}
+
 .participant-tile[data-camera="off"] .participant-avatar,
 .participant-tile[data-camera="paused"] .participant-avatar,
+.participant-tile[data-camera="on"]:not([data-receive-video="true"]) .participant-avatar,
 .participant-tile[data-video-stalled="true"] .participant-avatar {
-  inset: 50% auto auto 50%;
-  width: clamp(72px, 13vw, 132px);
-  height: clamp(72px, 13vw, 132px);
+  inset: var(--avatar-top, 50%) auto auto 50%;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
   color: #eef4fb;
   background: #30445d;
   border: 1px solid rgba(255, 255, 255, .18);
   border-radius: 50%;
   box-shadow: 0 12px 28px rgba(0, 0, 0, .22), inset 0 1px 0 rgba(255, 255, 255, .12);
-  font-size: clamp(24px, 4vw, 48px);
+  font-size: calc(var(--avatar-size) * .33);
   letter-spacing: .04em;
   transform: translate(-50%, -50%);
 }
@@ -4741,21 +4796,12 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-toolbar #chat { display: inline-flex; }
 }
 
-/* With a side rail open, a 901-1023px window leaves the toolbar too little room
-   for the full button row (it first fits at about 1014px). Drop the controls
-   that More's quick actions repeat, and show those quick actions here as on
-   tablets. */
-@media (min-width: 901px) and (max-width: 1023px) {
-  .meeting-shell.has-rail .meeting-toolbar #screen,
-  .meeting-shell.has-rail .meeting-toolbar #receive-video,
-  .meeting-shell.has-rail .meeting-toolbar #fullscreen { display: none; }
-  .meeting-shell.has-rail .mobile-more-actions { display: block; padding-block: 16px; border-block-end: 1px solid var(--lm-border); }
-  .meeting-shell.has-rail .mobile-more-actions h3 { margin: 0 0 10px; color: var(--lm-text); font-size: 12px; }
-  .meeting-shell.has-rail .more-action-list { display: grid; gap: 6px; }
-  .meeting-shell.has-rail .more-action { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-height: 44px; padding: 0 12px; color: var(--lm-text); background: var(--lm-surface-hover); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); font-size: 12px; }
-  .meeting-shell.has-rail .more-action:hover { background: var(--lm-surface-active); border-color: var(--lm-accent); }
-  .meeting-shell.has-rail .more-action[aria-pressed="false"] { color: var(--lm-warning); }
-  .meeting-shell.has-rail .meeting-sidebar:has(#people-section:not([hidden])) .mobile-more-actions { display: none; }
+/* The toolbar row spans the whole window and a side rail ends above it, so
+   opening chat or people does not slide the buttons out from under the
+   pointer (the old spot of Chat used to land on Incoming video). The full
+   button row fits in the full width, so no control is dropped for the rail. */
+@media (min-width: 901px) {
+  .meeting-shell { grid-template-areas: "header header" "stage rail" "bar bar"; }
 }
 
 @media (max-width: 700px) {
@@ -4849,6 +4895,14 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 }
 @media (min-width: 701px) and (max-width: 900px) {
   .meeting-shell { grid-template-rows: 52px minmax(0, 1fr) 76px; }
+}
+/* Landscape phones keep the compact rows the sidebar insets assume; the
+   60px dock still fits the 64px bar row. */
+@media (min-width: 701px) and (max-height: 520px) and (orientation: landscape) {
+  .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 64px; }
+}
+@media (min-width: 701px) and (max-width: 900px) and (max-height: 520px) and (orientation: landscape) {
+  .chat-rail { inset-block-start: 48px; inset-block-end: 64px; }
 }
 
 /* Phones: a 44px single-line header ("Room · 2 participants") with a smaller
@@ -4975,6 +5029,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
     z-index: 2;
     box-shadow: 0 0 0 6px var(--surface), 0 10px 28px rgba(0, 0, 0, .45);
   }
+  .public-page #status { scroll-margin-block-end: max(.75rem, env(safe-area-inset-bottom)); }
 }
 
 /* Meeting-ended screen on phones: Rejoin and Return home stacked full width,
