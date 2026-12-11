@@ -1,6 +1,6 @@
 diff -ruN a/agent.go b/agent.go
---- a/agent.go	2026-12-12 01:09:45.927647964 +0330
-+++ b/agent.go	2026-12-12 01:09:45.681912157 +0330
+--- a/agent.go	2026-12-12 02:24:59.872050716 +0330
++++ b/agent.go	2026-12-12 02:24:59.608632955 +0330
 @@ -129,6 +129,23 @@
  
  	selectedPair atomic.Value // *CandidatePair
@@ -192,7 +192,7 @@ diff -ruN a/agent.go b/agent.go
  		a.setSelector()
 diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 --- a/backup_keepalive.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive.go	2026-12-12 01:09:45.682023134 +0330
++++ b/backup_keepalive.go	2026-12-12 02:24:59.608753620 +0330
 @@ -0,0 +1,264 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -460,7 +460,7 @@ diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 +}
 diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 --- a/backup_keepalive_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive_test.go	2026-12-12 01:09:45.682047099 +0330
++++ b/backup_keepalive_test.go	2026-12-12 02:24:59.608773898 +0330
 @@ -0,0 +1,425 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -889,7 +889,7 @@ diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 +}
 diff -ruN a/controlling_failover.go b/controlling_failover.go
 --- a/controlling_failover.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover.go	2026-12-12 01:09:45.682247364 +0330
++++ b/controlling_failover.go	2026-12-12 02:24:59.608960367 +0330
 @@ -0,0 +1,344 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1237,7 +1237,7 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +}
 diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 --- a/controlling_failover_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover_test.go	2026-12-12 01:09:45.682270407 +0330
++++ b/controlling_failover_test.go	2026-12-12 02:24:59.608982990 +0330
 @@ -0,0 +1,846 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2085,9 +2085,212 @@ diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 +		t.Fatalf("selected %v after the response, want the revived relay pair", u.selected())
 +	}
 +}
+diff -ruN a/controlling_nomination.go b/controlling_nomination.go
+--- a/controlling_nomination.go	1970-01-01 03:30:00.000000000 +0330
++++ b/controlling_nomination.go	2026-12-12 02:24:59.609854330 +0330
+@@ -0,0 +1,69 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++package ice
++
++import "time"
++
++// Before a pair is selected, a controlling agent upstream nominates the best
++// pair that has answered a check and then only re-sends USE-CANDIDATE on
++// that one pair, every check interval, until it answers. It never gives the
++// nomination up and stops checking every other pair. When the nominated
++// pair's path died between its first answer and the answer to the
++// USE-CANDIDATE (a direct path that polices STUN, where a fresh flow works
++// for a moment; with ice_acceptance.go a direct pair is nominated right
++// after its first answer), nothing was ever selected: pairs still Waiting,
++// or added later by a trickled or peer-reflexive candidate, got no checks,
++// and controlling_failover.go acts only on a selected pair. The downlink had
++// no path until the agent failed, 30 s later, while the browser, whose own
++// checks were still answered, saw a working connection and did not restart.
++//
++// The patch keeps checking the other pairs while a nomination is pending
++// (ContactCandidates in selection.go), and gives the nomination up when the
++// nominated pair has not answered for as long as pingAllCandidates checks a
++// pair before it marks it Failed, counted from its first USE-CANDIDATE or
++// from a later answer to an earlier check: the pair is marked Failed and the
++// same tick then nominates the best pair that has answered, if any. A browser check on
++// the given-up pair puts it back in Waiting (HandleBindingRequest), so it is
++// checked again and can be nominated again once it answers. Nothing changes
++// once a pair is selected, and the acceptance waits still apply to the next
++// nomination.
++
++// nominationAnswerTimeout is how long a nominated pair may leave its
++// USE-CANDIDATE checks unanswered before the nomination is given up: as long
++// as pingAllCandidates gives an unanswered pair (about 1.6 s with the
++// defaults).
++func (a *Agent) nominationAnswerTimeout() time.Duration {
++	return time.Duration(int64(a.maxBindingRequests)+1) * a.checkInterval
++}
++
++// dropUnansweredNomination (agent loop) gives up the pending nomination when
++// the nominated pair has answered nothing for nominationAnswerTimeout since
++// its first USE-CANDIDATE, or since a later answer to an earlier check. It
++// runs before ContactCandidates picks a branch, so the same call nominates
++// the next pair. Only before a pair is selected: the answer to a
++// USE-CANDIDATE selects the pair.
++func (s *controllingSelector) dropUnansweredNomination() {
++	pair := s.nominatedPair
++	if pair == nil || s.agent.getSelectedPair() != nil {
++		return
++	}
++	now := time.Now()
++	if s.nominatedAt.IsZero() {
++		s.nominatedAt = now // nominated by a path that set no time: start counting now
++
++		return
++	}
++	since := s.nominatedAt
++	if last := pair.LastResponseReceivedAt(); last.After(since) {
++		since = last // a late answer to an earlier check: the path still works
++	}
++	if now.Sub(since) < s.agent.nominationAnswerTimeout() {
++		return
++	}
++	s.log.Infof("Nominated pair %s left USE-CANDIDATE unanswered for %s; nominating another pair",
++		pair, now.Sub(s.nominatedAt))
++	pair.state = CandidatePairStateFailed
++	pair.nominated = false
++	s.nominatedPair = nil
++	s.nominatedAt = time.Time{}
++}
+diff -ruN a/controlling_nomination_test.go b/controlling_nomination_test.go
+--- a/controlling_nomination_test.go	1970-01-01 03:30:00.000000000 +0330
++++ b/controlling_nomination_test.go	2026-12-12 02:24:59.609869278 +0330
+@@ -0,0 +1,126 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++//go:build !js
++
++package ice
++
++// Guards for controlling_nomination.go: a controlling agent with no selected
++// pair gives up a nomination that goes unanswered and keeps checking the
++// other pairs meanwhile.
++
++import (
++	"testing"
++	"time"
++
++	"github.com/pion/stun/v4"
++)
++
++// newCNUnit is newCFUnit with no pair selected yet and the acceptance waits
++// over, as in the checks after a restart the SFU offered.
++func newCNUnit(t *testing.T) *cfUnit {
++	t.Helper()
++	u := newCFUnit(t)
++	legacyTestOnLoop(t, u.agent, func() {
++		u.agent.setSelectedPair(nil)
++		u.sel.startTime = time.Now().Add(-time.Minute)
++	})
++
++	return u
++}
++
++// The pion side of a direct path answered its first check, so the
++// controlling agent nominated it, and then its USE-CANDIDATE checks go
++// unanswered (the path died). Within the timeout the nomination stands;
++// after it the pair is given up and the relay pair, which answered, is
++// nominated and selected.
++func TestControllingNominationGivesUpUnansweredPair(t *testing.T) {
++	u := newCNUnit(t)
++	legacyTestOnLoop(t, u.agent, func() { u.sel.ContactCandidates() })
++	if cfReadUseCandidate(t, u.directPeer, time.Second) == nil {
++		t.Fatal("precondition: the direct pair was not nominated")
++	}
++
++	legacyTestOnLoop(t, u.agent, func() {
++		// Restart the count so a slow run (-race, a loaded machine) cannot
++		// let the timeout pass between the two calls.
++		u.sel.nominatedAt = time.Now()
++		u.sel.ContactCandidates()
++	})
++	if cfReadUseCandidate(t, u.directPeer, time.Second) == nil {
++		t.Fatal("the nomination was not repeated within the timeout")
++	}
++	if cfReadUseCandidate(t, u.relayPeer, 50*time.Millisecond) != nil {
++		t.Fatal("nominated the relay pair while the direct pair's nomination was still within the timeout")
++	}
++
++	var state CandidatePairState
++	var nominated bool
++	legacyTestOnLoop(t, u.agent, func() {
++		// The timeout ran out: nominated that long ago, last answered before.
++		timeout := u.agent.nominationAnswerTimeout()
++		u.sel.nominatedAt = time.Now().Add(-timeout)
++		cfAge(u.direct, timeout+time.Millisecond, -1)
++		u.sel.ContactCandidates()
++		state, nominated = u.direct.state, u.direct.nominated
++	})
++	if state != CandidatePairStateFailed || nominated {
++		t.Fatalf("given-up direct pair: state %s, nominated %v; want failed, not nominated", state, nominated)
++	}
++	req := cfReadUseCandidate(t, u.relayPeer, time.Second)
++	if req == nil {
++		t.Fatal("the relay pair was not nominated after the direct pair's nomination went unanswered")
++	}
++	u.respond(t, req, u.remoteRelay)
++	if !u.waitSelected(u.relay) {
++		t.Fatalf("selected %v, want the relay pair", u.selected())
++	}
++}
++
++// A candidate trickled while a nomination is pending gets checked, so it is
++// there to be nominated if the pending nomination is given up.
++func TestControllingNominationKeepsCheckingNewPairs(t *testing.T) {
++	u := newCNUnit(t)
++	legacyTestOnLoop(t, u.agent, func() { u.sel.ContactCandidates() })
++	if cfReadUseCandidate(t, u.directPeer, time.Second) == nil {
++		t.Fatal("precondition: the direct pair was not nominated")
++	}
++
++	added, addedPeer := followTestRemote(t, true)
++	legacyTestOnLoop(t, u.agent, func() {
++		u.sel.nominatedAt = time.Now() // the nomination still stands however slow the run
++		u.agent.addRemoteCandidate(added)
++		u.sel.ContactCandidates()
++	})
++	req, _ := followTestReadCheck(addedPeer, time.Second)
++	if req == nil {
++		t.Fatal("the pair added while the nomination was pending got no check")
++	}
++	if req.Contains(stun.AttrUseCandidate) {
++		t.Fatal("the added pair was nominated before it answered")
++	}
++	if cfReadUseCandidate(t, u.directPeer, time.Second) == nil {
++		t.Fatal("the pending nomination was not repeated")
++	}
++}
++
++// Over the wire, with the agent's own ticker: pion's USE-CANDIDATE checks on
++// the direct path are lost while its plain checks were answered. The agent
++// must move on to the relay pair and select it instead of nominating the
++// direct pair until it fails.
++func TestControllingNominationWireMovesOnFromUnansweredPair(t *testing.T) {
++	relayWait := 100 * time.Millisecond
++	browser, _ := newWireSetupOptions(t, 100*time.Millisecond, true, wireSetupOptions{
++		relayAcceptanceMinWait: &relayWait,
++		beforeChecks:           func(b *wireBrowser) { b.direct.noAnswerUC.Store(true) },
++	})
++
++	took := wireWaitFor(t, 3*time.Second, "relay pair selected",
++		func() bool { return browser.selectedPath() == browser.relay })
++	t.Logf("relay pair selected %v after the checks started", took)
++	if browser.direct.gotUseCand.Load() == 0 {
++		t.Fatal("precondition: the direct pair was never nominated")
++	}
++	if state := browser.pairState(browser.direct); state != CandidatePairStateFailed {
++		t.Fatalf("direct pair %s, want failed", state)
++	}
++}
 diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 --- a/duplicate_local_address_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/duplicate_local_address_test.go	2026-12-12 01:09:45.682300453 +0330
++++ b/duplicate_local_address_test.go	2026-12-12 02:24:59.609005712 +0330
 @@ -0,0 +1,143 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2234,7 +2437,7 @@ diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 +}
 diff -ruN a/legacy_pair.go b/legacy_pair.go
 --- a/legacy_pair.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair.go	2026-12-12 01:09:45.682709738 +0330
++++ b/legacy_pair.go	2026-12-12 02:24:59.609369463 +0330
 @@ -0,0 +1,225 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2463,7 +2666,7 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 +}
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair_test.go	2026-12-12 01:09:45.682729225 +0330
++++ b/legacy_pair_test.go	2026-12-12 02:24:59.609391845 +0330
 @@ -0,0 +1,487 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2953,8 +3156,8 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	}
 +}
 diff -ruN a/net.go b/net.go
---- a/net.go	2026-12-12 01:09:45.792503625 +0330
-+++ b/net.go	2026-12-12 01:09:45.682767356 +0330
+--- a/net.go	2026-12-12 02:24:59.732480881 +0330
++++ b/net.go	2026-12-12 02:24:59.609422682 +0330
 @@ -76,6 +76,14 @@
  		}
  	}
@@ -2983,7 +3186,7 @@ diff -ruN a/net.go b/net.go
  
 diff -ruN a/nomination_follow.go b/nomination_follow.go
 --- a/nomination_follow.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow.go	2026-12-12 01:09:45.682801370 +0330
++++ b/nomination_follow.go	2026-12-12 02:24:59.609454281 +0330
 @@ -0,0 +1,175 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3162,7 +3365,7 @@ diff -ruN a/nomination_follow.go b/nomination_follow.go
 +}
 diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 --- a/nomination_follow_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_test.go	2026-12-12 01:09:45.682819664 +0330
++++ b/nomination_follow_test.go	2026-12-12 02:24:59.609472465 +0330
 @@ -0,0 +1,415 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3581,8 +3784,8 @@ diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 +}
 diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 --- a/nomination_follow_wire_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_wire_test.go	2026-12-12 01:09:45.682844150 +0330
-@@ -0,0 +1,513 @@
++++ b/nomination_follow_wire_test.go	2026-12-12 02:24:59.609495469 +0330
+@@ -0,0 +1,515 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
 +//go:build !js
@@ -3618,6 +3821,7 @@ diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 +	dropIn     atomic.Bool // drop everything pion sends here (downlink dead)
 +	dropOut    atomic.Bool // browser stops sending here (uplink dead)
 +	noAnswer   atomic.Bool // browser keeps sending here but ignores pion's checks
++	noAnswerUC atomic.Bool // pion's USE-CANDIDATE checks here are lost (plain ones answered)
 +	media      atomic.Int64
 +	gotChecks  atomic.Int64
 +	gotUseCand atomic.Int64 // pion's checks with USE-CANDIDATE (pion controlling)
@@ -3688,7 +3892,8 @@ diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 +
 +				continue
 +			}
-+			if path.dropOut.Load() || path.noAnswer.Load() {
++			if path.dropOut.Load() || path.noAnswer.Load() ||
++				(path.noAnswerUC.Load() && msg.Contains(stun.AttrUseCandidate)) {
 +				continue
 +			}
 +			udp := from.(*net.UDPAddr) //nolint:forcetypeassert
@@ -4098,7 +4303,7 @@ diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 +}
 diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 --- a/remote_candidate_budget.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget.go	2026-12-12 01:09:45.682890035 +0330
++++ b/remote_candidate_budget.go	2026-12-12 02:24:59.609536676 +0330
 @@ -0,0 +1,77 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4179,7 +4384,7 @@ diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 +}
 diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 --- a/remote_candidate_budget_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget_test.go	2026-12-12 01:09:45.682908420 +0330
++++ b/remote_candidate_budget_test.go	2026-12-12 02:24:59.609553978 +0330
 @@ -0,0 +1,301 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4483,9 +4688,32 @@ diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 +	}
 +}
 diff -ruN a/selection.go b/selection.go
---- a/selection.go	2026-12-12 01:09:45.761162880 +0330
-+++ b/selection.go	2026-12-12 01:09:45.682960247 +0330
-@@ -68,6 +68,9 @@
+--- a/selection.go	2026-12-12 02:24:59.698077297 +0330
++++ b/selection.go	2026-12-12 02:24:59.609601958 +0330
+@@ -29,12 +29,14 @@
+ 	startTime     time.Time
+ 	agent         *Agent
+ 	nominatedPair *CandidatePair
++	nominatedAt   time.Time // SlowMeet patch: see controlling_nomination.go
+ 	log           logging.LeveledLogger
+ }
+ 
+ func (s *controllingSelector) Start() {
+ 	s.startTime = time.Now()
+ 	s.nominatedPair = nil
++	s.nominatedAt = time.Time{} // SlowMeet patch
+ }
+ 
+ func (s *controllingSelector) isNominatable(c Candidate) bool {
+@@ -55,6 +57,7 @@
+ }
+ 
+ func (s *controllingSelector) ContactCandidates() {
++	s.dropUnansweredNomination() // SlowMeet patch: see controlling_nomination.go
+ 	switch {
+ 	case s.agent.getSelectedPair() != nil:
+ 		if s.agent.validateSelectedPair() {
+@@ -68,15 +71,23 @@
  			}
  
  			s.checkForAutomaticRenomination()
@@ -4495,7 +4723,21 @@ diff -ruN a/selection.go b/selection.go
  		}
  	case s.nominatedPair != nil:
  		s.nominatePair(s.nominatedPair)
-@@ -120,10 +123,23 @@
++		// SlowMeet patch: the other pairs keep being checked while the
++		// nomination is unanswered, so there is a pair to nominate next if it
++		// never is. See controlling_nomination.go.
++		s.agent.pingAllCandidates()
+ 	default:
+ 		p := s.agent.getBestValidCandidatePair()
+ 		if p != nil && s.isNominatable(p.Local) && s.isNominatable(p.Remote) {
+ 			s.log.Tracef("Nominatable pair found, nominating (%s, %s)", p.Local, p.Remote)
+ 			p.nominated = true
+ 			s.nominatedPair = p
++			s.nominatedAt = time.Now() // SlowMeet patch
+ 			s.nominatePair(p)
+ 
+ 			return
+@@ -120,10 +131,23 @@
  	if pair == nil {
  		pair = s.agent.addPair(local, remote)
  		pair.UpdateRequestReceived()
@@ -4519,7 +4761,15 @@ diff -ruN a/selection.go b/selection.go
  
  	if pair.state == CandidatePairStateSucceeded && s.nominatedPair == nil && s.agent.getSelectedPair() == nil {
  		bestPair := s.agent.getBestAvailableCandidatePair()
-@@ -209,6 +225,8 @@
+@@ -136,6 +160,7 @@
+ 				pair.Remote,
+ 			)
+ 			s.nominatedPair = pair
++			s.nominatedAt = time.Now() // SlowMeet patch
+ 			s.nominatePair(pair)
+ 		}
+ 	}
+@@ -209,6 +234,8 @@
  			s.agent.setSelectedPair(pair)
  		} else if selectedPair == nil {
  			s.agent.setSelectedPair(pair)
@@ -4528,7 +4778,7 @@ diff -ruN a/selection.go b/selection.go
  		}
  	}
  
-@@ -352,8 +370,18 @@
+@@ -352,8 +379,18 @@
  
  	// Standard ICE nomination without renomination - apply priority rules
  	// Only switch if we don't check priority, OR new pair has strictly higher priority
@@ -4549,7 +4799,7 @@ diff -ruN a/selection.go b/selection.go
  }
  
  func (s *controlledSelector) ContactCandidates() {
-@@ -361,6 +389,7 @@
+@@ -361,6 +398,7 @@
  		if s.agent.validateSelectedPair() {
  			s.log.Trace("Checking keepalive")
  			s.agent.checkKeepalive()
@@ -4557,7 +4807,7 @@ diff -ruN a/selection.go b/selection.go
  		}
  	} else {
  		s.agent.pingAllCandidates()
-@@ -432,9 +461,14 @@
+@@ -432,9 +470,14 @@
  	pair.state = CandidatePairStateSucceeded
  	s.log.Tracef("Found valid candidate pair: %s", pair)
  	if pair.nominateOnBindingSuccess {
@@ -4574,8 +4824,8 @@ diff -ruN a/selection.go b/selection.go
  		} else if selectedPair != pair {
  			s.log.Tracef("Ignore nominate new pair %s, already nominated pair %s", pair, selectedPair)
 diff -ruN a/transport.go b/transport.go
---- a/transport.go	2026-12-12 01:09:45.721097440 +0330
-+++ b/transport.go	2026-12-12 01:09:45.683098966 +0330
+--- a/transport.go	2026-12-12 02:24:59.651800312 +0330
++++ b/transport.go	2026-12-12 02:24:59.609732432 +0330
 @@ -156,6 +156,11 @@
  
  	pair := c.agent.getSelectedPair()
