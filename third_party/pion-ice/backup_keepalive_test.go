@@ -390,3 +390,36 @@ func TestBackupKeepalivePassOverWithFullBudget(t *testing.T) {
 		last = at
 	}
 }
+
+// A backup pair on the browser's peer-reflexive address is replaced when the
+// browser signals that address (RFC 8838 §11.4). The replacement keeps the
+// pair's place in the schedule: it is not checked again within the interval,
+// as a pair never checked would be, and no check goes to the removed
+// candidate.
+func TestBackupKeepaliveKeepsScheduleOfReplacedPeerReflexivePair(t *testing.T) {
+	log := &budgetTestLog{}
+	setup := newFollowTestSetup(t, &AgentConfig{LoggerFactory: log})
+	prflx, peer, srflx := followTestPrflx(t, setup)
+	legacyTestOnLoop(t, setup.agent, func() {
+		setup.direct.state = CandidatePairStateFailed // the browser's host address never answered
+		setup.agent.setSelectedPair(setup.relay)
+		setup.agent.maybeBackupKeepalive()
+	})
+	if req, _ := followTestReadCheck(peer, time.Second); req == nil {
+		t.Fatal("precondition: no backup check on the peer-reflexive pair")
+	}
+
+	replacement := followTestReplace(t, setup, prflx, srflx)
+	legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
+	if req, _ := followTestReadCheck(peer, 200*time.Millisecond); req != nil {
+		t.Fatal("the replaced pair was checked again within the interval, as a new pair")
+	}
+	backupTestAge(t, setup.agent, backupKeepaliveInterval)
+	legacyTestOnLoop(t, setup.agent, setup.agent.maybeBackupKeepalive)
+	if req, _ := followTestReadCheck(peer, time.Second); req == nil {
+		t.Fatalf("the replacement %v got no backup check after the interval", replacement)
+	}
+	if n := log.count("warn", "Failed to find pair"); n != 0 {
+		t.Fatalf("%d backup checks or answers on the removed peer-reflexive candidate", n)
+	}
+}

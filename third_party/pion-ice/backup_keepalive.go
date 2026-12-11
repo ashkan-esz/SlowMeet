@@ -76,6 +76,17 @@ type backupCheck struct {
 	unansweredSince time.Time // first backup check not answered since, or zero
 }
 
+// retarget moves oldPair's checks to newPair, which replaced it (agent.go,
+// retargetPatchPairHolders). Otherwise the replacement would count as a pair
+// never checked, and get a check at once, out of turn, while the old entry
+// still took a slot of the budget.
+func (s *backupKeepaliveState) retarget(oldPair, newPair *CandidatePair) {
+	if check, ok := s.checks[oldPair]; ok {
+		delete(s.checks, oldPair)
+		s.checks[newPair] = check
+	}
+}
+
 // tidy (agent loop) forgets answers that came, and drops entries that no
 // longer hold anything back: an answered check once it no longer holds a
 // slot of the budget, an unanswered one, which ends its pair's pass-over,

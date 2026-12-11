@@ -231,6 +231,25 @@ checks go out per 10 s per participant (a pair that takes another's turn on
 its path, or a path that pushes another out of the best three, waits for
 that budget, at most 10 s); lite agents send none.
 
+### Pairs replaced by a signaled candidate (changes 2, 3 and 6)
+
+With mDNS off, the browser's direct address often reaches the SFU first as a
+peer-reflexive candidate (from its check) and only later as a signaled
+server-reflexive one; after a network change the trickle can be seconds late,
+as the WebSocket reconnects too. Upstream then replaces every pair on the
+peer-reflexive candidate with a new pair object (RFC 8838 §11.4) and updates
+only its own holders of the old one. The patch's state held pairs too: the
+pair a failover left, the pair whose nominating check is in flight and the
+pairs being passed over (change 3), a remembered nomination (change 2) and
+the backup checks (change 6). Still holding the removed pair, the failback
+checked a candidate no longer in the checklist, whose answers were credited
+to the replacement, so it never moved back to the direct path; a remembered
+nomination verified the removed pair, so its switch was lost; and the backup
+keepalive took the replacement for a new pair. `replaceRemoteInPairs` now
+also calls `retargetPatchPairHolders`, which moves each of these to the
+replacement, keeping their times. The remembered nomination's timer reads
+the pairs from the state when it fires rather than capturing them.
+
 ### What guards the patch
 
 - `pion-ice/legacy_pair_test.go`, `pion-ice/nomination_follow_test.go`,
@@ -241,15 +260,18 @@ that budget, at most 10 s); lite agents send none.
   over UDP, TCP and TLS, the cap of three paths, rate, no nomination, a pair
   that appears later, a pair that never answered next to one that did,
   passing over a pair that stops answering, also with the budget full of
-  three paths), a
+  three paths, the schedule of a pair replaced
+  by a signaled candidate), a
   restart during a restart, inbound data on the legacy pair before any was
   cached, the drain, the release on close and on failure, the controlling
   failover (consent needed on both sides, the selected pair's grace period, a
   recovered whole-link stall, failback after the hold time, passing over a
   pair that does not answer, rate of checks, no flapping, media-only,
-  single-check and peer-reflexive triggers, Restart during a check), and
-  following, verifying, remembering and not flapping between nominations, the
-  last against a fake browser on real sockets whose paths are cut.
+  single-check and peer-reflexive triggers, Restart during a check, failback
+  to a peer-reflexive pair replaced by a signaled candidate), and following,
+  verifying, remembering (also across such a replacement) and not flapping
+  between nominations, the last against a fake browser on real sockets whose
+  paths are cut.
 - `pion-ice/remote_candidate_budget_test.go` (part of the patch) covers the
   signaled and peer-reflexive limits, repeated candidates, the fresh
   budget after a restart that keeps a legacy pair, and that refused remote
@@ -291,7 +313,9 @@ that budget, at most 10 s); lite agents send none.
    resolve any rejects (the `Agent` fields and the loop teardown in
    `NewAgent`, `updateConnectionState`, `handleRoleConflict`'s log line,
    `Restart`, `setSelectedPair`, `validateNonSTUNTraffic`,
-   `addRemoteCandidate`, `shouldAcceptRemoteCandidate` in `agent.go`; the
+   `addRemoteCandidate`, `shouldAcceptRemoteCandidate`,
+   `replaceRemoteInPairs` and the new `retargetPatchPairHolders` after
+   `retargetKnownPairHolders` in `agent.go`; the
    controlled selector's `shouldSwitchSelectedPair` and
    `HandleSuccessResponse`, and the controlling selector's
    `ContactCandidates`, `HandleBindingRequest` and `HandleSuccessResponse`,

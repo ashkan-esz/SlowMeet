@@ -48,8 +48,24 @@ import (
 type nominationFollowState struct {
 	pending         *CandidatePair
 	pendingSelected *CandidatePair
-	timerMu         sync.Mutex // guards timer
-	timer           *time.Timer
+	// seq numbers the remembered nominations, so a timer that fired for an
+	// earlier one does nothing. The timer compares this, not the pairs: a
+	// pair may be replaced by its signaled twin meanwhile (retarget).
+	seq     uint64
+	timerMu sync.Mutex // guards timer
+	timer   *time.Timer
+}
+
+// retarget moves the remembered nomination from oldPair to newPair, which
+// replaced it (agent.go, retargetPatchPairHolders), so the retry verifies
+// the pair in the checklist and its response follows the nomination.
+func (s *nominationFollowState) retarget(oldPair, newPair *CandidatePair) {
+	if s.pending == oldPair {
+		s.pending = newPair
+	}
+	if s.pendingSelected == oldPair {
+		s.pendingSelected = newPair
+	}
 }
 
 // pairConsentFresh reports whether a connectivity check on pair got a
@@ -116,6 +132,8 @@ func (a *Agent) verifyNomination(pair *CandidatePair) {
 func (a *Agent) rememberIgnoredNomination(pair, selected *CandidatePair, now time.Time) {
 	state := &a.nominationFollow
 	state.pending, state.pendingSelected = pair, selected
+	state.seq++
+	seq := state.seq
 	after := selected.LastResponseReceivedAt().Add(a.consentStaleAfter()).Sub(now) + 10*time.Millisecond
 
 	state.timerMu.Lock()
@@ -125,17 +143,20 @@ func (a *Agent) rememberIgnoredNomination(pair, selected *CandidatePair, now tim
 	}
 	state.timer = time.AfterFunc(after, func() {
 		// The timer fires off the agent loop; the decision must not.
-		_ = a.loop.Run(a.loop, func(context.Context) { a.retryIgnoredNomination(pair, selected) })
+		_ = a.loop.Run(a.loop, func(context.Context) { a.retryIgnoredNomination(seq) })
 	})
 }
 
-// retryIgnoredNomination (agent loop): if selected is still selected and has
-// stopped answering, verify the remembered nomination; its response follows.
-func (a *Agent) retryIgnoredNomination(pair, selected *CandidatePair) {
+// retryIgnoredNomination (agent loop): if the pair selected when nomination
+// seq was remembered is still selected and has stopped answering, verify the
+// remembered nomination; its response follows. The pairs are read from the
+// state, not captured by the timer, as either may have been replaced since.
+func (a *Agent) retryIgnoredNomination(seq uint64) {
 	state := &a.nominationFollow
-	if state.pending != pair || state.pendingSelected != selected {
-		return // replaced by a later nomination
+	if state.seq != seq || state.pending == nil {
+		return // replaced by a later nomination, or already retried
 	}
+	pair, selected := state.pending, state.pendingSelected
 	state.pending, state.pendingSelected = nil, nil
 	if a.getSelectedPair() != selected || a.pairConsentFresh(selected, time.Now()) {
 		return // already switched, restarted, or the selected pair answered again

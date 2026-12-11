@@ -1262,6 +1262,20 @@ func (a *Agent) retargetKnownPairHolders(oldPair, newPair *CandidatePair) {
 	}
 }
 
+// SlowMeet patch: retargetPatchPairHolders (agent loop) does for the patch's
+// own state what retargetKnownPairHolders does for upstream's. When a
+// signaled candidate replaces a peer-reflexive one, the pairs on it are new
+// objects, and state still holding the old ones acted on a pair that is no
+// longer in the checklist: the failback checked the removed candidate, whose
+// answers were credited to the replacement, so it never moved back; a
+// remembered nomination verified the old pair, so the switch was lost; and
+// the backup keepalive took the replacement for a new pair.
+func (a *Agent) retargetPatchPairHolders(oldPair, newPair *CandidatePair) {
+	a.controllingFailover.retarget(oldPair, newPair)
+	a.nominationFollow.retarget(oldPair, newPair)
+	a.backupKeepalive.retarget(oldPair, newPair)
+}
+
 func removeRedundantPrflxFromSet(set []Candidate, cand Candidate) ([]Candidate, []Candidate) {
 	var replacedPrflx []Candidate
 
@@ -1286,6 +1300,7 @@ func (a *Agent) replaceRemoteInPairs(oldRemote, newRemote Candidate) {
 			a.checklist[i] = replacement
 			a.pairsByID[replacement.id] = replacement
 			a.retargetKnownPairHolders(pair, replacement)
+			a.retargetPatchPairHolders(pair, replacement) // SlowMeet patch
 
 			if a.getSelectedPair() == pair {
 				a.setSelectedPair(replacement)

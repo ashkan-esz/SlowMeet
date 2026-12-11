@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/logging"
 	"github.com/pion/stun/v4"
 )
 
@@ -367,9 +368,19 @@ type cfUnit struct {
 
 func newCFUnit(t *testing.T) *cfUnit {
 	t.Helper()
+
+	return newCFUnitLogged(t, nil)
+}
+
+// newCFUnitLogged is newCFUnit with the agent logging to log (nil: the
+// default logger).
+func newCFUnitLogged(t *testing.T, log logging.LoggerFactory) *cfUnit {
+	t.Helper()
 	keepalive := 100 * time.Millisecond
 	check := 20 * time.Millisecond
-	setup := newFollowTestSetup(t, &AgentConfig{KeepaliveInterval: &keepalive, CheckInterval: &check})
+	setup := newFollowTestSetup(t, &AgentConfig{
+		KeepaliveInterval: &keepalive, CheckInterval: &check, LoggerFactory: log,
+	})
 	unit := &cfUnit{followTestSetup: setup, window: 2 * keepalive}
 	legacyTestOnLoop(t, setup.agent, func() {
 		setup.agent.isControlling.Store(true)
@@ -642,5 +653,48 @@ func TestControllingFailoverRestartDuringPendingCheck(t *testing.T) {
 	}
 	if pending != nil || probing != 0 {
 		t.Errorf("failover state of the old session kept after Restart: pending=%v probing=%d", pending, probing)
+	}
+}
+
+// The browser's direct address is first known from its checks (a
+// peer-reflexive pair) and is later signaled as server-reflexive, which
+// replaces the pair with a new object (RFC 8838 §11.4). When that happens
+// after a failover away from it, the failback still checks the direct path
+// and returns to it. Before, it kept checking the removed candidate, whose
+// answers were credited to the replacement, and never moved back.
+func TestControllingFailoverFailsBackToReplacedPeerReflexivePair(t *testing.T) {
+	log := &budgetTestLog{}
+	u := newCFUnitLogged(t, log)
+	prflx, peer, srflx := followTestPrflx(t, u.followTestSetup)
+	legacyTestOnLoop(t, u.agent, func() {
+		u.agent.setSelectedPair(prflx)
+		u.sel.failoverTo(u.relay, prflx) // the direct path died
+	})
+	if got := u.selected(); got != u.relay {
+		t.Fatalf("precondition: selected %v after the failover, want the relay pair", got)
+	}
+	replacement := followTestReplace(t, u.followTestSetup, prflx, srflx)
+
+	// The direct path is back: answer every failback check while the relay
+	// pair keeps its consent, until the hold time has passed several times.
+	var hold time.Duration
+	legacyTestOnLoop(t, u.agent, func() { hold = u.agent.failbackHold() })
+	checks := 0
+	for deadline := time.Now().Add(hold + 2*time.Second); time.Now().Before(deadline) && u.selected() != replacement; {
+		legacyTestOnLoop(t, u.agent, func() {
+			cfAge(u.relay, 0, 0)
+			u.sel.maybeFailback()
+		})
+		if req, from := followTestReadCheck(peer, 50*time.Millisecond); req != nil {
+			checks++
+			followTestAnswer(t, peer, req, from)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := u.selected(); got != replacement {
+		t.Fatalf("selected %v after %d answered failback checks, want the replaced direct pair", got, checks)
+	}
+	if n := log.count("warn", "Failed to find pair"); n != 0 {
+		t.Fatalf("%d failback checks or answers on the removed peer-reflexive candidate", n)
 	}
 }

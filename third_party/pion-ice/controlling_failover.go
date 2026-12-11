@@ -71,6 +71,22 @@ func (s *controllingFailoverState) resetFailback() {
 	s.failbackOKSince = time.Time{}
 }
 
+// retarget moves the state held for oldPair to newPair, which replaced it
+// (agent.go, retargetPatchPairHolders): the probe keeps its start time, so a
+// pass-over carries on, and the failback keeps the pair it left.
+func (s *controllingFailoverState) retarget(oldPair, newPair *CandidatePair) {
+	if s.pending == oldPair {
+		s.pending = newPair
+	}
+	if s.left == oldPair {
+		s.left = newPair
+	}
+	if since, ok := s.probing[oldPair]; ok {
+		delete(s.probing, oldPair)
+		s.probing[newPair] = since
+	}
+}
+
 // unanswered reports whether pair is passed over: it has been checked for
 // longer than window without a response since. It is passed over for one
 // more window and then gets checked again, as its path may have come back.
