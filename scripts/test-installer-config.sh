@@ -682,3 +682,77 @@ printf '%s\n' "$nginx_branch" | grep -q '^    write_nginx_acme_site$' \
     || fail 'the Nginx HTTPS branch no longer calls write_nginx_acme_site'
 printf '%s\n' "$nginx_branch" | grep -q '^    assert_nginx_domain_available$' \
     || fail 'the HTTP-only Nginx fresh install does not check for an existing vhost before writing its site'
+
+# An installation first made in Xray mode never got a certificate copy. An update
+# that finds Caddy in direct TLS mode without one must obtain it the way a fresh
+# install does (bootstrap site, certbot, copy) before the final site, whose tls
+# line needs those files, is activated. A certbot failure must stop the update
+# and must not leave a tls directive for missing files behind.
+# shellcheck disable=SC1090
+source <(sed -n '/^request_https_certificate() {/,/^}/p' "$INSTALLER")
+# shellcheck disable=SC1090
+source <(sed -n '/^install_proxy_certificate_copies() {/,/^}/p' "$INSTALLER")
+# shellcheck disable=SC1090
+source <(sed -n '/^obtain_direct_tls_certificate() {/,/^}/p' "$INSTALLER")
+
+# Each scenario runs in a subshell so its stubs of install, systemctl and certbot
+# do not reach the checks that follow.
+run_obtain_scenario() {
+    local certbot_status=$1 log_file=$2
+    (
+        proxy_mode=caddy
+        caddy_tls_mode=direct
+        domain=meet.example.com
+        CERT_LOG=$log_file
+        certbot() { printf 'certbot %s\n' "$*" >> "$CERT_LOG"; return "$certbot_status"; }
+        install() { printf 'install %s\n' "$*" >> "$CERT_LOG"; }
+        activate_caddy_site() { printf 'activate %s\n' "$1" >> "$CERT_LOG"; }
+        write_domain_file() { printf 'domain-file\n' >> "$CERT_LOG"; }
+        write_cert_hook() { printf 'cert-hook\n' >> "$CERT_LOG"; }
+        systemctl() { printf 'systemctl %s\n' "$*" >> "$CERT_LOG"; }
+        obtain_direct_tls_certificate
+    )
+}
+
+: > "$TEMP_DIR/obtain-ok.log"
+run_obtain_scenario 0 "$TEMP_DIR/obtain-ok.log" \
+    || fail 'an update with no direct-TLS certificate copies did not obtain them'
+bootstrap_line=$(grep -n -x 'activate bootstrap' "$TEMP_DIR/obtain-ok.log" | cut -d: -f1)
+certbot_line=$(grep -n -x 'certbot certonly --webroot --webroot-path /var/www/letsencrypt --non-interactive --agree-tos --register-unsafely-without-email --keep-until-expiring -d meet.example.com' "$TEMP_DIR/obtain-ok.log" | cut -d: -f1)
+[[ -n "$bootstrap_line" && -n "$certbot_line" && "$bootstrap_line" -lt "$certbot_line" ]] \
+    || fail 'the bootstrap site must serve the ACME challenge before certbot requests the certificate the way a fresh install does'
+assert_contains "$TEMP_DIR/obtain-ok.log" 'install -o root -g caddy -m 0640 /etc/letsencrypt/live/meet.example.com/fullchain.pem /etc/slowmeet/certs/fullchain.pem'
+assert_contains "$TEMP_DIR/obtain-ok.log" 'install -o root -g caddy -m 0640 /etc/letsencrypt/live/meet.example.com/privkey.pem /etc/slowmeet/certs/privkey.pem'
+assert_contains "$TEMP_DIR/obtain-ok.log" 'cert-hook'
+assert_contains "$TEMP_DIR/obtain-ok.log" 'systemctl enable --now certbot.timer'
+assert_not_contains "$TEMP_DIR/obtain-ok.log" 'activate final'
+
+: > "$TEMP_DIR/obtain-fail.log"
+if run_obtain_scenario 1 "$TEMP_DIR/obtain-fail.log" > "$TEMP_DIR/obtain-fail.out" 2>&1; then
+    fail 'a failed certbot request did not stop the update'
+fi
+assert_contains "$TEMP_DIR/obtain-fail.out" 'Could not obtain the HTTPS certificate for meet.example.com'
+assert_not_contains "$TEMP_DIR/obtain-fail.log" '/etc/letsencrypt/live/meet.example.com/'
+assert_not_contains "$TEMP_DIR/obtain-fail.log" 'activate final'
+assert_not_contains "$TEMP_DIR/obtain-fail.log" 'cert-hook'
+
+# The update must obtain the copies only when direct TLS needs them, and before
+# ensure_caddy_cert_access and the final activation read or reference them.
+update_body=$(sed -n '/^update_existing_install() {/,/^}/p' "$INSTALLER")
+grep -Fq 'if [[ "$caddy_tls_mode" == direct && ( ! -f "$CERT_DIR/fullchain.pem" || ! -f "$CERT_DIR/privkey.pem" ) ]]; then' <<<"$update_body" \
+    || fail 'an update must obtain the certificate only when direct TLS has no copies'
+obtain_line=$(grep -n -x '            obtain_direct_tls_certificate' <<<"$update_body" | head -n1 | cut -d: -f1 || true)
+cert_access_line=$(grep -n -x '        ensure_caddy_cert_access' <<<"$update_body" | head -n1 | cut -d: -f1 || true)
+[[ -n "$obtain_line" && -n "$cert_access_line" && "$obtain_line" -lt "$cert_access_line" ]] \
+    || fail 'an update must obtain missing direct-TLS certificate copies before Caddy is pointed at them'
+
+# The certbot request and the copy exist once each, shared by a fresh install
+# and the update path, rather than being written out twice.
+[[ $(grep -c 'certbot certonly' "$INSTALLER") == 1 ]] \
+    || fail 'the certbot request must exist once, shared by the fresh and update paths'
+grep -Fxq '    request_https_certificate' "$INSTALLER" \
+    || fail 'a fresh install no longer requests its certificate through request_https_certificate'
+grep -Fxq '    install_proxy_certificate_copies' "$INSTALLER" \
+    || fail 'a fresh install no longer copies its certificate through install_proxy_certificate_copies'
+
+printf 'Direct-TLS certificate update checks passed.\n'
