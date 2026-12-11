@@ -541,6 +541,31 @@ function placeRaiseHandForViewport() {
 placeRaiseHandForViewport();
 phoneToolbarQuery?.addEventListener?.("change", placeRaiseHandForViewport);
 
+// At 900 px and narrower the sidebar and chat rail cover the stage, so they
+// are modal dialogs that keep Tab inside. Wider, they are columns beside a
+// usable toolbar and must not trap focus away from Mic and Leave.
+const overlayRailQuery = typeof window.matchMedia === "function"
+  ? window.matchMedia("(max-width: 900px)") : undefined;
+function railsAreModal() {
+  return !overlayRailQuery || overlayRailQuery.matches;
+}
+function syncRailModality() {
+  const modal = railsAreModal();
+  for (const rail of [meetingSidebar, chatRail]) {
+    if (!rail) continue;
+    rail.setAttribute("role", modal ? "dialog" : "complementary");
+    if (modal) rail.setAttribute("aria-modal", "true");
+    else rail.removeAttribute("aria-modal");
+  }
+  for (const trigger of [participantsButton, more, mobilePeople]) {
+    if (!trigger) continue;
+    if (modal) trigger.setAttribute("aria-haspopup", "dialog");
+    else trigger.removeAttribute("aria-haspopup");
+  }
+}
+syncRailModality();
+overlayRailQuery?.addEventListener?.("change", syncRailModality);
+
 // Scratch collections reused by every layout pass so the per-pass tile lists
 // and pinned set are not reallocated on each speaker change.
 const pinnedFilmstripScratch = [];
@@ -1049,8 +1074,7 @@ function updateParticipantCount() {
   if (participantCount) participantCount.textContent = `${count} participant${count === 1 ? "" : "s"}`;
   if (participantCountBadge) {
     participantCountBadge.textContent = String(count);
-    updateControlLabel(participantsButton, meetingSidebar.getAttribute("aria-hidden") === "false"
-      ? "Close meeting controls" : "Open participants");
+    updateControlLabel(participantsButton, participantsButtonLabel());
   }
   renderPeopleList();
 }
@@ -1513,12 +1537,13 @@ participantMenu?.addEventListener("keydown", (event) => {
     closeParticipantMenu(true);
   } else if (event.key === "Tab") {
     closeParticipantMenu(false);
-  } else if (event.key.length === 1 && /\S/.test(event.key)) {
+  } else if (event.key.length === 1 && /\S/.test(event.key) && !(event.ctrlKey || event.metaKey || event.altKey)) {
+    // Letters here are type-ahead even without a match, never page shortcuts.
+    event.stopPropagation();
     const match = items.find((item) => item.textContent.trim().toLowerCase()
       .startsWith(event.key.toLowerCase()));
     if (match) {
       event.preventDefault();
-      event.stopPropagation();
       match.focus();
     }
   }
@@ -1714,10 +1739,39 @@ function positionReactionPicker() {
   reactionPicker.style.bottom = `${Math.max(8, window.innerHeight - trigger.top + 8)}px`;
 }
 
-function setChatEmojiPickerOpen(open) {
+function setChatEmojiPickerOpen(open, restoreFocus = true) {
   if (!chatEmojiPicker || !chatEmoji) return;
+  const hadFocus = chatEmojiPicker.contains(document.activeElement);
   chatEmojiPicker.hidden = !open;
   chatEmoji.setAttribute("aria-expanded", String(open));
+  if (open) chatEmojiPicker.querySelector("[data-emoji]")?.focus();
+  else if (restoreFocus && hadFocus) chatEmoji.focus();
+}
+
+// Both emoji pickers are role=menu: arrows move between items, Tab or focus
+// moving elsewhere closes them.
+function bindEmojiPickerKeys(picker, trigger, setOpen) {
+  if (!picker || !trigger) return;
+  picker.addEventListener("keydown", (event) => {
+    const items = [...picker.querySelectorAll("button")];
+    const currentIndex = items.indexOf(document.activeElement);
+    let next;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (currentIndex + 1) % items.length;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (currentIndex - 1 + items.length) % items.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    else if (event.key === "Tab") setOpen(false, false);
+    if (next === undefined) return;
+    event.preventDefault();
+    items[next]?.focus();
+  });
+  // A null relatedTarget is a click on something unfocusable; the pointerdown
+  // handler owns that case, and Safari blurs buttons it is clicking.
+  picker.addEventListener("focusout", (event) => {
+    const target = event.relatedTarget;
+    if (picker.hidden || !target || picker.contains(target) || trigger.contains(target)) return;
+    setOpen(false, false);
+  });
 }
 
 function insertChatEmoji(emoji) {
@@ -2024,10 +2078,18 @@ function setChatOpen(open, trigger = null, restoreFocus = true) {
     updateControlLabel(chatToggle, open ? "Close chat" : "Open chat");
   }
   if (open) {
+    const hadUnread = unreadMessages > 0;
     unreadMessages = 0;
     if (chatBadge) chatBadge.hidden = true;
     chatToggle?.classList.remove("has-unread");
     setTimeout(() => chatInput?.focus(), 0);
+    // A hidden rail cannot scroll, so messages that arrived while it was
+    // closed are caught up here once it is laid out again.
+    requestAnimationFrame(() => {
+      if (!chatMessages || chatRail.hidden) return;
+      if (chatPinnedToBottom) chatMessages.scrollTop = chatMessages.scrollHeight;
+      else if (hadUnread && newMessages) newMessages.hidden = false;
+    });
   }
 }
 
@@ -2087,8 +2149,11 @@ chatEmoji?.addEventListener("click", () => setChatEmojiPickerOpen(chatEmojiPicke
 chatEmojiPicker?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-emoji]");
   if (!button) return;
+  setChatEmojiPickerOpen(false, false);
   insertChatEmoji(button.dataset.emoji);
 });
+bindEmojiPickerKeys(reactionPicker, reactions, setReactionPickerOpen);
+bindEmojiPickerKeys(chatEmojiPicker, chatEmoji, setChatEmojiPickerOpen);
 connection?.addEventListener("click", () => {
   setConnectionPopoverOpen(connectionPopover?.hidden !== false, connection);
 });
@@ -2154,7 +2219,14 @@ newMessages?.addEventListener("click", () => {
   newMessages.hidden = true;
 });
 chatInput?.addEventListener("input", autoGrowChat);
+// An IME commits a candidate with Enter and cancels it with Escape; those keys
+// belong to the composition. Safari sends the committing keydown after
+// compositionend, with isComposing false but keyCode 229.
+function isImeKeyEvent(event) {
+  return event.isComposing || event.keyCode === 229;
+}
 chatInput?.addEventListener("keydown", (event) => {
+  if (isImeKeyEvent(event)) return;
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     chatForm?.requestSubmit();
@@ -2266,25 +2338,66 @@ mobileScreen?.addEventListener("click", () => screen?.click());
 fullscreenToggle?.addEventListener("click", toggleMeetingFullscreen);
 mobileFullscreenToggle?.addEventListener("click", toggleMeetingFullscreen);
 mobileReceiveVideo?.addEventListener("click", () => receiveVideo?.click());
+// Single-key shortcuts can be turned off (WCAG 2.1.4), for speech input or
+// stray key presses; Ctrl/Cmd+D still toggles the mic.
+const keyShortcutsSwitch = document.querySelector("#key-shortcuts");
+const singleKeyShortcutButtons = [[mic, "M", "Control+D Meta+D"], [camera, "V", ""], [chatToggle, "C", ""], [screen, "S", ""]];
+let singleKeyShortcutsEnabled = true;
+function applySingleKeyShortcuts(enabled) {
+  singleKeyShortcutsEnabled = enabled;
+  if (keyShortcutsSwitch) keyShortcutsSwitch.checked = enabled;
+  for (const [button, key, chords] of singleKeyShortcutButtons) {
+    if (!button) continue;
+    if (enabled) button.dataset.shortcut = key;
+    else delete button.dataset.shortcut;
+    const keys = [enabled ? key : "", chords].filter(Boolean).join(" ");
+    if (keys) button.setAttribute("aria-keyshortcuts", keys);
+    else button.removeAttribute("aria-keyshortcuts");
+  }
+}
+applySingleKeyShortcuts(readStoredValue("meeting.keyShortcuts") !== "false");
+keyShortcutsSwitch?.addEventListener("change", () => {
+  applySingleKeyShortcuts(keyShortcutsSwitch.checked);
+  writeStoredValue("meeting.keyShortcuts", String(keyShortcutsSwitch.checked));
+});
+// Pickers, menus and the chat log read letters and Space themselves.
+const keyOwningWidgets = "[role='combobox'], [role='listbox'], [role='menu'], [role='log']";
 document.addEventListener("keydown", (event) => {
   if (meeting.hidden) return;
+  if (isImeKeyEvent(event)) return;
   const isFormField = event.target.matches("input, textarea, select");
   if (event.key === "Escape") {
-    if (stageFocusParticipantID) {
-      clearStageFocus(true);
+    // One layer per press, topmost first.
+    if (chatEmojiPicker && !chatEmojiPicker.hidden) {
+      setChatEmojiPickerOpen(false);
+      return;
+    }
+    if (reactionPicker && !reactionPicker.hidden) {
+      setReactionPickerOpen(false);
+      return;
+    }
+    if (connectionPopover && !connectionPopover.hidden) {
+      setConnectionPopoverOpen(false);
+      return;
+    }
+    if (meetingViewState.openPanel !== "none" || meeting.classList.contains("sidebar-open") || (chatRail && !chatRail.hidden)) {
+      closeOpenPanel();
       return;
     }
     if (document.fullscreenElement === meeting) {
       document.exitFullscreen().catch(() => showToast("Could not exit full screen.", "warning"));
       return;
     }
-    if (connectionPopover && !connectionPopover.hidden) setConnectionPopoverOpen(false);
-    if (reactionPicker && !reactionPicker.hidden) setReactionPickerOpen(false);
-    if (chatEmojiPicker && !chatEmojiPicker.hidden) setChatEmojiPickerOpen(false);
-    closeOpenPanel();
+    if (stageFocusParticipantID) clearStageFocus(true);
     return;
   }
-  if (event.key === "Tab" && meeting.classList.contains("sidebar-open")) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {
+    // The chord works from the chat composer and settings fields too.
+    event.preventDefault();
+    mic.click();
+    return;
+  }
+  if (event.key === "Tab" && railsAreModal() && meeting.classList.contains("sidebar-open")) {
     const focusable = [...meetingSidebar.querySelectorAll("button, select, input, summary, textarea, [tabindex]")].filter((element) => !element.disabled && element.tabIndex >= 0 && element.offsetParent !== null && !hiddenByClosedDetails(element));
     if (!focusable.length) return;
     const first = focusable[0];
@@ -2293,7 +2406,7 @@ document.addEventListener("keydown", (event) => {
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     return;
   }
-  if (event.key === "Tab" && chatRail && !chatRail.hidden && chatRail.classList.contains("is-open")) {
+  if (event.key === "Tab" && railsAreModal() && chatRail && !chatRail.hidden && chatRail.classList.contains("is-open")) {
     const focusable = [...chatRail.querySelectorAll("button, textarea, input, select, summary, [tabindex]")]
       .filter((element) => !element.disabled && element.offsetParent !== null);
     if (!focusable.length) return;
@@ -2305,23 +2418,22 @@ document.addEventListener("keydown", (event) => {
   }
   if (isFormField) return;
   const key = event.key.toLowerCase();
+  const singleKeys = singleKeyShortcutsEnabled && !event.target.closest(keyOwningWidgets);
   // Letter shortcuts must not fire on browser chords such as Ctrl+C or Cmd+S.
-  const plainKey = !(event.ctrlKey || event.metaKey || event.altKey);
+  const plainKey = singleKeys && !(event.ctrlKey || event.metaKey || event.altKey);
   if (plainKey && key === "m") mic.click();
   else if (plainKey && key === "v") camera.click();
   else if (plainKey && key === "c") chatToggle?.click();
   else if (plainKey && key === "s") screen.click();
-  else if (event.key === " " && !event.repeat && mic.getAttribute("aria-pressed") === "false" &&
+  else if (singleKeys && event.key === " " && !event.repeat && mic.getAttribute("aria-pressed") === "false" &&
       !microphoneCaptureMissing() &&
-      !event.target.closest("button, [role='button'], a, summary")) {
-    // Space also activates a focused button; keep push-to-talk from firing
-    // both actions when something like the leave button has focus.
+      !event.target.closest("button, [role='button'], a, summary, #chat-rail, #meeting-sidebar")) {
+    // Space also activates a focused button and scrolls the open panels (the
+    // People list gets focus when it opens); keep push-to-talk out of both.
+    // A missing microphone is retried by the mic button, not push-to-talk.
     event.preventDefault();
     mic.click();
     pushToTalkActive = true;
-  } else if ((event.ctrlKey || event.metaKey) && key === "d") {
-    event.preventDefault();
-    mic.click();
   }
 });
 document.addEventListener("pointerdown", (event) => {
@@ -4463,29 +4575,34 @@ function requestCameraState(target, { force = false } = {}) {
 
 let sidebarFocusTrigger;
 
+// People and More open the same sidebar; each offers "Close" only while its
+// own panel shows, because pressing it with the other panel open switches.
+function sidebarPanelShowing(panel) {
+  return meeting.classList.contains("sidebar-open") && meetingViewState.openPanel === panel;
+}
+function participantsButtonLabel() {
+  return sidebarPanelShowing("people") ? "Close participants" : "Open participants";
+}
+function moreButtonLabel(incomingVideoOn) {
+  if (sidebarPanelShowing("settings")) return "Close meeting controls";
+  return incomingVideoOn ? "Open more meeting controls" : "Open more meeting controls. Incoming video is off.";
+}
+
 function setSidebarOpen(open, trigger = null, restoreFocus = true) {
   closeParticipantMenu(false);
   if (open) setConnectionPopoverOpen(false, null, false);
   if (open) sidebarFocusTrigger = trigger || document.activeElement;
   if (open && chatRail && !chatRail.hidden) setChatOpen(false, null, false);
   meeting.classList.toggle("sidebar-open", open);
-  connection.setAttribute("aria-expanded", String(open));
-  participantsButton?.setAttribute("aria-expanded", String(open));
-  if (participantsButton) updateControlLabel(participantsButton, open ? "Close meeting controls" : "Open participants");
-  more?.setAttribute("aria-expanded", String(open));
-  // Both buttons open the same sidebar, so aria-expanded is true on both;
-  // mark only the one whose panel is showing for the toolbar highlight.
+  // Both buttons open the same sidebar; each reports expanded only while its
+  // own panel shows, matching its label and toolbar highlight.
   const activePanel = open ? meetingViewState.openPanel : "none";
+  participantsButton?.setAttribute("aria-expanded", String(activePanel === "people"));
+  if (participantsButton) updateControlLabel(participantsButton, participantsButtonLabel());
+  more?.setAttribute("aria-expanded", String(activePanel === "settings"));
   participantsButton?.classList.toggle("is-panel-open", activePanel === "people");
   more?.classList.toggle("is-panel-open", activePanel === "settings");
-  if (more) {
-    const moreLabel = open
-      ? "Close meeting controls"
-      : moreStateBadge?.hidden === false
-        ? "Open more meeting controls. Incoming video is off."
-        : "Open more meeting controls";
-    updateControlLabel(more, moreLabel);
-  }
+  if (more) updateControlLabel(more, moreButtonLabel(moreStateBadge?.hidden !== false));
   meetingSidebar.setAttribute("aria-hidden", String(!open));
   meeting.classList.toggle("has-rail", open || !chatRail?.hidden);
   sidebarBackdrop.hidden = !open;
@@ -5855,8 +5972,23 @@ function connectSocket(name, password) {
         welcomeGrid.hidden = true;
         stopRoomRoster();
         form.hidden = true;
+        const enteringMeeting = meeting.hidden;
         meeting.hidden = false;
         if (meetingEnded) meetingEnded.hidden = true;
+        if (enteringMeeting) {
+          // Hiding the join form drops focus to <body>. The heading, not Mic,
+          // takes it: Space on a focused Mic would toggle the microphone.
+          if (!isVisibleFocusTarget(document.activeElement) || document.activeElement === document.body) {
+            document.querySelector("#meeting-title")?.focus({ preventScroll: true });
+          }
+          // The stage was hidden until now; a live region changed in the same
+          // task as it appears is not announced. Clearing it first keeps the
+          // write a change on rejoin, when it still holds the same text.
+          if (participantFocusStatus) participantFocusStatus.textContent = "";
+          setTimeout(() => {
+            if (participantFocusStatus && !meeting.hidden) participantFocusStatus.textContent = "Joined the meeting.";
+          }, 100);
+        }
         status.textContent = "";
         statusRouter?.clear();
         const chatRejoined = chatRejoinPending;
@@ -9286,13 +9418,8 @@ function updateVideoTransceiverDirection(targetTransceiver = videoTransceiver) {
 function setMoreIncomingVideoState(enabled) {
   if (moreStateBadge) moreStateBadge.hidden = enabled;
   if (!more) return;
-  const label = meeting?.classList.contains("sidebar-open")
-    ? "Close meeting controls"
-    : enabled
-      ? "Open more meeting controls"
-      : "Open more meeting controls. Incoming video is off.";
-  updateControlLabel(more, label);
-  more.title = meeting?.classList.contains("sidebar-open")
+  updateControlLabel(more, moreButtonLabel(enabled));
+  more.title = sidebarPanelShowing("settings")
     ? "Close meeting controls"
     : enabled ? "More controls" : "More controls. Incoming video is off";
 }
@@ -9998,6 +10125,8 @@ leave.addEventListener("click", () => {
   hiddenParticipantIDs.clear();
   if (meetingEnded) meetingEnded.hidden = false;
   joinButton.disabled = false;
+  // #leave is hidden now; without this focus falls to <body>.
+  document.querySelector("#meeting-ended-title")?.focus({ preventScroll: true });
 });
 
 rejoin?.addEventListener("click", () => {

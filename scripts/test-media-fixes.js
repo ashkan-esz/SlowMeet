@@ -80,7 +80,7 @@ assert.equal((appSource.match(/Promise\.allSettled\(pendingCandidates/g) || []).
 // Small bug fixes.
 assert.match(appSource, /isFullscreen \? "Exit full screen" : "Full screen"/,
   "fullscreen controls must expose an exit label");
-assert.match(appSource, /!event\.target\.closest\("button, \[role='button'\], a, summary"\)/,
+assert.match(appSource, /!event\.target\.closest\("button, \[role='button'\], a, summary[,"]/,
   "push-to-talk must not trigger while an activatable control has focus");
 assert.match(appSource, /for \(const trackID of element\?\.trackIDs \|\| \[\]\) \{[\s\S]*?remoteTrackRoles\.delete\(trackID\);/,
   "forgotten participants must prune their remote track roles");
@@ -511,6 +511,151 @@ assert.match(pushToTalkReleaseSource, /if \(!microphoneCaptureMissing\(\)\) \{\s
   "a push-to-talk release with no working microphone must mute the intent instead of retrying");
 assert.doesNotMatch(pushToTalkReleaseSource, /retryMicrophoneCapture/,
   "a push-to-talk release must never retry the microphone capture");
+
+// Space scrolls the chat log and the People list, and pickers, menus and the
+// chat log read letters themselves: none of them may toggle the mic. The
+// single-key shortcuts can be turned off; Ctrl/Cmd+D keeps working.
+const shortcutSource = slice(appSource, "const keyOwningWidgets =", "\ndocument.addEventListener(\"pointerdown\"");
+assert.match(shortcutSource, /const singleKeys = singleKeyShortcutsEnabled && !event\.target\.closest\(keyOwningWidgets\);/,
+  "single-key shortcuts must honour the setting and skip widgets that own their keys");
+assert.match(shortcutSource, /const plainKey = singleKeys && !\(event\.ctrlKey/,
+  "letter shortcuts must be gated by the single-key check");
+assert.match(shortcutSource, /else if \(singleKeys && event\.key === " "[\s\S]*?#chat-rail, #meeting-sidebar"\)\)/,
+  "push-to-talk must not fire from the chat rail or the sidebar");
+// Ctrl/Cmd+D stays outside the single-key setting and works while typing.
+const meetingKeySource = slice(appSource, "const isFormField = event.target.matches(", "\ndocument.addEventListener(\"pointerdown\"");
+const micChordAt = meetingKeySource.indexOf('if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {');
+assert.ok(micChordAt > 0, "Ctrl/Cmd+D must toggle the microphone");
+assert.ok(micChordAt < meetingKeySource.indexOf("if (isFormField) return;"),
+  "Ctrl/Cmd+D must be handled before form fields are skipped, so it works from the chat composer");
+assert.ok(!/singleKeys[^\n]*"d"/.test(meetingKeySource), "Ctrl/Cmd+D must not depend on the single-key setting");
+assert.match(appSource, /const keyOwningWidgets = "\[role='combobox'\], \[role='listbox'\], \[role='menu'\], \[role='log'\]";/,
+  "comboboxes, listboxes, menus and the chat log must own their keys");
+assert.match(appSource, /applySingleKeyShortcuts\(readStoredValue\("meeting\.keyShortcuts"\) !== "false"\);/,
+  "the single-key shortcut choice must be restored from storage");
+const participantMenuKeys = slice(appSource, "participantMenu?.addEventListener(\"keydown\"",
+  "\ndocument.addEventListener(\"pointerdown\"");
+assert.match(participantMenuKeys, /!\(event\.ctrlKey \|\| event\.metaKey \|\| event\.altKey\)\) \{[\s\S]*?event\.stopPropagation\(\);\s*const match =/,
+  "every printable key in the participant menu is type-ahead, even without a match");
+
+// IME composition keys (Enter commits, Escape cancels) must not send chat or
+// close panels; Safari reports the committing Enter as keyCode 229.
+const imeSource = slice(appSource, "function isImeKeyEvent(event) {", "\n}");
+const imeContext = {};
+vm.runInNewContext(`${imeSource}\n}\nthis.isImeKeyEvent = isImeKeyEvent;`, imeContext);
+assert.equal(imeContext.isImeKeyEvent({ isComposing: true, keyCode: 13 }), true);
+assert.equal(imeContext.isImeKeyEvent({ isComposing: false, keyCode: 229 }), true);
+assert.equal(imeContext.isImeKeyEvent({ isComposing: false, keyCode: 13 }), false);
+assert.match(appSource, /chatInput\?\.addEventListener\("keydown", \(event\) => \{\n\s*if \(isImeKeyEvent\(event\)\) return;/,
+  "the chat composer must ignore IME composition keys");
+assert.match(appSource, /if \(meeting\.hidden\) return;\n\s*if \(isImeKeyEvent\(event\)\) return;/,
+  "the meeting-wide key handler must ignore IME composition keys");
+
+// Escape closes one layer per press, topmost first: pickers, the connection
+// popover, the open panel, full screen, then an expanded tile.
+const escapeSource = slice(appSource, '  if (event.key === "Escape") {',
+  '  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {');
+function escapeHarness(open) {
+  const closed = [];
+  const layer = (name) => ({ hidden: !open.includes(name) });
+  const sandbox = {
+    closed,
+    chatEmojiPicker: layer("chat-emoji"),
+    reactionPicker: layer("reactions"),
+    connectionPopover: layer("popover"),
+    chatRail: layer("chat"),
+    meetingViewState: { openPanel: open.includes("chat") ? "chat" : open.includes("settings") ? "settings" : "none" },
+    meeting: { classList: { contains: (name) => name === "sidebar-open" && open.includes("settings") } },
+    document: {
+      fullscreenElement: null,
+      exitFullscreen: () => { closed.push("fullscreen"); return Promise.resolve(); },
+    },
+    stageFocusParticipantID: open.includes("stage") ? "p2" : undefined,
+    setChatEmojiPickerOpen: () => closed.push("chat-emoji"),
+    setReactionPickerOpen: () => closed.push("reactions"),
+    setConnectionPopoverOpen: () => closed.push("popover"),
+    closeOpenPanel: () => closed.push("panel"),
+    clearStageFocus: () => closed.push("stage"),
+    showToast() {},
+  };
+  sandbox.document.fullscreenElement = open.includes("fullscreen") ? sandbox.meeting : null;
+  vm.runInNewContext(`(function (event) {\n${escapeSource}\n})({ key: "Escape" });`, sandbox);
+  return closed;
+}
+assert.deepEqual(escapeHarness(["chat", "chat-emoji", "stage"]), ["chat-emoji"],
+  "Escape must close the chat emoji picker before the chat rail");
+assert.deepEqual(escapeHarness(["chat", "reactions", "stage"]), ["reactions"],
+  "Escape must close the reaction picker before the chat rail or the expanded tile");
+assert.deepEqual(escapeHarness(["popover", "stage"]), ["popover"],
+  "Escape must close the connection popover before the expanded tile");
+assert.deepEqual(escapeHarness(["settings", "stage", "fullscreen"]), ["panel"],
+  "Escape must close an open panel before full screen or the expanded tile");
+assert.deepEqual(escapeHarness(["stage", "fullscreen"]), ["fullscreen"],
+  "Escape must leave full screen before clearing the expanded tile");
+assert.deepEqual(escapeHarness(["stage"]), ["stage"], "Escape must finally clear the expanded tile");
+assert.deepEqual(escapeHarness([]), [], "Escape with nothing open must do nothing");
+const emojiPickerKeys = slice(appSource, "function bindEmojiPickerKeys(", "\n}\n");
+assert.match(emojiPickerKeys, /event\.key === "ArrowRight" \|\| event\.key === "ArrowDown"/,
+  "the role=menu emoji pickers must move between items with the arrow keys");
+assert.match(emojiPickerKeys, /addEventListener\("focusout"[\s\S]*?setOpen\(false, false\);/,
+  "an emoji picker must close when focus moves elsewhere");
+assert.match(appSource, /bindEmojiPickerKeys\(reactionPicker, reactions, setReactionPickerOpen\);\nbindEmojiPickerKeys\(chatEmojiPicker, chatEmoji, setChatEmojiPickerOpen\);/,
+  "both emoji pickers must get the menu keys");
+
+// The sidebar and chat rail are modal dialogs only where they cover the stage
+// (900 px and narrower); wider they sit beside the toolbar and must not trap Tab.
+const railModalitySource = slice(appSource, "function railsAreModal() {", "\nsyncRailModality();");
+function railRoles(matches) {
+  const rail = () => ({ attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.attributes[name]; } });
+  const sandbox = { overlayRailQuery: { matches }, meetingSidebar: rail(), chatRail: rail(), participantsButton: rail(), more: rail(), mobilePeople: rail() };
+  sandbox.meetingSidebar.attributes["aria-modal"] = "true";
+  sandbox.more.attributes["aria-haspopup"] = "dialog";
+  vm.runInNewContext(`${railModalitySource}\nsyncRailModality();`, sandbox);
+  return [sandbox.meetingSidebar.attributes, sandbox.chatRail.attributes,
+    [sandbox.participantsButton, sandbox.more, sandbox.mobilePeople].map((trigger) => trigger.attributes["aria-haspopup"] || null)];
+}
+assert.deepEqual(railRoles(true), [{ role: "dialog", "aria-modal": "true" }, { role: "dialog", "aria-modal": "true" }, ["dialog", "dialog", "dialog"]]);
+assert.deepEqual(railRoles(false), [{ role: "complementary" }, { role: "complementary" }, [null, null, null]],
+  "wide rails are not dialogs, so their triggers must not announce one");
+assert.match(appSource, /const overlayRailQuery = typeof window\.matchMedia === "function"\n\s*\? window\.matchMedia\("\(max-width: 900px\)"\)/,
+  "rail modality must follow the 900 px overlay breakpoint in style.css");
+assert.match(meetingKeySource, /if \(event\.key === "Tab" && railsAreModal\(\) && meeting\.classList\.contains\("sidebar-open"\)\)/,
+  "the sidebar focus trap must apply only while the sidebar is modal");
+assert.match(meetingKeySource, /if \(event\.key === "Tab" && railsAreModal\(\) && chatRail && !chatRail\.hidden/,
+  "the chat focus trap must apply only while the chat rail is modal");
+
+// People and More share the sidebar: each says "Close" only for its own panel,
+// and the connection chip's expanded state belongs to its popover alone.
+const sidebarLabelSource = slice(appSource, "function sidebarPanelShowing(panel) {", "\nfunction setSidebarOpen(");
+function sidebarLabels(sidebarOpen, openPanel, incomingVideoOn = true) {
+  const sandbox = {
+    meeting: { classList: { contains: (name) => name === "sidebar-open" && sidebarOpen } },
+    meetingViewState: { openPanel },
+  };
+  vm.runInNewContext(`${sidebarLabelSource}\nthis.result = [participantsButtonLabel(), moreButtonLabel(${incomingVideoOn})];`, sandbox);
+  return [...sandbox.result];
+}
+assert.deepEqual(sidebarLabels(true, "people"), ["Close participants", "Open more meeting controls"]);
+assert.deepEqual(sidebarLabels(true, "settings"), ["Open participants", "Close meeting controls"]);
+assert.deepEqual(sidebarLabels(false, "none", false), ["Open participants", "Open more meeting controls. Incoming video is off."]);
+const setSidebarOpenSource = slice(appSource, "function setSidebarOpen(", "\ncloseSidebar.addEventListener(");
+assert.doesNotMatch(setSidebarOpenSource, /connection\.setAttribute\("aria-expanded"/,
+  "opening the sidebar must not mark the connection chip expanded");
+assert.match(setSidebarOpenSource, /participantsButton\?\.setAttribute\("aria-expanded", String\(activePanel === "people"\)\)/,
+  "People must report expanded only while its own panel shows");
+assert.match(setSidebarOpenSource, /more\?\.setAttribute\("aria-expanded", String\(activePanel === "settings"\)\)/,
+  "More must report expanded only while its own panel shows");
+assert.match(appSource, /if \(enteringMeeting\) \{[\s\S]{0,800}participantFocusStatus\.textContent = "";\n\s*setTimeout\(/,
+  "joining must clear the status first so a rejoin announces again");
+
+// Joining and leaving hide the focused control; focus must land on the new
+// screen's heading (never Mic, where Space toggles the microphone).
+assert.match(appSource, /const enteringMeeting = meeting\.hidden;[\s\S]{0,400}document\.querySelector\("#meeting-title"\)\?\.focus\(/,
+  "joining must move focus from the hidden join form to the meeting heading");
+assert.match(appSource, /participantFocusStatus\.textContent = "Joined the meeting\.";/,
+  "joining must be announced once");
+assert.match(appSource, /if \(meetingEnded\) meetingEnded\.hidden = false;[\s\S]{0,200}document\.querySelector\("#meeting-ended-title"\)\?\.focus\(/,
+  "leaving must move focus to the meeting-ended heading");
 
 // A screen share on another page reveals that page once; Previous and Next must
 // still move the user afterwards instead of snapping back on every pass.

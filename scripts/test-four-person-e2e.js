@@ -1248,13 +1248,17 @@ async function scenarioChatEmojiPicker() {
   await setupRoom();
   const sender = pages.get("P1");
   await openChat(sender);
-  await sender.locator("#chat-emoji").click();
-  await sender.locator("#chat-emoji-picker").waitFor({ state: "visible", timeout: 5000 });
   const emojiMessage = `emoji-probe-${Date.now()}`;
   await sender.locator("#chat-input").fill(emojiMessage);
+  await sender.locator("#chat-emoji").click();
+  await sender.locator("#chat-emoji-picker").waitFor({ state: "visible", timeout: 5000 });
   await sender.locator('#chat-emoji-picker button[data-emoji="👍"]').click();
   const composed = await sender.locator("#chat-input").inputValue();
   assert.equal(composed, `${emojiMessage}👍`, `emoji picker did not append to the composer: ${composed}`);
+  assert.equal(await sender.evaluate(() => document.querySelector("#chat-emoji-picker")?.hidden), true,
+    "picking an emoji must close the picker");
+  assert.equal(await sender.evaluate(() => document.activeElement?.id), "chat-input",
+    "picking an emoji must return focus to the composer");
   await sender.locator("#chat-form button[type=submit]").click();
   for (const page of pages.values()) await waitText(page, "#chat-messages", emojiMessage);
   await closeChat(sender);
@@ -1602,10 +1606,10 @@ async function scenarioChatUxDetails() {
   toastProbe, { timeout: 10000 });
 }
 
-// Escape has two tiers: an active stage focus consumes the first press, and
-// one further press dismisses every remaining popover/picker plus the open
-// panel together. Popover-style surfaces also close on outside pointerdown —
-// opening the reactions picker dismisses the connection popover.
+// Escape closes one layer per press, topmost first: the reaction picker, then
+// the chat rail, then the expanded tile. Popover-style surfaces also close on
+// outside pointerdown: opening the reactions picker dismisses the connection
+// popover.
 async function scenarioEscapePriorityChain() {
   await setupRoom();
   const page = pages.get("P1");
@@ -1619,25 +1623,28 @@ async function scenarioEscapePriorityChain() {
   await page.locator("#reactions").click();
   await page.locator("#reaction-picker").waitFor({ state: "visible", timeout: 5000 });
   await page.waitForFunction(() => document.querySelector("#connection-popover")?.hidden === true, null, { timeout: 5000 });
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelector("#reaction-picker")?.hidden === true, null, { timeout: 5000 });
+  await page.waitForFunction(() => document.activeElement?.id === "reactions", null, { timeout: 5000 });
   await page.keyboard.press("c");
   await page.waitForFunction(() => {
     const rail = document.querySelector("#chat-rail");
     return rail && !rail.hidden && rail.classList.contains("is-open");
   }, null, { timeout: 5000 });
+  await page.locator("#reactions").click();
+  await page.locator("#reaction-picker").waitFor({ state: "visible", timeout: 5000 });
 
   await page.keyboard.press("Escape");
-  await page.waitForFunction(() => document.querySelector("#meeting-layout-host")?.dataset.stageFocus === "false", null, { timeout: 5000 });
-  await page.waitForFunction(() => document.querySelector("#reaction-picker")?.hidden === false, null, { timeout: 5000 });
-  await page.waitForFunction(() => {
-    const rail = document.querySelector("#chat-rail");
-    return rail && !rail.hidden;
-  }, null, { timeout: 5000 });
-  await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.querySelector("#reaction-picker")?.hidden === true, null, { timeout: 5000 });
-  await page.waitForFunction(() => {
-    const rail = document.querySelector("#chat-rail");
-    return rail && rail.hidden;
-  }, null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.querySelector("#chat-rail")?.hidden), false,
+    "the first Escape must close only the reaction picker");
+  assert.equal(await page.evaluate(() => document.querySelector("#meeting-layout-host")?.dataset.stageFocus), "true");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelector("#chat-rail")?.hidden === true, null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.querySelector("#meeting-layout-host")?.dataset.stageFocus), "true",
+    "the second Escape must close only the chat rail");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelector("#meeting-layout-host")?.dataset.stageFocus === "false", null, { timeout: 5000 });
 }
 
 // During a member's reconnect grace window the other browsers show the
@@ -6309,7 +6316,7 @@ const scenarios = [
   { name: "keyboard-shortcuts", description: "The m/v single-key shortcuts toggle mic and camera, c opens the chat rail and Escape closes it.", run: scenarioKeyboardShortcuts },
   { name: "chat-emoji-picker", description: "The composer's emoji picker appends to the draft and the message delivers to all four browsers.", run: scenarioChatEmojiPicker },
   { name: "chat-ux-details", description: "The new-messages jump button appears when scrolled up and clears on click, and a rail-closed message surfaces a preview toast.", run: scenarioChatUxDetails },
-  { name: "escape-priority-chain", description: "Escape dismisses stacked stage focus, connection popover, reaction picker, and chat rail in priority order.", run: scenarioEscapePriorityChain },
+  { name: "escape-priority-chain", description: "Escape closes one stacked layer per press: reaction picker, then chat rail, then stage focus.", run: scenarioEscapePriorityChain },
   { name: "responsive-layout", description: "Each participant view fits a 375-pixel viewport without horizontal overflow.", run: scenarioResponsiveLayout },
   { name: "departure-and-rejoin", description: "Drew leaves without a ghost tile, then rejoins the four-person roster.", run: scenarioDepartureAndRejoin },
   { name: "rejoin-via-button", description: "Drew rejoins through the post-leave Rejoin action with the name preserved and media re-establishes.", run: scenarioRejoinViaButton },

@@ -336,7 +336,7 @@ if (!indexSource.includes('id="participant-menu-stage-focus"') ||
     !appSource.includes("function setStageFocusParticipant(participantID, trigger)") ||
     !appSource.includes('stageFocusParticipantID === owner.participantID') ||
     !appSource.includes('stageFocusExit?.addEventListener("click", () => clearStageFocus(true));') ||
-    !appSource.includes('if (stageFocusParticipantID) {\n      clearStageFocus(true);\n      return;\n    }') ||
+    !appSource.includes('if (stageFocusParticipantID) clearStageFocus(true);\n    return;\n  }') ||
     !appSource.includes('if (stageFocusParticipantID === owner.participantID) {\n      clearStageFocus(true);\n    }') ||
     !styleSource.includes('.meeting-layout-host[data-stage-focus="true"] .participant-tile.is-stage-focused') ||
     !styleSource.includes('.meeting-layout-host[data-stage-focus="true"] .participant-tile.is-stage-suppressed') ||
@@ -380,10 +380,10 @@ for (const behavior of [
   'if (stageFocusParticipantID) {',
   'clearStageFocus(true);',
   'if (document.fullscreenElement === meeting) {',
-  'if (connectionPopover && !connectionPopover.hidden) setConnectionPopoverOpen(false);',
-  'if (reactionPicker && !reactionPicker.hidden) setReactionPickerOpen(false);',
-  'if (chatEmojiPicker && !chatEmojiPicker.hidden) setChatEmojiPickerOpen(false);',
-  'closeOpenPanel();',
+  'if (connectionPopover && !connectionPopover.hidden) {\n      setConnectionPopoverOpen(false);\n      return;\n    }',
+  'if (reactionPicker && !reactionPicker.hidden) {\n      setReactionPickerOpen(false);\n      return;\n    }',
+  'if (chatEmojiPicker && !chatEmojiPicker.hidden) {\n      setChatEmojiPickerOpen(false);\n      return;\n    }',
+  'closeOpenPanel();\n      return;',
 ]) {
   if (!appSource.includes(behavior)) {
     throw new Error(`panel close behavior is missing: ${behavior}`);
