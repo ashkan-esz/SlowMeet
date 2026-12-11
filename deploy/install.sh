@@ -1074,6 +1074,48 @@ ensure_caddy_cert_access() {
     done
 }
 
+# Requests the HTTPS certificate for $domain through the webroot that the
+# bootstrap site serves under /.well-known. A fresh install and an update that
+# has to obtain the certificate both use it.
+request_https_certificate() {
+    log 'Requesting the HTTPS certificate.'
+    certbot certonly --webroot --webroot-path /var/www/letsencrypt --non-interactive --agree-tos \
+        --register-unsafely-without-email --keep-until-expiring -d "$domain"
+}
+
+# Copies the certbot lineage for $domain into $CERT_DIR for the proxy. Caddy in
+# direct TLS mode reads its copies as the caddy group.
+install_proxy_certificate_copies() {
+    if [[ "$proxy_mode" == caddy && "$caddy_tls_mode" == direct ]]; then
+        install -d -o root -g caddy -m 0750 "$CERT_DIR"
+        install -o root -g caddy -m 0640 "/etc/letsencrypt/live/$domain/fullchain.pem" "$CERT_DIR/fullchain.pem"
+        install -o root -g caddy -m 0640 "/etc/letsencrypt/live/$domain/privkey.pem" "$CERT_DIR/privkey.pem"
+    else
+        install -d -o root -g root -m 0750 "$CERT_DIR"
+        install -o root -g root -m 0640 "/etc/letsencrypt/live/$domain/fullchain.pem" "$CERT_DIR/fullchain.pem"
+        install -o root -g root -m 0640 "/etc/letsencrypt/live/$domain/privkey.pem" "$CERT_DIR/privkey.pem"
+    fi
+}
+
+# An installation first made in Xray mode never requested a certificate, so an
+# update that finds Caddy in direct TLS mode with no copies must obtain them the
+# way a fresh install does. The bootstrap site serves the ACME challenge. The
+# final site, whose tls line needs the copies, is activated only afterwards, and
+# not at all when certbot fails.
+obtain_direct_tls_certificate() {
+    command -v certbot >/dev/null \
+        || fail 'certbot is required to obtain the HTTPS certificate for this update.'
+    install -d -o root -g caddy -m 0755 /var/www/letsencrypt
+    activate_caddy_site bootstrap
+    if ! request_https_certificate; then
+        fail "Could not obtain the HTTPS certificate for $domain. Check that DNS points to this server and that port 80 reaches it, then run the update again. Until a certificate is installed, the site redirects HTTP to HTTPS, which is not served; no TLS configuration was written."
+    fi
+    install_proxy_certificate_copies
+    write_domain_file
+    write_cert_hook
+    systemctl enable --now certbot.timer
+}
+
 # Installs the certbot deploy hook that refreshes the proxy's and the built-in
 # TURN relay's certificate copies after every renewal. certbot runs deploy hooks
 # for every certificate it renews, so the hook ignores other lineages.
@@ -1285,6 +1327,9 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     write_install_state incomplete
     log "Updating the existing SlowMeet checkout behind $proxy_mode; preserving its environment, app port, certificates, data volume, and TURN configuration."
     if [[ "$proxy_mode" == caddy ]]; then
+        if [[ "$caddy_tls_mode" == direct && ( ! -f "$CERT_DIR/fullchain.pem" || ! -f "$CERT_DIR/privkey.pem" ) ]]; then
+            obtain_direct_tls_certificate
+        fi
         ensure_caddy_cert_access
         activate_caddy_site final
     elif [[ "$previous_tls_mode" == http-only || "$caddy_tls_mode" == http-only ]]; then
@@ -2921,9 +2966,7 @@ else
 fi
 
 if [[ "$https_required" == yes && ( "$caddy_tls_mode" != xray || "$proxy_mode" == nginx ) ]]; then
-    log 'Requesting the HTTPS certificate.'
-    certbot certonly --webroot --webroot-path /var/www/letsencrypt --non-interactive --agree-tos \
-        --register-unsafely-without-email --keep-until-expiring -d "$domain"
+    request_https_certificate
 elif [[ "$https_required" == yes ]]; then
     log 'Using the existing Xray TLS certificate; certificate renewal remains managed by Xray.'
 fi
@@ -2944,15 +2987,7 @@ fi
 # Caddy in Xray TLS mode terminates nothing itself: Xray holds the certificate
 # and Caddy's config has no tls line for $CERT_DIR, so the copy is skipped.
 if [[ "$https_required" == yes && ( "$proxy_mode" != caddy || "$caddy_tls_mode" != xray ) ]]; then
-    if [[ "$proxy_mode" == caddy && "$caddy_tls_mode" == direct ]]; then
-        install -d -o root -g caddy -m 0750 "$CERT_DIR"
-        install -o root -g caddy -m 0640 "/etc/letsencrypt/live/$domain/fullchain.pem" "$CERT_DIR/fullchain.pem"
-        install -o root -g caddy -m 0640 "/etc/letsencrypt/live/$domain/privkey.pem" "$CERT_DIR/privkey.pem"
-    else
-        install -d -o root -g root -m 0750 "$CERT_DIR"
-        install -o root -g root -m 0640 "/etc/letsencrypt/live/$domain/fullchain.pem" "$CERT_DIR/fullchain.pem"
-        install -o root -g root -m 0640 "/etc/letsencrypt/live/$domain/privkey.pem" "$CERT_DIR/privkey.pem"
-    fi
+    install_proxy_certificate_copies
 fi
 
 if [[ "$proxy_mode" == caddy ]]; then
