@@ -62,7 +62,7 @@ tidy: ## Synchronize Go module dependencies
 	$(GO) mod tidy
 
 test-js: ## Run all JavaScript checks
-	$(MAKE) test-js-syntax test-admin test-protocol test-connection-methods test-login-url test-opus-dtx test-music-mode test-video-quality test-video-codec test-relay-rotation test-plain-relay-probe test-path-memory test-settings-groups test-select-picker test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-video-fit test-camera-flip test-participant-identity test-media-profile test-connection-history test-media-fixes test-error-routing test-connection-ui-fixes
+	$(MAKE) test-js-syntax test-admin test-protocol test-connection-methods test-login-url test-opus-dtx test-music-mode test-video-quality test-video-codec test-relay-rotation test-plain-relay-probe test-path-memory test-settings-groups test-select-picker test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-video-fit test-camera-flip test-participant-identity test-media-profile test-connection-history test-media-fixes test-error-routing test-connection-ui-fixes test-publish-stats-retry
 
 test-js-syntax: ## Syntax-check every browser JavaScript file
 	@status=0; \
@@ -164,6 +164,9 @@ test-error-routing: ## Test which client requests a server error fails
 
 test-connection-ui-fixes: ## Check connection UI, offer rollback, and diagnostics guards in app.js
 	$(NODE) scripts/test-connection-ui-fixes.js
+
+test-publish-stats-retry: ## Check People panel publish_stats subscription re-send after a refusal
+	$(NODE) scripts/test-publish-stats-retry.js
 
 test-reconnect-policy: ## Test the signaling reconnect backoff and Offline budget
 	$(NODE) scripts/test-reconnect-policy.js

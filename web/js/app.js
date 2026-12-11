@@ -864,11 +864,30 @@ function syncPublishStatsSubscription() {
   if (!(socket?.readyState === WebSocket.OPEN && localParticipantID) || socket !== publishAdmittedSocket) return;
   const open = peopleListVisible();
   if ((publishStatsSubscribedSocket === socket) === open) return;
+  sendPublishStatsSubscription(open);
+}
+
+function sendPublishStatsSubscription(open) {
   socket.send(JSON.stringify({ version: 1, type: "publish_stats_subscription", subscribed: open }));
   publishStatsSubscribedSocket = open ? socket : null;
   // What was relayed before may be stale; the server sends everyone's
   // current uploads in reply.
   if (open) remotePublishStats.clear();
+}
+
+// Called for each error the server answers. A rate-limited subscription was
+// not recorded by the server, so forget the recorded state and re-send the
+// current People panel state once, after a short delay.
+function notePublishStatsRefused(message) {
+  if (message.request_type !== "publish_stats_subscription" || message.code !== "room_state_rate_limited") return;
+  publishStatsSubscribedSocket = null;
+  if (publishStatsRetryTimer !== undefined) return;
+  const retrySocket = socket;
+  publishStatsRetryTimer = setTimeout(() => {
+    publishStatsRetryTimer = undefined;
+    if (socket !== retrySocket || socket?.readyState !== WebSocket.OPEN || !localParticipantID || socket !== publishAdmittedSocket) return;
+    sendPublishStatsSubscription(peopleListVisible());
+  }, 1000);
 }
 
 function peopleMediaLine(line) {
@@ -3253,6 +3272,8 @@ let lastSentPublishSocket = null;
 // The socket the server was told this participant's People panel is open
 // on; the server sends publish_stats only to open panels.
 let publishStatsSubscribedSocket = null;
+// Pending re-send after the server refused a subscription (notePublishStatsRefused).
+let publishStatsRetryTimer;
 // The socket the server has admitted this participant on (its participant
 // message arrived); the two reports above wait for it, since a message sent
 // before admission is refused.
@@ -5416,6 +5437,7 @@ function connectSocket(name, password) {
           sendMediaState();
         }, 3000);
       }
+      notePublishStatsRefused(message);
       if (!routing.statusText) {
         console.warn("Server rate-limited background update", message.request_type, message.error);
       } else {
@@ -5656,6 +5678,8 @@ function resetMediaConnection() {
   remoteTrackMemory?.clear();
   remoteSourceQuality.clear();
   remotePublishStats.clear();
+  clearTimeout(publishStatsRetryTimer);
+  publishStatsRetryTimer = undefined;
   localPublishStats = null;
   serverDownlink = null;
   participantOrder.splice(0);
