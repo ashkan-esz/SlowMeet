@@ -109,8 +109,9 @@ adding delay.
 ### Relayed participants and the time of day
 
 The same deployed build was measured again some hours later, with every
-participant forced onto the built-in relay (TURN over UDP, the only relay
-method that VPS's settings enable) and then direct, 150 seconds each:
+participant forced onto the built-in relay and then direct, 150 seconds
+each. The relay leg was TURN over UDP in every run: the page did not apply
+TURN over TCP or TLS on that VPS when asked to.
 
 | Path | Container CPU | Host steal | Datagrams in / out per second |
 | --- | ---: | ---: | --- |
