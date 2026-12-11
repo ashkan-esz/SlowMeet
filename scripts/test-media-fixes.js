@@ -444,7 +444,9 @@ const speakerSandbox = {
   remoteAudioElements: new Set([{
     setSinkId: (id) => { speakerSinkCalls.element.push(id); return Promise.resolve(); },
   }]),
+  selectedDeviceIDs: { speaker: "" },
   setSelectedDevice: () => {},
+  refreshDeviceSelectors: async () => [],
   showToast: () => assert.fail("a supported speaker change must not show the unsupported toast"),
 };
 vm.runInNewContext(`${setSpeakerOutputSource}\nthis.setSpeakerOutput = setSpeakerOutput;`, speakerSandbox);
@@ -496,8 +498,19 @@ assert.ok(tileKeydownSource.indexOf("innerControl) return;") < tileKeydownSource
 // otherwise the microphone stays open and the next tap toggles the wrong way.
 const pushToTalkBlurSource = slice(appSource, "window.addEventListener(\"blur\", () => {\n  if (!pushToTalkActive)",
   "\nfunction mountDebugParticipants(");
-assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTalkActive = false;\s*mic\.click\(\);/,
+assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTalkActive = false;\s*releasePushToTalkMicrophone\(\);/,
   "losing window focus must end an active push-to-talk and mute the microphone");
+const pushToTalkKeyupSource = slice(appSource, "document.addEventListener(\"keyup\", (event) => {",
+  "\n});");
+assert.match(pushToTalkKeyupSource, /releasePushToTalkMicrophone\(\);/,
+  "releasing Space must end push-to-talk through the release helper");
+assert.doesNotMatch(pushToTalkKeyupSource + pushToTalkBlurSource, /mic\.click\(\)/,
+  "a push-to-talk release must not click Mic directly, which retries a missing capture");
+const pushToTalkReleaseSource = slice(appSource, "function releasePushToTalkMicrophone() {", "\n}\n");
+assert.match(pushToTalkReleaseSource, /if \(!microphoneCaptureMissing\(\)\) \{\s*mic\.click\(\);\s*return;\s*\}\s*microphoneRequested = false;/,
+  "a push-to-talk release with no working microphone must mute the intent instead of retrying");
+assert.doesNotMatch(pushToTalkReleaseSource, /retryMicrophoneCapture/,
+  "a push-to-talk release must never retry the microphone capture");
 
 // A screen share on another page reveals that page once; Previous and Next must
 // still move the user afterwards instead of snapping back on every pass.
@@ -614,7 +627,195 @@ assert.match(appSource, /    if \(!welcomeGrid\.hidden\) refreshRoomRoster\(\);\
 assert.match(appSource, /function resolveVideoProfile\(name, targetStream = localStream, \{ forScreen = targetStream === screenStream \} = \{\}\)/);
 
 
-checkSpeakerOutputSinks().then(() => {
+// A camera picked in Settings while the camera is off (or a share turned it
+// off) is only saved: opening it would light the camera while the button
+// says off. A capture kept while video is paused is still replaced.
+const cameraOffGuard = replaceLocalDevice.indexOf('if (kind === "video" && (!localCameraTrack || screenStream)) {');
+assert.ok(cameraOffGuard >= 0 && cameraOffGuard < replaceLocalDevice.indexOf("getUserMediaWithDeviceFallback("),
+  "a camera switch with the camera off must return before opening the device");
+assert.match(replaceLocalDevice.slice(cameraOffGuard, cameraOffGuard + 300), /await refreshDeviceSelectors\(\);\s*return false;/,
+  "a saved-only camera choice still refreshes the pickers");
+assert.doesNotMatch(appSource, /The camera will switch after screen sharing stops\./,
+  "no toast promises a switch that a share never performs");
+
+// A camera that ends on its own turns the camera off, so the button and the
+// other participants stop showing a camera that sends nothing.
+const watchCameraEnded = slice(appSource, "function watchLocalCameraEnded(", "\n}\n");
+assert.match(watchCameraEnded, /if \(track !== localCameraTrack\) return;/,
+  "only the current camera's end matters");
+assert.match(watchCameraEnded, /void requestCameraState\(false, \{ force: true \}\);/,
+  "an ended camera must be turned off, which also tells the others");
+assert.match(watchCameraEnded, /if \(audioOnly\?\.checked\) cameraBeforeAudioOnly = false;/,
+  "a dead capture must not come back as camera on when audio-only ends");
+assert.match(watchCameraEnded, /showToast\("Camera disconnected\./);
+assert.match(replaceLocalDevice, /\} else \{\s*watchLocalCameraEnded\(nextTrack\);/,
+  "a camera adopted from Settings is watched too");
+
+// A microphone that failed at join, or ended with no other one, leaves the
+// Mic button usable: it retries the capture instead of doing nothing.
+const localControls = slice(appSource, "function setLocalMediaControls() {", "\nfunction enqueuePeerNegotiation(");
+assert.match(localControls, /mic\.disabled = !audioAvailable && \(!localStream \|\| !peer \|\| meeting\.hidden\);/,
+  "the Mic button stays enabled in a call without a microphone");
+assert.match(localControls, /statusRouter\?\.clear\("microphone"\);/,
+  "the microphone failure message goes once a capture works");
+assert.match(microphoneHandler, /if \(microphoneCaptureMissing\(\)\) \{\s*retryMicrophoneCapture\(\);\s*return;\s*\}/,
+  "the Mic button retries a missing capture");
+assert.match(appSource, /mic\.getAttribute\("aria-pressed"\) === "false" &&\s*!microphoneCaptureMissing\(\) &&/,
+  "holding Space must not start a microphone retry that stays live after release");
+const retryMicrophone = slice(appSource, "function retryMicrophoneCapture() {", "\n}\n");
+assert.match(retryMicrophone, /if \(microphoneRetryPending \|\|/, "one retry at a time");
+assert.match(retryMicrophone, /microphoneRequested = previousRequested;\s*showStatus\(microphoneUnavailableMessage\(failure\), microphoneStatusOptions\);/,
+  "a failed retry restores the mute intent and says why");
+assert.match(appSource, /\} catch \(error\) \{\s*showStatus\(microphoneUnavailableMessage\(error\), microphoneStatusOptions\);/,
+  "the join-time microphone failure uses in-call copy that clears itself");
+const messageContext = { navigator: {} };
+vm.runInNewContext(`${slice(appSource, "function mediaAccessMessage(", "\nconst { hashName")}
+this.mediaAccessMessage = mediaAccessMessage; this.microphoneUnavailableMessage = microphoneUnavailableMessage;`,
+messageContext);
+assert.match(messageContext.microphoneUnavailableMessage(new TypeError("x")), /secure connection/,
+  "an insecure origin names HTTPS as the cause");
+messageContext.navigator.mediaDevices = { getUserMedia() {} };
+for (const name of ["NotAllowedError", "NotReadableError", "NotFoundError", "AbortError"]) {
+  const message = messageContext.microphoneUnavailableMessage({ name });
+  assert.match(message, /select Mic to try again\.$/i, `${name} points at the Mic button`);
+  assert.doesNotMatch(message, /join/i, `${name} gives no pre-join advice in the call`);
+}
+
+// A fixed upload quality's resolution is not kept by Automatic: the size it
+// replaced comes back, unless a resolution was chosen by hand meanwhile.
+const fixedQualitySource = `var selectedCameraQuality = "720p";
+var lastCameraQuality = "720p";
+var cameraQualityBeforeFixed = "";
+var cameraQuality = { value: "720p" };
+var profile = { value: "auto" };
+var userVideoCaps = {};
+var stored = {};
+var toasts = [];
+var cameraQualityPresets = {};
+var videoQuality = {
+  nearestCapOption: (kind, value) => String(value),
+  cameraQualityForHeight: (presets, height) => height <= 240 ? "240p" : height <= 360 ? "360p" : "720p"
+};
+function writeStoredValue(key, value) { stored[key] = value; }
+function maxCameraHeight() { return 1080; }
+function refreshVideoCapSelects() {}
+function refreshCameraConstraints() {}
+function usesCustomLimits() { return false; }
+function showToast(message) { toasts.push(message); }
+${slice(appSource, "function fillCameraCapsFromProfile(", "\n// The Settings selects show the stored ceilings;")}
+this.run = (code) => eval(code);`;
+const qualityContext = {};
+vm.runInNewContext(fixedQualitySource, qualityContext);
+const quality = qualityContext.run;
+quality("fillCameraCapsFromProfile({ fps: 15, bitrate: 150, height: 240 })");
+assert.equal(quality("selectedCameraQuality"), "240p", "a fixed quality is sent at its own size");
+quality("fillCameraCapsFromProfile({ fps: 15, bitrate: 300, height: 360 })");
+assert.equal(quality("cameraQualityBeforeFixed"), "720p",
+  "a hop between fixed qualities keeps the participant's own resolution");
+quality("restoreCameraQualityBeforeFixed()");
+assert.equal(quality("selectedCameraQuality"), "720p", "Automatic gets the replaced resolution back");
+assert.equal(quality("cameraQuality.value"), "720p", "the Resolution row shows it");
+assert.equal(quality("stored['meeting.cameraQuality']"), "720p", "and it is saved");
+assert.equal(quality("stored['meeting.cameraQualityBeforeFixed']"), "", "the saved size is used once");
+quality("fillCameraCapsFromProfile({ fps: 15, bitrate: 150, height: 240 }); selectedCameraQuality = 'off'");
+quality("restoreCameraQualityBeforeFixed()");
+assert.equal(quality("selectedCameraQuality"), "off", "a camera turned off stays off");
+assert.equal(quality("lastCameraQuality"), "720p", "and turns back on at the replaced resolution");
+const profileHandler = slice(appSource, 'profile.addEventListener("change", async () => {', "\n});\n");
+assert.match(profileHandler, /if \(profile\.value === "auto"\) \{[^}]*restoreCameraQualityBeforeFixed\(\);/,
+  "choosing Automatic restores the replaced resolution");
+const cameraQualityHandler = slice(appSource, 'cameraQuality?.addEventListener("change", async () => {', "\n});\n");
+assert.match(cameraQualityHandler, /if \(value !== "off"\) \{[^}]*setCameraQualityBeforeFixed\(""\);/,
+  "a resolution chosen by hand is kept by Automatic");
+
+// The camera button turns a saved Resolution "Off" into the last resolution
+// instead of refusing, and offers to lift Protect audio rather than pointing
+// at a hidden setting.
+quality("selectedCameraQuality = 'off'; lastCameraQuality = '480p'; leaveCameraResolutionOff()");
+assert.equal(quality("selectedCameraQuality"), "480p", "the camera turns on at the last resolution");
+assert.equal(quality("cameraQuality.value"), "480p", "the Resolution row follows");
+assert.match(quality("toasts.at(-1)"), /480p/, "the change is announced");
+const cameraClick = slice(appSource, 'camera.addEventListener("click", async (event) => {', "\n});\n");
+assert.doesNotMatch(cameraClick, /cameraQuality\?\.focus\(\)/, "no focus on the hidden native select");
+assert.match(cameraClick, /showActionToast\([^)]*Protect audio[\s\S]*?audioOnly\.dispatchEvent\(new Event\("change"\)\);[\s\S]*?requestCameraState\(true\)/,
+  "Protect audio gets an action that turns it off and starts the camera");
+assert.match(cameraClick, /if \(requestedTarget\) leaveCameraResolutionOff\(\);\s*await requestCameraState\(requestedTarget/);
+assert.match(slice(appSource, "function updateScreenShareUI() {", "\nfunction requestScreenShare("),
+  /audioOnly\?\.checked && screenShareEnabled \? "Share screen: off while Protect audio is on"/,
+  "the disabled Share button says why, but only when Protect audio is what blocks it");
+assert.match(cameraClick, /\}, camera\);/, "the action returns keyboard focus to the camera button");
+const actionToastSource = slice(appSource, "function showActionToast(", "\n// The muted-speech warning");
+assert.match(actionToastSource, /if \(hadFocus\) returnFocus\?\.focus\(\);/, "activating the action keeps keyboard focus");
+assert.match(actionToastSource, /toast\.matches\(":hover, :focus-within"\)/, "a hovered or focused action toast does not expire");
+
+// A missing chosen device falls back to the default visibly: one warning, the
+// picker shows the default, and the device is offered once when it returns.
+const fallbackSource = `var selectedDeviceIDs = { audio: "mic-1", video: "" };
+var toasts = []; var refreshes = 0; var meeting = { hidden: false }; var available = false;
+var navigator = { mediaDevices: { getUserMedia: async (constraints) => {
+  if (constraints.audio?.deviceId && !available) throw Object.assign(new Error("gone"), { name: "OverconstrainedError" });
+  return { constraints };
+} } };
+var mic = {}; var camera = {}; var lastAction = null;
+function showToast(message) { toasts.push(message); }
+function showActionToast(message, label, onAction) { toasts.push(message); lastAction = onAction; }
+function setSelectedDevice(kind, id) { selectedDeviceIDs[kind] = id; }
+async function refreshDeviceSelectors() { refreshes += 1; return []; }
+function isUnavailableDeviceError(error) { return error?.name === "NotFoundError" || error?.name === "OverconstrainedError"; }
+${slice(appSource, "const deviceFallbackKinds = new Set();", "\nasync function refreshDeviceSelectors()")}
+${slice(appSource, "function offerReturnedDevices(", "\nfunction isUnavailableDeviceError(")}
+${slice(appSource, "function showDeviceFallbackToast(", "\nasync function setSpeakerOutput(")}
+this.run = (code) => eval(code);`;
+const fallbackContext = {};
+vm.runInNewContext(fallbackSource, fallbackContext);
+const fallback = fallbackContext.run;
+const preferredMic = { audio: { deviceId: { exact: "mic-1" } } };
+async function checkDeviceFallback() {
+  await fallback("getUserMediaWithDeviceFallback('audio', 'mic-1', " + JSON.stringify(preferredMic) + ", { audio: {} })");
+  assert.equal(fallback("shownDeviceID('audio')"), "", "the picker shows the default that is captured");
+  assert.equal(fallback("selectedDeviceIDs.audio"), "mic-1", "the choice itself stays saved");
+  assert.equal(fallback("toasts.length"), 1, "the fallback is announced");
+  await fallback("getUserMediaWithDeviceFallback('audio', 'mic-1', " + JSON.stringify(preferredMic) + ", { audio: {} })");
+  assert.equal(fallback("toasts.length"), 1, "a repeated fallback is announced once");
+  fallback("offerReturnedDevices([{ kind: 'audioinput', deviceId: 'mic-1', label: 'Headset' }])");
+  fallback("offerReturnedDevices([{ kind: 'audioinput', deviceId: 'mic-1', label: 'Headset' }])");
+  assert.equal(fallback("toasts.length"), 2, "a returned device is offered once");
+  assert.match(fallback("toasts[1]"), /^Headset is connected again/);
+  fallback("available = true");
+  await fallback("getUserMediaWithDeviceFallback('audio', 'mic-1', " + JSON.stringify(preferredMic) + ", { audio: {} })");
+  assert.equal(fallback("shownDeviceID('audio')"), "mic-1", "a capture of the chosen device shows it again");
+  // The fallback toast can make the default the saved choice, so a device
+  // that is gone for good is not retried and announced on every join.
+  fallback("available = false");
+  await fallback("getUserMediaWithDeviceFallback('audio', 'mic-1', " + JSON.stringify(preferredMic) + ", { audio: {} })");
+  assert.match(fallback("toasts.at(-1)"), /^Your chosen microphone is not available/);
+  fallback("lastAction()");
+  assert.equal(fallback("selectedDeviceIDs.audio"), "", "Use system default saves the default");
+  assert.equal(fallback("deviceFallbackKinds.size"), 0, "and ends the fallback state");
+}
+assert.match(slice(appSource, "function setDeviceOptions(", "\nconst deviceStorageKeys"), /preferredDeviceID \?\? previous/,
+  "an empty preferred id selects System default, not the failed pick left in the select");
+assert.match(replaceLocalDevice, /if \(currentTrack && currentTrack === trackBeforeSwitch && currentTrack\.readyState === "live"\) \{\s*setSelectedDevice\(kind, previousDeviceID\);/,
+  "a failed switch puts the picker back on the device still in use, not after the new track was adopted");
+assert.match(appSource, /refreshDeviceSelectors\(\)\.then\(offerReturnedDevices\)/);
+
+// A speaker the browser cannot route to is not left showing in the picker.
+async function checkUnsupportedSpeaker() {
+  const selections = [];
+  const sandbox = {
+    audioContext: undefined,
+    remoteAudioElements: new Set([{}]),
+    selectedDeviceIDs: { speaker: "old-speaker" },
+    setSelectedDevice: (kind, id) => selections.push(id),
+    refreshDeviceSelectors: async () => [],
+    showToast: () => {},
+  };
+  vm.runInNewContext(`${setSpeakerOutputSource}\nthis.setSpeakerOutput = setSpeakerOutput;`, sandbox);
+  await sandbox.setSpeakerOutput("new-speaker");
+  assert.deepEqual(selections, ["new-speaker", "old-speaker"], "an unsupported speaker change is undone");
+}
+
+Promise.all([checkSpeakerOutputSinks(), checkDeviceFallback(), checkUnsupportedSpeaker()]).then(() => {
   console.log("Media fix checks passed (pass 4)");
 }, (error) => {
   console.error(error);

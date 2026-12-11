@@ -578,6 +578,10 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .toast--muted-speech .toast__action:hover { background: #fff; }
 .toast--muted-speech .toast__action:active { transform: scale(.96); }
 .toast--muted-speech .toast__action:focus-visible { outline: 2px solid var(--lm-accent); outline-offset: 2px; }
+.toast.toast--action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; max-width: min(420px, calc(100vw - 32px)); pointer-events: auto; }
+.toast--action .toast__action { flex: none; min-height: 32px; padding: 0 14px; color: var(--lm-bg); background: var(--lm-text); border: 0; border-radius: 999px; cursor: pointer; font: inherit; font-size: 12px; font-weight: 600; }
+.toast--action .toast__action:hover { background: #fff; }
+.toast--action .toast__action:focus-visible { outline: 2px solid var(--lm-accent); outline-offset: 2px; }
 @keyframes toast-rise { from { opacity: 0; transform: translateY(8px) scale(.98); } }
 @keyframes toast-ping { 0% { opacity: .9; transform: scale(1); } 75%, 100% { opacity: 0; transform: scale(1.45); } }
 @media (prefers-reduced-motion: reduce) {
@@ -3002,12 +3006,14 @@ body { overflow-x: hidden; }
   border-color: var(--lm-accent);
 }
 .meeting-toolbar .control-button:active { background: var(--lm-surface-3); }
-.meeting-toolbar #camera.control-button--pending {
+.meeting-toolbar #camera.control-button--pending,
+.meeting-toolbar #mic.control-button--pending {
   color: var(--lm-warning);
   background-color: rgba(242, 198, 109, .12);
   border-color: rgba(242, 198, 109, .24);
 }
-.meeting-toolbar #camera.control-button--pending .control-icon { color: var(--lm-warning); }
+.meeting-toolbar #camera.control-button--pending .control-icon,
+.meeting-toolbar #mic.control-button--pending .control-icon { color: var(--lm-warning); }
 .meeting-toolbar .control-button--danger,
 .meeting-toolbar > #leave { flex-basis: 68px; width: 68px; min-width: 60px; }
 .meeting-toolbar > #leave { margin-inline-start: 0; }
@@ -4603,7 +4609,8 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   transform: translate(-50%, -50%) rotate(-45deg);
   pointer-events: none;
 }
-.meeting-toolbar #camera.control-button--pending .control-icon::after { display: none; }
+.meeting-toolbar #camera.control-button--pending .control-icon::after,
+.meeting-toolbar #mic.control-button--pending .control-icon::after { display: none; }
 
 /* Incoming video paused: amber, same weight as the other off states. */
 .meeting-toolbar #receive-video[aria-pressed="false"] {

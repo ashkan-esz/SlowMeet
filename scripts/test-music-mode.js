@@ -77,8 +77,10 @@ assert.match(appSource, /musicModeSwitch\?\.addEventListener\("change", \(\) => 
 // One chain for every in-call microphone re-capture, so two cannot overlap.
 assert.match(appSource, /musicModeSwitch\?\.addEventListener\("change", \(\) => \{[\s\S]*?queueAudioCapture\(apply\);/);
 assert.match(appSource, /settingsMic\?\.addEventListener\("change", \(\) => \{\s*const deviceID = settingsMic\.value;\s*queueAudioCapture\(\(\) => replaceLocalDevice\("audio", deviceID\)\);/);
-assert.equal((appSource.match(/(?:await |=> )replaceLocalDevice\("audio"/g) || []).length, 4,
-  "the switch, the Settings microphone, the join-time check and the ended-microphone recovery are the only audio re-captures");
+assert.equal((appSource.match(/(?:await |=> )replaceLocalDevice\("audio"/g) || []).length, 5,
+  "the switch, the Settings microphone, the join-time check, the ended-microphone recovery and the Mic button retry are the only audio re-captures");
+assert.match(appSource, /function retryMicrophoneCapture\(\) \{[\s\S]*?queueAudioCapture\(async \(\) => \{[\s\S]{0,200}await replaceLocalDevice\("audio", selectedDeviceIDs\.audio, \{/,
+  "the Mic button retry runs on the same capture chain");
 assert.match(appSource, /queueAudioCapture\(async \(\) => \{[\s\S]{0,300}await replaceLocalDevice\("audio", selectedDeviceIDs\.audio, \{ quietFailure: true \}\)/,
   "the ended-microphone recovery runs on the same capture chain");
 // A toggle during the join capture is applied once the call is set up.
