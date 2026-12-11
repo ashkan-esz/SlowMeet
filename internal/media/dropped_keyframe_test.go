@@ -7,7 +7,9 @@ import "testing"
 // on its way: receivers' keyframe requests would be held back for
 // keyFrameArrivalLimit while nothing comes. The tests in this file cover the
 // keyframe whose first packet arrived in order, which the drop branches of
-// queueVideoPacket and forwardFrameWithoutEnd throw away.
+// queueVideoPacket and forwardFrameWithoutEnd throw away, and the keyframe too
+// large for the frame buffers, which add gives up on (the oversized branch of
+// queueVideoPacket).
 
 // A keyframe whose packets all arrived in order, refused by the frame-rate
 // limit: it is gone, and a receiver's request is answered as for any keyframe
@@ -68,6 +70,22 @@ func TestDroppedKeyFrameIsNotHeldAsOnItsWay(t *testing.T) {
 			t.Fatalf("frames queued = %d, want only the frame before the keyframe", len(feed.frames))
 		}
 		feed.expectNothingOnItsWay(t, "a keyframe without its end was refused by the frame-rate limit")
+		feed.expectNewReceiverIsServed(t)
+	})
+
+	t.Run("in-order keyframe too large for the frame buffers", func(t *testing.T) {
+		t.Parallel()
+		feed := newKeyFrameFeed(t, "viewer")
+		// One packet more than a frame may hold: the buffer gives the frame up
+		// on that packet, and the marker that follows completes nothing.
+		feed.arrive(vp8TestFrame(9_000, 100, maxFramePackets+1, true)...)
+		if got := feed.pub.videoDrops.Snapshot().FramesTooLarge; got != 1 {
+			t.Fatalf("frames too large for the buffers = %d, want the keyframe", got)
+		}
+		if len(feed.frames) != 0 {
+			t.Fatalf("frames queued = %d, want none: the oversized keyframe is not passed on", len(feed.frames))
+		}
+		feed.expectNothingOnItsWay(t, "an in-order keyframe too large for the frame buffers was given up")
 		feed.expectNewReceiverIsServed(t)
 	})
 }

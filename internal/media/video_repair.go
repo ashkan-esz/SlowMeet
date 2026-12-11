@@ -250,6 +250,9 @@ func queueVideoPacket(pub *publication, frame *videoFrameBuffer, history *videoF
 	if frame.oversized != oversized {
 		pub.videoDrops.FrameTooLarge()
 		history.throwAway(packet.Timestamp)
+		// A keyframe too large for the buffers is never passed on, as one
+		// refused by the limits below: forget its arrival now.
+		pub.keyFrameThrownAway(packet.Timestamp)
 	}
 	if frame.discarded != discarded {
 		// A newer frame began before this one's marker came: its last packet
