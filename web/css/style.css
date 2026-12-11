@@ -522,7 +522,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-tile[data-quality="good"] .participant-quality { background: #22c55e; }
 .participant-tile[data-quality="degraded"] .participant-quality { background: #facc15; }
 .participant-tile[data-quality="poor"] .participant-quality { background: #ef4444; }
-.toast-region { position: absolute; inset-inline-start: 16px; inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 16px); z-index: 5; display: grid; width: max-content; max-width: min(420px, calc(100vw - 32px)); gap: 8px; pointer-events: none; }
+.toast-region { position: absolute; inset-inline-start: 16px; inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 16px); z-index: 5; display: grid; grid-template-columns: minmax(0, max-content); width: max-content; max-width: min(420px, calc(100vw - 32px)); gap: 8px; pointer-events: none; }
 .toast { box-sizing: border-box; width: max-content; min-width: min(280px, 100%); max-width: 100%; padding: 12px 16px; color: var(--lm-text); background: var(--lm-surface-active); border: 1px solid var(--lm-border); border-inline-start: 3px solid var(--lm-accent); border-radius: var(--lm-r-md); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; box-shadow: 0 12px 32px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.05); }
 .toast--warning { color: var(--lm-warning); border-color: var(--lm-warning); border-inline-start-color: var(--lm-warning); }
 .toast.toast--muted-speech {
@@ -814,6 +814,12 @@ html:has(.meeting-shell:not([hidden])) #root {
   display: grid;
   gap: 12px;
   width: min(360px, calc(100% - 32px));
+  /* Ends above the tallest toolbar row, so on a landscape phone Retry and
+     Meeting controls scroll into reach instead of sitting off screen. */
+  max-height: calc(100vh - 52px - 84px - 12px);
+  max-height: calc(100dvh - 52px - 84px - 12px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px;
   color: var(--lm-text);
   background: var(--lm-surface);
@@ -1512,15 +1518,22 @@ html:has(.meeting-shell:not([hidden])) #root {
   border-radius: var(--lm-radius-sm);
   backdrop-filter: none;
 }
+/* Long names wrap at spaces and stop at two lines, so a small tile never
+   stacks name fragments over the avatar or past the tile's top edge. */
 .participant-name {
+  display: -webkit-box;
   min-width: 0;
   max-width: 100%;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  overflow-wrap: break-word;
   color: var(--lm-text);
   font-size: 13px;
   line-height: 1.25;
   text-shadow: 0 1px 2px rgba(0, 0, 0, .45);
   white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 .participant-you { flex: 0 0 auto; color: var(--lm-text-muted); font-size: 10px; font-weight: 700; }
 .participant-you::before { margin-inline-end: 4px; color: var(--lm-text-subtle); content: "·"; }
@@ -4984,6 +4997,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
     z-index: 2;
     box-shadow: 0 0 0 6px var(--surface), 0 10px 28px rgba(0, 0, 0, .45);
   }
+  .public-page #status { scroll-margin-block-end: max(.75rem, env(safe-area-inset-bottom)); }
 }
 
 /* Meeting-ended screen on phones: Rejoin and Return home stacked full width,

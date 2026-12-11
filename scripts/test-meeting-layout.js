@@ -489,6 +489,28 @@ if (!stageBannersRule || !/flex-direction: column;/.test(stageBannersRule[1]) ||
 if (!stageBannersRule || !/z-index: calc\(var\(--lm-z-popover, 1100\) - 1\);/.test(stageBannersRule[1])) {
   throw new Error("stage banners must paint under the connection popover");
 }
+// A long toast wraps at the region's cap instead of widening its auto track
+// past the screen edge.
+if (!/\.toast-region \{[^}]*grid-template-columns: minmax\(0, max-content\);[^}]*max-width: min\(420px, calc\(100vw - 32px\)\);/.test(styleSource)) {
+  throw new Error("the toast track must be capped by the toast region width");
+}
+// Tile names wrap at spaces and stop at two lines.
+const tileNameRule = styleSource.match(/\n\.participant-name \{\n([^}]*)\}/);
+if (!tileNameRule || !/-webkit-line-clamp: 2;/.test(tileNameRule[1]) || !/overflow-wrap: break-word;/.test(tileNameRule[1]) ||
+    !/overflow: hidden;/.test(tileNameRule[1]) || /overflow-wrap: anywhere;/.test(tileNameRule[1])) {
+  throw new Error("participant tile names must clamp to two lines without breaking mid-word");
+}
+// On a landscape phone the connection popover scrolls instead of running
+// below the screen.
+const popoverRule = styleSource.match(/\n\.connection-popover \{\n([^}]*)\}/);
+if (!popoverRule || !/max-height: calc\(100dvh - 52px - 84px - 12px\);/.test(popoverRule[1]) ||
+    !/overflow-y: auto;/.test(popoverRule[1])) {
+  throw new Error("the connection popover must cap its height and scroll");
+}
+// The join error is revealed even when the sticky Join button covers it.
+if (!/if \(level === "error"\) status\.scrollIntoView\?\.\(\{ block: "nearest" \}\);/.test(appSource)) {
+  throw new Error("join-form errors must scroll the status line into view");
+}
 for (const rule of [
   "background: color-mix(in srgb, var(--chip-tone) 12%, var(--lm-surface-2));",
   ".network-chip.connection.connecting {\n  --chip-tone: var(--lm-text-dim);",

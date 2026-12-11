@@ -60,6 +60,18 @@ assert.equal(meetingStatus.hidden, true, "clear should hide the banner mid-meeti
   assert.equal(levelJoinStatus.dataset.level, undefined, "progress text should not keep the error level");
 }
 
+// On phones the sticky Join button covers the status line below it, so a
+// join failure scrolls into view; progress text does not move the page.
+{
+  const scrolls = [];
+  const scrollJoinStatus = { textContent: "", dataset: {}, scrollIntoView: (options) => scrolls.push(options) };
+  const scrollRouter = createMeetingStatusRouter({ joinStatus: scrollJoinStatus, isInMeeting: () => false });
+  scrollRouter.show("Joining meeting…");
+  assert.equal(scrolls.length, 0, "progress text should not scroll the join form");
+  scrollRouter.show("This room is full.", { level: "error" });
+  assert.deepEqual(scrolls, [{ block: "nearest" }], "a join failure should scroll into view");
+}
+
 // A confirmation shown with a duration dismisses itself; the banner has no
 // close control, so without this it would stay up for the rest of the call.
 function createTimedRouter(inMeeting = () => true) {

@@ -57,6 +57,11 @@
           if (opts.level) joinStatus.dataset.level = opts.level;
           else delete joinStatus.dataset.level;
         }
+        // On phones the sticky Join button sits above the status line, which
+        // is then below the fold; bring a failure into view.
+        if (opts.level === 'error' && typeof joinStatus.scrollIntoView === 'function') {
+          joinStatus.scrollIntoView({ block: 'nearest' });
+        }
       }
     }
 

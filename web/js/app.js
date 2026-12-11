@@ -1623,6 +1623,8 @@ function setJoinStatus(message, level) {
   status.textContent = message;
   if (level) status.dataset.level = level;
   else delete status.dataset.level;
+  // On phones Join is sticky and the status line sits below it, off screen.
+  if (level === "error") status.scrollIntoView?.({ block: "nearest" });
 }
 let pushToTalkActive = false;
 let chatCloseTimer;
