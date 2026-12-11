@@ -1738,12 +1738,22 @@ for (const behavior of [
   'chatRail.setAttribute("aria-hidden", "true")',
   "function setStatValue(element, value)",
   "function mediaAccessMessage(kind, error)",
-  'status.textContent = "Joining meeting…"',
+  'setJoinStatus("Joining meeting…")',
+  'setJoinStatus(errorText, "error")',
+  'setJoinStatus("Unable to connect.", "error")',
   'addChatSystem("Message could not be sent. Try again.")'
 ]) {
   if (!appSource.includes(behavior)) {
     throw new Error(`meeting state semantics are missing: ${behavior}`);
   }
+}
+// Join-form failures must read as errors: the in-meeting 11px dim status
+// style stays inside the meeting shell instead of overriding the join form.
+if (!/\.status-message\[data-level="error"\] \{ color: var\(--danger\); \}/.test(styleSource)) {
+  throw new Error("join-form errors must be styled with the danger colour");
+}
+if (/(^|\n)\.status-message \{ color: var\(--lm-text-dim\)/.test(styleSource)) {
+  throw new Error("the in-meeting status style must be scoped to .meeting-shell");
 }
 if (!/localParticipantID = participant\.id;\s+markLocalParticipant\(participant\.id\);\s+updateParticipantPagination\(\);/.test(appSource)) {
   throw new Error("local participant setup must mark the participant before refreshing pagination");
@@ -2219,8 +2229,11 @@ if (appSource.includes("classifyParticipantQuality(remoteStats")) {
     if (!appSource.includes(statement)) throw new Error(`stalled-video wiring is missing: ${statement}`);
   }
   const cssSource = fs.readFileSync(path.join(__dirname, "..", "web/css/style.css"), "utf8");
-  if (!/\.participant-tile\[data-camera="on"\]:not\(\[data-video-stalled="true"\]\) \.participant-avatar \{ display: none; \}/.test(cssSource)) {
-    throw new Error("the camera-on avatar rule must yield to a stalled tile");
+  if (!/\.participant-tile\[data-camera="on"\]\[data-receive-video="true"\]:not\(\[data-video-stalled="true"\]\) \.participant-avatar \{ display: none; \}/.test(cssSource)) {
+    throw new Error("the camera-on avatar rule must yield to a stalled tile and to a camera that is not received");
+  }
+  if (/\.participant-tile\[data-camera="on"\]:not\(\[data-video-stalled="true"\]\) \.participant-avatar \{ display: none; \}/.test(cssSource)) {
+    throw new Error("hiding the avatar on camera state alone blanks tiles whose video is not received");
   }
   if (!/\.participant-video-paused, \.participant-video-stalled \{ position: absolute;/.test(cssSource)) {
     throw new Error("the stalled chip must share the low-bandwidth chip style");

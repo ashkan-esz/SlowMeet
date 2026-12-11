@@ -466,6 +466,29 @@ for (const rule of [
     throw new Error(`meeting UI refinement rule is missing: ${rule}`);
   }
 }
+// Opening a side rail must not move the toolbar: on wide windows the toolbar
+// row spans both columns, and no control is hidden while a rail is open.
+if (!/@media \(min-width: 901px\) \{\n  \.meeting-shell \{ grid-template-areas: "header header" "stage rail" "bar bar"; \}/.test(styleSource)) {
+  throw new Error("the wide toolbar row must span the side rail column");
+}
+if (/\.meeting-shell\.has-rail \.meeting-toolbar #/.test(styleSource)) {
+  throw new Error("opening a side rail must not hide toolbar controls (the toolbar would shift)");
+}
+// Top-of-stage banners share one stacking column so they never overlap.
+const stageBanners = indexSource.match(/<div class="stage-banners">([\s\S]*?)\n          <\/div>\n/);
+if (!stageBanners || !["meeting-alert", "path-fallback-banner", "rotation-suggest-banner", "meeting-status"]
+  .every((id) => stageBanners[1].includes(`id="${id}"`))) {
+  throw new Error("the stage alerts, fallback banners and meeting status must share the stage-banners column");
+}
+const stageBannersRule = styleSource.match(/\.stage-banners \{([^}]*)\}/);
+if (!stageBannersRule || !/flex-direction: column;/.test(stageBannersRule[1]) || !/gap: 8px;/.test(stageBannersRule[1]) ||
+    !/pointer-events: none;/.test(stageBannersRule[1]) ||
+    !/\.stage-banners > \.meeting-alert,\n\.stage-banners > \.meeting-status \{\n  position: static;/.test(styleSource)) {
+  throw new Error("stage banners must stack in a flex column instead of fixed overlapping offsets");
+}
+if (!stageBannersRule || !/z-index: calc\(var\(--lm-z-popover, 1100\) - 1\);/.test(stageBannersRule[1])) {
+  throw new Error("stage banners must paint under the connection popover");
+}
 for (const rule of [
   "background: color-mix(in srgb, var(--chip-tone) 12%, var(--lm-surface-2));",
   ".network-chip.connection.connecting {\n  --chip-tone: var(--lm-text-dim);",

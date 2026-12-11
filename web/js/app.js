@@ -1615,7 +1615,14 @@ function showStatus(message, options) {
     statusRouter.show(message, options);
     return;
   }
+  setJoinStatus(message, options?.level);
+}
+// Join-form failures are styled as errors; progress text ("Joining meeting…")
+// stays neutral, so a refused join does not read like another attempt.
+function setJoinStatus(message, level) {
   status.textContent = message;
+  if (level) status.dataset.level = level;
+  else delete status.dataset.level;
 }
 let pushToTalkActive = false;
 let chatCloseTimer;
@@ -3231,7 +3238,7 @@ function scheduleConnectionMethodReconnect() {
 function selectConnectionMethod(methodID) {
   const method = connectionMethodOptions.get(methodID);
   if (!method?.enabled) {
-    showStatus(method?.reason || "That connection method is unavailable.");
+    showStatus(method?.reason || "That connection method is unavailable.", { level: "error" });
     refreshConnectionMethodSelectors();
     return false;
   }
@@ -5319,13 +5326,13 @@ form.addEventListener("submit", async (event) => {
   const requestedMethod = joinConnectionMethod?.value || "auto";
   joinButton.disabled = true;
   if (!(await refreshICEConfig(undefined))) {
-    status.textContent = "Connection settings could not be refreshed. Please try again.";
+    setJoinStatus("Connection settings could not be refreshed. Please try again.", "error");
     joinButton.disabled = false;
     return;
   }
   const method = connectionMethodOptions.get(requestedMethod);
   if (!method?.enabled) {
-    status.textContent = method?.reason || "That connection method is no longer available. Choose another method.";
+    setJoinStatus(method?.reason || "That connection method is no longer available. Choose another method.", "error");
     joinButton.disabled = false;
     return;
   }
@@ -5358,7 +5365,7 @@ function connectSocket(name, password) {
   if (socket && socket.readyState !== WebSocket.CLOSED) {
     socket.close();
   }
-  status.textContent = "Joining meeting…";
+  setJoinStatus("Joining meeting…");
   const currentSocket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
   socket = currentSocket;
   currentSocket.addEventListener("open", () => {
@@ -5558,7 +5565,7 @@ function connectSocket(name, password) {
       } else if (!routing.statusText) {
         console.warn("Server rate-limited background update", message.request_type, message.error);
       } else if (meeting.hidden) {
-        status.textContent = errorText;
+        setJoinStatus(errorText, "error");
       } else if (!routing.legacy && backgroundErrorRequests.has(message.request_type)) {
         // Negotiation and subscription errors are retried or recovered above;
         // the connection chip and recovery banner already tell the user.
@@ -5612,7 +5619,7 @@ function connectSocket(name, password) {
         form.hidden = true;
         meeting.hidden = false;
         if (meetingEnded) meetingEnded.hidden = true;
-        status.textContent = "";
+        setJoinStatus("");
         statusRouter?.clear();
         const chatRejoined = chatRejoinPending;
         chatRejoinPending = false;
@@ -5792,7 +5799,7 @@ function connectSocket(name, password) {
     }, delay);
   });
   currentSocket.addEventListener("error", () => {
-    if (generation === socketGeneration) status.textContent = "Unable to connect.";
+    if (generation === socketGeneration) setJoinStatus("Unable to connect.", "error");
   });
 }
 
@@ -9639,7 +9646,7 @@ rejoin?.addEventListener("click", () => {
   joinButton.disabled = false;
   // Leftover in-meeting statuses (e.g. "Restarting media...") must not
   // poison the join form.
-  status.textContent = "";
+  setJoinStatus("");
   statusRouter?.clear();
   nameInput.focus();
   // Leaving disabled the roster preview; re-arm it now that the welcome

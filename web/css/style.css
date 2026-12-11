@@ -279,8 +279,9 @@ input:hover, select:hover { border-color: var(--primary); }
   align-content: center;
 }
 .button-secondary:hover { background: #d4e9f6; }
-.status-message { min-height: 1.35rem; margin: .7rem 0 0; color: var(--danger); font-size: .82rem; line-height: 1.45; }
+.status-message { min-height: 1.35rem; margin: .7rem 0 0; color: var(--text); font-size: .82rem; line-height: 1.45; }
 .status-message[data-level="warning"] { color: var(--warning); }
+.status-message[data-level="error"] { color: var(--danger); }
 .form-note { display: block; margin: .75rem 0 0; line-height: 1.45; }
 .device-test {
   margin-top: 1.25rem;
@@ -502,7 +503,8 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-video video[hidden] { display: none; }
 .participant-avatar { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: linear-gradient(var(--avatar-angle, 135deg), #7c3aed, #ec4899); font-size: 48px; font-weight: 700; letter-spacing: .02em; }
 .participant-avatar[hidden] { display: none; }
-.participant-tile[data-camera="on"]:not([data-video-stalled="true"]) .participant-avatar { display: none; }
+/* Keyed on receive-video so an unreceived camera (incoming video off, no live track yet) keeps its avatar instead of a blank box. */
+.participant-tile[data-camera="on"][data-receive-video="true"]:not([data-video-stalled="true"]) .participant-avatar { display: none; }
 /* A stalled camera keeps decoding (the element is never paused or display:none'd); only its pixels are hidden so the avatar shows. */
 .participant-tile[data-video-stalled="true"] .camera-video { visibility: hidden; }
 .participant-video::after { content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none; background: linear-gradient(to top, rgba(0,0,0,.72), transparent 34%); }
@@ -701,7 +703,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
   font-size: 12px;
   transform: translateX(-50%);
 }
-.status-message { color: var(--lm-text-dim); font-size: 11px; }
+.meeting-shell .status-message { color: var(--lm-text-dim); font-size: 11px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
 @media (max-width: 900px) {
@@ -869,7 +871,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 .meeting-alert[data-level="poor"] { color: var(--lm-danger); border-color: rgba(239, 102, 109, .35); }
 /* The path-fallback banner carries buttons, so it sits below the meeting
    alert pill as a rounded row instead of reusing its single-line shape. */
-.path-fallback-banner { inset-block-start: 56px; border-radius: 12px; }
+.path-fallback-banner { border-radius: 12px; }
 .path-fallback-banner:not([hidden]) { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 2px 12px; }
 .path-fallback-banner .text-button { color: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
 
@@ -889,6 +891,28 @@ html:has(.meeting-shell:not([hidden])) #root {
   line-height: 1.35;
   text-align: center;
   transform: translateX(-50%);
+}
+/* The stage banners stack in one column instead of at fixed offsets, which
+   overlapped (a wrapped alert covered the fallback buttons on phones). Only
+   the banners themselves take clicks. */
+.stage-banners {
+  position: absolute;
+  inset-block-start: 14px;
+  inset-inline: 16px;
+  /* Under the connection popover, which shares --lm-z-popover and precedes the stage in the DOM. */
+  z-index: calc(var(--lm-z-popover, 1100) - 1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.stage-banners > .meeting-alert,
+.stage-banners > .meeting-status {
+  position: static;
+  max-width: min(460px, 100%);
+  transform: none;
+  pointer-events: auto;
 }
 
 .participant-grid {
@@ -3207,6 +3231,7 @@ body { overflow-x: hidden; }
 
 .participant-tile[data-camera="off"] .participant-avatar,
 .participant-tile[data-camera="paused"] .participant-avatar,
+.participant-tile[data-camera="on"]:not([data-receive-video="true"]) .participant-avatar,
 .participant-tile[data-video-stalled="true"] .participant-avatar {
   inset: 50% auto auto 50%;
   width: clamp(72px, 13vw, 132px);
@@ -4734,21 +4759,12 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-toolbar #chat { display: inline-flex; }
 }
 
-/* With a side rail open, a 901-1023px window leaves the toolbar too little room
-   for the full button row (it first fits at about 1014px). Drop the controls
-   that More's quick actions repeat, and show those quick actions here as on
-   tablets. */
-@media (min-width: 901px) and (max-width: 1023px) {
-  .meeting-shell.has-rail .meeting-toolbar #screen,
-  .meeting-shell.has-rail .meeting-toolbar #receive-video,
-  .meeting-shell.has-rail .meeting-toolbar #fullscreen { display: none; }
-  .meeting-shell.has-rail .mobile-more-actions { display: block; padding-block: 16px; border-block-end: 1px solid var(--lm-border); }
-  .meeting-shell.has-rail .mobile-more-actions h3 { margin: 0 0 10px; color: var(--lm-text); font-size: 12px; }
-  .meeting-shell.has-rail .more-action-list { display: grid; gap: 6px; }
-  .meeting-shell.has-rail .more-action { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-height: 44px; padding: 0 12px; color: var(--lm-text); background: var(--lm-surface-hover); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); font-size: 12px; }
-  .meeting-shell.has-rail .more-action:hover { background: var(--lm-surface-active); border-color: var(--lm-accent); }
-  .meeting-shell.has-rail .more-action[aria-pressed="false"] { color: var(--lm-warning); }
-  .meeting-shell.has-rail .meeting-sidebar:has(#people-section:not([hidden])) .mobile-more-actions { display: none; }
+/* The toolbar row spans the whole window and a side rail ends above it, so
+   opening chat or people does not slide the buttons out from under the
+   pointer (the old spot of Chat used to land on Incoming video). The full
+   button row fits in the full width, so no control is dropped for the rail. */
+@media (min-width: 901px) {
+  .meeting-shell { grid-template-areas: "header header" "stage rail" "bar bar"; }
 }
 
 @media (max-width: 700px) {
