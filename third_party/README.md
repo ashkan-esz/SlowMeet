@@ -4,11 +4,12 @@
 
 `go.mod` replaces `github.com/pion/ice/v4` with this directory. It is the
 upstream v4.4.7 source (non-test Go files, `go.mod`, `go.sum`, `LICENSE`)
-plus `pion-ice.patch`, which makes six changes and adds their guard tests
+plus `pion-ice.patch`, which makes seven changes and adds their guard tests
 (`legacy_pair_test.go`, `nomination_follow_test.go`,
 `nomination_follow_wire_test.go`, `controlling_failover_test.go`,
 `remote_candidate_budget_test.go`, `duplicate_local_address_test.go`,
-`backup_keepalive_test.go`). No exported API changes.
+`backup_keepalive_test.go`, `controlling_nomination_test.go`). No exported
+API changes.
 
 ### 1. Make-before-break restarts (`legacy_pair.go`)
 
@@ -246,6 +247,41 @@ checks go out per 10 s per participant (a pair that takes another's turn on
 its path, or a path that pushes another out of the best three, waits for
 that budget, at most 10 s); lite agents send none.
 
+### 7. Moving on from an unanswered nomination (`controlling_nomination.go`)
+
+Upstream a controlling agent with no selected pair nominates the best pair
+that has answered a check, and from then on only re-sends USE-CANDIDATE on
+that one pair, every check interval, until it answers. It never gives the
+nomination up and checks no other pair meanwhile. That is the SFU's agent
+after every relay rotation but the first and in about half of the direct
+calls (change 3), and with the acceptance waits of
+`internal/webrtc/ice_acceptance.go` a direct pair is nominated right after
+its first answer. When the direct path died in that moment (a path that
+polices STUN on UDP, where a fresh flow works briefly, as `web/js/app.js`
+describes), nothing was ever selected: the relay pair, still Waiting or
+trickled later, got no checks, and the failover of change 3 acts only on a
+selected pair. The downlink had no path until the agent failed from
+checking, 30 s later, while the browser, whose own checks were answered,
+reported connected and did not restart. On a rotating relay call the next
+rotation ended it; on a direct call nothing did.
+
+The patch changes only the time before a pair is selected:
+
+- while a nomination is pending the agent keeps checking the other pairs as
+  before the nomination (`pingAllCandidates`, the same checks and limits), so
+  a pair still Waiting or added later can answer and be nominated next;
+- a nominated pair that has answered nothing for as long as those checks
+  give an unanswered pair (`(maxBindingRequests+1)` check intervals, about
+  1.6 s with the defaults), counted from its first USE-CANDIDATE or from a
+  later answer to an earlier check, is marked Failed and its nomination
+  dropped. The same tick then nominates the best pair that has answered, if
+  its acceptance wait is over, or else keeps checking. A browser
+  check on the given-up pair puts it back in Waiting (change 3), so it is
+  checked again and can be nominated again once it answers.
+
+Once a pair is selected nothing changes, and `Restart` starts a fresh
+nomination as before.
+
 ### Pairs replaced by a signaled candidate (changes 2, 3 and 6)
 
 With mDNS off, the browser's direct address often reaches the SFU first as a
@@ -288,6 +324,11 @@ the pairs from the state when it fires rather than capturing them.
   without its own answer), and following, verifying, remembering (also across
   such a replacement) and not flapping between nominations, the last against
   a fake browser on real sockets whose paths are cut.
+- `pion-ice/controlling_nomination_test.go` (part of the patch) covers a
+  nomination that goes unanswered before any pair is selected: it stands
+  within the timeout, is given up after it and the next pair is nominated
+  and selected, also against the fake browser on real sockets with its own
+  ticker; and a pair added while a nomination is pending is checked.
 - `pion-ice/remote_candidate_budget_test.go` (part of the patch) covers the
   signaled and peer-reflexive limits, repeated candidates, the fresh
   budget after a restart that keeps a legacy pair, and that refused remote
@@ -296,8 +337,8 @@ the pairs from the state when it fires rather than capturing them.
   IPv4 and a global IPv6 address on two interfaces, link-local IPv6 on both,
   the interface list, and that gathering opens one host candidate on a shared
   address.
-- `make test` runs all seven guard files (`-run
-  'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive'`).
+- `make test` runs all eight guard files (`-run
+  'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive|ControllingNomination'`).
   `make test-pion-ice-patch` runs them together with upstream's own test
   suite, taken from the Go module cache, against the patched tree (about two
   minutes with the race detector).
@@ -333,12 +374,13 @@ the pairs from the state when it fires rather than capturing them.
    `replaceRemoteInPairs` and the new `retargetPatchPairHolders` after
    `retargetKnownPairHolders` in `agent.go`; the
    controlled selector's `shouldSwitchSelectedPair` and
-   `HandleSuccessResponse`, and the controlling selector's
+   `HandleSuccessResponse`, and the controlling selector's fields, `Start`,
    `ContactCandidates`, `HandleBindingRequest` and `HandleSuccessResponse`,
    and the controlled selector's `ContactCandidates`, in `selection.go`;
    `Conn.Write` in `transport.go`; `localInterfaces` in `net.go`;
    `legacy_pair.go`, `nomination_follow.go`, `controlling_failover.go`,
-   `remote_candidate_budget.go`, `backup_keepalive.go`, their tests and
+   `remote_candidate_budget.go`, `backup_keepalive.go`,
+   `controlling_nomination.go`, their tests and
    `duplicate_local_address_test.go` are new files).
 3. Regenerate `pion-ice.patch` from a pristine copy
    (`diff -ruN a b > pion-ice.patch`), update the version in the heading
@@ -349,6 +391,7 @@ the pairs from the state when it fires rather than capturing them.
 
 If upstream gains make-before-break restarts, consent-based nomination
 following, failover while controlling, a remote candidate limit, one socket
-per local address or backup-pair keepalives, drop the matching part of the
-patch and keep its tests (and the `internal/webrtc` tests). Once it gains all
-six, drop the replace and this directory.
+per local address, backup-pair keepalives or a controlling agent that moves
+on from an unanswered nomination, drop the matching part of the patch and
+keep its tests (and the `internal/webrtc` tests). Once it gains all seven,
+drop the replace and this directory.

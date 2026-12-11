@@ -33,6 +33,7 @@ type wirePath struct {
 	dropIn     atomic.Bool // drop everything pion sends here (downlink dead)
 	dropOut    atomic.Bool // browser stops sending here (uplink dead)
 	noAnswer   atomic.Bool // browser keeps sending here but ignores pion's checks
+	noAnswerUC atomic.Bool // pion's USE-CANDIDATE checks here are lost (plain ones answered)
 	media      atomic.Int64
 	gotChecks  atomic.Int64
 	gotUseCand atomic.Int64 // pion's checks with USE-CANDIDATE (pion controlling)
@@ -103,7 +104,8 @@ func (b *wireBrowser) serve(path *wirePath) {
 
 				continue
 			}
-			if path.dropOut.Load() || path.noAnswer.Load() {
+			if path.dropOut.Load() || path.noAnswer.Load() ||
+				(path.noAnswerUC.Load() && msg.Contains(stun.AttrUseCandidate)) {
 				continue
 			}
 			udp := from.(*net.UDPAddr) //nolint:forcetypeassert
