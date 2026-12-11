@@ -289,6 +289,24 @@ const (
 	sctpMaxMessageSize = 16 * 1024
 )
 
+// inboundSRTPReplayWindow is how far, in packets, an inbound SRTP packet may
+// trail the newest one of its SSRC and still be decrypted. pion's default is
+// 64 (srtp/v3@v3.1.3 session_srtp.go), and an older packet is rejected as a
+// replay before decryption and logged only at debug (session.go), so the
+// router never sees it, although the router forwards late video for up to
+// videoRepairWindow (internal/media/video_repair.go).
+// Such packets are originals still queued on the path ICE just left: the
+// legacy pair after a restart, a TURN-TCP connection being rotated out, or a
+// relay after failback to a direct pair (third_party/README.md). On a
+// high-rate screen share 64 packets are a few tens of milliseconds, less
+// than that queue can hold. Each inbound SSRC has a window of its own, and
+// RTX resends come on their own SSRC, so only those late originals are
+// affected. Replay protection stays on; the window is a 1024-bit set per
+// SSRC instead of 64, and the shift on each new packet stays
+// allocation-free. SRTCP keeps pion's default: RTCP comes at a few packets
+// a second.
+const inboundSRTPReplayWindow = 1024
+
 // dtlsRetransmissionInterval is the server's first DTLS flight retransmit
 // timeout, instead of dtls' 1 s (see newPeerWithAddresses).
 const dtlsRetransmissionInterval = 250 * time.Millisecond
@@ -311,6 +329,7 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	settingEngine.LoggerFactory = newPionLoggerFactory(logger)
 	setICEAcceptanceWaits(&settingEngine)
 	settingEngine.SetSRTPProtectionProfiles(srtpProfileOrder(hardwareAES)...)
+	settingEngine.SetSRTPReplayProtectionWindow(inboundSRTPReplayWindow)
 	// The DTLS server's preference picks the SRTP profile. Browsers send the
 	// first offer, which would make the answering SFU the DTLS client and
 	// leave the choice to the browser; answer as the server instead so the
