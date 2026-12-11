@@ -2070,10 +2070,13 @@ connectionPopoverRetry?.addEventListener("click", () => {
   }
 });
 pathFallbackSwitch?.addEventListener("click", () => {
-  // The user confirmed direct UDP is unusable here; remember it so future
-  // "Automatic" joins start on the relay, then switch immediately.
-  recordDirectUdpFailure();
   hidePathFallbackBanner();
+  if (connectionMethod === "auto") {
+    useRelayForThisSession();
+    return;
+  }
+  // An explicitly chosen method is the user's own setting to change.
+  recordDirectUdpFailure();
   selectConnectionMethod(autoRelayFallbackMethod() || "turn-tcp");
 });
 pathFallbackDismiss?.addEventListener("click", hidePathFallbackBanner);
@@ -3257,18 +3260,38 @@ function selectConnectionMethod(methodID) {
       showStatus(`Switched to ${method.label}.`, statusConfirmationOptions);
       return true;
     }
-    connectionMethodSwitchRequested = true;
-    clearTimeout(reconnectTimer);
-    const readyState = socket?.readyState;
-    if (readyState === WebSocket.OPEN || readyState === WebSocket.CONNECTING) {
-      showStatus(`Switching to ${method.label}. Reconnecting…`);
-      socket.close();
-    } else if (readyState === WebSocket.CLOSED || !socket) {
-      intentionalClose = false;
-      scheduleConnectionMethodReconnect();
-    }
+    reconnectWithConnectionMethod(method.label);
   }
   return true;
+}
+
+function reconnectWithConnectionMethod(label) {
+  connectionMethodSwitchRequested = true;
+  clearTimeout(reconnectTimer);
+  const readyState = socket?.readyState;
+  if (readyState === WebSocket.OPEN || readyState === WebSocket.CONNECTING) {
+    showStatus(`Switching to ${label}. Reconnecting…`);
+    socket.close();
+  } else if (readyState === WebSocket.CLOSED || !socket) {
+    intentionalClose = false;
+    scheduleConnectionMethodReconnect();
+  }
+}
+
+// "Use relay" under Automatic moves this session to the relay the way the
+// automatic handoff does. The saved method stays Automatic, so later joins go
+// direct again once the remembered direct-UDP failure expires.
+function useRelayForThisSession() {
+  const relayMethod = autoRelayFallbackMethod();
+  if (!relayMethod || meeting.hidden) return;
+  recordDirectUdpFailure();
+  autoTurnFailoverStrikes = autoTurnFailoverStrikesLimit;
+  const label = connectionMethodOptions.get(relayMethod)?.label || "relay";
+  if (switchConnectionMethodInPlace()) {
+    showStatus(`Switched to ${label}.`, statusConfirmationOptions);
+    return;
+  }
+  reconnectWithConnectionMethod(label);
 }
 
 function filteredICEServers(methodID) {
@@ -4004,6 +4027,10 @@ function setLocalMediaControls() {
   }
   updateFlipCameraButton();
   renderPeopleList();
+  // The open connection popover describes the mic; while Offline no stats tick refreshes it.
+  if (connectionPopover && !connectionPopover.hidden) {
+    updateConnectionPopover(lastConnectionLevel || "connecting", connectionMetrics.status || "Connecting");
+  }
 }
 
 function enqueuePeerNegotiation(operation) {
@@ -5839,7 +5866,7 @@ function connectSocket(name, password) {
     if (reconnectStep.offline) {
       resetMediaConnection();
       setConnection("poor", "Offline", { announce: false });
-      showStatus("Offline. Select Leave to try again.");
+      showStatus("Offline. Select the connection status to retry.");
       return;
     }
     const delay = reconnectStep.delayMs;
@@ -6269,12 +6296,19 @@ function syncConnectionPopoverStats() {
 function updateConnectionPopover(level, label) {
   if (!connectionPopover) return;
   if (connectionPopoverTitle) setTextIfChanged(connectionPopoverTitle, label);
-  const audioAvailable = Boolean(localStream?.getAudioTracks().length);
-  const audioText = !audioAvailable ? "Audio is not available yet." : "Audio is connected.";
+  // Call audio follows the media connection, not the local mic: a listen-only
+  // participant still hears everyone, and an Offline one hears no one.
+  const audioText = isPeerConnectionConnected(peer) ? "Audio is connected."
+    : label === "Reconnecting" ? "Audio is reconnecting."
+    : label === "Connecting" ? "Audio is connecting."
+    : "Audio is disconnected.";
+  const micTrack = localStream?.getAudioTracks()[0];
+  const micText = !micTrack || micTrack.readyState === "ended" ? "Your microphone is not shared."
+    : micTrack.enabled ? "Your microphone is on." : "Your microphone is off.";
   const videoText = receiveVideoEnabled ? "Incoming video is on for this device." : "Incoming video is off for this device.";
   if (connectionPopoverCopy) {
     const failureText = label === "Offline" ? `${connectionMethodFailureMessage()} ` : "";
-    setTextIfChanged(connectionPopoverCopy, `${failureText}${audioText} ${videoText}`);
+    setTextIfChanged(connectionPopoverCopy, `${failureText}${audioText} ${micText} ${videoText}`);
   }
   const levelValue = level || "connecting";
   if (connectionPopover.dataset.level !== levelValue) connectionPopover.dataset.level = levelValue;
@@ -6322,10 +6356,14 @@ function updateConnectionSummary(level, label) {
 }
 
 function connectionAlertText(level, label) {
-  return videoSuspendedAutomatically && !audioOnly?.checked
-    ? "Your camera was paused to keep audio connected."
+  return label === "Offline"
+    ? "Media disconnected. Select the connection status to retry."
+    : label === "Method unavailable"
+    ? "Media disconnected. Choose another connection method in Settings."
     : label === "Reconnecting"
     ? "Reconnecting media…"
+    : videoSuspendedAutomatically && !audioOnly?.checked
+    ? "Your camera was paused to keep audio connected."
     : level === "poor"
       ? "Connection unstable. Video may be reduced to keep audio connected."
       : "Connection unstable. Audio is prioritized.";
@@ -7033,7 +7071,9 @@ function hasNewRemoteICECredentials(previousDescription, nextSDP) {
 }
 
 function setMeasuredConnection(level, label) {
-  if (label === "Connected" && !isPeerConnectionConnected(peer)) return;
+  // A disconnected peer's stats freeze at their last values: a stale RTT must
+  // not replace "Reconnecting" or "Offline" with any measured level.
+  if (!isPeerConnectionConnected(peer)) return;
   // One sample a second: a short burst must last qualityWarningSamples
   // samples before the chip turns yellow or red (stabilizeConnectionLevel).
   const next = stabilizeConnectionLevel(lastConnectionLevel, level, connectionLevelSamples);

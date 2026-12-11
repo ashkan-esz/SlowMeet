@@ -5160,7 +5160,7 @@ async function scenarioAllFourImpaired() {
 
 const { startSignalingRelay } = require("./signaling-relay");
 
-const offlineText = "Offline. Select Leave to try again.";
+const offlineText = "Offline. Select the connection status to retry.";
 
 async function currentPeerState(page) {
   return page.evaluate(async () => {

@@ -97,4 +97,42 @@ assert.match(appSource, /updateParticipantCount\(\);\s*(\/\/[^\n]*\n\s*)*if \(re
     "leaving the password field checks it now, or reports the held wrong-password result");
 }
 
+// The top alert must not call an Offline or failed connection "unstable", and
+// Reconnecting outranks the camera-paused note.
+{
+  const alertText = slice(appSource, "function connectionAlertText(level, label) {", "\n}");
+  const offline = alertText.indexOf('label === "Offline"');
+  const reconnecting = alertText.indexOf('label === "Reconnecting"');
+  const cameraPaused = alertText.indexOf("videoSuspendedAutomatically");
+  assert.ok(offline >= 0 && offline < reconnecting && reconnecting < cameraPaused,
+    "the alert checks Offline, then Reconnecting, then the paused camera");
+  assert.match(alertText, /label === "Method unavailable"/, "an unavailable method has its own alert copy");
+}
+
+// The popover's audio line follows the media connection; the local mic is
+// described on its own (listen-only participants still hear everyone).
+{
+  const popover = slice(appSource, "function updateConnectionPopover(level, label) {", "\nfunction ");
+  assert.match(popover, /const audioText = isPeerConnectionConnected\(peer\) \? "Audio is connected\."/,
+    "the audio line must come from the peer connection state");
+  assert.match(popover, /Your microphone is not shared\.[\s\S]*Your microphone is on\.[\s\S]*Your microphone is off\./,
+    "the local microphone gets its own line");
+  const mediaControls = slice(appSource, "function setLocalMediaControls() {", "\n}");
+  assert.match(mediaControls, /if \(connectionPopover && !connectionPopover\.hidden\) \{\s*updateConnectionPopover\(/,
+    "a mic change re-renders the open popover (no stats tick refreshes it while Offline)");
+}
+
+// "Use relay" under Automatic is a session-only relay choice: it must not
+// persist a different connection method.
+{
+  const relaySwitch = slice(appSource, "pathFallbackSwitch?.addEventListener(\"click\", () => {", "\n});");
+  assert.match(relaySwitch, /if \(connectionMethod === "auto"\) \{\s*useRelayForThisSession\(\);\s*return;\s*\}/,
+    "Automatic must take the session-only relay path");
+  const sessionRelay = slice(appSource, "function useRelayForThisSession() {", "\n}");
+  assert.doesNotMatch(sessionRelay, /writeStoredValue\("meeting\.connectionMethod"|selectConnectionMethod\(/,
+    "the session-only relay must not save a connection method");
+  assert.match(sessionRelay, /autoTurnFailoverStrikes = autoTurnFailoverStrikesLimit;[\s\S]*switchConnectionMethodInPlace\(\)[\s\S]*reconnectWithConnectionMethod\(label\);/,
+    "the session-only relay switches in place, or reconnects when it cannot");
+}
+
 console.log("connection UI fixes: ok");
