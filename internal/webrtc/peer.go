@@ -1,6 +1,7 @@
 package webrtc
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -292,6 +293,11 @@ const (
 // timeout, instead of dtls' 1 s (see newPeerWithAddresses).
 const dtlsRetransmissionInterval = 250 * time.Millisecond
 
+// dtlsHandshakeTimeout bounds the server's DTLS handshake (see
+// newPeerWithAddresses). A variable only so tests can shorten it; a peer
+// reads it once, when it is created.
+var dtlsHandshakeTimeout = 20 * time.Second
+
 func newPeerWithPortRange(configuration pion.Configuration, portMin, portMax int, ipv4Only bool, publicIP string) (*Peer, error) {
 	return newPeerWithAddresses(configuration, portMin, portMax, ipv4Only, publicIP, "", nil)
 }
@@ -341,6 +347,30 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// round trip. pion/webrtc applies this as dtls.WithFlightInterval
 	// (webrtc/v4@v4.2.23 dtlstransport.go:422-427).
 	settingEngine.SetDTLSRetransmissionInterval(dtlsRetransmissionInterval)
+	// Without a connect context maker pion/webrtc runs the handshake with
+	// context.Background() (webrtc/v4@v4.2.23 dtlstransport.go:573-576), and
+	// pion/dtls has no overall timeout of its own: SetDTLSConnectContextMaker's
+	// doc mentions a 30 s default that dtls/v3@v3.1.10 does not have. Its only
+	// timer is the flight retransmit, which caps at 60 s and repeats forever
+	// (handshaker.go:330-347). So with ICE up and DTLS blocked (a middlebox
+	// that passes STUN but drops DTLS) the transport never fails, watchDTLS
+	// never reports it, and the participant sits on "Connecting media..."
+	// until they reload. With a deadline the handshake returns an error, the
+	// transport goes to failed (dtlstransport.go:361-366,605-608) and the hub
+	// ends the session, so the client reconnects with a fresh peer.
+	//
+	// The context is made when the handshake starts (dtlstransport.go:572-583),
+	// which is after ICE has selected a pair (peerconnection.go:3073-3108), so
+	// the deadline adds nothing to a healthy join and does not count gathering
+	// or connectivity checks. With the 250 ms first retransmit, flight 4 goes
+	// out at 0 s and again at 0.25, 0.75, 1.75, 3.75, 7.75 and 15.75 s: 20 s
+	// lets six retransmissions through, and the next would wait until 31.75 s.
+	// A path that loses seven copies of a flight in a row will not carry the
+	// call, and a reconnect may move it to the TURN/TLS relay.
+	handshakeTimeout := dtlsHandshakeTimeout
+	settingEngine.SetDTLSConnectContextMaker(func() (context.Context, func()) {
+		return context.WithTimeout(context.Background(), handshakeTimeout)
+	})
 	ciphers := &cipherReport{}
 	settingEngine.SetDTLSServerHelloMessageHook(ciphers.serverHello)
 	// Which simulcast layers run is the publisher's choice. pion otherwise
