@@ -2557,9 +2557,9 @@ func TestAddOrQueueCandidateCapsTrickledCandidatesPerICEGeneration(t *testing.T)
 		return addOrQueueCandidate(c, peer, Message{Version: ProtocolVersion, Type: TypeCandidate,
 			Candidate: candidate, SDPMid: stringPointer("0"), SDPMLineIndex: uint16Pointer(0)})
 	}
-	fill := func(generation string) {
+	fill := func(generation string, count int) {
 		t.Helper()
-		for i := 0; i < maxRemoteCandidatesPerGeneration; i++ {
+		for i := 0; i < count; i++ {
 			if err := trickle(fmt.Sprintf("candidate:%s-%d", generation, i)); err != nil {
 				t.Fatalf("%s candidate %d: %v", generation, i, err)
 			}
@@ -2572,7 +2572,7 @@ func TestAddOrQueueCandidateCapsTrickledCandidatesPerICEGeneration(t *testing.T)
 	if err := applyRemoteAnswer(c, peer, "v=0\r\na=ice-ufrag:first\r\n"); err != nil {
 		t.Fatalf("apply first answer: %v", err)
 	}
-	fill("first")
+	fill("first", maxRemoteCandidatesPerGeneration)
 	if got := len(peer.candidates); got != maxRemoteCandidatesPerGeneration {
 		t.Fatalf("applied candidates = %d, want %d", got, maxRemoteCandidatesPerGeneration)
 	}
@@ -2594,7 +2594,7 @@ func TestAddOrQueueCandidateCapsTrickledCandidatesPerICEGeneration(t *testing.T)
 	if err := applyRemoteAnswer(c, peer, "v=0\r\na=ice-ufrag:second\r\n"); err != nil {
 		t.Fatalf("apply restarted answer: %v", err)
 	}
-	fill("second")
+	fill("second", maxRemoteCandidatesPerGeneration)
 
 	// A server ICE restart offer starts the next generation even before its
 	// answer (the local restart drops the agent's remote candidates);
@@ -2612,7 +2612,9 @@ func TestAddOrQueueCandidateCapsTrickledCandidatesPerICEGeneration(t *testing.T)
 	if err := applyRemoteAnswer(c, peer, "v=0\r\na=ice-ufrag:third\r\n"); err != nil {
 		t.Fatalf("apply restart answer: %v", err)
 	}
-	fill("third")
+	// The queued "third-queued" candidate was applied with the answer and
+	// counts toward this generation, so only the remaining budget is filled.
+	fill("third", maxRemoteCandidatesPerGeneration-1)
 }
 
 func TestSDPICEUfrag(t *testing.T) {

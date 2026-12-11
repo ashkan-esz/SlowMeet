@@ -12,6 +12,28 @@ import (
 // a data channel section.
 var errApplicationSection = errors.New("description has a data channel (m=application) section, which this server does not accept")
 
+// sdpCandidateKeys returns the distinct a=candidate lines of an offer or
+// answer as remoteCandidateKey values. A browser repeats the candidates it has
+// gathered in each media section and in each renegotiation of the same ICE
+// generation, so each candidate is listed once and the budget counts it once.
+func sdpCandidateKeys(sdp string) []string {
+	var keys []string
+	seen := make(map[string]struct{})
+	for _, line := range strings.Split(sdp, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if !strings.HasPrefix(line, "a=candidate:") {
+			continue
+		}
+		key := remoteCandidateKey(line)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
 // rejectApplicationSection returns an error for a browser offer or answer
 // that has an m=application section. The SFU only forwards RTP, and
 // SlowMeet's client never opens a data channel on its server peer (its one

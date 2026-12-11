@@ -90,22 +90,21 @@ const (
 	// description exists, so a misbehaving client cannot queue without bound.
 	maxPendingCandidates = 512
 
-	// maxRemoteCandidatesPerGeneration refuses trickled candidates past this
-	// many once the remote description is applied, with an error to the
-	// client and one log line per generation. It is only that early refusal.
-	// The bound on the STUN traffic the media port sends (every remote
-	// candidate is paired and probed until a pair is selected) is the ICE
-	// agent's own per-generation budget (third_party/pion-ice
-	// remote_candidate_budget.go). That budget also covers what this counter
-	// cannot: candidates queued before the description and applied after it,
-	// the a=candidate lines of each offer and answer, and peer-reflexive
-	// sources (mDNS names are not resolved: webrtc.Peer disables mDNS). The
-	// agent counts after de-duplication, which the hub cannot do: a
-	// browser's renegotiation SDP repeats every candidate it has already
-	// trickled. A browser trickles about 10 to 30 per ICE
-	// generation even when multi-homed, dual-stack and with three TURN
-	// transports, and the unbundled first offer of the default "balanced"
-	// bundle policy can double that; the agent's budget is the same 100.
+	// maxRemoteCandidatesPerGeneration bounds the distinct remote candidates
+	// given to the server's peer per ICE generation (one remote ICE username
+	// fragment). Every route in counts: the a=candidate lines of an offer or
+	// answer, the candidates queued before the description and the trickled
+	// ones. An offer or answer that would go over the bound is refused
+	// before it reaches pion; a queued candidate past it is dropped; a
+	// trickled candidate past it gets an error to the client, with one log
+	// line per generation. Duplicates are not counted: a browser's
+	// renegotiation SDP repeats every candidate it has already trickled, and
+	// the ICE agent counts after de-duplication too
+	// (third_party/pion-ice remote_candidate_budget.go), so the two budgets
+	// agree. A browser trickles about 10 to 30 per ICE generation even when
+	// multi-homed, dual-stack and with three TURN transports, and the
+	// unbundled first offer of the default "balanced" bundle policy can
+	// double that; the bound is the agent's own 100.
 	maxRemoteCandidatesPerGeneration = 100
 
 	// Failed meeting-password attempts are throttled per client IP to slow
@@ -168,12 +167,15 @@ type client struct {
 	offerICERestart        bool
 	pendingOffer           bool
 	pendingICERestart      bool
-	// remoteCandidates counts the trickled candidates offered to the peer in
-	// the current remote ICE generation, rejected ones included, and
-	// remoteICEUfrag names that generation. Both are guarded by
-	// negotiationMu.
-	remoteCandidates int
-	remoteICEUfrag   string
+	// remoteCandidates counts the distinct remote candidates applied to the
+	// peer in the current remote ICE generation, and remoteCandidateSeen
+	// holds their keys (see remoteCandidateKey). remoteLimitLogged records
+	// that the limit was already logged for this generation. remoteICEUfrag
+	// names that generation. All are guarded by negotiationMu.
+	remoteCandidates    int
+	remoteCandidateSeen map[string]struct{}
+	remoteLimitLogged   bool
+	remoteICEUfrag      string
 	// restartKeyFrameWanted records that an in-flight or queued offer needs
 	// the usual post-answer keyframe requests even though it is an ICE
 	// restart: a recovery or method-switch restart, or a rotation restart
@@ -2187,6 +2189,12 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 			c.negotiationMu.Unlock()
 			return
 		}
+		// Refused before SetRemoteOffer, so pion never sees the candidates.
+		if err := c.checkSDPCandidateBudgetLocked(msg.SDP); err != nil {
+			c.negotiationMu.Unlock()
+			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error(), Code: ErrorCodeOfferRejected})
+			return
+		}
 		if err := c.peer.SetRemoteOffer(msg.SDP); err != nil {
 			c.negotiationMu.Unlock()
 			_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: err.Error(), Code: ErrorCodeOfferRejected})
@@ -2289,8 +2297,10 @@ func (h *Hub) handleWebRTCMessage(c *client, msg Message) {
 		err := addOrQueueCandidate(c, c.peer, msg)
 		// Every later candidate of the generation is refused too; only the
 		// first refusal is logged.
-		firstRefusal := errors.Is(err, errTooManyRemoteCandidates) &&
-			c.remoteCandidates == maxRemoteCandidatesPerGeneration+1
+		firstRefusal := errors.Is(err, errTooManyRemoteCandidates) && !c.remoteLimitLogged
+		if firstRefusal {
+			c.remoteLimitLogged = true
+		}
 		c.negotiationMu.Unlock()
 		if firstRefusal {
 			h.Logger.Warn("ice_candidate_limit_reached", "participant_id", c.participant.ID,
@@ -2347,6 +2357,10 @@ func (c *client) settleRestartKeyFramesLocked(completedICERestart, pendingICERes
 }
 
 func applyRemoteAnswer(c *client, peer answerCandidatePeer, sdp string) error {
+	// Refused before SetRemoteAnswer, like an offer over the budget.
+	if err := c.checkSDPCandidateBudgetLocked(sdp); err != nil {
+		return err
+	}
 	if err := peer.SetRemoteAnswer(sdp); err != nil {
 		return err
 	}
@@ -2367,33 +2381,100 @@ func addOrQueueCandidate(c *client, peer candidatePeer, candidate Message) error
 	}
 	// The empty end-of-candidates marker adds no candidate, so it is not
 	// counted and still reaches the peer after the limit.
-	if candidate.Candidate != "" {
-		c.remoteCandidates++
-		if c.remoteCandidates > maxRemoteCandidatesPerGeneration {
-			return errTooManyRemoteCandidates
-		}
+	if candidate.Candidate == "" {
+		return peer.AddICECandidate(candidate.Candidate, candidate.SDPMid, candidate.SDPMLineIndex)
 	}
-	return peer.AddICECandidate(candidate.Candidate, candidate.SDPMid, candidate.SDPMLineIndex)
+	key := remoteCandidateKey(candidate.Candidate)
+	fresh := c.isFreshRemoteCandidate(key)
+	if fresh && c.remoteCandidates >= maxRemoteCandidatesPerGeneration {
+		return errTooManyRemoteCandidates
+	}
+	if err := peer.AddICECandidate(candidate.Candidate, candidate.SDPMid, candidate.SDPMLineIndex); err != nil {
+		return err
+	}
+	if fresh {
+		c.countRemoteCandidateLocked(key)
+	}
+	return nil
 }
 
-// errTooManyRemoteCandidates refuses a trickled candidate past
-// maxRemoteCandidatesPerGeneration.
+// errTooManyRemoteCandidates refuses an offer, answer or trickled candidate
+// that would take the generation past maxRemoteCandidatesPerGeneration.
 var errTooManyRemoteCandidates = errors.New("too many ICE candidates")
+
+// remoteCandidateKey names a remote candidate for the generation's budget. A
+// trickled candidate and the a=candidate line that carries it in an SDP differ
+// only by the "a=" prefix.
+func remoteCandidateKey(candidate string) string {
+	return strings.TrimPrefix(strings.TrimSpace(candidate), "a=")
+}
+
+// isFreshRemoteCandidate reports whether the current generation has not yet
+// counted the candidate named by key.
+func (c *client) isFreshRemoteCandidate(key string) bool {
+	_, counted := c.remoteCandidateSeen[key]
+	return !counted
+}
+
+// countRemoteCandidateLocked counts a candidate applied in the current
+// generation. The caller holds negotiationMu and has checked it is fresh.
+func (c *client) countRemoteCandidateLocked(key string) {
+	if c.remoteCandidateSeen == nil {
+		c.remoteCandidateSeen = make(map[string]struct{})
+	}
+	c.remoteCandidateSeen[key] = struct{}{}
+	c.remoteCandidates++
+}
+
+// resetRemoteCandidatesLocked starts a fresh candidate budget, as a new ICE
+// generation does. The caller holds negotiationMu.
+func (c *client) resetRemoteCandidatesLocked() {
+	c.remoteCandidates = 0
+	c.remoteCandidateSeen = nil
+	c.remoteLimitLogged = false
+}
+
+// checkSDPCandidateBudgetLocked refuses an offer or answer whose new
+// a=candidate lines would take its generation past
+// maxRemoteCandidatesPerGeneration. It counts nothing: the lines are counted
+// by noteRemoteICEGeneration once the description is applied. The generation
+// is the one noteRemoteICEGeneration will set, so a new ICE username fragment
+// starts from an empty budget. The caller holds negotiationMu.
+func (c *client) checkSDPCandidateBudgetLocked(sdp string) error {
+	counted := c.remoteCandidateSeen
+	if ufrag := sdpICEUfrag(sdp); ufrag != "" && ufrag != c.remoteICEUfrag {
+		counted = nil
+	}
+	fresh := 0
+	for _, key := range sdpCandidateKeys(sdp) {
+		if _, ok := counted[key]; !ok {
+			fresh++
+		}
+	}
+	if len(counted)+fresh > maxRemoteCandidatesPerGeneration {
+		return errTooManyRemoteCandidates
+	}
+	return nil
+}
 
 // noteRemoteICEGeneration records the ICE username fragment of a remote
 // description just applied. A new fragment is an ICE restart: pion detects a
 // browser-initiated one the same way (pion webrtc peerconnection.go:1377,
 // haveRemoteCredentialsChange) and the agent's Restart discards the previous
 // generation's remote candidates (the forked ice agent.go Restart), so the
-// trickle count starts over, as does the agent's own candidate budget. The
-// caller holds negotiationMu.
+// candidate budget starts over. The description's a=candidate lines count
+// toward the generation. The caller holds negotiationMu and has passed
+// checkSDPCandidateBudgetLocked for sdp.
 func (c *client) noteRemoteICEGeneration(sdp string) {
-	ufrag := sdpICEUfrag(sdp)
-	if ufrag == "" || ufrag == c.remoteICEUfrag {
-		return
+	if ufrag := sdpICEUfrag(sdp); ufrag != "" && ufrag != c.remoteICEUfrag {
+		c.remoteICEUfrag = strings.Clone(ufrag)
+		c.resetRemoteCandidatesLocked()
 	}
-	c.remoteICEUfrag = strings.Clone(ufrag)
-	c.remoteCandidates = 0
+	for _, key := range sdpCandidateKeys(sdp) {
+		if c.isFreshRemoteCandidate(key) {
+			c.countRemoteCandidateLocked(key)
+		}
+	}
 }
 
 // sdpICEUfrag returns the first a=ice-ufrag value of an SDP. Bundled media
@@ -2415,11 +2496,27 @@ func applyPendingCandidates(c *client, peer candidatePeer) error {
 	pending := c.pendingCandidates
 	c.pendingCandidates = nil
 	for index, candidate := range pending {
+		// Each candidate counts as it is applied, after the description's own
+		// lines. Once the generation's budget is used up the rest of the queue
+		// is dropped, not applied: the end-of-candidates marker is not a
+		// candidate and always passes.
+		key := ""
+		fresh := false
+		if candidate.candidate != "" {
+			key = remoteCandidateKey(candidate.candidate)
+			fresh = c.isFreshRemoteCandidate(key)
+			if fresh && c.remoteCandidates >= maxRemoteCandidatesPerGeneration {
+				continue
+			}
+		}
 		if err := peer.AddICECandidate(candidate.candidate, candidate.sdpMid, candidate.sdpMLineIndex); err != nil {
 			// Keep the not-yet-applied candidates queued so one malformed
 			// candidate does not discard the valid ones behind it.
 			c.pendingCandidates = append(append([]queuedICECandidate(nil), pending[index+1:]...), c.pendingCandidates...)
 			return err
+		}
+		if fresh {
+			c.countRemoteCandidateLocked(key)
 		}
 	}
 	return nil
@@ -2497,7 +2594,7 @@ func sendOfferWithPeer(c *client, peer offerPeer, iceRestart bool) error {
 		// restart also drops the agent's remote candidates, so the new
 		// generation gets a fresh candidate budget.
 		c.remoteDescription = false
-		c.remoteCandidates = 0
+		c.resetRemoteCandidatesLocked()
 	}
 	offer, err := peer.CreateOffer(iceRestart)
 	if err != nil {
