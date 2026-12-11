@@ -126,7 +126,22 @@ browser still uses (a check or data from it within that window):
   left once per keepalive and moves back once that pair has answered every
   check for two consent windows (8 s), so a path that came back, or whose
   keepalive answers were only lost for a moment, is used again without
-  flapping on one that answers intermittently.
+  flapping on one that answers intermittently;
+- a pair the initial checks gave up on is not lost for good. Before a pair is
+  selected pion marks a pair Failed after 8 unanswered checks (about 1.6 s),
+  for example the direct pairs of a restart that runs while the direct path
+  is down and the relay pair takes longer than that to be selected. Upstream
+  nothing takes a pair out of Failed while controlling, so failover, failback
+  and the backup keepalive (change 6) skipped it for the rest of that ICE
+  generation even while the browser used it again. The patch puts a Failed
+  pair back in Waiting when the browser checks it (RFC 8445 §7.3.1.4). It
+  sends no triggered check for that: the failover's own nominating check is
+  that check, within the pacing above, and the pair is still selected only
+  once it answers. A revived pair on the other kind of path than the selected
+  one is also eligible again for the backup keepalive (change 6), whose plain
+  check may be the one answered first; the switch then follows that answer
+  and the USE-CANDIDATE goes out right after it. Failback still covers only a pair a failover left, so this
+  does not move a controlling agent back to a direct pair that recovered.
 
 Measured with real Chromium (`make test-controlling-failover-e2e`, direct
 UDP path cut): the downlink and uplink were on the relay 2.5-3.5 s later,
@@ -268,10 +283,11 @@ the pairs from the state when it fires rather than capturing them.
   recovered whole-link stall, failback after the hold time, passing over a
   pair that does not answer, rate of checks, no flapping, media-only,
   single-check and peer-reflexive triggers, Restart during a check, failback
-  to a peer-reflexive pair replaced by a signaled candidate), and following,
-  verifying, remembering (also across such a replacement) and not flapping
-  between nominations, the last against a fake browser on real sockets whose
-  paths are cut.
+  to a peer-reflexive pair replaced by a signaled candidate, a pair that went
+  Failed in the initial checks and is used by the browser again, with and
+  without its own answer), and following, verifying, remembering (also across
+  such a replacement) and not flapping between nominations, the last against
+  a fake browser on real sockets whose paths are cut.
 - `pion-ice/remote_candidate_budget_test.go` (part of the patch) covers the
   signaled and peer-reflexive limits, repeated candidates, the fresh
   budget after a restart that keeps a legacy pair, and that refused remote

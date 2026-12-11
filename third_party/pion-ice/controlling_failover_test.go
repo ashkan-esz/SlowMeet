@@ -698,3 +698,149 @@ func TestControllingFailoverFailsBackToReplacedPeerReflexivePair(t *testing.T) {
 		t.Fatalf("%d failback checks or answers on the removed peer-reflexive candidate", n)
 	}
 }
+
+// newWireSetupDirectFailed starts a controlling agent whose direct path is
+// down during the initial checks while the relay pair waits out its
+// acceptance time (a restart's checks over a TURN relay), so
+// pingAllCandidates marks the direct pair Failed before the relay pair is
+// selected. On return the direct path is still cut both ways.
+func newWireSetupDirectFailed(t *testing.T, keepalive time.Duration) *wireBrowser {
+	t.Helper()
+	// The direct pair goes Failed after maxBindingRequests+1 unanswered
+	// checks, about 180 ms at the wire setup's 20 ms check interval. The
+	// relay acceptance wait (300 ms in internal/webrtc/ice_acceptance.go) is
+	// longer here so the check timers, which add up under -race on a busy
+	// machine, still fail the direct pair before the relay pair is selected.
+	relayWait := 800 * time.Millisecond
+	browser, _ := newWireSetupOptions(t, keepalive, true, wireSetupOptions{
+		relayAcceptanceMinWait: &relayWait,
+		beforeChecks: func(b *wireBrowser) {
+			b.direct.dropIn.Store(true)
+			b.direct.dropOut.Store(true)
+		},
+	})
+	wireWaitFor(t, 3*time.Second, "relay pair selected", func() bool { return browser.selectedPath() == browser.relay })
+	if state := browser.pairState(browser.direct); state != CandidatePairStateFailed {
+		t.Fatalf("precondition: direct pair %s, want failed", state)
+	}
+
+	return browser
+}
+
+func (b *wireBrowser) pairState(path *wirePath) CandidatePairState {
+	var state CandidatePairState
+	legacyTestOnLoop(b.t, b.agent, func() {
+		for _, p := range b.agent.checklist {
+			if p.Remote.Equal(path.cand) {
+				state = p.state
+			}
+		}
+	})
+
+	return state
+}
+
+// runBrowserOn checks path (no USE-CANDIDATE) and sends media on it, as a
+// controlled libwebrtc does on the connection it moved its sending to.
+func (b *wireBrowser) runBrowserOn(stop <-chan struct{}, interval time.Duration, path *wirePath) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			b.check(path, false)
+			b.sendMedia(path)
+		}
+	}
+}
+
+// The direct pair went Failed during the initial checks and the relay pair
+// was selected. The direct path comes back and the browser uses it; then the
+// relay dies. The agent must fail over to the direct pair the browser still
+// uses instead of staying on the dead relay until the agent fails: the
+// browser's checks put the Failed pair back in play.
+func TestControllingFailoverToPairFailedBeforeSelection(t *testing.T) {
+	const keepalive = 100 * time.Millisecond
+	browser := newWireSetupDirectFailed(t, keepalive)
+	useCandBefore := browser.direct.gotUseCand.Load()
+	browser.direct.dropIn.Store(false)
+	browser.direct.dropOut.Store(false)
+	browser.relay.dropIn.Store(true)
+	browser.relay.dropOut.Store(true)
+	stop := make(chan struct{})
+	defer close(stop)
+	go browser.runBrowserOn(stop, 50*time.Millisecond, browser.direct)
+
+	took := wireWaitFor(t, 30*keepalive, "direct pair selected after the relay died",
+		func() bool { return browser.selectedPath() == browser.direct })
+	t.Logf("switched to the direct pair %v after the relay cut", took)
+	// The switch can come from the answer to the backup keepalive's plain
+	// check on the revived pair, with the USE-CANDIDATE sent just after it,
+	// so wait for the browser to read that check rather than look once.
+	wireWaitFor(t, 10*keepalive, "direct pair nominated to the browser",
+		func() bool { return browser.direct.gotUseCand.Load() != useCandBefore })
+}
+
+// As above, but pion's checks on the direct path are still lost: the
+// browser's checks put the Failed pair back in play, and the agent checks
+// it, but without an answer to its own check (consent) it never selects it.
+func TestControllingFailoverRevivedPairNeedsItsOwnAnswer(t *testing.T) {
+	const keepalive = 100 * time.Millisecond
+	browser := newWireSetupDirectFailed(t, keepalive)
+	useCandBefore := browser.direct.gotUseCand.Load()
+	browser.direct.dropOut.Store(false) // the browser's checks reach the agent, nothing comes back
+	browser.relay.dropIn.Store(true)
+	browser.relay.dropOut.Store(true)
+	stop := make(chan struct{})
+	defer close(stop)
+	go browser.runBrowserOn(stop, 50*time.Millisecond, browser.direct)
+
+	deadline := time.Now().Add(15 * 2 * keepalive) // fifteen consent windows
+	for time.Now().Before(deadline) {
+		if browser.selectedPath() == browser.direct {
+			t.Fatal("selected a pair that never answered the agent's own check")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if browser.direct.gotUseCand.Load() == useCandBefore {
+		t.Fatal("the agent never checked the pair the browser kept using")
+	}
+	if state := browser.pairState(browser.direct); state == CandidatePairStateSucceeded {
+		t.Fatal("direct pair succeeded without an answer")
+	}
+}
+
+// A browser check on a Failed pair puts it back in Waiting with a fresh
+// check budget, and with the selected pair stale the agent nominates it at
+// once and switches on the response.
+func TestControllingFailoverBrowserCheckRevivesFailedPair(t *testing.T) {
+	u := newCFUnit(t)
+	check, err := stun.Build(stun.BindingRequest, stun.TransactionID, AttrControlled(1),
+		stun.NewUsername(u.agent.localUfrag+":remoteufrag"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state CandidatePairState
+	var count uint16
+	legacyTestOnLoop(t, u.agent, func() {
+		cfAge(u.direct, time.Second, -1)
+		cfAge(u.relay, time.Second, -1)
+		u.relay.state = CandidatePairStateFailed
+		u.relay.bindingRequestCount = u.agent.maxBindingRequests + 1
+		u.sel.HandleBindingRequest(check, u.local, u.remoteRelay)
+		state, count = u.relay.state, u.relay.bindingRequestCount
+	})
+	if state != CandidatePairStateWaiting || count != 0 {
+		t.Fatalf("after the browser's check: state %s, %d checks counted; want waiting, 0", state, count)
+	}
+	req := cfReadUseCandidate(t, u.relayPeer, time.Second)
+	if req == nil {
+		t.Fatal("the revived pair was not checked")
+	}
+	u.respond(t, req, u.remoteRelay)
+	if !u.waitSelected(u.relay) {
+		t.Fatalf("selected %v after the response, want the revived relay pair", u.selected())
+	}
+}

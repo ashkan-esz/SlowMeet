@@ -170,12 +170,29 @@ func newWireSetup(t *testing.T, keepalive time.Duration) (*wireBrowser, *Conn) {
 // controlled and never nominates.
 func newWireSetupRole(t *testing.T, keepalive time.Duration, controlling bool) (*wireBrowser, *Conn) {
 	t.Helper()
+
+	return newWireSetupOptions(t, keepalive, controlling, wireSetupOptions{})
+}
+
+// wireSetupOptions adjusts newWireSetupOptions for a test.
+type wireSetupOptions struct {
+	relayAcceptanceMinWait *time.Duration
+	// beforeChecks runs before the browser's candidates are added, so a path
+	// can be cut before the first check goes out.
+	beforeChecks func(*wireBrowser)
+}
+
+func newWireSetupOptions(
+	t *testing.T, keepalive time.Duration, controlling bool, opts wireSetupOptions,
+) (*wireBrowser, *Conn) {
+	t.Helper()
 	checkInterval := 20 * time.Millisecond
 	agent, err := NewAgent(&AgentConfig{
-		NetworkTypes:      []NetworkType{NetworkTypeUDP4},
-		MulticastDNSMode:  MulticastDNSModeDisabled,
-		KeepaliveInterval: &keepalive,
-		CheckInterval:     &checkInterval,
+		NetworkTypes:           []NetworkType{NetworkTypeUDP4},
+		MulticastDNSMode:       MulticastDNSModeDisabled,
+		KeepaliveInterval:      &keepalive,
+		CheckInterval:          &checkInterval,
+		RelayAcceptanceMinWait: opts.relayAcceptanceMinWait,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +235,9 @@ func newWireSetupRole(t *testing.T, keepalive time.Duration, controlling bool) (
 		local.start(agent, conn, initialized)
 		agent.localCandidates[NetworkTypeUDP4] = append(agent.localCandidates[NetworkTypeUDP4], local)
 	})
+	if opts.beforeChecks != nil {
+		opts.beforeChecks(browser)
+	}
 	if err := agent.startConnectivityChecks(controlling, wireBrowserUfrag, wireBrowserPwd); err != nil {
 		t.Fatal(err)
 	}

@@ -128,6 +128,17 @@ func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local,
 		return
 	}
 	pair.UpdateRequestReceived()
+	// SlowMeet patch: a check from the remote on a Failed pair puts it back
+	// in Waiting (RFC 8445 §7.3.1.4), as the 487 path in agent.go does.
+	// Upstream nothing else revives a pair while controlling, so a pair that
+	// failed during a restart's initial checks stayed out of failover and
+	// the backup keepalive for the whole ICE generation, even while the
+	// remote kept using it. No triggered check here: see
+	// controlling_failover.go.
+	if pair.state == CandidatePairStateFailed {
+		pair.state = CandidatePairStateWaiting
+		pair.bindingRequestCount = 0
+	}
 	s.maybeFailover() // SlowMeet patch: see controlling_failover.go
 
 	if pair.state == CandidatePairStateSucceeded && s.nominatedPair == nil && s.agent.getSelectedPair() == nil {
