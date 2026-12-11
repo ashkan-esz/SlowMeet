@@ -160,7 +160,9 @@ relay's own sockets still made `net`'s calls. With the relay's sockets on raw
 calls as well (`internal/rawsock`), two interleaved pairs of relayed calls
 took 4.96% and 4.66% with standard calls against 3.92% and 3.74% with raw
 ones (20% less), and 3,150 and 4,335 context switches a second against 964
-and 1,035.
+and 1,035. Relayed over TCP instead, where each packet also passes a stream
+connection, two pairs took 5.82% and 5.02% against 4.38% and 4.10% (22%
+less), and 3,768 and 3,187 context switches a second against 1,029 and 977.
 
 Both modes logged the same kinds of warnings, and only while participants
 joined or left (`media_publication_read_stopped` and a transport-cc write on
@@ -205,6 +207,18 @@ was changed.
   segmentation offload.
 - `tuned` runs the `virtual-guest` profile. The other services are light:
   `xray`, the busiest, had used 33 minutes of CPU in five days.
+- Since boot the kernel had dropped 268,109 UDP datagrams because a socket's
+  receive buffer was full. No socket open at the time of reading had any
+  drops (the relay's listeners have 4 MB buffers, every other media socket
+  the default 256 KB), and the counter did not move during any call measured
+  here, so they belong to sockets and moments that were not observed.
+- The range for outgoing connections' local ports
+  (`net.ipv4.ip_local_port_range`, 10240–65535) contains the media ports
+  (50000–50100) and the relay ports (49152–49999); `ip_local_reserved_ports`
+  is empty. Another program's outgoing connection can therefore hold a media
+  port for a while. The server then binds another one.
+- The container had been throttled in 2,676 of 150,076 periods since it
+  started, 35 seconds in all, and had peaked at 198 MB of its 384 MB.
 
 None of these is a setting of the server. Which of them are worth changing
 on a given VPS has to be measured there; the largest factor seen, the host's
