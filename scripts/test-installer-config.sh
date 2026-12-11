@@ -270,6 +270,8 @@ cmp -s "$TEMP_DIR/nginx/expected.conf" "$NGINX_SITE" \
     || fail 'IPv6 migration did not target the SlowMeet HTTP and HTTPS blocks only'
 
 cp "$NGINX_SITE" "$TEMP_DIR/nginx/with-ipv6.conf"
+# Invoked by ensure_nginx_ipv6_listeners, sourced dynamically above.
+# shellcheck disable=SC2317,SC2329
 ipv6_stack_available() { return 1; }
 ensure_nginx_ipv6_listeners
 cmp -s "$NGINX_SITE" "$TEMP_DIR/nginx/with-ipv6.conf" || fail 'IPv6-disabled update changed the Nginx configuration'
@@ -697,6 +699,9 @@ source <(sed -n '/^obtain_direct_tls_certificate() {/,/^}/p' "$INSTALLER")
 
 # Each scenario runs in a subshell so its stubs of install, systemctl and certbot
 # do not reach the checks that follow.
+# The stubs below are invoked by obtain_direct_tls_certificate, sourced
+# dynamically above.
+# shellcheck disable=SC2317,SC2329
 run_obtain_scenario() {
     local certbot_status=$1 log_file=$2
     (
@@ -739,6 +744,7 @@ assert_not_contains "$TEMP_DIR/obtain-fail.log" 'cert-hook'
 # The update must obtain the copies only when direct TLS needs them, and before
 # ensure_caddy_cert_access and the final activation read or reference them.
 update_body=$(sed -n '/^update_existing_install() {/,/^}/p' "$INSTALLER")
+# shellcheck disable=SC2016
 grep -Fq 'if [[ "$caddy_tls_mode" == direct && ( ! -f "$CERT_DIR/fullchain.pem" || ! -f "$CERT_DIR/privkey.pem" ) ]]; then' <<<"$update_body" \
     || fail 'an update must obtain the certificate only when direct TLS has no copies'
 obtain_line=$(grep -n -x '            obtain_direct_tls_certificate' <<<"$update_body" | head -n1 | cut -d: -f1 || true)
