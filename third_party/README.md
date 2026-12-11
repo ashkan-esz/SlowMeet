@@ -195,12 +195,20 @@ a minute into a call on the direct path its relay connection was gone,
 although its TURN allocation was still there. When the direct path then died
 there was nothing for changes 2 and 3 to switch to: the e2e test measured
 11-17 s until the app's recovery restart. The patch sends one plain check (no
-USE-CANDIDATE) every 10 s on the highest-priority pair on the other kind of
-path than the selected one (relayed while on a direct pair, direct while on a
-relay), and at once when such a pair first appears. The browser's
-connection keeps receiving, so it is kept and its TURN permission stays
-refreshed, and the answer keeps the pair's consent fresh. One STUN check per
-10 s per participant; lite agents send none.
+USE-CANDIDATE) every 10 s on the highest-priority pair of every path other
+than the selected pair's, and at once when such a pair first appears. A path
+is the direct one or one relay connection, told apart by the relay
+candidate's address and port: a browser given TURN over UDP, TCP and TLS has
+three relay candidates, all UDP addresses on the TURN server, and keeping
+only the best of them (libwebrtc ranks TURN/UDP highest) left nothing to
+switch to when all of the client's UDP failed, taking the direct path and
+the TURN/UDP connection down together. The type preference in the relay
+candidate's priority is not used to tell them apart, because its values are
+libwebrtc's. The browser's connections keep receiving, so they are kept and
+their TURN permissions stay refreshed, and the answers keep the pairs'
+consent fresh. At most three paths are kept alive, the best ones, and at
+most three STUN checks go out per 10 s per participant (a pair that replaces
+another on its path waits for that budget); lite agents send none.
 
 ### What guards the patch
 
@@ -208,7 +216,9 @@ refreshed, and the answer keeps the pair's consent fresh. One STUN check per
   `pion-ice/nomination_follow_wire_test.go`,
   `pion-ice/controlling_failover_test.go` and
   `pion-ice/backup_keepalive_test.go` (part of the patch) cover the backup
-  keepalive (pair choice, rate, no nomination, a pair that appears later), a
+  keepalive (pair choice, every relay connection of a browser given TURN
+  over UDP, TCP and TLS, the cap of three paths, rate, no nomination, a pair
+  that appears later), a
   restart during a restart, inbound data on the legacy pair before any was
   cached, the drain, the release on close and on failure, the controlling
   failover (consent needed on both sides, the selected pair's grace period, a
