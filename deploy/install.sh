@@ -1108,7 +1108,7 @@ obtain_direct_tls_certificate() {
     install -d -o root -g caddy -m 0755 /var/www/letsencrypt
     activate_caddy_site bootstrap
     if ! request_https_certificate; then
-        fail "Could not obtain the HTTPS certificate for $domain. Check that DNS points to this server and that port 80 reaches it, then run the update again. The site stays on its HTTP-only bootstrap configuration until then; no TLS configuration was written."
+        fail "Could not obtain the HTTPS certificate for $domain. Check that DNS points to this server and that port 80 reaches it, then run the update again. Until a certificate is installed, the site redirects HTTP to HTTPS, which is not served; no TLS configuration was written."
     fi
     install_proxy_certificate_copies
     write_domain_file

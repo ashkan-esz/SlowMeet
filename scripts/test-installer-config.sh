@@ -756,3 +756,8 @@ grep -Fxq '    install_proxy_certificate_copies' "$INSTALLER" \
     || fail 'a fresh install no longer copies its certificate through install_proxy_certificate_copies'
 
 printf 'Direct-TLS certificate update checks passed.\n'
+
+# In direct TLS mode the bootstrap phase redirects HTTP to HTTPS, so a failed
+# certificate request must not describe the site as HTTP-only.
+assert_not_contains "$TEMP_DIR/obtain-fail.out" 'HTTP-only bootstrap'
+assert_contains "$TEMP_DIR/obtain-fail.out" 'the site redirects HTTP to HTTPS'
