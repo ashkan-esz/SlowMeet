@@ -1406,9 +1406,30 @@ if (!appSource.includes('mic.setAttribute("aria-pressed", String(audioAvailable 
     !appSource.includes('screen.setAttribute("aria-pressed", String(Boolean(screenStream)));')) {
   throw new Error("meeting controls must expose their current toggle state");
 }
-if (!appSource.includes("screen.disabled = !screenShareEnabled || ownedByOther || Boolean(audioOnly?.checked);") ||
+if (!appSource.includes("screen.disabled = !screenShareEnabled || !screenCaptureSupported || ownedByOther || Boolean(audioOnly?.checked);") ||
     appSource.includes("screen.disabled = false;")) {
   throw new Error("disabled screen sharing must remain disabled after UI refresh");
+}
+if (!appSource.includes('const screenCaptureSupported = typeof navigator.mediaDevices?.getDisplayMedia === "function";') ||
+    !appSource.includes("screen.hidden = !screenCaptureSupported;") ||
+    !appSource.includes("mobileScreen.hidden = screen.hidden;")) {
+  throw new Error("screen share controls must be hidden where getDisplayMedia is unavailable");
+}
+{
+  const screenUIBody = appSource.match(/function updateScreenShareUI\(\) \{([\s\S]*?)\n\}/)?.[1] || "";
+  if (!screenUIBody.includes("mobileScreen.disabled = screen.disabled;") ||
+      !screenUIBody.includes('mobileScreen.setAttribute("aria-pressed", screen.getAttribute("aria-pressed"));') ||
+      !/mobileScreen\.textContent = /.test(screenUIBody)) {
+    throw new Error("the phone Share screen quick action must mirror the toolbar share state");
+  }
+  const receiveVideoBody = appSource.match(/function setReceiveVideo\(enabled\) \{([\s\S]*?)\n\}/)?.[1] || "";
+  if (!receiveVideoBody.includes("setReceiveVideoControlLabel(mobileReceiveVideo, enabled);")) {
+    throw new Error("the phone incoming-video quick action must follow the incoming-video state");
+  }
+  const leaveBody = appSource.match(/leave\.addEventListener\("click", \(\) => \{([\s\S]*?)\n\}\);/)?.[1] || "";
+  if (!/if \(document\.fullscreenElement\) document\.exitFullscreen\(\)\.catch/.test(leaveBody)) {
+    throw new Error("leaving must exit full screen so the ended page is visible");
+  }
 }
 if (!/\.device-preview\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/s.test(styleSource) ||
     !/\.meeting-layout-host video\.local-camera-preview\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/s.test(styleSource) ||

@@ -2418,6 +2418,9 @@ let screenShareRequest;
 let screenShareStartPromise;
 let screenShareStopPromise;
 let screenShareEnabled = true;
+// Phones and tablets have no getDisplayMedia; offering Share there only
+// surfaced a raw "is not a function" error.
+const screenCaptureSupported = typeof navigator.mediaDevices?.getDisplayMedia === "function";
 let serverDefaultProfile = false;
 // The server's default video quality from /config; it sets where Automatic
 // starts for a browser with no saved profile (initialProfileSelection).
@@ -9013,7 +9016,9 @@ function setReceiveVideoControlLabel(button, enabled) {
   if (target) target.textContent = label;
   else button.textContent = label;
   updateControlLabel(button, enabled ? "Turn off incoming video" : "Turn on incoming video");
-  button.dataset.tooltip = tooltip;
+  // The CSS tooltip is sized for the toolbar; in the quick-action grid it ran
+  // off the rail edge, and the title from updateControlLabel already explains.
+  if (button.closest(".meeting-toolbar")) button.dataset.tooltip = tooltip;
   button.setAttribute("aria-pressed", String(enabled));
   button.dataset.receiveVideo = enabled ? "on" : "off";
 }
@@ -9059,6 +9064,7 @@ function setReceiveVideo(enabled) {
   // The router offers subscription changes; a simultaneous browser offer can collide with it.
   updateParticipantPagination();
   setReceiveVideoControlLabel(receiveVideo, enabled);
+  setReceiveVideoControlLabel(mobileReceiveVideo, enabled);
   receiveVideo.setAttribute("aria-pressed", String(enabled));
   setMoreIncomingVideoState(enabled);
   for (const [participantID, element] of participantElements) {
@@ -9087,14 +9093,16 @@ function updateScreenShareUI() {
   participantElements.forEach((element) => updateParticipantVideoVisibility(element));
   renderMeetingLayout();
   const ownedByOther = Boolean(screenShareOwner && screenShareOwner !== localParticipantID);
-  screen.disabled = !screenShareEnabled || ownedByOther || Boolean(audioOnly?.checked);
+  screen.hidden = !screenCaptureSupported;
+  screen.disabled = !screenShareEnabled || !screenCaptureSupported || ownedByOther || Boolean(audioOnly?.checked);
   screen.setAttribute("aria-pressed", String(Boolean(screenStream)));
-  if (ownedByOther) {
-    updateControlLabel(screen, "In use");
-  } else if (screenStream) {
-    updateControlLabel(screen, "Stop sharing");
-  } else {
-    updateControlLabel(screen, "Share screen");
+  const screenLabel = ownedByOther ? "In use" : screenStream ? "Stop sharing" : "Share screen";
+  updateControlLabel(screen, screenLabel);
+  if (mobileScreen) {
+    mobileScreen.hidden = screen.hidden;
+    mobileScreen.disabled = screen.disabled;
+    mobileScreen.setAttribute("aria-pressed", screen.getAttribute("aria-pressed"));
+    mobileScreen.textContent = ownedByOther ? "Screen share in use" : screenLabel;
   }
 }
 
@@ -9567,6 +9575,9 @@ receiveVideo.addEventListener("click", () => setReceiveVideo(!receiveVideoEnable
 
 leave.addEventListener("click", () => {
   connectionHistoryModel?.stop();
+  // Full screen is on #meeting, which leave hides; the ended page is outside
+  // it, so staying full screen would leave a black view until Esc.
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   updateConnectionHistoryControls();
   if (meetingEnded && connectionHistoryPanel?.parentElement !== meetingEnded.parentElement) {
     meetingEnded.after(connectionHistoryPanel);
@@ -9698,6 +9709,7 @@ leave.addEventListener("click", () => {
   camera.disabled = false;
   receiveVideoEnabled = true;
   setReceiveVideoControlLabel(receiveVideo, true);
+  setReceiveVideoControlLabel(mobileReceiveVideo, true);
   setMoreIncomingVideoState(true);
   updateControlLabel(screen, "Share screen");
   screen.setAttribute("aria-pressed", "false");
