@@ -45,3 +45,100 @@ Capture began at approximately 23:18:23 UTC on November 12, 2026. Duration was 1
 | `github.com/pion/webrtc/v4.(*RTPSender).ReadRTCP` | 0 s | 0% | 0.70 s | 12.22% |
 
 Within `relayRTCP`, the 10-second profile attributed 700 ms cumulative CPU to `sender.ReadRTCP()` and 3.54 s cumulative CPU to the `source.WriteRTCP(routeRTCPFeedback(...))` line. Cumulative rows overlap and must not be added together. CPU profiles alone do not establish feedback packet counts, packet types responsible for writes, or the root cause of time in the kernel.
+
+## December 11–12, 2026: one-vCPU KVM VPS, five-person call
+
+A different machine from the one above: a KVM guest with one vCPU (Skylake,
+2.1 GHz, page-table isolation and IBRS on), 1 GB of memory, the default
+0.75-CPU container limit, clients on direct UDP. The RTCP forwarding that
+dominated the November profiles is gone from these (it was removed in
+between); what follows is what was left.
+
+Workload: five headless Chrome participants on one laptop, each with a
+generated camera (about 140 kbit/s, 15 fps) and a microphone that never goes
+quiet, so every participant's audio is forwarded to the other four at 50
+packets a second. A real meeting with silence suppression sends less audio.
+The server received about 360 and sent about 1,430 media packets a second;
+with RTCP and STUN the host counted about 550 datagrams in and 1,550 out.
+
+### Deployed container, five minutes
+
+| Container CPU | User | System | Quota throttling | Host steal | CPU per datagram |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 42.9% | 25.5% | 17.4% | 104 periods, 1.2 s | 29% | about 200 µs |
+
+The same build pinned to one laptop core with `GOMAXPROCS=1`, with the same
+five browsers and packet rates on the loopback interface, used 3.6%. Idle,
+the container used 0.01%.
+
+### Where the time went
+
+A 60-second Go CPU profile of the same build during the call attributed 40%
+of the samples to `sendto` (about 93 µs for each of 1,560 sends a second) and
+3.5% to `recvmsg`. Per-thread counters over the same window:
+
+- the runtime's monitor thread (sysmon) slept and woke 1,750–2,050 times a
+  second and used 5–6% of the CPU itself;
+- three or four other threads shared the work, each preempted several hundred
+  times a second;
+- the host counted about 5,000 context switches a second, against about
+  1,000 with nobody in the room.
+
+A send benchmark on the same host (1,500 datagrams a second to an address
+outside it) showed that the time is not in the system call:
+
+| Pattern | Process CPU | Wall time in the sends |
+| --- | ---: | --- |
+| one datagram every 0.67 ms | 13–17% | median 24–31 µs, 1 in 100 above 0.7–1.9 ms |
+| four every 2.7 ms | 18–20% | median 96 µs for the four, 1 in 100 above 8–10 ms |
+| sixteen every 10.6 ms | 7–8% | |
+| 150 every 100 ms | 3.4–4.7% | |
+| wake-ups only, no sends, 1,500 a second | 4.5–6% | |
+| four every 2.7 ms to the loopback address | 10% | median 133 µs, 1 in 100 above 0.6 ms |
+
+The same packets cost four to five times more when they are spread out than
+when they are sent back to back, and the stalls of several milliseconds are
+absent on the loopback path. On this host the cost is in each wake from idle
+and the first datagram through the virtual network device after it, during
+which the hypervisor takes the vCPU away; steal time rose from 7–15% idle to
+20–37% during every call. One `sendmmsg` for sixteen datagrams cost no less
+than sixteen `sendto` calls (8.5–9.1% against 7.3–8.0%). An SFU forwards each
+packet when it arrives, so it cannot choose the back-to-back pattern without
+adding delay.
+
+### Raw UDP system calls (change 7 of `third_party/README.md`)
+
+Sending and receiving media datagrams without the scheduler's system call
+bookkeeping keeps the monitor thread asleep between packets. Three
+interleaved pairs of 150-second calls and one pair of 5-minute calls on a
+second copy of the server on the same VPS (same limits,
+`ICE_UDP_RAW_SYSCALLS=0` for "standard"):
+
+| Pair | Standard calls | Raw calls | Context switches (standard → raw) | Throttled periods | Host steal |
+| --- | ---: | ---: | --- | --- | --- |
+| 1 | 37.6% | 36.2% | 5,182 → 1,855 /s | 56 → 28 | 20.6% → 23.1% |
+| 2 | 41.1% | 39.1% | 5,012 → 1,766 /s | 61 → 50 | 26.4% → 27.8% |
+| 3 | 45.1% | 34.7% | 4,739 → 1,951 /s | 58 → 33 | 32.4% → 22.5% |
+| 4 (5 minutes) | 40.1% | 36.1% | 5,415 → 2,025 /s | 107 → 85 | 23.0% → 24.6% |
+| mean | 41.0% | 36.5% | | | |
+
+With raw calls the monitor thread woke about 250 times a second and one or
+two threads did the work. The CPU figures move with the host's steal time,
+which the server does not control, so the mean (11% less) is indicative only;
+the context switch counts did not vary. The same comparison on one pinned
+laptop core, where nothing but the server moves the figure, was 3.66% and
+3.56% with standard calls against 2.88% and 2.88% with raw calls (20% less),
+and 3,850 and 3,570 context switches a second against 910 and 930.
+
+Both modes logged the same kinds of warnings, and only while participants
+joined or left (`media_publication_read_stopped` and a transport-cc write on
+a closed transport at leave, an RTCP stream that could not be opened and an
+ICE role conflict at join); none during a call. The server dropped nothing in
+either mode: its network queue has dropped no packet since boot, the UDP
+receive error counters did not move, and the loopback runs lost no packet. What the browsers counted as
+lost on the way to the laptop varied from 6 to 1,179 packets a run with no
+pattern by mode.
+Every participant decoded all four cameras in every 30-second report of every
+run; frame rates and packet loss moved with the laptop's uplink from run to
+run in both modes (13.7–14.6 fps encoded with standard calls, 14.5–15.0 with
+raw calls), with no pattern by mode.
