@@ -2059,15 +2059,24 @@ connectionPopoverRetry?.addEventListener("click", () => {
     return;
   }
   if (!meeting.hidden) {
+    // The same teardown the backoff timer does: the new socket's open
+    // cancels that timer, and its join would otherwise start a second peer
+    // over the old one and its still-running capture.
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
     intentionalClose = false;
+    resetMediaConnection();
     connectSocket(nameInput.value.trim(), passwordInput.value);
   }
 });
 pathFallbackSwitch?.addEventListener("click", () => {
-  // The user confirmed direct UDP is unusable here; remember it so future
-  // "Automatic" joins start on the relay, then switch immediately.
-  recordDirectUdpFailure();
   hidePathFallbackBanner();
+  if (connectionMethod === "auto") {
+    useRelayForThisSession();
+    return;
+  }
+  // An explicitly chosen method is the user's own setting to change.
+  recordDirectUdpFailure();
   selectConnectionMethod(autoRelayFallbackMethod() || "turn-tcp");
 });
 pathFallbackDismiss?.addEventListener("click", hidePathFallbackBanner);
@@ -3251,18 +3260,38 @@ function selectConnectionMethod(methodID) {
       showStatus(`Switched to ${method.label}.`, statusConfirmationOptions);
       return true;
     }
-    connectionMethodSwitchRequested = true;
-    clearTimeout(reconnectTimer);
-    const readyState = socket?.readyState;
-    if (readyState === WebSocket.OPEN || readyState === WebSocket.CONNECTING) {
-      showStatus(`Switching to ${method.label}. Reconnecting…`);
-      socket.close();
-    } else if (readyState === WebSocket.CLOSED || !socket) {
-      intentionalClose = false;
-      scheduleConnectionMethodReconnect();
-    }
+    reconnectWithConnectionMethod(method.label);
   }
   return true;
+}
+
+function reconnectWithConnectionMethod(label) {
+  connectionMethodSwitchRequested = true;
+  clearTimeout(reconnectTimer);
+  const readyState = socket?.readyState;
+  if (readyState === WebSocket.OPEN || readyState === WebSocket.CONNECTING) {
+    showStatus(`Switching to ${label}. Reconnecting…`);
+    socket.close();
+  } else if (readyState === WebSocket.CLOSED || !socket) {
+    intentionalClose = false;
+    scheduleConnectionMethodReconnect();
+  }
+}
+
+// "Use relay" under Automatic moves this session to the relay the way the
+// automatic handoff does. The saved method stays Automatic, so later joins go
+// direct again once the remembered direct-UDP failure expires.
+function useRelayForThisSession() {
+  const relayMethod = autoRelayFallbackMethod();
+  if (!relayMethod || meeting.hidden) return;
+  recordDirectUdpFailure();
+  autoTurnFailoverStrikes = autoTurnFailoverStrikesLimit;
+  const label = connectionMethodOptions.get(relayMethod)?.label || "relay";
+  if (switchConnectionMethodInPlace()) {
+    showStatus(`Switched to ${label}.`, statusConfirmationOptions);
+    return;
+  }
+  reconnectWithConnectionMethod(label);
 }
 
 function filteredICEServers(methodID) {
@@ -3998,6 +4027,10 @@ function setLocalMediaControls() {
   }
   updateFlipCameraButton();
   renderPeopleList();
+  // The open connection popover describes the mic; while Offline no stats tick refreshes it.
+  if (connectionPopover && !connectionPopover.hidden) {
+    updateConnectionPopover(lastConnectionLevel || "connecting", connectionMetrics.status || "Connecting");
+  }
 }
 
 function enqueuePeerNegotiation(operation) {
@@ -5165,6 +5198,8 @@ let roomRosterController;
 let roomRosterRequestVersion = 0;
 let roomRosterCanRefresh = false;
 let roomRosterHasLoaded = false;
+let roomRosterPasswordRejected = false;
+const roomRosterWrongPassword = "That password is not correct. Check it and try again.";
 
 function clearRoomRoster() {
   roomRosterCount.textContent = "";
@@ -5227,10 +5262,10 @@ function renderRoomRoster(activeParticipants) {
   roomRosterHasLoaded = true;
 }
 
-function scheduleRoomRosterRefresh() {
+function scheduleRoomRosterRefresh(delay = 10000) {
   stopRoomRosterRefresh();
   if (!roomRosterCanRefresh || document.hidden || welcomeGrid.hidden) return;
-  roomRosterRefreshTimer = setTimeout(refreshRoomRoster, 10000);
+  roomRosterRefreshTimer = setTimeout(refreshRoomRoster, delay);
 }
 
 async function refreshRoomRoster() {
@@ -5241,6 +5276,7 @@ async function refreshRoomRoster() {
   const controller = new AbortController();
   roomRosterController = controller;
   const requestVersion = ++roomRosterRequestVersion;
+  let nextRefreshDelay;
   if (!roomRosterHasLoaded) setRoomRosterStatus("Loading participants...");
 
   try {
@@ -5256,16 +5292,27 @@ async function refreshRoomRoster() {
 
     if (response.status === 401 || response.status === 403) {
       roomRosterCanRefresh = false;
-      const message = response.status === 401
-        ? "Enter the meeting password to see who is in the room."
-        : "That password is not correct. Check it and try again.";
-      setRoomRosterStatus(message, true);
+      // A check after a typing pause must not call a half-typed password
+      // wrong; that is said once the user leaves the field.
+      roomRosterPasswordRejected = response.status === 403;
+      setRoomRosterStatus(roomRosterPasswordRejected && document.activeElement !== passwordInput
+        ? roomRosterWrongPassword
+        : "Enter the meeting password to see who is in the room.", true);
+      return;
+    }
+    if (response.status === 429) {
+      // Each wrong password uses up the per-minute check budget; polling
+      // waits for it to refill instead of reporting a load failure.
+      roomRosterCanRefresh = true;
+      nextRefreshDelay = 60000;
+      setRoomRosterStatus("Too many password checks. Trying again in a minute.");
       return;
     }
     if (!response.ok || !Array.isArray(payload?.participants)) {
       throw new Error("participant preview unavailable");
     }
 
+    roomRosterPasswordRejected = false;
     renderRoomRoster(payload.participants);
     roomRosterCanRefresh = true;
   } catch (error) {
@@ -5277,22 +5324,37 @@ async function refreshRoomRoster() {
     setRoomRosterStatus(message);
   } finally {
     if (roomRosterController === controller) roomRosterController = undefined;
-    if (requestVersion === roomRosterRequestVersion) scheduleRoomRosterRefresh();
+    if (requestVersion === roomRosterRequestVersion) scheduleRoomRosterRefresh(nextRefreshDelay);
   }
 }
 
 function queueRoomRosterRefresh() {
   clearTimeout(roomRosterDebounceTimer);
   roomRosterCanRefresh = false;
+  roomRosterPasswordRejected = false;
   stopRoomRosterRefresh();
   cancelRoomRosterRequest();
+  // A non-empty password check uses the per-minute budget, so it waits for
+  // a longer pause in typing (or for the field to lose focus).
   roomRosterDebounceTimer = setTimeout(() => {
     roomRosterDebounceTimer = undefined;
     refreshRoomRoster();
-  }, 450);
+  }, passwordInput.value ? 1500 : 450);
 }
 
 passwordInput.addEventListener("input", queueRoomRosterRefresh);
+passwordInput.addEventListener("blur", () => {
+  // The window losing focus (a password manager, another app) keeps the
+  // field focused and is not the user leaving it.
+  if (document.activeElement === passwordInput) return;
+  if (roomRosterDebounceTimer !== undefined) {
+    clearTimeout(roomRosterDebounceTimer);
+    roomRosterDebounceTimer = undefined;
+    refreshRoomRoster();
+  } else if (roomRosterPasswordRejected) {
+    setRoomRosterStatus(roomRosterWrongPassword, true);
+  }
+});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopRoomRosterRefresh();
@@ -5352,6 +5414,25 @@ settingsConnectionMethod?.addEventListener("change", () => selectConnectionMetho
 iceConfigReady.then(() => {
   if (loginURLPreferences.autoLogin) form.requestSubmit();
 });
+
+// A reconnect the server refuses for good (the password changed, or the room
+// filled during the drop) would otherwise wait out the admission timeout and
+// then back off for minutes. It ends the meeting and the join form says why.
+function returnToJoinForm(refusal) {
+  intentionalClose = true;
+  // Closed first, so leaving sends no "leave" on the refused socket.
+  socket?.close();
+  leave.click();
+  rejoin?.click();
+  if (refusal === "password") {
+    passwordField.hidden = false;
+    showStatus("You were disconnected, and the meeting password has changed. Enter the new password to rejoin.");
+    passwordInput.focus();
+    passwordInput.select();
+    return;
+  }
+  showStatus("You were disconnected, and the room is now full. Try again after someone leaves.");
+}
 
 function connectSocket(name, password) {
   const generation = ++socketGeneration;
@@ -5549,6 +5630,10 @@ function connectSocket(name, password) {
       const errorText = message.error === "meeting is full"
         ? "This room is full. Try again after someone leaves."
         : message.error;
+      if (routing.joinRefused && !meeting.hidden) {
+        returnToJoinForm(routing.joinRefused);
+        return;
+      }
       if (message.code === "chat_rate_limited") {
         // The client budget normally stops this first (a reconnect or a clock
         // jump can still get here). The error does not say which message was
@@ -5781,7 +5866,7 @@ function connectSocket(name, password) {
     if (reconnectStep.offline) {
       resetMediaConnection();
       setConnection("poor", "Offline", { announce: false });
-      showStatus("Offline. Select Leave to try again.");
+      showStatus("Offline. Select the connection status to retry.");
       return;
     }
     const delay = reconnectStep.delayMs;
@@ -6211,12 +6296,19 @@ function syncConnectionPopoverStats() {
 function updateConnectionPopover(level, label) {
   if (!connectionPopover) return;
   if (connectionPopoverTitle) setTextIfChanged(connectionPopoverTitle, label);
-  const audioAvailable = Boolean(localStream?.getAudioTracks().length);
-  const audioText = !audioAvailable ? "Audio is not available yet." : "Audio is connected.";
+  // Call audio follows the media connection, not the local mic: a listen-only
+  // participant still hears everyone, and an Offline one hears no one.
+  const audioText = isPeerConnectionConnected(peer) ? "Audio is connected."
+    : label === "Reconnecting" ? "Audio is reconnecting."
+    : label === "Connecting" ? "Audio is connecting."
+    : "Audio is disconnected.";
+  const micTrack = localStream?.getAudioTracks()[0];
+  const micText = !micTrack || micTrack.readyState === "ended" ? "Your microphone is not shared."
+    : micTrack.enabled ? "Your microphone is on." : "Your microphone is off.";
   const videoText = receiveVideoEnabled ? "Incoming video is on for this device." : "Incoming video is off for this device.";
   if (connectionPopoverCopy) {
     const failureText = label === "Offline" ? `${connectionMethodFailureMessage()} ` : "";
-    setTextIfChanged(connectionPopoverCopy, `${failureText}${audioText} ${videoText}`);
+    setTextIfChanged(connectionPopoverCopy, `${failureText}${audioText} ${micText} ${videoText}`);
   }
   const levelValue = level || "connecting";
   if (connectionPopover.dataset.level !== levelValue) connectionPopover.dataset.level = levelValue;
@@ -6264,10 +6356,14 @@ function updateConnectionSummary(level, label) {
 }
 
 function connectionAlertText(level, label) {
-  return videoSuspendedAutomatically && !audioOnly?.checked
-    ? "Your camera was paused to keep audio connected."
+  return label === "Offline"
+    ? "Media disconnected. Select the connection status to retry."
+    : label === "Method unavailable"
+    ? "Media disconnected. Choose another connection method in Settings."
     : label === "Reconnecting"
     ? "Reconnecting media…"
+    : videoSuspendedAutomatically && !audioOnly?.checked
+    ? "Your camera was paused to keep audio connected."
     : level === "poor"
       ? "Connection unstable. Video may be reduced to keep audio connected."
       : "Connection unstable. Audio is prioritized.";
@@ -6975,7 +7071,9 @@ function hasNewRemoteICECredentials(previousDescription, nextSDP) {
 }
 
 function setMeasuredConnection(level, label) {
-  if (label === "Connected" && !isPeerConnectionConnected(peer)) return;
+  // A disconnected peer's stats freeze at their last values: a stale RTT must
+  // not replace "Reconnecting" or "Offline" with any measured level.
+  if (!isPeerConnectionConnected(peer)) return;
   // One sample a second: a short burst must last qualityWarningSamples
   // samples before the chip turns yellow or red (stabilizeConnectionLevel).
   const next = stabilizeConnectionLevel(lastConnectionLevel, level, connectionLevelSamples);
@@ -8589,8 +8687,12 @@ function addParticipant(participant) {
       updateParticipantAriaLabel(existing);
       updateParticipantCount();
       // A quick rejoin keeps the pin the leave dropped, as long as the user has
-      // not changed the pins meanwhile (the plan above checked that).
-      if (reset.restorePin) setPinnedParticipant(participant.id);
+      // not changed the pins meanwhile (the plan above checked that). The
+      // automatic 1:1 spotlight may have pinned it again in
+      // updateParticipantCount; setPinnedParticipant toggles, so skip it then.
+      if (reset.restorePin && !pinnedParticipantIDs.includes(participant.id)) {
+        setPinnedParticipant(participant.id);
+      }
     }
     if (localParticipantID) updateParticipantPagination();
     return;

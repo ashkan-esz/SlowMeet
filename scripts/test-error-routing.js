@@ -63,6 +63,16 @@ assert.equal(join.joinReset, true);
 assert.equal(join.statusText, true);
 assert.equal(errorAffects({ type: "error", request_type: "chat" }).joinReset, false);
 
+// Join errors that a retry cannot fix end an in-meeting reconnect; others
+// (a server-side WebRTC setup failure) keep the reconnect backoff.
+assert.equal(join.joinRefused, "full");
+assert.equal(errorAffects({ type: "error", request_type: "join", error: "invalid meeting password" }).joinRefused, "password");
+assert.equal(errorAffects({ type: "error", request_type: "join", error: "too many password attempts" }).joinRefused, "",
+  "the per-IP password budget refills, so the reconnect backoff must keep trying");
+assert.equal(errorAffects({ type: "error", request_type: "join", error: "unable to initialize WebRTC" }).joinRefused, "");
+assert.equal(errorAffects({ type: "error", request_type: "chat", error: "meeting is full" }).joinRefused, "");
+assert.equal(legacyRouting.joinRefused, "", "legacy errors cannot tell a join refusal apart");
+
 assert.equal(errorAffects(undefined).legacy, true, "missing message falls back to legacy routing");
 
 // app.js must route the error handler through errorAffects and keep the
@@ -74,6 +84,12 @@ const handler = appSource.slice(start, appSource.indexOf('if (message.type === "
 assert.match(handler, /const routing = errorAffects\(message\);/);
 assert.match(handler, /code === "ice_restart_rate_limited"/);
 assert.match(handler, /if \(screenShareRequest && routing\.screenShare\)/);
+assert.match(handler, /if \(routing\.joinRefused && !meeting\.hidden\) \{\s*returnToJoinForm\(routing\.joinRefused\);\s*return;/,
+  "a refused reconnect must end the meeting instead of backing off");
+const returnToJoin = appSource.slice(appSource.indexOf("function returnToJoinForm("), appSource.indexOf("\nfunction connectSocket("));
+assert.match(returnToJoin, /intentionalClose = true;\s*\/\/[^\n]*\n\s*socket\?\.close\(\);\s*leave\.click\(\);\s*rejoin\?\.click\(\);/,
+  "the refused reconnect must stop reconnecting, tear the meeting down and show the join form");
+assert.match(returnToJoin, /passwordInput\.focus\(\);/, "a password refusal must focus the password field");
 
 const indexSource = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
 const errorScript = indexSource.indexOf('src="/js/error-routing.js"');

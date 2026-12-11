@@ -301,8 +301,8 @@ async function run() {
   assert.doesNotMatch(receiveVideoHandler, /renegotiateLocalMedia\(\)/,
     "subscription changes should not also request a browser offer");
   assert.match(appSource, /function isPeerConnectionConnected\(targetPeer\)[\s\S]*?targetPeer\?\.connectionState === "connected"[\s\S]*?targetPeer\.iceConnectionState === "connected"[\s\S]*?targetPeer\.iceConnectionState === "completed"/);
-  assert.match(appSource, /if \(label === "Connected" && !isPeerConnectionConnected\(peer\)\) return;/,
-    "stats must not replace a disconnected transport label with Connected");
+  assert.match(appSource, /function setMeasuredConnection\(level, label\) \{\s*(\/\/[^\n]*\n\s*)*if \(!isPeerConnectionConnected\(peer\)\) return;/,
+    "stats must not replace a disconnected transport label with Connected or a measured unstable level");
   assert.match(appSource, /iceDisconnectRestartTimer = setTimeout\(\(\) => \{[\s\S]*?if \(requestIceRestart\(targetPeer, targetSocket, generation\)\) return;[\s\S]*?\}, iceRestartDelayMs\(targetPeer\)\);/,
     "a sustained disconnected peer should request one delayed ICE restart");
   assert.match(appSource, /function iceRestartDelayMs\(targetPeer\)[\s\S]*?\/typ relay\/\.test\(sdp\) \? iceRestartRelayGraceDelayMs : iceRestartRetryDelayMs/,

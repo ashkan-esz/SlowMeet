@@ -69,4 +69,70 @@ assert.match(appSource, /videoSuspended && !audioOnly\?\.checked && shouldRecove
     "the stats tick must serialize only when the dump is visible");
 }
 
+// "Retry connection" while the socket is down must tear the old peer and
+// capture down like the backoff timer does, or the new join starts a second
+// peer over them (and the camera stays on after Leave).
+{
+  const retry = slice(appSource, "connectionPopoverRetry?.addEventListener(\"click\", () => {", "\n});");
+  assert.match(retry, /if \(!meeting\.hidden\) \{[\s\S]*clearTimeout\(reconnectTimer\);\s*reconnectTimer = undefined;\s*intentionalClose = false;\s*resetMediaConnection\(\);\s*connectSocket\(/,
+    "the socket-down retry must clear the backoff timer and reset media before reconnecting");
+}
+
+// The automatic 1:1 spotlight re-pins a resumed participant in
+// updateParticipantCount; the pin restore toggles, so it must not run again.
+assert.match(appSource, /updateParticipantCount\(\);\s*(\/\/[^\n]*\n\s*)*if \(reset\.restorePin && !pinnedParticipantIDs\.includes\(participant\.id\)\) \{\s*setPinnedParticipant\(participant\.id\);/,
+  "the rejoin pin restore must skip a participant that is already pinned");
+
+// The pre-join roster must not call a half-typed password wrong, and a rate
+// limit is not a load failure.
+{
+  const refresh = slice(appSource, "async function refreshRoomRoster() {", "\nfunction queueRoomRosterRefresh");
+  assert.match(refresh, /roomRosterPasswordRejected && document\.activeElement !== passwordInput\s*\? roomRosterWrongPassword/,
+    "a wrong password is reported only when the password field is not focused");
+  assert.match(refresh, /response\.status === 429\) \{[\s\S]*?nextRefreshDelay = 60000;[\s\S]*?Too many password checks/,
+    "a rate-limited check needs its own copy and a slower retry");
+  const queue = slice(appSource, "function queueRoomRosterRefresh() {", "\ndocument.addEventListener(\"visibilitychange\"");
+  assert.match(queue, /passwordInput\.value \? 1500 : 450\);/, "a non-empty password waits for a longer typing pause");
+  assert.match(queue, /passwordInput\.addEventListener\("blur", \(\) => \{\s*(\/\/[^\n]*\n\s*)*if \(document\.activeElement === passwordInput\) return;[\s\S]*?setRoomRosterStatus\(roomRosterWrongPassword, true\);/,
+    "leaving the password field checks it now, or reports the held wrong-password result");
+}
+
+// The top alert must not call an Offline or failed connection "unstable", and
+// Reconnecting outranks the camera-paused note.
+{
+  const alertText = slice(appSource, "function connectionAlertText(level, label) {", "\n}");
+  const offline = alertText.indexOf('label === "Offline"');
+  const reconnecting = alertText.indexOf('label === "Reconnecting"');
+  const cameraPaused = alertText.indexOf("videoSuspendedAutomatically");
+  assert.ok(offline >= 0 && offline < reconnecting && reconnecting < cameraPaused,
+    "the alert checks Offline, then Reconnecting, then the paused camera");
+  assert.match(alertText, /label === "Method unavailable"/, "an unavailable method has its own alert copy");
+}
+
+// The popover's audio line follows the media connection; the local mic is
+// described on its own (listen-only participants still hear everyone).
+{
+  const popover = slice(appSource, "function updateConnectionPopover(level, label) {", "\nfunction ");
+  assert.match(popover, /const audioText = isPeerConnectionConnected\(peer\) \? "Audio is connected\."/,
+    "the audio line must come from the peer connection state");
+  assert.match(popover, /Your microphone is not shared\.[\s\S]*Your microphone is on\.[\s\S]*Your microphone is off\./,
+    "the local microphone gets its own line");
+  const mediaControls = slice(appSource, "function setLocalMediaControls() {", "\n}");
+  assert.match(mediaControls, /if \(connectionPopover && !connectionPopover\.hidden\) \{\s*updateConnectionPopover\(/,
+    "a mic change re-renders the open popover (no stats tick refreshes it while Offline)");
+}
+
+// "Use relay" under Automatic is a session-only relay choice: it must not
+// persist a different connection method.
+{
+  const relaySwitch = slice(appSource, "pathFallbackSwitch?.addEventListener(\"click\", () => {", "\n});");
+  assert.match(relaySwitch, /if \(connectionMethod === "auto"\) \{\s*useRelayForThisSession\(\);\s*return;\s*\}/,
+    "Automatic must take the session-only relay path");
+  const sessionRelay = slice(appSource, "function useRelayForThisSession() {", "\n}");
+  assert.doesNotMatch(sessionRelay, /writeStoredValue\("meeting\.connectionMethod"|selectConnectionMethod\(/,
+    "the session-only relay must not save a connection method");
+  assert.match(sessionRelay, /autoTurnFailoverStrikes = autoTurnFailoverStrikesLimit;[\s\S]*switchConnectionMethodInPlace\(\)[\s\S]*reconnectWithConnectionMethod\(label\);/,
+    "the session-only relay switches in place, or reconnects when it cannot");
+}
+
 console.log("connection UI fixes: ok");
