@@ -27,6 +27,7 @@ import (
 	"golang.org/x/net/netutil"
 
 	"SlowMeet/internal/config"
+	"SlowMeet/internal/udpbuf"
 )
 
 // Server is a running built-in TURN relay. The zero value is a relay that was
@@ -477,27 +478,19 @@ func (l userTimeoutListener) Accept() (net.Conn, error) {
 	return conn, nil
 }
 
-// udpListenReadBuffer is the receive buffer asked for on each TURN/UDP listen
-// socket. Every TURN-over-UDP client of an address shares that one socket and
+// raiseUDPReadBuffer asks for udpbuf.ReadBuffer on a TURN/UDP listen socket
+// and returns the size the kernel reports afterwards, zero if it cannot be
+// read. Every TURN-over-UDP client of an address shares that one socket and
 // the TURN library reads it from a single goroutine, so when that goroutine
-// falls behind for a moment, the media of all of them queues here, and what
-// does not fit is dropped by the kernel. The default buffer (about 200 KB)
-// holds only a few dozen milliseconds of a full room.
-//
-// The kernel grants at most net.core.rmem_max. On a host that leaves that at
-// its default the request changes nothing, and it never shrinks a buffer.
-const udpListenReadBuffer = 2 << 20
-
-// raiseUDPReadBuffer asks for udpListenReadBuffer on a listen socket and
-// returns the size the kernel reports afterwards, zero if it cannot be read.
-// A refusal is not an error: the socket keeps the buffer it had.
+// falls behind for a moment, the media of all of them queues in this buffer.
+// How much of the request the kernel grants depends on net.core.rmem_max
+// (see udpbuf.ReadBuffer).
 func raiseUDPReadBuffer(conn net.PacketConn) int {
 	udp, ok := conn.(*net.UDPConn)
 	if !ok {
 		return 0
 	}
-	_ = udp.SetReadBuffer(udpListenReadBuffer)
-	return udpReadBufferSize(udp)
+	return udpbuf.Raise(udp)
 }
 
 // localUnicastAddresses lists the addresses of this host a client can send

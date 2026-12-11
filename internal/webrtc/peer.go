@@ -407,6 +407,12 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// data channel's read buffer from growing past its first 64 KiB.
 	settingEngine.SetSCTPMaxReceiveBufferSize(sctpMaxReceiveBufferSize)
 	settingEngine.SetSCTPMaxMessageSize(sctpMaxMessageSize)
+	// Larger kernel receive buffers on the agent's UDP sockets (ice_net.go).
+	network, err := newICENet()
+	if err != nil {
+		return nil, fmt.Errorf("create ICE network: %w", err)
+	}
+	settingEngine.SetNet(network)
 	if portMin != 0 || portMax != 0 {
 		if portMin < 1 || portMin > 65535 || portMax < 1 || portMax > 65535 || portMin > portMax {
 			return nil, fmt.Errorf("ICE UDP port range must be between 1 and 65535 with minimum <= maximum")
