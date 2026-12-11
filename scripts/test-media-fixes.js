@@ -502,6 +502,7 @@ assert.match(pushToTalkBlurSource, /if \(!pushToTalkActive\) return;\s*pushToTal
 // A screen share on another page reveals that page once; Previous and Next must
 // still move the user afterwards instead of snapping back on every pass.
 const paginationSource = [
+  slice(appSource, "function subscribedRemoteCameraIDs() {", "\n// cameraLayerForParticipant"),
   slice(appSource, "function updateParticipantPagination(", "\nfunction setParticipantPage("),
   slice(appSource, "function setParticipantPage(", "\nfunction setPipPosition("),
 ].join("\n");

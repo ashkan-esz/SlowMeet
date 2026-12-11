@@ -791,7 +791,17 @@ function updateRaisedHandsUI() {
   }
 }
 
+function acceptHandStateVersion(message) {
+  const version = Number(message.hand_version);
+  if (!Number.isFinite(version) || version <= 0) return true;
+  const newest = handStateVersions.get(message.participant_id);
+  if (newest !== undefined && version < newest) return false;
+  handStateVersions.set(message.participant_id, version);
+  return true;
+}
+
 function updateParticipantHandState(message) {
+  if (!acceptHandStateVersion(message)) return;
   const element = participantElements.get(message.participant_id);
   if (!element) return;
   const raised = message.hand_raised === true;
@@ -1221,10 +1231,7 @@ function updateParticipantPagination() {
   if (participantPagePrevious) participantPagePrevious.disabled = !paginated || participantPage === 0;
   if (participantPageNext) participantPageNext.disabled = !paginated || participantPage >= pageCount - 1;
   requestParticipantLayout();
-  const visibleCameraIDs = [...participantElements.entries()]
-    .filter(([participantID, element]) => participantID !== localParticipantID &&
-      (!element.item.hidden || hiddenParticipantIDs.has(participantID)))
-    .map(([participantID]) => participantID);
+  const visibleCameraIDs = subscribedRemoteCameraIDs();
   sendVideoSubscriptions(receiveVideoEnabled ? visibleCameraIDs : []);
 }
 
@@ -2376,6 +2383,10 @@ let localParticipantID;
 let pendingHandState;
 let handStatePendingTimer;
 const handStatePendingTimeout = 5000;
+// Newest server hand_version applied per participant_id. A hand_state older
+// than that participant's newest applied version is a reordered echo and is
+// dropped; a message without a version is always applied.
+const handStateVersions = new Map();
 let reconnectToken;
 let screenShareOwner;
 let screenShareRequest;
@@ -4515,12 +4526,15 @@ function cameraLayerFlowChanged(tracks, previous, flowing) {
   return false;
 }
 
-// visibleRemoteCameraIDs lists the remote tiles on the page, the cameras the
-// viewer subscribes to.
-function visibleRemoteCameraIDs() {
+// subscribedRemoteCameraIDs is the one remote camera subscription list: the
+// tiles on the current page plus tiles the user hid but keeps subscribed.
+// Pagination and the camera-layer decision both use it, so the two requests
+// never disagree and hiding a tile does not renegotiate.
+function subscribedRemoteCameraIDs() {
   return [...participantElements.entries()]
-    .filter(([id, element]) => id !== localParticipantID && !element.item.hidden)
-    .map(([id]) => id);
+    .filter(([participantID, element]) => participantID !== localParticipantID &&
+      (!element.item.hidden || hiddenParticipantIDs.has(participantID)))
+    .map(([participantID]) => participantID);
 }
 
 // cameraLayerForParticipant is the layer the viewer asks one remote camera for.
@@ -4542,7 +4556,7 @@ function setCameraLayer(layer) {
   const previousSenderLayers = cameraSenderLayers;
   const senderDecision = chooseSenderCameraLayers({
     globalLayer: layer,
-    senders: visibleRemoteCameraIDs().map((id) => {
+    senders: subscribedRemoteCameraIDs().map((id) => {
       // A report older than remoteSourceQualityMaxAgeMs is unknown, not the
       // last loss the sender ever reported.
       const quality = remoteSourceQuality.get(id);
@@ -4562,7 +4576,7 @@ function setCameraLayer(layer) {
   participantElements.forEach((element, id) => {
     if (id !== localParticipantID) showSelectedRemoteCamera(element);
   });
-  const visibleCameraIDs = visibleRemoteCameraIDs();
+  const visibleCameraIDs = subscribedRemoteCameraIDs();
   sendVideoSubscriptions(receiveVideoEnabled ? visibleCameraIDs : []);
 }
 
@@ -5734,6 +5748,7 @@ function connectSocket(name, password) {
           element.item.dataset.handRaised = "false";
           element.item.dataset.handOrder = "0";
           normalizeRaisedHandOrders();
+          handStateVersions.delete(leftParticipant.id);
         }
         element.micIndicator.setAttribute("aria-label", `${leftName} ${reconnecting ? "reconnecting" : "disconnected"}`);
         updateParticipantTileState(element);
@@ -5799,6 +5814,7 @@ function resetMediaConnection() {
   participants.replaceChildren();
   tileFitObserver?.disconnect();
   participantElements.clear();
+  handStateVersions.clear();
   remoteTrackMemory?.clear();
   remoteSourceQuality.clear();
   remotePublishStats.clear();
@@ -9455,6 +9471,7 @@ leave.addEventListener("click", () => {
   directPathWatchdogTimer = undefined;
   clearTimeout(handStatePendingTimer);
   handStatePendingTimer = undefined;
+  handStateVersions.clear();
   renegotiationQueue?.close(new Error("meeting left"));
   renegotiationQueue = undefined;
   remoteTrackMemory?.clear();
