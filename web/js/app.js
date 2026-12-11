@@ -875,6 +875,13 @@ function sendPublishStatsSubscription(open) {
   if (open) remotePublishStats.clear();
 }
 
+// Requests the app sends on its own; their errors are recovered or retried
+// in code and are not news to the user mid-meeting.
+const backgroundErrorRequests = new Set([
+  "offer", "answer", "candidate", "ice_restart",
+  "publish_stats_subscription", "set_video_subscriptions"
+]);
+
 // Called for each error the server answers. A rate-limited subscription was
 // not recorded by the server, so forget the recorded state and re-send the
 // current People panel state once, after a short delay.
@@ -1877,11 +1884,38 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
 
 function addChatSystem(message) { addChatMessage("System", message, true); }
 
+// Set when the connection resets mid-meeting; the next participant message
+// either rebuilds the rail from replayed history or keeps it with a notice.
+let chatRejoinPending = false;
+const chatRejoinNotice = "Reconnected. Messages sent while you were away may be missing.";
+
+function addChatRejoinNotice() {
+  // A run of drops on a flaky network leaves one notice, not one per drop.
+  const last = chatMessages?.lastElementChild;
+  if (last?.classList.contains("chat-message--system") &&
+      last.querySelector(".chat-message__body")?.textContent === chatRejoinNotice) return;
+  addChatSystem(chatRejoinNotice);
+}
+
+// The server drops chat past its rate limit, so a send it would refuse is
+// stopped here and the text stays in the composer.
+const chatRateBudget = window.SlowMeetChatRateBudget?.createChatRateBudget();
+let chatRateToastAt = 0;
+
 function sendChatMessage(body) {
   const text = body.trim();
   if (!text) return false;
   if (socket?.readyState !== WebSocket.OPEN || !localParticipantID) {
     addChatSystem("Chat is unavailable while the meeting reconnects.");
+    return false;
+  }
+  const budget = chatRateBudget?.tryConsume(Date.now());
+  if (budget && !budget.allowed) {
+    // Repeated Enter presses while waiting show one toast, not a stack.
+    if (Date.now() - chatRateToastAt > 2000) {
+      chatRateToastAt = Date.now();
+      showToast(`You're sending messages too quickly. You can send again in ${Math.ceil(budget.retryAfterMs / 1000)} s.`, "warning");
+    }
     return false;
   }
   try {
@@ -3469,9 +3503,11 @@ async function setSpeakerOutput(deviceID) {
   if (unsupported && deviceID) showToast("This browser cannot change the speaker output.");
 }
 
-async function replaceLocalDevice(kind, deviceID) {
+// Returns true once the new capture is in use. options.quietFailure leaves
+// reporting a failed capture to the caller.
+async function replaceLocalDevice(kind, deviceID, options = {}) {
   setSelectedDevice(kind, deviceID);
-  if (!localStream || !navigator.mediaDevices?.getUserMedia) return;
+  if (!localStream || !navigator.mediaDevices?.getUserMedia) return false;
   const targetStream = localStream;
   const targetPeer = peer;
   const targetParticipantID = localParticipantID;
@@ -3489,11 +3525,16 @@ async function replaceLocalDevice(kind, deviceID) {
     if (localStream !== targetStream || peer !== targetPeer ||
         localParticipantID !== targetParticipantID || meeting.hidden) {
       stream.getTracks().forEach((track) => track.stop());
-      return;
+      return false;
     }
     const nextTrack = kind === "audio" ? stream.getAudioTracks()[0] : stream.getVideoTracks()[0];
     if (!nextTrack) throw new Error(`${kind} device is unavailable`);
-    if (kind === "audio") nextTrack.enabled = microphoneRequested;
+    if (kind === "audio") {
+      nextTrack.enabled = microphoneRequested;
+      watchLocalMicrophoneEnded(nextTrack);
+    } else {
+      watchLocalCameraEnded(nextTrack);
+    }
     const previousTrack = kind === "audio"
       ? localStream.getAudioTracks()[0]
       : localStream.getVideoTracks()[0];
@@ -3552,9 +3593,11 @@ async function replaceLocalDevice(kind, deviceID) {
     setLocalMediaControls();
     sendMediaState();
     await refreshDeviceSelectors();
+    return true;
   } catch (error) {
-    showToast(mediaAccessMessage(kind, error));
+    if (!options.quietFailure) showToast(mediaAccessMessage(kind, error));
     await refreshDeviceSelectors();
+    return false;
   }
 }
 
@@ -3709,6 +3752,47 @@ function watchLocalCameraEnded(track) {
   }, { once: true });
 }
 
+// The microphone in use ending on its own (unplugged, taken by the OS,
+// permission revoked) switches to another microphone; otherwise the mic shows
+// as unavailable, here and to everyone else. Device switches and leaving stop
+// tracks with track.stop(), which fires no "ended", and a track that is no
+// longer the current one is ignored.
+function watchLocalMicrophoneEnded(track) {
+  track?.addEventListener?.("ended", () => {
+    if (track === localStream?.getAudioTracks()[0] && !meeting.hidden) recoverEndedMicrophone(track, true);
+  }, { once: true });
+}
+
+let microphoneRecoveryRunning = false;
+function recoverEndedMicrophone(endedTrack, justEnded) {
+  if (microphoneRecoveryRunning) return;
+  microphoneRecoveryRunning = true;
+  // Until a replacement is live, the controls and everyone else see the mic
+  // off, and the level meter and muted-speech warning stop with the capture
+  // (a recapture attaches a new analyzer).
+  removeSpeakerAnalyzer(localParticipantID);
+  dismissMutedSpeechToast();
+  setLocalMediaControls();
+  sendMediaState();
+  queueAudioCapture(async () => {
+    try {
+      // A device picked in Settings meanwhile already replaced the track.
+      if (endedTrack !== localStream?.getAudioTracks()[0] || meeting.hidden) return;
+      // The saved choice stays: a missing device falls back to the default.
+      const adopted = await replaceLocalDevice("audio", selectedDeviceIDs.audio, { quietFailure: true });
+      const current = localStream?.getAudioTracks()[0];
+      if (adopted && current?.readyState === "live") {
+        const name = current.label || "the default microphone";
+        showToast(justEnded ? `Microphone disconnected. Switched to ${name}.` : `Microphone available again: ${name}.`);
+      } else if (justEnded && current === endedTrack && !meeting.hidden) {
+        showToast("Microphone disconnected. No other microphone is available.", "warning");
+      }
+    } finally {
+      microphoneRecoveryRunning = false;
+    }
+  });
+}
+
 // Puts a newly opened camera in place of previousTrack: on the sender, in the
 // local tile and in localStream, then stops the old capture. Returns false and
 // discards the capture when canAdopt() says the call moved on while it opened.
@@ -3857,7 +3941,12 @@ settingsCamera?.addEventListener("change", () => {
   queueVideoCapture(() => replaceLocalDevice("video", deviceID));
 });
 settingsSpeaker?.addEventListener("change", () => setSpeakerOutput(settingsSpeaker.value));
-navigator.mediaDevices?.addEventListener?.("devicechange", refreshDeviceSelectors);
+navigator.mediaDevices?.addEventListener?.("devicechange", () => {
+  void refreshDeviceSelectors();
+  // A microphone plugged in after the last one ended is picked up.
+  const audioTrack = localStream?.getAudioTracks()[0];
+  if (audioTrack?.readyState === "ended" && !meeting.hidden) recoverEndedMicrophone(audioTrack, false);
+});
 void refreshDeviceSelectors();
 
 if (secureOriginWarning && !window.isSecureContext) {
@@ -3867,7 +3956,8 @@ if (secureOriginWarning && !window.isSecureContext) {
 function setLocalMediaControls() {
   const audioTrack = localStream?.getAudioTracks()[0];
   const videoTrack = localCameraTrack;
-  const audioAvailable = Boolean(audioTrack);
+  // An ended microphone keeps enabled === true but sends nothing.
+  const audioAvailable = Boolean(audioTrack) && audioTrack.readyState !== "ended";
   const videoAvailable = Boolean(videoTrack);
   const audioOn = audioAvailable && audioTrack.enabled;
   const cameraOn = videoAvailable && cameraRequested && !videoSuspended && !audioOnly?.checked;
@@ -5389,10 +5479,14 @@ function connectSocket(name, password) {
         directDisconnectCounted = false;
         scheduleIceRestartRetry(peer, socket, generation);
       }
+      // A screen-share start reports its own failure through the rejected
+      // request, so the error is not shown twice.
+      let reportedByRequest = false;
       if (screenShareRequest && routing.screenShare) {
         clearTimeout(screenShareRequest.timer);
         screenShareRequest.reject(new Error(message.error || "screen share request failed"));
         screenShareRequest = undefined;
+        reportedByRequest = !routing.legacy;
       }
       if (pendingHandState !== undefined && routing.handState) {
         pendingHandState = undefined;
@@ -5438,12 +5532,28 @@ function connectSocket(name, password) {
         }, 3000);
       }
       notePublishStatsRefused(message);
-      if (!routing.statusText) {
+      const errorText = message.error === "meeting is full"
+        ? "This room is full. Try again after someone leaves."
+        : message.error;
+      if (message.code === "chat_rate_limited") {
+        // The client budget normally stops this first (a reconnect or a clock
+        // jump can still get here). The error does not say which message was
+        // dropped, so none is marked; the user is told and sending pauses.
+        chatRateBudget?.noteRejected(Date.now());
+        showToast("A chat message was not delivered because messages were sent too quickly. Wait a few seconds, then send it again.", "warning");
+      } else if (!routing.statusText) {
         console.warn("Server rate-limited background update", message.request_type, message.error);
-      } else {
-        status.textContent = message.error === "meeting is full"
-          ? "This room is full. Try again after someone leaves."
-          : message.error;
+      } else if (meeting.hidden) {
+        status.textContent = errorText;
+      } else if (!routing.legacy && backgroundErrorRequests.has(message.request_type)) {
+        // Negotiation and subscription errors are retried or recovered above;
+        // the connection chip and recovery banner already tell the user.
+        console.warn("Server refused a background request", message.request_type, message.error);
+      } else if (errorText && !reportedByRequest) {
+        // The join form, and its status line, are hidden during the meeting.
+        showToast(message.code === "room_state_rate_limited"
+          ? "Too many changes at once. Wait a moment, then try again."
+          : errorText, "warning");
       }
       if (meeting.hidden && routing.joinReset) joinButton.disabled = false;
       return;
@@ -5490,7 +5600,18 @@ function connectSocket(name, password) {
         if (meetingEnded) meetingEnded.hidden = true;
         status.textContent = "";
         statusRouter?.clear();
+        const chatRejoined = chatRejoinPending;
+        chatRejoinPending = false;
         if (Array.isArray(message.chat_history)) {
+          if (chatRejoined) {
+            // The retained history is the whole conversation, including our
+            // own messages (shown locally without an id): rebuild the rail
+            // from it instead of appending duplicates. Unread stays counted.
+            chatMessages?.replaceChildren();
+            chatHistoryTracker?.reset();
+            chatPinnedToBottom = true;
+            if (newMessages) newMessages.hidden = true;
+          }
           const applyHistory = (entries) => {
             entries.forEach((entry) => {
               addChatMessage(entry.author, entry.text, false, entry.participantId === localParticipantID, entry.timestamp, true);
@@ -5501,6 +5622,8 @@ function connectSocket(name, password) {
           } else {
             applyHistory(message.chat_history.filter((entry) => entry?.text));
           }
+        } else if (chatRejoined) {
+          addChatRejoinNotice();
         }
         startWebRTC();
       }
@@ -5637,11 +5760,12 @@ function connectSocket(name, password) {
       return;
     }
     reconnectAttempts++;
-    setConnection("fair", "Reconnecting");
+    // The status banner below says when the reconnect happens.
+    setConnection("fair", "Reconnecting", { announce: false });
     const reconnectStep = nextReconnectStep(reconnectAttempts, maxReconnectAttempts);
     if (reconnectStep.offline) {
       resetMediaConnection();
-      setConnection("poor", "Offline");
+      setConnection("poor", "Offline", { announce: false });
       showStatus("Offline. Select Leave to try again.");
       return;
     }
@@ -5699,18 +5823,10 @@ function resetMediaConnection() {
   // tracks; the reconnect rebinds them from fresh signaling state.
   remoteScreenTracks.clear();
   remoteCameraLayerTracks.clear();
-  // The server replays the chat history after a reconnect; start from an
-  // empty rail so the snapshot is not duplicated.
-  chatMessages?.replaceChildren();
-  unreadMessages = 0;
-  chatPinnedToBottom = true;
-  if (chatBadge) {
-    chatBadge.hidden = true;
-    chatBadge.textContent = "";
-  }
-  chatToggle?.classList.remove("has-unread");
-  if (newMessages) newMessages.hidden = true;
-  chatHistoryTracker?.reset();
+  // The chat rail survives the reconnect: the server replays history only
+  // when it retains it, and the next participant message decides whether
+  // the rail is rebuilt from that history or kept with a notice.
+  chatRejoinPending = true;
   enableAudio.hidden = true;
   renegotiationQueue?.close(new Error("signaling connection closed"));
   renegotiationQueue = undefined;
@@ -5814,7 +5930,7 @@ async function startWebRTC() {
   if (window.SlowMeetConnectionMethods.requiresConfiguredICEServers(effectiveMethod) &&
       selectedICEServers.length === 0) {
     showStatus("The selected connection method is unavailable. Choose another method and retry.");
-    setConnection("poor", "Method unavailable");
+    setConnection("poor", "Method unavailable", { announce: false });
     intentionalClose = true;
     currentSocket.close();
     return;
@@ -5918,6 +6034,7 @@ async function startWebRTC() {
         // is not a reliable source of the user's pre-drop microphone intent.
         track.enabled = microphoneRequested;
         setupStream.addTrack(track);
+        watchLocalMicrophoneEnded(track);
       });
       if (abortIfStale()) return;
     } catch (error) {
@@ -6127,25 +6244,44 @@ function updateConnectionSummary(level, label) {
   if (meetingAlert.hidden !== !shouldAlert) meetingAlert.hidden = !shouldAlert;
   const alertLevel = level || "connecting";
   if (meetingAlert.dataset.level !== alertLevel) meetingAlert.dataset.level = alertLevel;
-  if (shouldAlert) {
-    setTextIfChanged(meetingAlert, videoSuspendedAutomatically && !audioOnly?.checked
-      ? "Your camera was paused to keep audio connected."
-      : label === "Reconnecting"
-      ? "Reconnecting media…"
-      : level === "poor"
-        ? "Connection unstable. Video may be reduced to keep audio connected."
-        : "Connection unstable. Audio is prioritized.");
-  }
+  if (shouldAlert) setTextIfChanged(meetingAlert, connectionAlertText(level, label));
 }
 
-function setConnection(level, label) {
+function connectionAlertText(level, label) {
+  return videoSuspendedAutomatically && !audioOnly?.checked
+    ? "Your camera was paused to keep audio connected."
+    : label === "Reconnecting"
+    ? "Reconnecting media…"
+    : level === "poor"
+      ? "Connection unstable. Video may be reduced to keep audio connected."
+      : "Connection unstable. Audio is prioritized.";
+}
+
+// #connection-message is the one live announcement of connection changes:
+// the chip label and #meeting-alert are not live regions. It is written only
+// when the announced text changes, and a caller that shows its own status
+// message for the same change passes { announce: false } so it is not
+// announced twice.
+let lastAnnouncedConnection = "";
+function connectionAnnouncement(level, label) {
+  return label === "Reconnecting" || label === "Unstable connection" ? connectionAlertText(level, label) : label;
+}
+
+function setConnection(level, label, options = {}) {
   const normalizedLevel = level || "connecting";
   const normalizedLabel = label || "Connecting";
   connection.className = `network-chip connection ${normalizedLevel}`;
   connectionSummary?.setAttribute("data-level", normalizedLevel);
   connection.setAttribute("aria-label", `Connection status: ${normalizedLabel}`);
   if (networkLabel) networkLabel.textContent = normalizedLabel;
-  if (connectionMessage) connectionMessage.textContent = normalizedLabel;
+  const announcement = connectionAnnouncement(normalizedLevel, normalizedLabel);
+  const announcementKey = `${normalizedLevel}|${announcement}`;
+  if (connectionMessage && announcementKey !== lastAnnouncedConnection) {
+    lastAnnouncedConnection = announcementKey;
+    // Cleared rather than kept, so the next change is announced even when its
+    // text matches the last one spoken.
+    setTextIfChanged(connectionMessage, options.announce === false ? "" : announcement);
+  }
   updateConnectionSummary(normalizedLevel, normalizedLabel);
   lastConnectionLevel = normalizedLevel;
   connectionMetrics.status = normalizedLabel;
@@ -6206,7 +6342,8 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
     clearTimeout(iceDisconnectRestartTimer);
     iceDisconnectRestartTimer = undefined;
     noteDirectLedDisconnectEpisode(targetPeer, targetSocket, generation);
-    setConnection("poor", iceRestartAttempts >= maxIceRestartAttempts ? "Offline" : "Reconnecting");
+    setConnection("poor", iceRestartAttempts >= maxIceRestartAttempts ? "Offline" : "Reconnecting",
+      { announce: iceRestartAttempts < maxIceRestartAttempts });
     setParticipantConnectionState("disconnected");
     status.textContent = iceRestartAttempts >= maxIceRestartAttempts
       ? connectionMethodFailureMessage()
@@ -6221,11 +6358,12 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
 
   if (targetPeer.connectionState === "disconnected" || targetPeer.iceConnectionState === "disconnected") {
     connectedUIPeer = null;
-    setConnection("fair", "Reconnecting");
+    const restartsExhausted = !restartRequested && iceRestartAttempts >= maxIceRestartAttempts;
+    setConnection("fair", "Reconnecting", { announce: !restartsExhausted });
     setParticipantConnectionState("disconnected");
     status.textContent = restartRequested ? "Restarting media..." : "Reconnecting media...";
-    if (!restartRequested && iceRestartAttempts >= maxIceRestartAttempts) {
-      setConnection("poor", "Offline");
+    if (restartsExhausted) {
+      setConnection("poor", "Offline", { announce: false });
       showStatus(connectionMethodFailureMessage(), { kind: "recovery" });
       scheduleExhaustedMediaReconnect(targetPeer, targetSocket, generation);
       return;
@@ -6786,7 +6924,7 @@ function scheduleIceRestartRetry(targetPeer, targetSocket, generation) {
     if (!isCurrentWebRTC(generation, targetPeer, targetSocket) || isPeerConnectionConnected(targetPeer)) return;
     if (requestIceRestart(targetPeer, targetSocket, generation)) return;
     if (iceRestartAttempts >= maxIceRestartAttempts) {
-      setConnection("poor", "Offline");
+      setConnection("poor", "Offline", { announce: false });
       showStatus("Media connection failed. Retry to reconnect.", { kind: "recovery" });
     }
   }, iceRestartDelayMs(targetPeer));
@@ -8598,7 +8736,8 @@ function updateMediaState(message) {
 }
 
 function sendMediaState() {
-  const audioEnabled = localStream?.getAudioTracks()[0]?.enabled === true;
+  const audioTrack = localStream?.getAudioTracks()[0];
+  const audioEnabled = audioTrack?.enabled === true && audioTrack.readyState !== "ended";
   const videoTrack = localCameraTrack;
   const videoEnabled = !audioOnly?.checked && videoTrack?.enabled === true &&
     cameraRequested && !videoSuspended;
@@ -9409,6 +9548,8 @@ leave.addEventListener("click", () => {
   chatMessages?.replaceChildren();
   chatPinnedToBottom = true;
   chatHistoryTracker?.reset();
+  chatRejoinPending = false;
+  chatRateBudget?.reset();
   unreadMessages = 0;
   if (chatBadge) {
     chatBadge.hidden = true;

@@ -2153,6 +2153,55 @@ body { overflow-x: hidden; }
   }
 }
 @media (min-width: 1201px) and (max-width: 1800px) {
+  /* The pinned tile leads: an even split drew a 1:1 call's remote smaller than
+     the self-view. One or two filmstrip tiles take a third, as above 1800px;
+     three or more keep a larger row so they stay legible. */
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"]:not([data-unpinned-count="0"]) {
+    grid-template-rows: minmax(0, 1.35fr) minmax(0, 1fr);
+  }
+
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"][data-unpinned-count="1"],
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"][data-unpinned-count="2"] {
+    grid-template-rows:
+      minmax(0, calc((100% - 12px) * 2 / 3))
+      minmax(0, calc((100% - 12px) / 3));
+  }
+
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"] > .layout-main {
+    container-type: size;
+  }
+
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"] > .layout-main > .participant-tile {
+    max-width: min(100%, 177.78cqh);
+  }
+
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"][data-unpinned-count="1"] > .layout-filmstrip {
+    container-type: size;
+    place-items: center;
+  }
+
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"][data-unpinned-count="1"] > .layout-filmstrip > .participant-tile,
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"][data-unpinned-count="2"] > .layout-filmstrip > .participant-tile {
+    max-width: min(100%, 177.78cqh);
+    justify-self: center;
+  }
+
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"][data-unpinned-count="2"] {
+    container-type: size;
+  }
+
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"][data-unpinned-count="2"] > .layout-filmstrip {
+    width: min(100%, calc((100cqh - 12px) * 1.185185 + 12px));
+    justify-self: center;
+    container-type: size;
+    place-items: center;
+  }
+
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="1"][data-unpinned-count="3"] > .layout-filmstrip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+  }
+
   .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count="2"]:not([data-unpinned-count="0"])[data-unpinned-count="3"] {
     container-type: inline-size;
     align-content: center;
@@ -3053,8 +3102,10 @@ body { overflow-x: hidden; }
   }
 }
 
-/* Keep the compact portrait toolbar inside the narrowest supported viewport. */
-@media (max-width: 320px) and (orientation: portrait) {
+/* Keep the compact portrait toolbar inside the narrowest supported viewport.
+   Seven 44px buttons need 308px plus padding; below 338px the inset bar above
+   is too narrow for them, so the bar goes edge to edge. */
+@media (max-width: 337px) and (orientation: portrait) {
   .meeting-shell {
     grid-template-rows: 52px minmax(0, 1fr) 68px;
   }
@@ -3064,16 +3115,16 @@ body { overflow-x: hidden; }
     margin-inline: 0;
     min-height: 68px;
     height: 68px;
-    padding-inline: 8px;
+    padding-inline: 6px;
     gap: 0;
     border-radius: 0;
-    justify-content: stretch;
+    justify-content: space-between;
     overflow: hidden;
   }
 
+  /* .toolbar-session stays hidden: Full screen and Incoming video are in More. */
   .meeting-toolbar .toolbar-primary,
   .meeting-toolbar .toolbar-secondary,
-  .meeting-toolbar .toolbar-session,
   .meeting-toolbar .toolbar-leave,
   .meeting-toolbar .control-group {
     display: contents !important;
@@ -4663,6 +4714,8 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
     /* Size to the buttons; at this width no toolbar container query applies. */
     container-type: normal;
     align-self: center;
+    /* If the buttons ever overflow, spill to the Leave side, never past Mic. */
+    justify-content: safe center;
     width: max-content;
     max-width: calc(100% - 24px);
     height: auto;
@@ -4679,6 +4732,23 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-toolbar .toolbar-leave { padding-inline: 4px 0; }
   /* An older 900px rule hides Chat on tablets; compact buttons leave room for it. */
   .meeting-toolbar #chat { display: inline-flex; }
+}
+
+/* With a side rail open, a 901-1023px window leaves the toolbar too little room
+   for the full button row (it first fits at about 1014px). Drop the controls
+   that More's quick actions repeat, and show those quick actions here as on
+   tablets. */
+@media (min-width: 901px) and (max-width: 1023px) {
+  .meeting-shell.has-rail .meeting-toolbar #screen,
+  .meeting-shell.has-rail .meeting-toolbar #receive-video,
+  .meeting-shell.has-rail .meeting-toolbar #fullscreen { display: none; }
+  .meeting-shell.has-rail .mobile-more-actions { display: block; padding-block: 16px; border-block-end: 1px solid var(--lm-border); }
+  .meeting-shell.has-rail .mobile-more-actions h3 { margin: 0 0 10px; color: var(--lm-text); font-size: 12px; }
+  .meeting-shell.has-rail .more-action-list { display: grid; gap: 6px; }
+  .meeting-shell.has-rail .more-action { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-height: 44px; padding: 0 12px; color: var(--lm-text); background: var(--lm-surface-hover); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); font-size: 12px; }
+  .meeting-shell.has-rail .more-action:hover { background: var(--lm-surface-active); border-color: var(--lm-accent); }
+  .meeting-shell.has-rail .more-action[aria-pressed="false"] { color: var(--lm-warning); }
+  .meeting-shell.has-rail .meeting-sidebar:has(#people-section:not([hidden])) .mobile-more-actions { display: none; }
 }
 
 @media (max-width: 700px) {
@@ -4929,6 +4999,15 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-toolbar .toolbar-popover-wrap > .control-button { flex: 1 1 auto; max-width: none; }
   /* Leave is the one control that must never be the smallest target. */
   .meeting-toolbar #leave { min-width: 44px; }
+}
+/* The edge-to-edge bar at 337px and below (set earlier) loses its gap:0 to the
+   later dock rules; without the 8px gaps all seven buttons stay 44px wide. */
+@media (max-width: 337px) and (orientation: portrait) {
+  .meeting-toolbar { gap: 0; padding-inline: 4px; }
+  .meeting-toolbar .control-button,
+  .meeting-toolbar .control-button--danger,
+  .meeting-toolbar #leave,
+  .meeting-toolbar .toolbar-popover-wrap { max-width: 44px; }
 }
 
 /* Design review fixes. */

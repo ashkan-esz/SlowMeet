@@ -109,7 +109,7 @@
         </div>
         <div class="meeting-header-actions">
           <button id="connection" class="network-chip connection" type="button" aria-label="Connection status: Connecting" aria-controls="connection-popover" aria-haspopup="dialog" aria-expanded="false">
-            <span class="network-chip__icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="currentColor"><rect class="network-chip__bar" x="1" y="10" width="2.6" height="4" rx="1.1"/><rect class="network-chip__bar" x="4.8" y="7.5" width="2.6" height="6.5" rx="1.1"/><rect class="network-chip__bar" x="8.6" y="5" width="2.6" height="9" rx="1.1"/><rect class="network-chip__bar" x="12.4" y="2" width="2.6" height="12" rx="1.1"/></svg></span><span class="network-chip__copy"><span data-network-label role="status" aria-live="polite">Connecting</span></span>
+            <span class="network-chip__icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="currentColor"><rect class="network-chip__bar" x="1" y="10" width="2.6" height="4" rx="1.1"/><rect class="network-chip__bar" x="4.8" y="7.5" width="2.6" height="6.5" rx="1.1"/><rect class="network-chip__bar" x="8.6" y="5" width="2.6" height="9" rx="1.1"/><rect class="network-chip__bar" x="12.4" y="2" width="2.6" height="12" rx="1.1"/></svg></span><span class="network-chip__copy"><span data-network-label>Connecting</span></span>
           </button>
         </div>
       </header>
@@ -236,7 +236,7 @@
           <section class="settings-section settings-group" aria-labelledby="diagnostics-group-title"><details data-settings-group="diagnostics"><summary><div class="settings-group__row"><span class="settings-group__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6.5 5 13L17 12h4"/></svg></span><h3 id="diagnostics-group-title">Diagnostics</h3></div></summary><div class="settings-group__body"><p id="effective-sending" class="setting-note">Sending: no camera</p><p id="effective-profile" class="setting-note">Effective profile: waiting for media</p><dl class="stats-list"><div hidden><dt>Path RTT</dt><dd id="stat-rtt"></dd></div><div hidden><dt>Jitter</dt><dd id="stat-jitter"></dd></div><div hidden><dt>Packet loss</dt><dd id="stat-loss"></dd></div><div hidden><dt>In / out</dt><dd id="stat-bitrate"></dd></div><div hidden><dt>Resolution</dt><dd id="stat-resolution"></dd></div></dl><button id="copy-diagnostics" class="text-button" type="button">Copy diagnostics</button><pre id="diagnostics">Waiting for media statistics…</pre><p id="diagnostics-status" class="status-message" role="status"></p><div class="connection-history__controls"><button id="start-history-recording" class="text-button" type="button">Start recording</button><button id="stop-history-recording" class="text-button" type="button" hidden>Stop recording</button><button id="show-connection-history" class="text-button" type="button" hidden aria-controls="connection-history" aria-expanded="false">Show history</button><button id="export-connection-history" class="text-button" type="button" hidden>Export JSON</button></div><p id="history-recording-status" class="status-message" role="status" aria-live="polite"></p></div></details></section>
         </aside>
         <section class="stage-panel" aria-labelledby="participants-title">
-          <div id="meeting-alert" class="meeting-alert" role="status" aria-live="polite" hidden></div>
+          <div id="meeting-alert" class="meeting-alert" hidden></div>
           <div id="path-fallback-banner" class="meeting-alert path-fallback-banner" role="status" aria-live="polite" hidden>
             <span>Direct connection is taking a while.</span>
             <button id="path-fallback-switch" class="text-button" type="button">Use relay</button>
@@ -338,6 +338,7 @@
   <script defer src="/js/remote-track-memory.js"></script>
   <script defer src="/js/protocol.js"></script>
   <script defer src="/js/chat-history.js"></script>
+  <script defer src="/js/chat-rate-budget.js"></script>
   <script defer src="/js/meeting-status.js"></script>
   <script defer src="/js/remote-media-identity.js"></script>
   <script defer src="/js/remote-screen-video.js"></script>

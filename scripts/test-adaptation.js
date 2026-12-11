@@ -1397,8 +1397,8 @@ for (const name of ["async function doApplyProfile(", "function reconcileCameraS
 if ((appSource.match(/planCameraSimulcast\(/g) || []).length !== 1) {
   throw new Error("only the first offer's encodings may read planCameraSimulcast directly; every refit goes through fitCameraSimulcastEncodings");
 }
-if (!appSource.includes('setConnection("fair", "Reconnecting");') ||
-    !appSource.includes('setConnection("poor", "Offline");')) {
+if (!/setConnection\("fair", "Reconnecting"(?:, \{[^}]*\})?\);/.test(appSource) ||
+    !/setConnection\("poor", "Offline"(?:, \{[^}]*\})?\);/.test(appSource)) {
   throw new Error("signaling disconnects must be visible in the connection indicator");
 }
 if (!appSource.includes('mic.setAttribute("aria-pressed", String(audioAvailable && audioTrack.enabled));') ||

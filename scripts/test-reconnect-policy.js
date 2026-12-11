@@ -131,7 +131,7 @@ assert.match(appSource,
   "a resume into a kept tile must restore the hand from participant_joined");
 assert.match(appSource, /const maxReconnectAttempts = 5;/);
 assert.match(appSource,
-  /reconnectAttempts\+\+;\s*setConnection\("fair", "Reconnecting"\);\s*const reconnectStep = nextReconnectStep\(reconnectAttempts, maxReconnectAttempts\);\s*if \(reconnectStep\.offline\) \{/,
+  /reconnectAttempts\+\+;\s*(?:\/\/[^\n]*\n\s*)*setConnection\("fair", "Reconnecting"(?:, \{ announce: false \})?\);\s*const reconnectStep = nextReconnectStep\(reconnectAttempts, maxReconnectAttempts\);\s*if \(reconnectStep\.offline\) \{/,
   "the socket close handler must take its decision from nextReconnectStep");
 assert.match(appSource, /const delay = reconnectStep\.delayMs;\s*showStatus\(`Reconnecting in \$\{Math\.ceil\(delay \/ 1000\)\}s\.\.\.`\);/);
 assert.match(appSource, /showStatus\("Offline\. Select Leave to try again\."\);/,
