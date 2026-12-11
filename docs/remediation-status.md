@@ -26,7 +26,9 @@ exhausted budgets reject even a correct password until refill. HTTP roster and
 admin authentication follow the same rule. `TRUSTED_PROXY_CIDRS` opts into
 forwarded-address handling, using the first untrusted hop when walking
 `X-Forwarded-For` from the socket peer toward the visitor. Untrusted peers and
-malformed forwarded values use the socket address.
+malformed forwarded values never use the trusted proxy's socket address: they key
+on the nearest parseable hop the proxy appended, or on a fixed value derived from
+a malformed rightmost entry.
 
 Public `GET /ice-config` keeps connection-method discovery available without
 returning TURN usernames or credentials. `GET /ice-config/credentials` requires

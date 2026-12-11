@@ -6,6 +6,8 @@ package ratelimit
 
 import (
 	"container/list"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"net/netip"
@@ -159,11 +161,20 @@ func ClientIP(r *http.Request) string {
 	return ClientIPWithTrustedProxyCIDRs(r, nil)
 }
 
+// maxForwardedLen bounds how much of an X-Forwarded-For value is split and
+// walked. A longer value is judged by its rightmost entry alone.
+const maxForwardedLen = 8192
+
 // ClientIPWithTrustedProxyCIDRs resolves an X-Forwarded-For chain only when
-// the immediate socket peer matches one of trustedProxyCIDRs. It walks from
-// the nearest hop toward the client, stopping at the first untrusted address.
-// Invalid proxy CIDRs or forwarded values are ignored safely. The result is the
-// rate-limit key: IPv4 addresses as-is, IPv6 addresses as their /64 prefix.
+// the immediate socket peer matches one of trustedProxyCIDRs. It starts at the
+// rightmost entry, the hop the trusted peer appended, and walks toward the
+// client, stopping at the first untrusted address. Invalid proxy CIDRs are
+// ignored safely. A malformed forwarded entry never falls back to the trusted
+// peer's socket address, which any client could force into a shared key: an
+// unparseable rightmost entry keys on a fixed value derived from that entry, and
+// an unparseable entry behind the trusted hops ends the walk at the last
+// address that parsed. The result is the rate-limit key: IPv4 addresses as-is,
+// IPv6 addresses as their /64 prefix.
 func ClientIPWithTrustedProxyCIDRs(r *http.Request, trustedProxyCIDRs []string) string {
 	peer := socketPeerIP(r.RemoteAddr)
 	if peer == nil {
@@ -175,24 +186,35 @@ func ClientIPWithTrustedProxyCIDRs(r *http.Request, trustedProxyCIDRs []string) 
 	}
 
 	forwarded := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
-	if len(forwarded) == 0 || len(forwarded) > 8192 {
+	if len(forwarded) == 0 {
 		return limitKey(peer)
 	}
-	parts := strings.Split(forwarded, ",")
-	chain := make([]net.IP, 0, len(parts))
-	for _, part := range parts {
-		ip := net.ParseIP(strings.TrimSpace(part))
-		if ip == nil {
-			return limitKey(peer)
-		}
-		chain = append(chain, ip)
+	var parts []string
+	if len(forwarded) > maxForwardedLen {
+		parts = []string{forwarded[strings.LastIndexByte(forwarded, ',')+1:]}
+	} else {
+		parts = strings.Split(forwarded, ",")
 	}
-
-	client := peer
-	for i := len(chain) - 1; i >= 0 && isTrusted(client, trusted); i-- {
-		client = chain[i]
+	nearest := strings.TrimSpace(parts[len(parts)-1])
+	client := net.ParseIP(nearest)
+	if client == nil {
+		return malformedForwardedKey(nearest)
+	}
+	for i := len(parts) - 2; i >= 0 && isTrusted(client, trusted); i-- {
+		hop := net.ParseIP(strings.TrimSpace(parts[i]))
+		if hop == nil {
+			break
+		}
+		client = hop
 	}
 	return limitKey(client)
+}
+
+// malformedForwardedKey keys an unusable forwarded entry on its raw value. The
+// prefix keeps it apart from every address key, and hashing bounds the key size.
+func malformedForwardedKey(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return "malformed-xff:" + hex.EncodeToString(sum[:])
 }
 
 // limitKey maps a client address to the key its rate-limit budget is charged
