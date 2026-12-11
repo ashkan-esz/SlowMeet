@@ -103,7 +103,7 @@
         <div class="room-identity">
           <span class="room-mark" aria-hidden="true">L</span>
           <div>
-            <h1 id="meeting-title">{{APP_NAME}}</h1>
+            <h1 id="meeting-title" tabindex="-1">{{APP_NAME}}</h1>
             <p id="participant-count" class="room-meta">1 participant</p>
           </div>
         </div>
@@ -145,7 +145,7 @@
       </section>
 
       <div class="meeting-content meeting-layout">
-        <aside id="meeting-sidebar" class="meeting-sidebar" role="dialog" aria-modal="true" aria-label="Meeting controls" aria-hidden="true">
+        <aside id="meeting-sidebar" class="meeting-sidebar" role="dialog" aria-modal="true" aria-labelledby="sidebar-title" aria-hidden="true">
           <div class="rail-header"><div><p class="eyebrow">Room controls</p><h2 id="sidebar-title">Settings</h2></div><button id="close-sidebar" class="icon-button" type="button" aria-label="Close meeting controls" title="Close meeting controls (Esc)">×</button></div>
           <section class="mobile-more-actions" aria-labelledby="mobile-more-actions-title">
             <h3 id="mobile-more-actions-title">Quick actions</h3>
@@ -315,7 +315,7 @@
     </section>
     <section id="meeting-ended" class="meeting-ended" hidden aria-labelledby="meeting-ended-title">
       <div class="meeting-ended__mark" aria-hidden="true">✓</div>
-      <h1 id="meeting-ended-title">You left the meeting</h1>
+      <h1 id="meeting-ended-title" tabindex="-1">You left the meeting</h1>
       <p>The room is still available if you want to join again.</p>
       <div class="meeting-ended__actions"><button id="rejoin" class="button-primary" type="button">Rejoin meeting</button><a class="button-secondary" href="/">Return home</a></div>
       <div class="connection-history__ended-actions"><button id="ended-show-connection-history" class="text-button" type="button" hidden aria-controls="connection-history" aria-expanded="false">Show connection history</button><button id="ended-export-connection-history" class="text-button" type="button" hidden>Export JSON</button></div>

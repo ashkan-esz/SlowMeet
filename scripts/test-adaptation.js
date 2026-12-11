@@ -1683,8 +1683,8 @@ for (const behavior of [
 for (const behavior of [
   "const isFormField = event.target.matches(\"input, textarea, select\");",
   "if (event.key === \"Escape\")",
-  "if (event.key === \"Tab\" && meeting.classList.contains(\"sidebar-open\"))",
-  "connection.setAttribute(\"aria-expanded\", String(open));",
+  "if (event.key === \"Tab\" && railsAreModal() && meeting.classList.contains(\"sidebar-open\"))",
+  "connection.setAttribute(\"aria-expanded\", \"true\");",
   "cameraRequested = false;",
   "!audioOnly?.checked",
   "preserveAutomaticSuspension",
