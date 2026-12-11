@@ -1214,10 +1214,7 @@ function updateParticipantPagination() {
   if (participantPagePrevious) participantPagePrevious.disabled = !paginated || participantPage === 0;
   if (participantPageNext) participantPageNext.disabled = !paginated || participantPage >= pageCount - 1;
   requestParticipantLayout();
-  const visibleCameraIDs = [...participantElements.entries()]
-    .filter(([participantID, element]) => participantID !== localParticipantID &&
-      (!element.item.hidden || hiddenParticipantIDs.has(participantID)))
-    .map(([participantID]) => participantID);
+  const visibleCameraIDs = subscribedRemoteCameraIDs();
   sendVideoSubscriptions(receiveVideoEnabled ? visibleCameraIDs : []);
 }
 
@@ -4425,12 +4422,15 @@ function cameraLayerFlowChanged(tracks, previous, flowing) {
   return false;
 }
 
-// visibleRemoteCameraIDs lists the remote tiles on the page, the cameras the
-// viewer subscribes to.
-function visibleRemoteCameraIDs() {
+// subscribedRemoteCameraIDs is the one remote camera subscription list: the
+// tiles on the current page plus tiles the user hid but keeps subscribed.
+// Pagination and the camera-layer decision both use it, so the two requests
+// never disagree and hiding a tile does not renegotiate.
+function subscribedRemoteCameraIDs() {
   return [...participantElements.entries()]
-    .filter(([id, element]) => id !== localParticipantID && !element.item.hidden)
-    .map(([id]) => id);
+    .filter(([participantID, element]) => participantID !== localParticipantID &&
+      (!element.item.hidden || hiddenParticipantIDs.has(participantID)))
+    .map(([participantID]) => participantID);
 }
 
 // cameraLayerForParticipant is the layer the viewer asks one remote camera for.
@@ -4452,7 +4452,7 @@ function setCameraLayer(layer) {
   const previousSenderLayers = cameraSenderLayers;
   const senderDecision = chooseSenderCameraLayers({
     globalLayer: layer,
-    senders: visibleRemoteCameraIDs().map((id) => {
+    senders: subscribedRemoteCameraIDs().map((id) => {
       // A report older than remoteSourceQualityMaxAgeMs is unknown, not the
       // last loss the sender ever reported.
       const quality = remoteSourceQuality.get(id);
@@ -4472,7 +4472,7 @@ function setCameraLayer(layer) {
   participantElements.forEach((element, id) => {
     if (id !== localParticipantID) showSelectedRemoteCamera(element);
   });
-  const visibleCameraIDs = visibleRemoteCameraIDs();
+  const visibleCameraIDs = subscribedRemoteCameraIDs();
   sendVideoSubscriptions(receiveVideoEnabled ? visibleCameraIDs : []);
 }
 
