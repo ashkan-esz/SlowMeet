@@ -5558,3 +5558,26 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   font-size: 9px;
   pointer-events: none;
 }
+
+/* On-screen keyboard. Phones keep the layout at full height when the keyboard
+   opens and pan the page until the focused field shows, which pushed the chat
+   header off screen and left the messages scrolling with the page. While the
+   keyboard is up (app.js syncKeyboardViewport, keyboard-inset.js) the open
+   chat covers exactly the visible strip, composer on top of the keys. Only
+   the chat moves: the stage keeps its size, so no video tile is laid out
+   again. */
+@media (max-width: 900px) {
+  .meeting-shell.keyboard-open .chat-rail.is-open {
+    inset-block: var(--keyboard-top, 0px) auto;
+    height: var(--keyboard-height, 100%);
+    max-height: none;
+  }
+  /* The home indicator is under the keyboard, not under the composer. */
+  .meeting-shell.keyboard-open .chat-composer { padding-block-end: 12px; }
+}
+/* Reaching the first or last message does not start dragging the page. */
+.chat-messages { overscroll-behavior: contain; }
+@media (hover: none), (pointer: coarse) {
+  /* iOS zooms the page into a focused field whose text is under 16px. */
+  .chat-composer textarea { font-size: 16px; }
+}
