@@ -4,12 +4,12 @@
 
 `go.mod` replaces `github.com/pion/ice/v4` with this directory. It is the
 upstream v4.4.7 source (non-test Go files, `go.mod`, `go.sum`, `LICENSE`)
-plus `pion-ice.patch`, which makes seven changes and adds their guard tests
+plus `pion-ice.patch`, which makes eight changes and adds their guard tests
 (`legacy_pair_test.go`, `nomination_follow_test.go`,
 `nomination_follow_wire_test.go`, `controlling_failover_test.go`,
 `remote_candidate_budget_test.go`, `duplicate_local_address_test.go`,
-`backup_keepalive_test.go`, `controlling_nomination_test.go`). No exported
-API changes.
+`backup_keepalive_test.go`, `controlling_nomination_test.go`,
+`raw_udp_linux_test.go`). No exported API changes.
 
 ### 1. Make-before-break restarts (`legacy_pair.go`)
 
@@ -301,6 +301,46 @@ also calls `retargetPatchPairHolders`, which moves each of these to the
 replacement, keeping their times. The remembered nomination's timer reads
 the pairs from the state when it fires rather than capturing them.
 
+### 8. UDP sends and receives outside the scheduler's bookkeeping (`raw_udp_linux.go`)
+
+Upstream reads and writes a candidate's socket through `net.UDPConn`, whose
+`sendto` and `recvmsg` go through `syscall.Syscall6`. That marks the Go
+processor as "in a system call" around each one. The first such call after
+the process was idle wakes the runtime's monitor thread (sysmon), which then
+polls every 20 microseconds until the process is idle again and hands the
+processor to another thread when a call outlasts one poll. A media server is
+idle between packets, so this happens for every burst of packets.
+
+Measured on a one-vCPU KVM VPS with a five-person call (all cameras and
+microphones on, about 2,000 datagrams a second,
+`docs/vps-cpu-investigation-measurements.md`): the monitor thread woke about
+1,900 times a second and used 5-6% of the CPU itself, the work moved between
+three or four threads, and the host counted about 5,000 context switches a
+second.
+
+On Linux (amd64 and arm64) the patch makes the same two system calls with
+`syscall.RawSyscall6`, inside `syscall.RawConn`'s `Read` and `Write`. The
+sockets are non-blocking, so the calls return at once; waiting for the socket
+is still done by the runtime's poller, with the same deadlines and the same
+lock between writers. Nothing on the wire changes: same calls, same
+arguments, same control data (ECN), same errors. The monitor thread then woke
+about 250 times a second, one or two threads did the work, and context
+switches fell to about 1,850 a second. In three interleaved pairs of
+150-second calls the process used 36.2%, 39.1% and 34.7% of the vCPU with the
+patch against 37.6%, 41.1% and 45.1% without (that host's steal time moved
+between 20% and 32% during the runs, so the single figures are noisy), and
+the container's CPU quota throttled it about half as often. On one pinned
+laptop core, without a hypervisor, the same call took 3.6% with upstream's
+calls and 2.9% with the patch.
+
+`MEDIA_RAW_SYSCALLS=0` (also `false` or `off`) in the environment turns the
+path off: reads and writes then go through `net.UDPConn` as upstream's do.
+Other platforms, zoned IPv6 destinations and empty datagrams always do.
+SlowMeet's own `internal/rawsock` does the same for the built-in TURN
+relay's sockets and reads the same variable; without it a relayed
+participant's packets pass three of the relay's sockets on `net`'s calls and
+the monitor thread is woken as before.
+
 ### What guards the patch
 
 - `pion-ice/legacy_pair_test.go`, `pion-ice/nomination_follow_test.go`,
@@ -337,8 +377,15 @@ the pairs from the state when it fires rather than capturing them.
   IPv4 and a global IPv6 address on two interfaces, link-local IPv6 on both,
   the interface list, and that gathering opens one host candidate on a shared
   address.
-- `make test` runs all eight guard files (`-run
-  'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive|ControllingNomination'`).
+- `pion-ice/raw_udp_linux_test.go` (part of the patch) holds the raw sends
+  and receives to what `net.UDPConn` gives: the same bytes and source address
+  in every pairing of raw and plain senders and readers on IPv4, IPv6 and
+  dual-stack sockets, the ECN mark, truncation, `net.ErrClosed` for a waiting
+  and a later call on a closed socket, read deadlines, the same errors for
+  destinations and sizes the socket refuses, concurrent senders, no
+  allocation per datagram, and the off switch.
+- `make test` runs all nine guard files (`-run
+  'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive|ControllingNomination|RawUDP'`).
   `make test-pion-ice-patch` runs them together with upstream's own test
   suite, taken from the Go module cache, against the patched tree (about two
   minutes with the race detector).
@@ -378,10 +425,12 @@ the pairs from the state when it fires rather than capturing them.
    `ContactCandidates`, `HandleBindingRequest` and `HandleSuccessResponse`,
    and the controlled selector's `ContactCandidates`, in `selection.go`;
    `Conn.Write` in `transport.go`; `localInterfaces` in `net.go`;
+   `udpAddrPortReaderWriter` and `asAddrPortReaderWriter` in `addr.go`; the
+   read in `newECNPacketReader` in `ecn_unix.go`;
    `legacy_pair.go`, `nomination_follow.go`, `controlling_failover.go`,
    `remote_candidate_budget.go`, `backup_keepalive.go`,
-   `controlling_nomination.go`, their tests and
-   `duplicate_local_address_test.go` are new files).
+   `controlling_nomination.go`, `raw_udp_linux.go`, `raw_udp_other.go`, their
+   tests and `duplicate_local_address_test.go` are new files).
 3. Regenerate `pion-ice.patch` from a pristine copy
    (`diff -ruN a b > pion-ice.patch`), update the version in the heading
    above (`make test-pion-ice-patch` reads it), then run
@@ -393,5 +442,8 @@ If upstream gains make-before-break restarts, consent-based nomination
 following, failover while controlling, a remote candidate limit, one socket
 per local address, backup-pair keepalives or a controlling agent that moves
 on from an unanswered nomination, drop the matching part of the patch and
-keep its tests (and the `internal/webrtc` tests). Once it gains all seven,
-drop the replace and this directory.
+keep its tests (and the `internal/webrtc` tests). Change 8 is a cost measure
+with no upstream counterpart: before dropping it, compare a call with
+`MEDIA_RAW_SYSCALLS=0` and without on a one-CPU host. Once upstream gains the
+other seven and change 8 is no longer wanted, drop the replace and this
+directory.

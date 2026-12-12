@@ -1,6 +1,39 @@
+diff -ruN a/addr.go b/addr.go
+--- a/addr.go	2026-12-13 01:09:04.328688111 +0330
++++ b/addr.go	2026-12-13 01:09:04.472623308 +0330
+@@ -165,6 +165,9 @@
+ // raw *net.UDPConn to the transport-neutral AddrPortReaderWriter interface.
+ type udpAddrPortReaderWriter struct {
+ 	conn *net.UDPConn
++	// send is the raw sender of raw_udp_linux.go, or nil to write through
++	// conn.
++	send func([]byte, netip.AddrPort) (int, error)
+ }
+ 
+ func (c *udpAddrPortReaderWriter) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
+@@ -172,6 +175,10 @@
+ }
+ 
+ func (c *udpAddrPortReaderWriter) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
++	if c.send != nil {
++		return c.send(b, addr)
++	}
++
+ 	return c.conn.WriteToUDPAddrPort(b, addr)
+ }
+ 
+@@ -184,7 +191,7 @@
+ 	// Match only the concrete type so wrappers embedding *net.UDPConn do not
+ 	// accidentally bypass their ReadFrom and WriteTo implementations.
+ 	if udpConn, ok := conn.(*net.UDPConn); ok {
+-		return &udpAddrPortReaderWriter{conn: udpConn}
++		return &udpAddrPortReaderWriter{conn: udpConn, send: newUDPSender(udpConn)}
+ 	}
+ 
+ 	addrPortConn, _ := conn.(AddrPortReaderWriter)
 diff -ruN a/agent.go b/agent.go
---- a/agent.go	2026-12-12 02:24:59.872050716 +0330
-+++ b/agent.go	2026-12-12 02:24:59.608632955 +0330
+--- a/agent.go	2026-12-13 01:09:04.374089755 +0330
++++ b/agent.go	2026-12-13 01:09:04.467418296 +0330
 @@ -129,6 +129,23 @@
  
  	selectedPair atomic.Value // *CandidatePair
@@ -192,7 +225,7 @@ diff -ruN a/agent.go b/agent.go
  		a.setSelector()
 diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 --- a/backup_keepalive.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive.go	2026-12-12 02:24:59.608753620 +0330
++++ b/backup_keepalive.go	2026-12-13 01:09:04.467468700 +0330
 @@ -0,0 +1,264 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -460,7 +493,7 @@ diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 +}
 diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 --- a/backup_keepalive_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive_test.go	2026-12-12 02:24:59.608773898 +0330
++++ b/backup_keepalive_test.go	2026-12-13 01:09:04.467481233 +0330
 @@ -0,0 +1,425 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -889,7 +922,7 @@ diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 +}
 diff -ruN a/controlling_failover.go b/controlling_failover.go
 --- a/controlling_failover.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover.go	2026-12-12 02:24:59.608960367 +0330
++++ b/controlling_failover.go	2026-12-13 01:09:04.467494067 +0330
 @@ -0,0 +1,344 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1237,7 +1270,7 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +}
 diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 --- a/controlling_failover_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover_test.go	2026-12-12 02:24:59.608982990 +0330
++++ b/controlling_failover_test.go	2026-12-13 01:09:04.467509276 +0330
 @@ -0,0 +1,846 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2087,7 +2120,7 @@ diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 +}
 diff -ruN a/controlling_nomination.go b/controlling_nomination.go
 --- a/controlling_nomination.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_nomination.go	2026-12-12 02:24:59.609854330 +0330
++++ b/controlling_nomination.go	2026-12-13 01:09:04.467524574 +0330
 @@ -0,0 +1,69 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2160,7 +2193,7 @@ diff -ruN a/controlling_nomination.go b/controlling_nomination.go
 +}
 diff -ruN a/controlling_nomination_test.go b/controlling_nomination_test.go
 --- a/controlling_nomination_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_nomination_test.go	2026-12-12 02:24:59.609869278 +0330
++++ b/controlling_nomination_test.go	2026-12-13 01:09:04.467534623 +0330
 @@ -0,0 +1,126 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2290,7 +2323,7 @@ diff -ruN a/controlling_nomination_test.go b/controlling_nomination_test.go
 +}
 diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 --- a/duplicate_local_address_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/duplicate_local_address_test.go	2026-12-12 02:24:59.609005712 +0330
++++ b/duplicate_local_address_test.go	2026-12-13 01:09:04.471317542 +0330
 @@ -0,0 +1,143 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2435,9 +2468,26 @@ diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 +		t.Fatalf("host candidates = %v, want one on 127.0.0.1", hosts)
 +	}
 +}
+diff -ruN a/ecn_unix.go b/ecn_unix.go
+--- a/ecn_unix.go	2026-12-13 01:09:04.349619516 +0330
++++ b/ecn_unix.go	2026-12-13 01:09:04.470633125 +0330
+@@ -40,9 +40,12 @@
+ 	}
+ 
+ 	var oob [128]byte
++	// On Linux this is recvmsg without the scheduler's system call
++	// bookkeeping (raw_udp_linux.go); elsewhere it is udp.ReadMsgUDPAddrPort.
++	readMsg := newUDPMessageReader(udp)
+ 
+ 	return func(buf []byte, attrs packetio.Attributes) (int, netip.AddrPort, packetio.Attributes, error) {
+-		n, oobn, flags, addr, readErr := udp.ReadMsgUDPAddrPort(buf, oob[:])
++		n, oobn, flags, addr, readErr := readMsg(buf, oob[:])
+ 		if readErr == nil && flags&unix.MSG_CTRUNC == 0 {
+ 			if ecn, present := parseECN(oob[:oobn]); present {
+ 				attrs.Set(ecnAttributeKey, ecn)
 diff -ruN a/legacy_pair.go b/legacy_pair.go
 --- a/legacy_pair.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair.go	2026-12-12 02:24:59.609369463 +0330
++++ b/legacy_pair.go	2026-12-13 01:09:04.467544842 +0330
 @@ -0,0 +1,225 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2666,7 +2716,7 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 +}
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair_test.go	2026-12-12 02:24:59.609391845 +0330
++++ b/legacy_pair_test.go	2026-12-13 01:09:04.467557656 +0330
 @@ -0,0 +1,487 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3156,8 +3206,8 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	}
 +}
 diff -ruN a/net.go b/net.go
---- a/net.go	2026-12-12 02:24:59.732480881 +0330
-+++ b/net.go	2026-12-12 02:24:59.609422682 +0330
+--- a/net.go	2026-12-13 01:09:04.346009601 +0330
++++ b/net.go	2026-12-13 01:09:04.471764706 +0330
 @@ -76,6 +76,14 @@
  		}
  	}
@@ -3186,7 +3236,7 @@ diff -ruN a/net.go b/net.go
  
 diff -ruN a/nomination_follow.go b/nomination_follow.go
 --- a/nomination_follow.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow.go	2026-12-12 02:24:59.609454281 +0330
++++ b/nomination_follow.go	2026-12-13 01:09:04.467569668 +0330
 @@ -0,0 +1,175 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3365,7 +3415,7 @@ diff -ruN a/nomination_follow.go b/nomination_follow.go
 +}
 diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 --- a/nomination_follow_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_test.go	2026-12-12 02:24:59.609472465 +0330
++++ b/nomination_follow_test.go	2026-12-13 01:09:04.467583665 +0330
 @@ -0,0 +1,415 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3784,7 +3834,7 @@ diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 +}
 diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 --- a/nomination_follow_wire_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_wire_test.go	2026-12-12 02:24:59.609495469 +0330
++++ b/nomination_follow_wire_test.go	2026-12-13 01:09:04.467595617 +0330
 @@ -0,0 +1,515 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4301,9 +4351,718 @@ diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 +		func() bool { return browser.selectedPath() == browser.relay })
 +	t.Logf("switched %v after the cut, with no second nomination", took)
 +}
+diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
+--- a/raw_udp_linux.go	1970-01-01 03:30:00.000000000 +0330
++++ b/raw_udp_linux.go	2026-12-13 01:09:04.469423449 +0330
+@@ -0,0 +1,322 @@
++// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
++// SPDX-License-Identifier: MIT
++
++//go:build linux && (amd64 || arm64)
++
++package ice
++
++// Datagram sends and receives on a candidate's own UDP socket that do not
++// pass through the Go scheduler's system call bookkeeping.
++//
++// net.UDPConn makes every sendto and recvmsg through syscall.Syscall6, which
++// marks the P as "in a system call" around it. The first such call after the
++// process was idle wakes the runtime's monitor thread (sysmon), which then
++// polls every 20 microseconds until the process is idle again, and hands the
++// P to another thread when a call takes longer than one poll. A media server
++// is idle between packets, so that happens for every burst of packets: on a
++// one-CPU virtual machine a five-person call woke the monitor thread about
++// 1,750 times a second, three quarters of all the process's context
++// switches, and a send that takes 25 microseconds was charged four times
++// that (docs/vps-cpu-investigation-measurements.md).
++//
++// The socket is non-blocking, so sendto and recvmsg return at once whether
++// or not they can make progress; waiting is done by the runtime's poller
++// through syscall.RawConn, exactly as net.UDPConn does. Such a call does not
++// need the bookkeeping, and syscall.RawSyscall6 makes it without. Everything
++// else is unchanged: the same system calls with the same arguments, the same
++// deadlines, the same locking between writers, the same errors.
++
++import (
++	"errors"
++	"net"
++	"net/netip"
++	"os"
++	"strconv"
++	"sync"
++	"syscall"
++	"unsafe"
++)
++
++// rawUDPSyscallsEnv turns this file's path off when set to "0", "false" or
++// "off": sends and receives then go through net.UDPConn as upstream's do.
++const rawUDPSyscallsEnv = "MEDIA_RAW_SYSCALLS"
++
++var rawUDPSyscallsEnabled = func() bool { //nolint:gochecknoglobals
++	switch os.Getenv(rawUDPSyscallsEnv) {
++	case "0", "false", "off":
++		return false
++	default:
++		return true
++	}
++}()
++
++// socketFamily returns the address family of conn's socket (AF_INET or
++// AF_INET6), or 0 when it cannot be read.
++func socketFamily(raw syscall.RawConn) int {
++	family := 0
++	if err := raw.Control(func(fd uintptr) {
++		value, err := syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_DOMAIN) //nolint:gosec // Unix file descriptors fit in int
++		if err == nil {
++			family = value
++		}
++	}); err != nil {
++		return 0
++	}
++
++	return family
++}
++
++// socketNetwork returns the network name net.UDPConn puts in its errors for
++// conn ("udp", "udp4" or "udp6", as it was opened). A write to no address
++// fails with that name before any system call is made.
++func socketNetwork(conn *net.UDPConn) string {
++	_, err := conn.WriteToUDPAddrPort(nil, netip.AddrPort{})
++	var opErr *net.OpError
++	if errors.As(err, &opErr) && opErr.Net != "" {
++		return opErr.Net
++	}
++
++	return "udp"
++}
++
++// rawUDPSend is one sendto. Its run method is the function handed to
++// RawConn.Write; the method value is made once per rawUDPSend so that a send
++// allocates nothing.
++type rawUDPSend struct {
++	payload []byte
++	name    syscall.RawSockaddrInet6 // large enough for RawSockaddrInet4 too
++	nameLen uintptr
++	errno   syscall.Errno
++	call    func(fd uintptr) bool
++}
++
++func (s *rawUDPSend) run(fd uintptr) bool {
++	for {
++		_, _, errno := syscall.RawSyscall6(syscall.SYS_SENDTO, fd,
++			uintptr(unsafe.Pointer(unsafe.SliceData(s.payload))), uintptr(len(s.payload)), 0,
++			uintptr(unsafe.Pointer(&s.name)), s.nameLen)
++		switch errno {
++		case syscall.EINTR:
++			continue
++		case syscall.EAGAIN:
++			// Not writable now: the poller waits and calls run again.
++			return false
++		default:
++			s.errno = errno
++
++			return true
++		}
++	}
++}
++
++// setName writes addr as the socket address of a socket of the given family
++// and reports whether it could: an address with a zone needs the interface
++// table, and one the family cannot carry needs net.UDPConn's error.
++func (s *rawUDPSend) setName(family int, addr netip.AddrPort) bool {
++	ip := addr.Addr()
++	port := addr.Port()
++	switch family {
++	case syscall.AF_INET:
++		if !ip.Is4() {
++			return false
++		}
++		name := (*syscall.RawSockaddrInet4)(unsafe.Pointer(&s.name))
++		*name = syscall.RawSockaddrInet4{Family: syscall.AF_INET, Port: port<<8 | port>>8, Addr: ip.As4()}
++		s.nameLen = syscall.SizeofSockaddrInet4
++
++		return true
++	case syscall.AF_INET6:
++		if !ip.IsValid() || ip.Zone() != "" {
++			return false
++		}
++		// An IPv4 destination on an IPv6 socket is sent as the IPv4-mapped
++		// address, as net.UDPConn does; As16 maps it.
++		s.name = syscall.RawSockaddrInet6{Family: syscall.AF_INET6, Port: port<<8 | port>>8, Addr: ip.As16()}
++		s.nameLen = syscall.SizeofSockaddrInet6
++
++		return true
++	default:
++		return false
++	}
++}
++
++// rawUDPSender sends on one socket. Writers on different goroutines share
++// it: each takes its own rawUDPSend, and RawConn.Write serialises them as
++// net.UDPConn's write lock does.
++type rawUDPSender struct {
++	conn    *net.UDPConn
++	raw     syscall.RawConn
++	family  int
++	network string
++	sends   sync.Pool
++}
++
++// newUDPSender returns the raw sender for conn, or nil when conn must be
++// written through net.UDPConn.
++func newUDPSender(conn *net.UDPConn) func([]byte, netip.AddrPort) (int, error) {
++	if !rawUDPSyscallsEnabled {
++		return nil
++	}
++	raw, err := conn.SyscallConn()
++	if err != nil {
++		return nil
++	}
++	family := socketFamily(raw)
++	if family != syscall.AF_INET && family != syscall.AF_INET6 {
++		return nil
++	}
++	sender := &rawUDPSender{conn: conn, raw: raw, family: family, network: socketNetwork(conn)}
++	sender.sends.New = func() any {
++		send := &rawUDPSend{}
++		send.call = send.run
++
++		return send
++	}
++
++	return sender.writeTo
++}
++
++func (s *rawUDPSender) writeTo(payload []byte, addr netip.AddrPort) (int, error) {
++	if len(payload) == 0 {
++		return s.conn.WriteToUDPAddrPort(payload, addr)
++	}
++	send, _ := s.sends.Get().(*rawUDPSend)
++	if !send.setName(s.family, addr) {
++		s.sends.Put(send)
++
++		return s.conn.WriteToUDPAddrPort(payload, addr)
++	}
++	send.payload = payload
++	send.errno = 0
++	err := s.raw.Write(send.call)
++	errno := send.errno
++	send.payload = nil
++	s.sends.Put(send)
++	if err != nil {
++		// The socket is closed or its write deadline passed.
++		return 0, err
++	}
++	if errno != 0 {
++		return 0, &net.OpError{
++			Op: "write", Net: s.network, Source: s.conn.LocalAddr(), Addr: net.UDPAddrFromAddrPort(addr),
++			Err: os.NewSyscallError("sendto", errno),
++		}
++	}
++
++	return len(payload), nil
++}
++
++// rawUDPReceive is the recvmsg state of one reader. A candidate has a single
++// read loop, so one is kept for the life of the reader.
++type rawUDPReceive struct {
++	conn    *net.UDPConn
++	raw     syscall.RawConn
++	network string
++	payload []byte
++	control []byte
++	name    syscall.RawSockaddrAny
++	message syscall.Msghdr
++	vector  syscall.Iovec
++	n       int
++	errno   syscall.Errno
++	call    func(fd uintptr) bool
++}
++
++func (r *rawUDPReceive) run(fd uintptr) bool {
++	for {
++		r.vector.Base = unsafe.SliceData(r.payload)
++		r.vector.SetLen(len(r.payload))
++		r.message = syscall.Msghdr{
++			Name: (*byte)(unsafe.Pointer(&r.name)), Namelen: syscall.SizeofSockaddrAny,
++			Iov: &r.vector, Iovlen: 1,
++		}
++		if len(r.control) > 0 {
++			r.message.Control = unsafe.SliceData(r.control)
++			r.message.SetControllen(len(r.control))
++		}
++		n, _, errno := syscall.RawSyscall(syscall.SYS_RECVMSG, fd, uintptr(unsafe.Pointer(&r.message)), 0)
++		switch errno {
++		case 0:
++			r.n = int(n) //nolint:gosec // A datagram's length fits in int.
++			r.errno = 0
++
++			return true
++		case syscall.EINTR:
++			continue
++		case syscall.EAGAIN:
++			// Nothing queued: the poller waits and calls run again.
++			return false
++		default:
++			r.errno = errno
++
++			return true
++		}
++	}
++}
++
++// newUDPMessageReader returns a function with the results of
++// net.UDPConn.ReadMsgUDPAddrPort for conn.
++func newUDPMessageReader(conn *net.UDPConn) func(payload, control []byte) (int, int, int, netip.AddrPort, error) {
++	if !rawUDPSyscallsEnabled {
++		return conn.ReadMsgUDPAddrPort
++	}
++	raw, err := conn.SyscallConn()
++	if err != nil {
++		return conn.ReadMsgUDPAddrPort
++	}
++	receive := &rawUDPReceive{conn: conn, raw: raw, network: socketNetwork(conn)}
++	receive.call = receive.run
++
++	return receive.read
++}
++
++func (r *rawUDPReceive) read(payload, control []byte) (int, int, int, netip.AddrPort, error) {
++	if len(payload) == 0 {
++		return r.conn.ReadMsgUDPAddrPort(payload, control)
++	}
++	r.payload, r.control = payload, control
++	err := r.raw.Read(r.call)
++	r.payload, r.control = nil, nil
++	if err != nil {
++		// The socket is closed or its read deadline passed.
++		return 0, 0, 0, netip.AddrPort{}, err
++	}
++	if r.errno != 0 {
++		return 0, 0, 0, netip.AddrPort{}, &net.OpError{
++			Op: "read", Net: r.network, Source: r.conn.LocalAddr(), Err: os.NewSyscallError("recvmsg", r.errno),
++		}
++	}
++
++	return r.n, int(r.message.Controllen), int(r.message.Flags), r.source(), nil //nolint:gosec // Both fit in int.
++}
++
++// source is the sender's address as net.UDPConn.ReadMsgUDPAddrPort gives it.
++func (r *rawUDPReceive) source() netip.AddrPort {
++	switch r.name.Addr.Family {
++	case syscall.AF_INET:
++		name := (*syscall.RawSockaddrInet4)(unsafe.Pointer(&r.name))
++
++		return netip.AddrPortFrom(netip.AddrFrom4(name.Addr), name.Port<<8|name.Port>>8)
++	case syscall.AF_INET6:
++		name := (*syscall.RawSockaddrInet6)(unsafe.Pointer(&r.name))
++		ip := netip.AddrFrom16(name.Addr)
++		if name.Scope_id != 0 {
++			ip = ip.WithZone(zoneName(name.Scope_id))
++		}
++
++		return netip.AddrPortFrom(ip, name.Port<<8|name.Port>>8)
++	default:
++		return netip.AddrPort{}
++	}
++}
++
++// zoneName is the name of the interface with the given index, or the index
++// in decimal when there is no such interface, as the net package's own zone
++// lookup gives.
++func zoneName(index uint32) string {
++	if iface, err := net.InterfaceByIndex(int(index)); err == nil {
++		return iface.Name
++	}
++
++	return strconv.FormatUint(uint64(index), 10)
++}
+diff -ruN a/raw_udp_linux_test.go b/raw_udp_linux_test.go
+--- a/raw_udp_linux_test.go	1970-01-01 03:30:00.000000000 +0330
++++ b/raw_udp_linux_test.go	2026-12-13 01:09:04.472736389 +0330
+@@ -0,0 +1,353 @@
++// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
++
++//go:build linux && (amd64 || arm64)
++
++package ice
++
++// Guard tests for the raw sendto and recvmsg of raw_udp_linux.go: they must
++// give what net.UDPConn gives. Like legacy_pair_test.go they use no upstream
++// test helpers, so they run in this directory on their own
++// (go test -run RawUDP .) and next to upstream's own suite
++// (scripts/test-pion-ice-patch.sh).
++
++import (
++	"bytes"
++	"errors"
++	"net"
++	"net/netip"
++	"os"
++	"sync"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/pion/transport/v5/packetio"
++)
++
++func listenRawUDPTest(t *testing.T, network, address string) *net.UDPConn {
++	t.Helper()
++	addr, err := net.ResolveUDPAddr(network, address)
++	if err != nil {
++		t.Fatalf("resolve %s %s: %v", network, address, err)
++	}
++	conn, err := net.ListenUDP(network, addr)
++	if err != nil {
++		t.Skipf("listen %s %s: %v", network, address, err)
++	}
++	t.Cleanup(func() { _ = conn.Close() })
++	if err = conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
++		t.Fatal(err)
++	}
++
++	return conn
++}
++
++func rawUDPTestPort(conn *net.UDPConn) uint16 {
++	return conn.LocalAddr().(*net.UDPAddr).AddrPort().Port() //nolint:forcetypeassert
++}
++
++// Every pairing of raw and net.UDPConn senders and readers carries the same
++// bytes and reports the same source address, on IPv4, IPv6 and an IPv6
++// socket that talks to an IPv4 peer.
++func TestRawUDPMatchesNetUDPConn(t *testing.T) {
++	cases := []struct {
++		name, senderNetwork, senderAddress, readerNetwork, readerAddress, readerHost string
++	}{
++		{"ipv4", "udp4", "127.0.0.1:0", "udp4", "127.0.0.1:0", "127.0.0.1"},
++		{"ipv6", "udp6", "[::1]:0", "udp6", "[::1]:0", "::1"},
++		{"ipv4 peer on a dual-stack socket", "udp", "[::]:0", "udp4", "127.0.0.1:0", "127.0.0.1"},
++		{"dual-stack reader", "udp4", "127.0.0.1:0", "udp", "[::]:0", "127.0.0.1"},
++	}
++	for _, test := range cases {
++		t.Run(test.name, func(t *testing.T) {
++			sender := listenRawUDPTest(t, test.senderNetwork, test.senderAddress)
++			reader := listenRawUDPTest(t, test.readerNetwork, test.readerAddress)
++			destination := netip.AddrPortFrom(netip.MustParseAddr(test.readerHost), rawUDPTestPort(reader))
++			rawSend := newUDPSender(sender)
++			if rawSend == nil {
++				t.Fatal("no raw sender for a UDP socket")
++			}
++			rawRead := newUDPMessageReader(reader)
++			sends := map[string]func([]byte, netip.AddrPort) (int, error){
++				"raw": rawSend, "net": sender.WriteToUDPAddrPort,
++			}
++			reads := map[string]func([]byte, []byte) (int, int, int, netip.AddrPort, error){
++				"raw": rawRead, "net": reader.ReadMsgUDPAddrPort,
++			}
++			var sources []netip.AddrPort
++			for sendName, send := range sends {
++				for readName, read := range reads {
++					payload := []byte("datagram " + sendName + " to " + readName)
++					n, err := send(payload, destination)
++					if err != nil || n != len(payload) {
++						t.Fatalf("%s send: n=%d err=%v", sendName, n, err)
++					}
++					buf := make([]byte, 1500)
++					oob := make([]byte, 128)
++					n, _, flags, source, err := read(buf, oob)
++					if err != nil {
++						t.Fatalf("%s read of a %s send: %v", readName, sendName, err)
++					}
++					if !bytes.Equal(buf[:n], payload) {
++						t.Fatalf("%s read of a %s send: got %q, want %q", readName, sendName, buf[:n], payload)
++					}
++					if flags&(syscall.MSG_TRUNC|syscall.MSG_CTRUNC) != 0 {
++						t.Fatalf("%s read of a %s send: flags %#x", readName, sendName, flags)
++					}
++					if source.Port() != rawUDPTestPort(sender) {
++						t.Fatalf("%s read of a %s send: source %s, want port %d", readName, sendName, source, rawUDPTestPort(sender))
++					}
++					sources = append(sources, source)
++				}
++			}
++			for _, source := range sources[1:] {
++				if source != sources[0] {
++					t.Fatalf("raw and net.UDPConn reads disagree on the source address: %v", sources)
++				}
++			}
++		})
++	}
++}
++
++// The ECN mark of a datagram reaches the candidate's reader through the raw
++// recvmsg's control data, as it does through net.UDPConn's.
++func TestRawUDPReaderKeepsECN(t *testing.T) {
++	sender := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	reader := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	const ect0 ECN = 2 // ECT(0), RFC 3168
++	rawSender, err := sender.SyscallConn()
++	if err != nil {
++		t.Fatal(err)
++	}
++	var optionErr error
++	if err = rawSender.Control(func(fd uintptr) {
++		optionErr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TOS, int(ect0)) //nolint:gosec
++	}); err != nil || optionErr != nil {
++		t.Skipf("cannot mark datagrams: %v %v", err, optionErr)
++	}
++	readPacket, err := newECNPacketReader(reader)
++	if err != nil || readPacket == nil {
++		t.Fatalf("no ECN reader: %v", err)
++	}
++	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), rawUDPTestPort(reader))
++	if _, err = newUDPSender(sender)([]byte("marked"), destination); err != nil {
++		t.Fatal(err)
++	}
++	var attrs packetio.Attributes
++	n, _, attrs, err := readPacket(make([]byte, 1500), attrs)
++	if err != nil || n != len("marked") {
++		t.Fatalf("read: n=%d err=%v", n, err)
++	}
++	if ecn, ok := attrs.Get(ecnAttributeKey).(ECN); !ok || ecn != ect0 {
++		t.Fatalf("ECN attribute = %v (present %v), want ECT(0)", attrs.Get(ecnAttributeKey), ok)
++	}
++}
++
++// A datagram longer than the buffer is cut the same way by both reads.
++func TestRawUDPReaderTruncatesLikeNetUDPConn(t *testing.T) {
++	sender := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	reader := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), rawUDPTestPort(reader))
++	long := bytes.Repeat([]byte("x"), 100)
++	type result struct{ n, flags int }
++	var results []result
++	for _, read := range []func([]byte, []byte) (int, int, int, netip.AddrPort, error){
++		newUDPMessageReader(reader), reader.ReadMsgUDPAddrPort,
++	} {
++		if _, err := sender.WriteToUDPAddrPort(long, destination); err != nil {
++			t.Fatal(err)
++		}
++		n, _, flags, _, err := read(make([]byte, 40), make([]byte, 128))
++		if err != nil {
++			t.Fatal(err)
++		}
++		results = append(results, result{n, flags & syscall.MSG_TRUNC})
++	}
++	if results[0] != results[1] || results[0].n != 40 || results[0].flags == 0 {
++		t.Fatalf("raw read %+v, net.UDPConn read %+v, want 40 bytes and MSG_TRUNC from both", results[0], results[1])
++	}
++}
++
++// Closing the socket ends a waiting raw read, and later raw sends and reads,
++// with net.ErrClosed: the candidate's read loop ends on it without a warning.
++func TestRawUDPClosedSocket(t *testing.T) {
++	conn := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	read := newUDPMessageReader(conn)
++	send := newUDPSender(conn)
++	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), rawUDPTestPort(conn))
++	waiting := make(chan error, 1)
++	go func() {
++		_, _, _, _, err := read(make([]byte, 1500), make([]byte, 128))
++		waiting <- err
++	}()
++	time.Sleep(50 * time.Millisecond)
++	if err := conn.Close(); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case err := <-waiting:
++		if !errors.Is(err, net.ErrClosed) {
++			t.Fatalf("waiting read ended with %v, want net.ErrClosed", err)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("close did not end the waiting read")
++	}
++	if _, _, _, _, err := read(make([]byte, 1500), make([]byte, 128)); !errors.Is(err, net.ErrClosed) {
++		t.Fatalf("read after close: %v, want net.ErrClosed", err)
++	}
++	if _, err := send([]byte("late"), destination); !errors.Is(err, net.ErrClosed) {
++		t.Fatalf("send after close: %v, want net.ErrClosed", err)
++	}
++}
++
++// A read deadline ends a raw read as it ends net.UDPConn's.
++func TestRawUDPReadDeadline(t *testing.T) {
++	conn := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	read := newUDPMessageReader(conn)
++	if err := conn.SetReadDeadline(time.Now().Add(30 * time.Millisecond)); err != nil {
++		t.Fatal(err)
++	}
++	_, _, _, _, err := read(make([]byte, 1500), make([]byte, 128))
++	var netErr net.Error
++	if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &netErr) || !netErr.Timeout() {
++		t.Fatalf("read past its deadline: %v, want a timeout", err)
++	}
++}
++
++// A destination the raw path does not build an address for is left to
++// net.UDPConn, with its error.
++func TestRawUDPSenderLeavesOtherDestinationsToNetUDPConn(t *testing.T) {
++	conn := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	send := newUDPSender(conn)
++	for _, destination := range []netip.AddrPort{
++		netip.MustParseAddrPort("[::1]:9"),
++		netip.MustParseAddrPort("[::ffff:127.0.0.1]:9"),
++		{},
++	} {
++		_, rawErr := send([]byte("x"), destination)
++		_, netErr := conn.WriteToUDPAddrPort([]byte("x"), destination)
++		if (rawErr == nil) != (netErr == nil) || (rawErr != nil && rawErr.Error() != netErr.Error()) {
++			t.Fatalf("to %v: raw sender %v, net.UDPConn %v", destination, rawErr, netErr)
++		}
++	}
++	if n, err := send(nil, netip.MustParseAddrPort("127.0.0.1:9")); err != nil || n != 0 {
++		t.Fatalf("empty datagram: n=%d err=%v", n, err)
++	}
++}
++
++// A send error carries the system call's error number, as net.UDPConn's does.
++func TestRawUDPSendErrorNamesTheSystemCall(t *testing.T) {
++	conn := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	// Larger than a UDP datagram can be.
++	huge := make([]byte, 70000)
++	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), rawUDPTestPort(conn))
++	_, rawErr := newUDPSender(conn)(huge, destination)
++	_, netErr := conn.WriteToUDPAddrPort(huge, destination)
++	if !errors.Is(rawErr, syscall.EMSGSIZE) || !errors.Is(netErr, syscall.EMSGSIZE) {
++		t.Fatalf("raw sender %v, net.UDPConn %v, want EMSGSIZE from both", rawErr, netErr)
++	}
++	var rawOp, netOp *net.OpError
++	if !errors.As(rawErr, &rawOp) || !errors.As(netErr, &netOp) || rawOp.Op != netOp.Op || rawOp.Error() != netOp.Error() {
++		t.Fatalf("raw sender %v, net.UDPConn %v, want the same error", rawErr, netErr)
++	}
++}
++
++// Sends from many goroutines on one socket all arrive whole (run with -race).
++func TestRawUDPConcurrentSenders(t *testing.T) {
++	sender := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	reader := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	if err := reader.SetReadBuffer(4 << 20); err != nil {
++		t.Fatal(err)
++	}
++	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), rawUDPTestPort(reader))
++	send := newUDPSender(sender)
++	read := newUDPMessageReader(reader)
++	const writers, perWriter = 8, 100
++	received := make(chan int, 1)
++	go func() {
++		count := 0
++		buf := make([]byte, 1500)
++		oob := make([]byte, 128)
++		for count < writers*perWriter {
++			n, _, _, _, err := read(buf, oob)
++			if err != nil {
++				break
++			}
++			// Each datagram is one byte value repeated, its length that value.
++			if n == 0 || n != int(buf[0]) || !bytes.Equal(buf[:n], bytes.Repeat(buf[:1], n)) {
++				break
++			}
++			count++
++		}
++		received <- count
++	}()
++	var group sync.WaitGroup
++	for writer := 1; writer <= writers; writer++ {
++		group.Add(1)
++		go func() {
++			defer group.Done()
++			payload := bytes.Repeat([]byte{byte(writer * 10)}, writer*10)
++			for i := 0; i < perWriter; i++ {
++				if n, err := send(payload, destination); err != nil || n != len(payload) {
++					t.Errorf("send: n=%d err=%v", n, err)
++
++					return
++				}
++			}
++		}()
++	}
++	group.Wait()
++	if err := reader.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	if count := <-received; count != writers*perWriter {
++		t.Fatalf("received %d whole datagrams, want %d", count, writers*perWriter)
++	}
++}
++
++// Neither direction allocates per datagram.
++func TestRawUDPDoesNotAllocate(t *testing.T) {
++	sender := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	reader := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), rawUDPTestPort(reader))
++	send := newUDPSender(sender)
++	read := newUDPMessageReader(reader)
++	payload := []byte("no allocation")
++	buf := make([]byte, 1500)
++	oob := make([]byte, 128)
++	allocations := testing.AllocsPerRun(200, func() {
++		if _, err := send(payload, destination); err != nil {
++			t.Fatal(err)
++		}
++		if _, _, _, _, err := read(buf, oob); err != nil {
++			t.Fatal(err)
++		}
++	})
++	if allocations != 0 {
++		t.Fatalf("%v allocations per datagram sent and received, want 0", allocations)
++	}
++}
++
++// MEDIA_RAW_SYSCALLS=0 restores net.UDPConn's own sends and reads.
++func TestRawUDPSwitchedOff(t *testing.T) {
++	enabled := rawUDPSyscallsEnabled
++	rawUDPSyscallsEnabled = false
++	t.Cleanup(func() { rawUDPSyscallsEnabled = enabled })
++	sender := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	reader := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
++	if newUDPSender(sender) != nil {
++		t.Fatal("raw sender although switched off")
++	}
++	adapter, ok := asAddrPortReaderWriter(sender).(*udpAddrPortReaderWriter)
++	if !ok || adapter.send != nil {
++		t.Fatalf("adapter %+v, want net.UDPConn's write", adapter)
++	}
++	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), rawUDPTestPort(reader))
++	if _, err := adapter.WriteToAddrPort([]byte("plain"), destination); err != nil {
++		t.Fatal(err)
++	}
++	n, _, _, _, err := newUDPMessageReader(reader)(make([]byte, 1500), make([]byte, 128))
++	if err != nil || n != len("plain") {
++		t.Fatalf("read: n=%d err=%v", n, err)
++	}
++}
+diff -ruN a/raw_udp_other.go b/raw_udp_other.go
+--- a/raw_udp_other.go	1970-01-01 03:30:00.000000000 +0330
++++ b/raw_udp_other.go	2026-12-13 01:09:04.472394501 +0330
+@@ -0,0 +1,22 @@
++// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
++// SPDX-License-Identifier: MIT
++
++//go:build !(linux && (amd64 || arm64))
++
++package ice
++
++import (
++	"net"
++	"net/netip"
++)
++
++// newUDPSender returns nil: on this platform a candidate's socket is written
++// through net.UDPConn (see raw_udp_linux.go).
++func newUDPSender(*net.UDPConn) func([]byte, netip.AddrPort) (int, error) {
++	return nil
++}
++
++// newUDPMessageReader reads through net.UDPConn on this platform.
++func newUDPMessageReader(conn *net.UDPConn) func(payload, control []byte) (int, int, int, netip.AddrPort, error) {
++	return conn.ReadMsgUDPAddrPort
++}
 diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 --- a/remote_candidate_budget.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget.go	2026-12-12 02:24:59.609536676 +0330
++++ b/remote_candidate_budget.go	2026-12-13 01:09:04.471865514 +0330
 @@ -0,0 +1,77 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4384,7 +5143,7 @@ diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 +}
 diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 --- a/remote_candidate_budget_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget_test.go	2026-12-12 02:24:59.609553978 +0330
++++ b/remote_candidate_budget_test.go	2026-12-13 01:09:04.471890701 +0330
 @@ -0,0 +1,301 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4688,8 +5447,8 @@ diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 +	}
 +}
 diff -ruN a/selection.go b/selection.go
---- a/selection.go	2026-12-12 02:24:59.698077297 +0330
-+++ b/selection.go	2026-12-12 02:24:59.609601958 +0330
+--- a/selection.go	2026-12-13 01:09:04.308024545 +0330
++++ b/selection.go	2026-12-13 01:09:04.467608451 +0330
 @@ -29,12 +29,14 @@
  	startTime     time.Time
  	agent         *Agent
@@ -4824,8 +5583,8 @@ diff -ruN a/selection.go b/selection.go
  		} else if selectedPair != pair {
  			s.log.Tracef("Ignore nominate new pair %s, already nominated pair %s", pair, selectedPair)
 diff -ruN a/transport.go b/transport.go
---- a/transport.go	2026-12-12 02:24:59.651800312 +0330
-+++ b/transport.go	2026-12-12 02:24:59.609732432 +0330
+--- a/transport.go	2026-12-13 01:09:04.421135718 +0330
++++ b/transport.go	2026-12-13 01:09:04.472109840 +0330
 @@ -156,6 +156,11 @@
  
  	pair := c.agent.getSelectedPair()
