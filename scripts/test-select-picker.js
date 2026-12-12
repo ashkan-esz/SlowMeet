@@ -99,4 +99,13 @@ assert.ok(appSource.includes("element.tabIndex >= 0 && element.offsetParent !== 
 const pickerSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "select-picker.js"), "utf8");
 assert.match(pickerSource, /select\.addEventListener\("focus", \(\) => picker\.root\.querySelector\("\.picker__button"\)\?\.focus\(\)\);/,
   "focus on a hidden native select must move to the row button");
+// Under Automatic the frame-rate and bitrate rows check Automatic; picking
+// the limit kept under it must still switch to Custom with that limit, so
+// the picker reports a change for the option already chosen.
+assert.match(pickerSource, /if \(!option\.inert\) choose\(select, option\.index, rechoose\);/,
+  "picking the kept choice under a stand-in must be able to report a change");
+assert.match(pickerSource, /select\.dataset\.pickerRechoose === "true"/,
+  "only rows that ask for it report the kept choice again");
+assert.match(appSource, /if \(select !== cameraQuality\) select\.dataset\.pickerRechoose = "true";/,
+  "the frame-rate and bitrate rows must ask to be re-chosen under Automatic");
 console.log("Select picker tests passed");

@@ -1452,6 +1452,15 @@ if (!/\.device-preview\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/s.test(styleSo
     !appSource.includes("updateVideoOrientation(screenShareOwner);")) {
   throw new Error("device and participant camera previews should be mirrored without changing self-view or screen shares");
 }
+// The Settings preview follows the camera's facing, and reassigning the
+// same stream would reload it on every control refresh.
+if (/\.settings-preview\s*\{[^}]*transform:/.test(styleSource) ||
+    !/\.settings-preview--mirrored\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/.test(styleSource) ||
+    !appSource.includes('settingsPreview.classList.toggle("settings-preview--mirrored", cameraFlip.shouldMirror(localCameraFacing()));') ||
+    !appSource.includes("if (settingsPreview.srcObject !== next) settingsPreview.srcObject = next;") ||
+    /settingsPreview\.srcObject = (?!next;)/.test(appSource)) {
+  throw new Error("the Settings preview must mirror only a front camera and keep its stream across control refreshes");
+}
 if (!appSource.includes('const streamPrefix = "slowmeet-";') ||
     !appSource.includes('return track.id?.split("|")[0] || "";') ||
     !appSource.includes("const stream = new MediaStream();") ||
