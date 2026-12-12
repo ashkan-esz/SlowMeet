@@ -819,6 +819,7 @@ function updateRaisedHandsUI() {
     const raised = element.item.dataset.handRaised === "true";
     const order = Number(element.item.dataset.handOrder) || 0;
     element.item.classList.toggle("has-raised-hand", raised);
+    if (!raised) element.item.classList.remove("hand-just-raised");
     if (element.handIndicator) {
       element.handIndicator.hidden = !raised;
       element.handIndicator.setAttribute("aria-label", raised
@@ -843,6 +844,29 @@ function updateRaisedHandsUI() {
     if (label) label.textContent = raised ? "Lower hand" : "Raise hand";
     updateControlLabel(raiseHand, raised ? "Lower hand" : "Raise hand");
   }
+  // The header and the People button carry the number of raised hands, so a
+  // hand on another page or behind a pinned tile still shows somewhere.
+  for (const target of [participantCount, participantsButton]) {
+    if (!target) continue;
+    if (count > 0) target.dataset.raisedHands = String(count);
+    else delete target.dataset.raisedHands;
+  }
+}
+
+// A hand going up is pointed out once, when it happens: the tile's badge waves
+// for a moment and, for someone else's hand, a toast names them, because their
+// tile may be on another page, in the filmstrip, or behind the chat. Hands
+// already up when the roster arrives are drawn raised without either.
+const HAND_RAISE_ATTENTION_MS = 2600;
+function noteHandRaised(element, participantID) {
+  const item = element.item;
+  item.classList.add("hand-just-raised");
+  clearTimeout(element.handAttentionTimer);
+  element.handAttentionTimer = setTimeout(() => {
+    item.classList.remove("hand-just-raised");
+  }, HAND_RAISE_ATTENTION_MS);
+  if (participantID === localParticipantID) return;
+  showToast(`${element.name.textContent || "Someone"} raised their hand`, "hand");
 }
 
 function acceptHandStateVersion(message) {
@@ -859,11 +883,13 @@ function updateParticipantHandState(message) {
   const element = participantElements.get(message.participant_id);
   if (!element) return;
   const raised = message.hand_raised === true;
+  const wasRaised = element.item.dataset.handRaised === "true";
   element.item.dataset.handRaised = String(raised);
   element.item.dataset.handOrder = raised ? String(Number(message.hand_order) || 0) : "0";
   if (message.participant_id === localParticipantID && pendingHandState === raised) {
     pendingHandState = undefined;
   }
+  if (raised && !wasRaised) noteHandRaised(element, message.participant_id);
   updateRaisedHandsUI();
   renderPeopleList();
 }
@@ -1562,6 +1588,7 @@ function showToast(message, variant) {
   const toast = document.createElement("div");
   toast.className = "toast";
   if (variant === "warning") toast.classList.add("toast--warning");
+  if (variant === "hand") toast.classList.add("toast--hand");
   toast.textContent = message;
   toastRegion.append(toast);
   setTimeout(() => toast.remove(), 4000);

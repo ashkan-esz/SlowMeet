@@ -5416,3 +5416,115 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .participant-flip-camera { transition: none; }
   .participant-flip-camera.is-pending svg { animation: none; }
 }
+
+/* Raised hands, made hard to miss: a larger badge, an amber frame around the
+   whole tile (inside the speaking and poor-connection frames, which use the
+   tile's ::after, so all of them show), an amber toast when a
+   hand goes up, a tinted row in the People list, and a count on the People
+   button for hands whose tile is not on screen. */
+:root { --lm-hand: #facc15; --lm-on-hand: #1c1608; }
+.participant-hand-indicator {
+  inset-block-start: 8px;
+  inset-inline-start: 8px;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 11px 5px 8px;
+  color: var(--lm-on-hand);
+  background: var(--lm-hand);
+  border: 2px solid #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .5);
+  font-size: 14px;
+  transform-origin: 0 0;
+  /* Above the paused and stalled chips, which share the top edge on narrow tiles. */
+  z-index: 5;
+}
+[dir="rtl"] .participant-hand-indicator { transform-origin: 100% 0; }
+.participant-hand-indicator svg { width: 20px; height: 20px; stroke-width: 2.2; transform-origin: 50% 90%; }
+.participant-tile.has-raised-hand::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 3px var(--lm-hand), inset 0 0 24px color-mix(in srgb, var(--lm-hand) 30%, transparent);
+  pointer-events: none;
+}
+/* Step inside the 2px speaking or poor-connection frame, and inside both. */
+.participant-tile.has-raised-hand.is-speaking::before,
+.participant-tile.has-raised-hand.is-poor-connection::before { inset: 2px; }
+.participant-tile.has-raised-hand.is-speaking.is-poor-connection::before { inset: 4px; }
+/* The status chip and a reaction sit beside the badge, which is wider with a
+   queue number. */
+#meeting-layout-host .participant-tile.has-raised-hand .participant-state {
+  inset-inline-start: 68px;
+  max-width: calc(100% - 132px);
+}
+#meeting-layout-host .participant-tile.has-raised-hand > .participant-reaction { inset-inline-start: 68px; }
+#meeting-layout-host .participant-tile.has-raised-hand:has(.participant-hand-order:not([hidden])) .participant-state {
+  inset-inline-start: 96px;
+  max-width: calc(100% - 160px);
+}
+#meeting-layout-host .participant-tile.has-raised-hand:has(.participant-hand-order:not([hidden])) > .participant-reaction { inset-inline-start: 96px; }
+/* One short wave when the hand goes up, then it holds still. Transform and
+   opacity only, so the animation costs the call nothing. */
+@media (prefers-reduced-motion: no-preference) {
+  .participant-tile.hand-just-raised .participant-hand-indicator { animation: hand-badge-pop 600ms cubic-bezier(.2, .9, .3, 1.2) both; }
+  .participant-tile.hand-just-raised .participant-hand-indicator svg { animation: hand-wave 600ms ease-in-out 4; }
+  .participant-tile.hand-just-raised::before { animation: hand-frame-pulse 800ms ease-in-out 3; }
+}
+@keyframes hand-badge-pop { from { transform: scale(.5); opacity: 0; } 60% { transform: scale(1.3); opacity: 1; } to { transform: scale(1); } }
+@keyframes hand-wave { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-18deg); } 75% { transform: rotate(16deg); } }
+@keyframes hand-frame-pulse { 50% { opacity: .3; } }
+
+.toast.toast--hand {
+  color: var(--lm-on-hand);
+  background: var(--lm-hand);
+  border-color: rgba(255, 255, 255, .85);
+  font-weight: 700;
+}
+.toast.toast--hand { display: flex; align-items: center; gap: 9px; }
+/* The hand is drawn in the toast's own dark ink: a yellow emoji vanishes on amber. */
+.toast--hand::before {
+  content: "";
+  flex: none;
+  width: 20px;
+  height: 20px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.people-list__item.is-hand-raised {
+  margin-inline: -8px;
+  padding-inline: 8px;
+  background: color-mix(in srgb, var(--lm-hand) 13%, transparent);
+  border-inline-start: 3px solid var(--lm-hand);
+  border-radius: 6px;
+}
+.people-list__item.is-hand-raised .people-list__state { color: var(--lm-hand); font-size: 12px; font-weight: 700; }
+
+/* How many hands are up, in the header and on the People button: a hand whose
+   tile is on another page, in the filmstrip or off a phone's screen still
+   shows. Decorative: the toast and the tile labels speak for it. */
+#participant-count[data-raised-hands]::after,
+.meeting-toolbar #participants-button[data-raised-hands]::before {
+  content: attr(data-raised-hands) / "";
+  padding: 1px 6px 1px 18px;
+  color: var(--lm-on-hand);
+  background: var(--lm-hand) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231c1608' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") 5px center / 11px 11px no-repeat;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+#participant-count[data-raised-hands]::after { display: inline-block; margin-inline-start: 8px; vertical-align: 1px; }
+.meeting-toolbar #participants-button[data-raised-hands]::before {
+  position: absolute;
+  inset-block-end: -5px;
+  inset-inline-end: -12px;
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--lm-header);
+  font-size: 9px;
+  pointer-events: none;
+}
