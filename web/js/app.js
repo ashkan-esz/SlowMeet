@@ -2999,9 +2999,13 @@ function videoCodecRoomList() {
   return videoCodecsRoom || videoCodecsAllowed;
 }
 
+function videoCodecChoice() {
+  return window.SlowMeetVideoCodec.effectiveChoice(videoCodecStored, videoCodecsAllowed);
+}
+
 function videoCodecTarget() {
   return window.SlowMeetVideoCodec.chooseSendCodec({
-    stored: videoCodecStored, serverDefault: videoCodecServerDefault,
+    stored: videoCodecChoice(), serverDefault: videoCodecServerDefault,
     roomCodecs: videoCodecRoomList(), device: videoCodecsUsableDevice(),
     avoid: videoCodecsAvoided, simulcastCodecs: videoSimulcastCodecs()
   });
@@ -3026,7 +3030,7 @@ function applyLocalSDPChoices(description) {
 
 function videoCodecNoteText() {
   return window.SlowMeetVideoCodec.codecNote({
-    applied: videoCodecApplied, stored: videoCodecStored, serverDefault: videoCodecServerDefault,
+    applied: videoCodecApplied, stored: videoCodecChoice(), serverDefault: videoCodecServerDefault,
     roomCodecs: videoCodecRoomList(), device: videoCodecsUsableDevice(),
     avoided: videoCodecsAvoided, simulcastCodecs: videoSimulcastCodecs()
   });
@@ -3133,7 +3137,7 @@ function noteOutboundVideoStat(mimeType, limitationReason, streamID, framesEncod
     videoCodecDescribed = videoCodecApplied;
     renegotiateLocalMedia().catch(() => {});
   }
-  if (!codecs.cpuFallbackWatched({ sending, applied: videoCodecApplied, stored: videoCodecStored })) {
+  if (!codecs.cpuFallbackWatched({ sending, applied: videoCodecApplied, stored: videoCodecChoice() })) {
     if (videoCodecCpu.samples.length !== 0 || videoCodecCpu.lastAt !== 0) videoCodecCpu = { samples: [], lastAt: 0 };
     return;
   }
@@ -3639,14 +3643,24 @@ function stopDeviceTest() {
   testMedia.disabled = false;
 }
 
-function setDeviceOptions(select, devices, defaultLabel, preferredDeviceID = "") {
+// noun names one device of the kind ("Camera"); access is the permission that
+// lists them ("camera").
+function setDeviceOptions(select, devices, noun, access, preferredDeviceID = "") {
   if (!select) return;
   const previous = select.value;
-  select.replaceChildren(new Option(defaultLabel, ""));
-  devices.forEach((device, index) => {
-    const option = new Option(device.label || `${defaultLabel.replace("System ", "")} ${index + 1}`, device.deviceId);
+  select.replaceChildren(new Option("System default", ""));
+  // Before permission a browser lists a placeholder with an empty id and no
+  // label; it stands for the default, not for a device to pick.
+  const listed = devices.filter((device) => device.deviceId);
+  listed.forEach((device, index) => {
+    const option = new Option(device.label || `${noun} ${index + 1}`, device.deviceId);
     select.append(option);
   });
+  if (!listed.length && devices.length) {
+    const hint = new Option(`Allow ${access} access to choose a ${noun.toLowerCase()}`, "permission-needed");
+    hint.disabled = true;
+    select.append(hint);
+  }
   const desired = preferredDeviceID ?? previous;
   select.value = [...select.options].some((option) => option.value === desired) ? desired : "";
 }
@@ -3678,9 +3692,9 @@ async function refreshDeviceSelectors() {
   if (!navigator.mediaDevices?.enumerateDevices) return [];
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
   const videoInputs = devices.filter((device) => device.kind === "videoinput");
-  setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "System default", shownDeviceID("audio"));
-  setDeviceOptions(settingsCamera, videoInputs, "System default", shownDeviceID("video"));
-  setDeviceOptions(settingsSpeaker, devices.filter((device) => device.kind === "audiooutput"), "System default", selectedDeviceIDs.speaker);
+  setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "Microphone", "microphone", shownDeviceID("audio"));
+  setDeviceOptions(settingsCamera, videoInputs, "Camera", "camera", shownDeviceID("video"));
+  setDeviceOptions(settingsSpeaker, devices.filter((device) => device.kind === "audiooutput"), "Speaker", "microphone", selectedDeviceIDs.speaker);
   // Before camera permission a browser lists at most one placeholder camera,
   // so the count is re-read once the camera starts (enableCameraOnce).
   videoInputCount = videoInputs.length;

@@ -543,7 +543,8 @@ decided in this order:
    the session, also when the participant picked it, and Settings says "This
    device cannot send H.264."
 6. A codec the administrator removes is given up at once, even when a
-   participant had picked it.
+   participant had picked it. That participant is on Automatic, which sends
+   the default, until the codec is allowed again.
 
 The fallback is immediate when a limiting device joins. The room returns to
 the default about 15 seconds after that device leaves, and a participant

@@ -348,6 +348,8 @@ input:hover, select:hover { border-color: var(--primary); }
 .device-result--error { color: var(--danger); border-color: #efc0bd; }
 .device-result--error::before { background: var(--danger); }
 .device-test-status { min-height: 1.2rem; margin: .7rem 0 0; color: var(--text-muted); font-size: .76rem; line-height: 1.4; }
+/* Outside the details so "Device test stopped." stays visible after Stop. */
+.device-test:not(.device-test--active) .device-test-status:empty { min-height: 0; margin: 0; }
 .device-test #stop-media-test { margin-top: .65rem; }
 
 .field-help { display: block; margin-top: .3rem; line-height: 1.4; }
