@@ -169,4 +169,34 @@ assert.match(appSource, /updateParticipantCount\(\);\s*(\/\/[^\n]*\n\s*)*if \(re
     "the ended screen must say when the button only returns to the form");
 }
 
+// Each stats sample replaces the incoming formats, from cameras that received
+// packets this tick and the active remote share, so a stopped camera or share
+// reads as "Not active".
+// Sent and received resolutions are separate rows, not whichever came last.
+{
+  assert.doesNotMatch(appSource, /incoming(Camera|Screen)(Resolution|Fps) = values\.\w+ (\|\||\?\?) connectionMetrics/,
+    "a sample must not keep the previous incoming format");
+  assert.match(appSource, /connectionMetrics\.incomingCameraResolution = values\.cameraResolution;/,
+    "each sample must set the incoming camera format");
+  assert.match(appSource, /connectionMetrics\.incomingScreenResolution = values\.screenResolution;/,
+    "each sample must set the incoming screen format");
+  assert.match(appSource, /const frameShowing = role === "screen"\s*\? stat\.trackIdentifier === activeRemoteScreenTrackID\s*: packetDeltas\?\.received > 0;\s*if \(frameShowing && stat\.frameWidth > 0 && stat\.frameHeight > 0\) \{\s*receiveFrameStat = largerFrameStat\(/,
+    "only a flowing camera stream or the active screen share may supply a received format");
+  // A static share sends almost no packets, so packet flow must not gate it.
+  assert.match(appSource, /const remoteScreenTrack = screenShareOwner && screenShareOwner !== localParticipantID\s*\? remoteScreenTracks\.get\(screenShareOwner\)\?\.track\s*: null;\s*const activeRemoteScreenTrackID = remoteScreenTrack\?\.readyState === "live" \? remoteScreenTrack\.id : null;/,
+    "the incoming screen format must follow the active, live remote share");
+  assert.doesNotMatch(appSource, /values\.resolution =/, "the single last-stream-wins resolution is gone");
+  assert.match(appSource, /if \(cameraSendFrame && localPublishStats\.camera\?\.off === false\) \{\s*values\.sendResolution = `\$\{cameraSendFrame\.width\}x\$\{cameraSendFrame\.height\}`/,
+    "the sending resolution comes from the largest camera layer, only while the camera is sending");
+  assert.match(appSource, /setStatValue\(statSendResolution, values\.sendResolution\);\s*setStatValue\(statReceiveResolution, values\.receiveResolution\);/,
+    "the diagnostics rows show sent and received resolution separately");
+  const indexSource = fs.readFileSync(path.join(path.dirname(appPath), "../index.html"), "utf8");
+  for (const id of ["stat-send-resolution", "stat-receive-resolution",
+    "popover-stat-send-resolution", "popover-stat-receive-resolution"]) {
+    assert.ok(indexSource.includes(`id="${id}"`), `${id} must be in the page`);
+  }
+  assert.match(indexSource, /<dt>Video in \/ out<\/dt><dd id="stat-bitrate">/,
+    "the diagnostics bitrate row must say it is video");
+}
+
 console.log("connection UI fixes: ok");

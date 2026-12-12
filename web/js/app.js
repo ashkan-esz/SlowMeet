@@ -152,7 +152,8 @@ const statRTT = document.querySelector("#stat-rtt");
 const statJitter = document.querySelector("#stat-jitter");
 const statLoss = document.querySelector("#stat-loss");
 const statBitrate = document.querySelector("#stat-bitrate");
-const statResolution = document.querySelector("#stat-resolution");
+const statSendResolution = document.querySelector("#stat-send-resolution");
+const statReceiveResolution = document.querySelector("#stat-receive-resolution");
 const more = document.querySelector("#more");
 const moreStateBadge = document.querySelector("#more-state-badge");
 
@@ -6562,7 +6563,8 @@ const popoverStatMap = {
   "stat-rtt": "popover-stat-rtt",
   "stat-jitter": "popover-stat-jitter",
   "stat-loss": "popover-stat-loss",
-  "stat-resolution": "popover-stat-resolution"
+  "stat-send-resolution": "popover-stat-send-resolution",
+  "stat-receive-resolution": "popover-stat-receive-resolution"
 };
 const popoverStatEntries = Object.entries(popoverStatMap);
 
@@ -7651,6 +7653,10 @@ const diagnosticsVideoPlayoutIDs = new Set();
 const diagnosticsFlowingTrackBuffers = [new Set(), new Set()];
 const diagnosticsPacketCounterBuffers = [new Map(), new Map()];
 
+function largerFrameStat(current, stat) {
+  return !current || stat.frameWidth * stat.frameHeight > current.frameWidth * current.frameHeight ? stat : current;
+}
+
 function pickScratchBuffer(buffers, inUse) {
   const buffer = buffers[0] === inUse ? buffers[1] : buffers[0];
   buffer.clear();
@@ -7683,7 +7689,12 @@ async function runDiagnosticsUpdate() {
     sentFps: null,
     receivedFps: null,
     framesDropped: null,
-    resolution: null,
+    sendResolution: null,
+    receiveResolution: null,
+    cameraResolution: null,
+    cameraFps: null,
+    screenResolution: null,
+    screenFps: null,
     codec: null,
     ice: currentPeer.iceConnectionState,
     iceCandidateType: null,
@@ -7702,6 +7713,18 @@ async function runDiagnosticsUpdate() {
   let sentScreenBytes = 0;
   let cameraSendFrame = null;
   let screenSendFrame = null;
+  // The largest frame of each kind of incoming video that is showing this
+  // tick. A stopped stream's stat keeps its last frame size, so it would
+  // otherwise show long after the video went away.
+  let receiveFrameStat = null;
+  let cameraReceiveFrameStat = null;
+  let screenReceiveFrameStat = null;
+  // A static screen share sends almost no packets while it stays on screen,
+  // so it counts while the share is active and its track is live instead.
+  const remoteScreenTrack = screenShareOwner && screenShareOwner !== localParticipantID
+    ? remoteScreenTracks.get(screenShareOwner)?.track
+    : null;
+  const activeRemoteScreenTrackID = remoteScreenTrack?.readyState === "live" ? remoteScreenTrack.id : null;
   const screenSenderMid = screenSender
     ? currentPeer.getTransceivers?.().find((transceiver) => transceiver.sender === screenSender)?.mid ?? null
     : null;
@@ -7832,7 +7855,6 @@ async function runDiagnosticsUpdate() {
         hasFrameDropStats = true;
         framesDropped += stat.framesDropped;
       }
-      if (stat.frameWidth && stat.frameHeight) values.resolution = `${stat.frameWidth}x${stat.frameHeight}`;
       values.codec = resolveCodecName(codecById, stat.codecId) || values.codec;
       noteOutboundVideoStat(codecById.get(stat.codecId), stat.qualityLimitationReason, stat.id, stat.framesEncoded,
         stat.rid, stat.scalabilityMode);
@@ -7867,14 +7889,16 @@ async function runDiagnosticsUpdate() {
       // video sending is suspended, let the still-flowing audio stream
       // provide the jitter signal instead.
       if (stat.jitter != null && !videoSuspended) values.jitterMs = Math.round(stat.jitter * 1000);
-      if (stat.frameWidth && stat.frameHeight) values.resolution = `${stat.frameWidth}x${stat.frameHeight}`;
       const role = remoteTrackRoles.get(stat.trackIdentifier);
-      if (role === "screen") {
-        values.screenResolution = `${stat.frameWidth || "?"}x${stat.frameHeight || "?"}`;
-        values.screenFps = stat.framesPerSecond ?? null;
-      } else if (role === "camera") {
-        values.cameraResolution = `${stat.frameWidth || "?"}x${stat.frameHeight || "?"}`;
-        values.cameraFps = stat.framesPerSecond ?? null;
+      const frameShowing = role === "screen"
+        ? stat.trackIdentifier === activeRemoteScreenTrackID
+        : packetDeltas?.received > 0;
+      if (frameShowing && stat.frameWidth > 0 && stat.frameHeight > 0) {
+        receiveFrameStat = largerFrameStat(receiveFrameStat, stat);
+        if (role === "screen") screenReceiveFrameStat = largerFrameStat(screenReceiveFrameStat, stat);
+        else if (role === "camera") cameraReceiveFrameStat = largerFrameStat(cameraReceiveFrameStat, stat);
+      }
+      if (role === "camera") {
         if (packetDeltas) {
           cameraLostSincePreviousSample += packetDeltas.lost;
           cameraReceivedSincePreviousSample += packetDeltas.received;
@@ -7902,6 +7926,15 @@ async function runDiagnosticsUpdate() {
       const participantID = participantForInboundStat(stat, trackStatsOwners);
       recordParticipantPacketDeltas(participantID, packetDeltas);
     }
+  }
+  if (receiveFrameStat) values.receiveResolution = `${receiveFrameStat.frameWidth}x${receiveFrameStat.frameHeight}`;
+  if (cameraReceiveFrameStat) {
+    values.cameraResolution = `${cameraReceiveFrameStat.frameWidth}x${cameraReceiveFrameStat.frameHeight}`;
+    values.cameraFps = cameraReceiveFrameStat.framesPerSecond ?? null;
+  }
+  if (screenReceiveFrameStat) {
+    values.screenResolution = `${screenReceiveFrameStat.frameWidth}x${screenReceiveFrameStat.frameHeight}`;
+    values.screenFps = screenReceiveFrameStat.framesPerSecond ?? null;
   }
   // Receivers absent from this report no longer carry a jitter baseline.
   pruneStaleSamples(videoPlayoutSamples, liveVideoPlayoutIDs);
@@ -8031,6 +8064,10 @@ async function runDiagnosticsUpdate() {
     cameraFrame: cameraSendFrame,
     screenFrame: screenSendFrame
   });
+  // A camera turned off keeps its stream, and its last frame size, in the stats.
+  if (cameraSendFrame && localPublishStats.camera?.off === false) {
+    values.sendResolution = `${cameraSendFrame.width}x${cameraSendFrame.height}`;
+  }
   syncPublishStatsSubscription();
   updatePeopleMedia();
   previousStats = {
@@ -8062,11 +8099,14 @@ async function runDiagnosticsUpdate() {
   setStatValue(statBitrate, values.inboundKbps == null && values.outboundKbps == null
     ? null
     : `${kilobytes(values.inboundKbps, "-")} / ${kilobytes(values.outboundKbps, "-")} kB/s`);
-  setStatValue(statResolution, values.resolution || null);
-  connectionMetrics.incomingCameraResolution = values.cameraResolution || connectionMetrics.incomingCameraResolution;
-  connectionMetrics.incomingCameraFps = values.cameraFps ?? connectionMetrics.incomingCameraFps;
-  connectionMetrics.incomingScreenResolution = values.screenResolution || connectionMetrics.incomingScreenResolution;
-  connectionMetrics.incomingScreenFps = values.screenFps ?? connectionMetrics.incomingScreenFps;
+  setStatValue(statSendResolution, values.sendResolution);
+  setStatValue(statReceiveResolution, values.receiveResolution);
+  // Every sample replaces the formats: a stream that stopped reads as
+  // "Not active" instead of keeping its last size.
+  connectionMetrics.incomingCameraResolution = values.cameraResolution;
+  connectionMetrics.incomingCameraFps = values.cameraFps;
+  connectionMetrics.incomingScreenResolution = values.screenResolution;
+  connectionMetrics.incomingScreenFps = values.screenFps;
   updateConnectionMetrics(values, heldRTT.rttMs);
   participantElements.forEach((element, id) => {
     if (element.item.dataset.debugPoorConnection === "true") {
