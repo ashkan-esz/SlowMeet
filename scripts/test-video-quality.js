@@ -10,7 +10,8 @@ const {
   customTopLevel,
   customLadder,
   capScreenBudget,
-  clampCameraLayer
+  clampCameraLayer,
+  serverLimitedLabel
 } = require("../web/js/video-quality.js");
 
 // The built-in profiles as app.js defines them.
@@ -308,5 +309,20 @@ assert.match(app, /videoQuality\.automaticRowLabels\(/, "app.js must label the r
 assert.match(app, /profile\.value === "auto" \? resolveVideoProfile\("auto"/,
   "the applied values are shown only while upload quality is Automatic");
 assert.match(app, /dataset\.pickerDisplay/, "the rows take their Automatic text through data-picker-display");
+
+// A kept choice the server's limits now rule out must not read as if it were
+// sent: the row names it and what goes out instead.
+assert.equal(serverLimitedLabel("Ultra (server limit)", "High"), "Ultra → High (server limit)",
+  "a limited choice names what is sent instead");
+assert.equal(serverLimitedLabel("Max", "16 kB/s"), "Max → 16 kB/s (server limit)",
+  "an audio choice names the server's audio limit");
+assert.match(app, /chosenText = chosenText\.split\(" · "\)\[0\];/,
+  "the audio row drops the option's own rate so \"(server limit)\" fits the row");
+assert.equal(serverLimitedLabel("Ultra", ""), "", "without what is sent there is no label");
+assert.equal(serverLimitedLabel("", "High"), "", "without a choice there is no label");
+assert.match(app, /const shown = label \|\| serverLimitedRowLabel\(select\);/,
+  "rows not under Automatic must show a choice the server limits");
+assert.match(app, /const label = serverLimitedRowLabel\(profile\) \|\|/,
+  "the Bandwidth header must not keep naming a quality the server limits");
 
 console.log("video-quality tests passed");

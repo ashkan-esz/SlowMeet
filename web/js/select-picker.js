@@ -96,9 +96,10 @@
 
   // Choosing in the new control does what choosing in the select did: the
   // value changes and input and change events bubble from the select.
-  function choose(select, index) {
+  // With again, the option already chosen reports the events once more.
+  function choose(select, index, again) {
     const option = select.options[index];
-    if (!option || option.disabled || select.disabled || select.selectedIndex === index) return;
+    if (!option || option.disabled || select.disabled || (!again && select.selectedIndex === index)) return;
     select.selectedIndex = index;
     select.dispatchEvent(new Event("input", {bubbles: true}));
     select.dispatchEvent(new Event("change", {bubbles: true}));
@@ -130,7 +131,7 @@
   // The wrapper is laid out with display: contents, so the button and the
   // option list are placed by the row itself: the button beside the label,
   // the list across the row's full width underneath.
-  function buildRow(select, id, labelId, line) {
+  function buildRow(select, id, labelId, line, label) {
     const wrapper = element("div", "picker picker--row");
     const valueId = `${id}-value`;
     const listId = `${id}-list`;
@@ -215,6 +216,8 @@
       line?.classList.toggle("is-open", open);
       button.setAttribute("aria-expanded", String(open));
       list.hidden = !open;
+      if (open) root.document.addEventListener("pointerdown", closeOnOutsidePointer, true);
+      else root.document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
       if (open) {
         const checked = options.findIndex((option) => option.checked);
         active = options[checked] && !options[checked].disabled ? checked : nextEnabledIndex(options, -1, 1);
@@ -225,13 +228,28 @@
     function pick(position) {
       const option = options[position];
       if (!option || option.disabled) return;
-      // The entry that stands for what is in force now changes nothing.
-      if (!option.inert) choose(select, option.index);
+      // The entry that stands for what is in force now changes nothing. The
+      // choice kept under it, picked again, is put in force when the app
+      // asks for that (data-picker-rechoose), as choosing "your limit in
+      // Custom" under Automatic does.
+      const rechoose = !option.checked && option.index === select.selectedIndex &&
+        select.dataset.pickerRechoose === "true";
+      if (!option.inert) choose(select, option.index, rechoose);
       setOpen(false);
       render();
     }
 
-    button.addEventListener("click", () => setOpen(!open));
+    // Safari does not focus a clicked button, so focusout alone would leave
+    // the list open after a click elsewhere and arrow keys would not reach it.
+    // The row's label toggles the list itself, so a press on it is not outside.
+    function closeOnOutsidePointer(event) {
+      if (!wrapper.contains(event.target) && !label?.contains(event.target)) setOpen(false);
+    }
+
+    button.addEventListener("click", () => {
+      button.focus();
+      setOpen(!open);
+    });
     // Keep focus on the button while an option is pressed, so the list does
     // not close on blur before the click lands.
     list.addEventListener("mousedown", (event) => event.preventDefault());
@@ -317,7 +335,7 @@
     const label = select.id ? root.document.querySelector(`label[for="${select.id}"]`) : null;
     if (label && !label.id) label.id = `${id}-label`;
     const line = select.closest(".setting-line, .device-row");
-    const picker = buildRow(select, id, label?.id || "", line);
+    const picker = buildRow(select, id, label?.id || "", line, label);
     const described = select.getAttribute("aria-describedby");
     if (described) picker.root.querySelector(".picker__button").setAttribute("aria-describedby", described);
 

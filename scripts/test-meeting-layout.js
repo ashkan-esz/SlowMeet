@@ -611,4 +611,20 @@ if (appSource.includes('mode === "screen-share"') ||
     styleSource.includes('.screen-share-layout')) {
   throw new Error("screen sharing must not create a dedicated layout");
 }
+// Tile frames are overlays: a real border would shrink the video and fire ResizeObservers on every toggle.
+if (/participant-tile\.is-(speaking|poor-connection)\s*\{[^}]*\bborder:\s*[1-9]/.test(styleSource) ||
+    !/\.participant-tile\.is-speaking::after,\s*\.participant-tile\.is-poor-connection::after \{[^}]*inset: 0;[^}]*border: 2px solid var\(--lm-accent\);[^}]*pointer-events: none;/.test(styleSource)) {
+  throw new Error("speaking and poor-connection frames must be non-layout overlays");
+}
+if (!/\.participant-tile\.is-speaking\.is-poor-connection::after \{\s*border-color: var\(--lm-accent\);/.test(styleSource)) {
+  throw new Error("a poor connection must not hide the speaking frame");
+}
+if (!styleSource.includes("#meeting-layout-host .participant-tile.has-raised-hand > .participant-reaction { inset-inline-start: 64px; }")) {
+  throw new Error("a reaction badge must sit beside a raised hand, not over it");
+}
+const coarseTileStyles = styleSource.match(/@media \(hover: none\), \(pointer: coarse\) \{\n  \.participant-menu-trigger \{ opacity: \.88; \}[\s\S]*?\n\}/)?.[0] || "";
+if (!/\.participant-menu-trigger:not\(\[aria-expanded="true"\]\):not\(:focus-visible\) \{\s*background: radial-gradient\(/.test(coarseTileStyles) ||
+    !/\.participant-quality \{ inset-block-start: 54px;/.test(coarseTileStyles)) {
+  throw new Error("the touch tile menu must not cover the quality dot or most of a small tile");
+}
 console.log("Meeting layout tests passed");

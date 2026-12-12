@@ -13,13 +13,15 @@ const fnEnd = appSource.indexOf("\nfunction participantCameraLabel(", fnStart);
 assert.ok(fnStart >= 0 && fnEnd > fnStart, "hand_version gate and hand_state handler should be present");
 const blockSource = `${mapDeclaration[0]}\n${appSource.slice(fnStart, fnEnd)}`;
 
+const raisedNotices = [];
 const makeElement = (id) => ({ item: { dataset: { participantId: id, handRaised: "false", handOrder: "0" } } });
 const sandbox = {
   participantElements: new Map(),
   localParticipantID: "me",
   pendingHandState: undefined,
   updateRaisedHandsUI: () => {},
-  renderPeopleList: () => {}
+  renderPeopleList: () => {},
+  noteHandRaised: (element, participantID) => raisedNotices.push(participantID)
 };
 sandbox.participantElements.set("y", makeElement("y"));
 sandbox.participantElements.set("a", makeElement("a"));
@@ -63,11 +65,17 @@ assert.equal(sandbox.handStateVersions.get("c"), 9);
 sandbox.updateParticipantHandState(hand("c", true, 1, 9));
 assert.deepEqual(stateOf("c"), { raised: "true", order: "1" });
 
+// A hand going up is pointed out once: a repeated, stale or equal-version
+// message for a hand that is already up says nothing more.
+assert.deepEqual(raisedNotices, ["y", "c"],
+  "each raised hand must be pointed out exactly once");
+
 // Messages with no version are applied exactly as before and record nothing.
 sandbox.updateParticipantHandState(hand("y", false, 0));
 assert.deepEqual(stateOf("y"), { raised: "false", order: "0" },
   "an unversioned hand_state must be applied");
 assert.equal(sandbox.handStateVersions.get("y"), 5, "unversioned messages must not change the stored version");
+assert.deepEqual(raisedNotices, ["y", "c"], "a hand going down must not be pointed out");
 assert.equal(sandbox.acceptHandStateVersion({ participant_id: "z", hand_version: 0 }), true);
 assert.equal(sandbox.acceptHandStateVersion({ participant_id: "z", hand_version: "bogus" }), true);
 assert.equal(sandbox.handStateVersions.has("z"), false);
@@ -81,6 +89,43 @@ assert.equal(sandbox.acceptHandStateVersion({ participant_id: "a", hand_version:
 sandbox.handStateVersions.clear();
 assert.equal(sandbox.acceptHandStateVersion({ participant_id: "a", hand_version: 1 }), true,
   "after a reset an earlier version is accepted again");
+
+// Pointing a raised hand out: the tile waves for a moment, and only someone
+// else's hand raises a toast (your own is already under your finger).
+const noticeStart = appSource.indexOf("const HAND_RAISE_ATTENTION_MS");
+const noticeEnd = appSource.indexOf("\nfunction acceptHandStateVersion(", noticeStart);
+assert.ok(noticeStart >= 0 && noticeEnd > noticeStart, "the raised-hand notice should be present");
+const noticeToasts = [];
+const noticeTimers = [];
+const noticeSandbox = {
+  localParticipantID: "me",
+  showToast: (message, variant) => noticeToasts.push([message, variant]),
+  setTimeout: (callback, delay) => { noticeTimers.push({ callback, delay }); return noticeTimers.length; },
+  clearTimeout: () => {}
+};
+vm.createContext(noticeSandbox);
+vm.runInContext(`${appSource.slice(noticeStart, noticeEnd)}\nthis.noteHandRaised = noteHandRaised;`, noticeSandbox);
+const makeTile = (name) => {
+  const classes = new Set();
+  return {
+    classes,
+    name: { textContent: name },
+    item: { classList: { add: (value) => classes.add(value), remove: (value) => classes.delete(value) } }
+  };
+};
+const remoteTile = makeTile("Alice");
+noticeSandbox.noteHandRaised(remoteTile, "alice");
+assert.deepEqual(noticeToasts, [["Alice raised their hand", "hand"]],
+  "someone else's raised hand must be named in a toast");
+assert.ok(remoteTile.classes.has("hand-just-raised"), "the tile must wave when its hand goes up");
+noticeTimers[0].callback();
+assert.equal(remoteTile.classes.has("hand-just-raised"), false, "the wave must end by itself");
+const localTile = makeTile("Me");
+noticeSandbox.noteHandRaised(localTile, "me");
+assert.equal(noticeToasts.length, 1, "your own raised hand must not raise a toast");
+assert.ok(localTile.classes.has("hand-just-raised"), "your own tile still waves");
+assert.match(appSource, /if \(raised && !wasRaised\) noteHandRaised\(element, message\.participant_id\);\n  updateRaisedHandsUI\(\);/,
+  "only a live hand_state that turns a hand up may point it out");
 
 // Source wiring: the gate runs first in the handler, the entry is dropped only
 // when a participant truly leaves, and the reset sites clear the map.

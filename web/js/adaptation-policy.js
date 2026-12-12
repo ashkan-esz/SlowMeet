@@ -1176,7 +1176,13 @@ function chooseParticipantLayout({
   const usableCandidates = candidates.filter((candidate) => !candidate.belowMinimum);
   if (participantCount === 3) {
     const balancedCandidate = usableCandidates.find((candidate) => candidate.columns === 2);
-    if (balancedCandidate) return balancedCandidate;
+    if (balancedCandidate) {
+      // A wide, short stage fits one row of three at much larger tiles than 2x2.
+      const rowCandidate = usableCandidates.find((candidate) => candidate.columns === 3);
+      const rowIsClearlyLarger = rowCandidate && rowCandidate.tileWidth * rowCandidate.tileHeight >=
+        balancedCandidate.tileWidth * balancedCandidate.tileHeight * 1.3;
+      return rowIsClearlyLarger ? rowCandidate : balancedCandidate;
+    }
   }
   const rankedCandidates = usableCandidates.length > 0 ? usableCandidates : candidates;
   rankedCandidates.sort((left, right) =>
