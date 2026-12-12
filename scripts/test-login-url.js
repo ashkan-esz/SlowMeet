@@ -28,9 +28,20 @@ assert.equal(updatedURL.searchParams.get("connectionType"), "turn-tcp");
 assert.equal(updatedURL.searchParams.get("room"), "weekly");
 assert.equal(updatedURL.hash, "#login");
 
-const blankUpdated = new URL(update("https://meet.example/join", "", "auto"), "https://meet.example");
-assert.equal(blankUpdated.searchParams.has("user"), true);
-assert.equal(blankUpdated.searchParams.get("user"), "");
+const blankUpdated = new URL(update("https://meet.example/join?user=arman", "", "auto"), "https://meet.example");
+assert.equal(blankUpdated.searchParams.has("user"), false,
+  "a blank name must not be mirrored, or a shared link clears the recipient's saved name");
+const spacesUpdated = new URL(update("https://meet.example/join", "   ", "auto"), "https://meet.example");
+assert.equal(spacesUpdated.searchParams.has("user"), false);
+
+const autologinUpdated = new URL(
+  update("https://meet.example/join?user=arman&autologin=true&room=weekly", "arman", "auto"),
+  "https://meet.example"
+);
+assert.equal(autologinUpdated.searchParams.has("autologin"), false,
+  "autologin is read once; a copied link must not join the recipient under the sender's name");
+assert.equal(autologinUpdated.searchParams.get("user"), "arman");
+assert.equal(autologinUpdated.searchParams.get("room"), "weekly");
 
 const appSource = fs.readFileSync("web/js/app.js", "utf8");
 const indexSource = fs.readFileSync("web/index.html", "utf8");

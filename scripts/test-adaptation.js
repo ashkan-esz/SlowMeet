@@ -1139,6 +1139,18 @@ for (const [width, height] of [[390, 844], [780, 493], [1440, 900]]) {
     throw new Error(`three participants should use a balanced 2x2 layout at ${width}x${height}`);
   }
 }
+// On a wide, short stage 2x2 halves the tiles; one row of three is much larger.
+const wideShortThree = chooseParticipantLayout({
+  width: 812, height: 247, count: 3, preferredColumns: 2, minTileWidth: 180, minTileHeight: 82
+});
+if (wideShortThree.columns !== 3 || wideShortThree.rows !== 1 || wideShortThree.tileWidth < 250) {
+  throw new Error("three participants should use one row when it gives clearly larger tiles than 2x2");
+}
+// One row only slightly larger (about 1.2x the tile area) keeps the balanced 2x2.
+const slightlyWideThree = chooseParticipantLayout({ width: 1100, height: 380, count: 3 });
+if (slightlyWideThree.columns !== 2 || slightlyWideThree.rows !== 2) {
+  throw new Error("three participants should keep 2x2 unless one row is clearly larger");
+}
 const tooNarrowForThree = chooseParticipantLayout({ width: 120, height: 600, count: 3, minTileWidth: 144 });
 if (tooNarrowForThree.columns !== 1 || tooNarrowForThree.rows !== 3) {
   throw new Error("three participants should fall back to one column when two tiles are too narrow");
@@ -1452,6 +1464,15 @@ if (!/\.device-preview\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/s.test(styleSo
     !appSource.includes("updateVideoOrientation(screenShareOwner);")) {
   throw new Error("device and participant camera previews should be mirrored without changing self-view or screen shares");
 }
+// The Settings preview follows the camera's facing, and reassigning the
+// same stream would reload it on every control refresh.
+if (/\.settings-preview\s*\{[^}]*transform:/.test(styleSource) ||
+    !/\.settings-preview--mirrored\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/.test(styleSource) ||
+    !appSource.includes('settingsPreview.classList.toggle("settings-preview--mirrored", cameraFlip.shouldMirror(localCameraFacing()));') ||
+    !appSource.includes("if (settingsPreview.srcObject !== next) settingsPreview.srcObject = next;") ||
+    /settingsPreview\.srcObject = (?!next;)/.test(appSource)) {
+  throw new Error("the Settings preview must mirror only a front camera and keep its stream across control refreshes");
+}
 if (!appSource.includes('const streamPrefix = "slowmeet-";') ||
     !appSource.includes('return track.id?.split("|")[0] || "";') ||
     !appSource.includes("const stream = new MediaStream();") ||
@@ -1670,14 +1691,17 @@ for (const behavior of [
   "participantPageSize = 9",
   "updateParticipantPagination",
   "participantPagePrevious",
-  "dataset.remoteCount",
-  "setPipPosition",
-  "pipPositionForKey",
-  "ArrowUp",
-  "meeting.pipPosition"
+  "dataset.remoteCount"
 ]) {
   if (!appSource.includes(behavior)) {
-    throw new Error(`self-view PiP behavior is missing: ${behavior}`);
+    throw new Error(`participant pagination behavior is missing: ${behavior}`);
+  }
+}
+// The self-view is an ordinary grid cell, not a corner overlay; no arrow-key
+// corner moving may be promised or swallow keys.
+for (const removed of ["pipPosition", "move it between corners", "aria-keyshortcuts\", \"ArrowUp ArrowDown"]) {
+  if (appSource.includes(removed)) {
+    throw new Error(`dead self-view corner behavior is back: ${removed}`);
   }
 }
 for (const behavior of [
@@ -1811,16 +1835,11 @@ for (const style of [
     throw new Error(`active-speaker motion style is missing: ${style}`);
   }
 }
-for (const style of [
-  ".participant-grid.has-remote .participant-tile.is-local",
-  "width: 160px",
-  "height: 90px",
-  "data-pip-position=\"top-left\"",
-  "data-pip-position=\"bottom-right\""
-]) {
-  if (!styleSource.includes(style)) {
-    throw new Error(`self-view PiP style is missing: ${style}`);
-  }
+if (!styleSource.includes(".participant-grid.has-remote .participant-tile.is-local {\n  position: relative;")) {
+  throw new Error("the self-view tile must stay an in-flow grid cell beside remote tiles");
+}
+if (styleSource.includes("data-pip-position") || styleSource.includes("--pip-inset")) {
+  throw new Error("dead self-view corner styles are back");
 }
 for (const style of [
   ".participant-pagination",

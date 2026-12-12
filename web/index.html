@@ -89,8 +89,8 @@
               <span id="test-microphone" class="device-result">Microphone not tested</span>
             </div>
             <button id="stop-media-test" class="button-secondary" type="button" hidden>Stop test</button>
-            <p id="device-test-status" class="device-test-status" role="status"></p>
           </div>
+          <p id="device-test-status" class="device-test-status" role="status"></p>
         </section>
         <button id="join" class="button-primary" type="submit">Join meeting</button>
         <p id="status" class="status-message" role="status" aria-live="polite"></p>
@@ -101,7 +101,7 @@
     <section id="meeting" class="meeting-shell" hidden aria-labelledby="meeting-title">
       <header class="meeting-header">
         <div class="room-identity">
-          <span class="room-mark" aria-hidden="true">L</span>
+          <span class="room-mark" aria-hidden="true">{{APP_INITIAL}}</span>
           <div>
             <h1 id="meeting-title" tabindex="-1">{{APP_NAME}}</h1>
             <p id="participant-count" class="room-meta">1 participant</p>
@@ -135,7 +135,8 @@
           <div data-popover-stat="video" hidden><dt>Video in / out</dt><dd id="popover-stat-video"></dd></div>
           <div data-popover-stat="audio" hidden><dt>Audio in / out</dt><dd id="popover-stat-audio"></dd></div>
           <div data-popover-stat="available" hidden><dt>Outgoing capacity</dt><dd id="popover-stat-available"></dd></div>
-          <div data-popover-stat="resolution" hidden><dt>Resolution</dt><dd id="popover-stat-resolution"></dd></div>
+          <div data-popover-stat="send-resolution" hidden><dt>Sending resolution</dt><dd id="popover-stat-send-resolution"></dd></div>
+          <div data-popover-stat="receive-resolution" hidden><dt>Largest incoming</dt><dd id="popover-stat-receive-resolution"></dd></div>
         </dl>
         <p id="connection-popover-empty" class="connection-popover__empty">No live network sample yet.</p>
         <div class="connection-popover__actions">
@@ -204,7 +205,7 @@
             <div class="setting-line"><label for="video-bitrate-cap">Max bitrate</label><select id="video-bitrate-cap" aria-describedby="video-caps-help" data-picker="row"><option value="auto">Automatic</option><option value="3000">375 kB/s</option><option value="2000">250 kB/s</option><option value="1500">188 kB/s</option><option value="1000">125 kB/s</option><option value="650">81 kB/s</option><option value="400">50 kB/s</option><option value="250">31 kB/s</option><option value="150">19 kB/s</option></select></div>
             <p id="video-caps-help" class="setting-note">A ceiling: upload quality adapts to your network up to it, and the server's limits always win. Changing it switches upload quality to Custom.</p>
             <div class="setting-line"><label for="video-codec">Codec</label><select id="video-codec" aria-describedby="video-codec-note" data-picker="row"><option value="auto">Automatic</option></select></div>
-            <p id="video-codec-note" class="setting-note" role="status">Uses the newest codec everyone in the room can play.</p>
+            <p id="video-codec-note" class="setting-note" role="status">Automatic sends a codec everyone here can play.</p>
             </div>
             </section>
             <section class="settings-card-group" aria-labelledby="bandwidth-screen-title"><h4 id="bandwidth-screen-title" class="settings-card-group__title">Screen share</h4>
@@ -244,7 +245,7 @@
             <p class="setting-note settings-card-group__note">Remote participants are shown in pages of 9; your self-view stays visible.</p>
             </section>
             </div></details></section>
-          <section class="settings-section settings-group" aria-labelledby="diagnostics-group-title"><details data-settings-group="diagnostics"><summary><div class="settings-group__row"><span class="settings-group__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6.5 5 13L17 12h4"/></svg></span><h3 id="diagnostics-group-title">Diagnostics</h3></div></summary><div class="settings-group__body"><p id="effective-sending" class="setting-note">Sending: no camera</p><p id="effective-profile" class="setting-note">Effective profile: waiting for media</p><dl class="stats-list"><div hidden><dt>Path RTT</dt><dd id="stat-rtt"></dd></div><div hidden><dt>Jitter</dt><dd id="stat-jitter"></dd></div><div hidden><dt>Packet loss</dt><dd id="stat-loss"></dd></div><div hidden><dt>In / out</dt><dd id="stat-bitrate"></dd></div><div hidden><dt>Resolution</dt><dd id="stat-resolution"></dd></div></dl><button id="copy-diagnostics" class="text-button" type="button">Copy diagnostics</button><pre id="diagnostics">Waiting for media statistics…</pre><p id="diagnostics-status" class="status-message" role="status"></p><div class="connection-history__controls"><button id="start-history-recording" class="text-button" type="button">Start recording</button><button id="stop-history-recording" class="text-button" type="button" hidden>Stop recording</button><button id="show-connection-history" class="text-button" type="button" hidden aria-controls="connection-history" aria-expanded="false">Show history</button><button id="export-connection-history" class="text-button" type="button" hidden>Export JSON</button></div><p id="history-recording-status" class="status-message" role="status" aria-live="polite"></p></div></details></section>
+          <section class="settings-section settings-group" aria-labelledby="diagnostics-group-title"><details data-settings-group="diagnostics"><summary><div class="settings-group__row"><span class="settings-group__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6.5 5 13L17 12h4"/></svg></span><h3 id="diagnostics-group-title">Diagnostics</h3></div></summary><div class="settings-group__body"><p id="effective-sending" class="setting-note">Sending: no camera</p><p id="effective-profile" class="setting-note">Effective profile: waiting for media</p><dl class="stats-list"><div hidden><dt>Path RTT</dt><dd id="stat-rtt"></dd></div><div hidden><dt>Jitter</dt><dd id="stat-jitter"></dd></div><div hidden><dt>Packet loss</dt><dd id="stat-loss"></dd></div><div hidden><dt>Video in / out</dt><dd id="stat-bitrate"></dd></div><div hidden><dt>Sending resolution</dt><dd id="stat-send-resolution"></dd></div><div hidden><dt>Largest incoming</dt><dd id="stat-receive-resolution"></dd></div></dl><button id="copy-diagnostics" class="text-button" type="button">Copy diagnostics</button><pre id="diagnostics">Waiting for media statistics…</pre><p id="diagnostics-status" class="status-message" role="status"></p><div class="connection-history__controls"><button id="start-history-recording" class="text-button" type="button">Start recording</button><button id="stop-history-recording" class="text-button" type="button" hidden>Stop recording</button><button id="show-connection-history" class="text-button" type="button" hidden aria-controls="connection-history" aria-expanded="false">Show history</button><button id="export-connection-history" class="text-button" type="button" hidden>Export JSON</button></div><p id="history-recording-status" class="status-message" role="status" aria-live="polite"></p></div></details></section>
         </aside>
         <section class="stage-panel" aria-labelledby="participants-title">
           <div class="stage-banners">
@@ -273,7 +274,7 @@
             <div id="layout-parking" class="layout-parking" hidden aria-hidden="true"></div>
           </div>
           <button id="participant-stage-focus-exit" class="stage-action stage-focus-exit" type="button" aria-label="Return to participants" hidden>Return to participants</button>
-          <div id="participant-pagination" class="participant-pagination" aria-label="Participant pages" hidden><button id="participant-page-previous" class="pagination-button" type="button" aria-label="Previous participant page">Previous</button><span id="participant-page-status" role="status" aria-live="polite">Page 1 of 1</span><button id="participant-page-next" class="pagination-button" type="button" aria-label="Next participant page">Next</button></div>
+          <div id="participant-pagination" class="participant-pagination" role="group" aria-label="Participant pages" hidden><button id="participant-page-previous" class="pagination-button" type="button" aria-label="Previous participant page">Previous</button><span id="participant-page-status" role="status" aria-live="polite">Page 1 of 1</span><button id="participant-page-next" class="pagination-button" type="button" aria-label="Next participant page">Next</button></div>
           <p id="participant-focus-status" class="sr-only" role="status" aria-live="polite"></p>
           <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
           <div id="participant-menu" class="participant-menu" role="menu" aria-label="Participant actions" hidden>

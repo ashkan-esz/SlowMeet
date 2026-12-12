@@ -86,6 +86,14 @@
     return Array.isArray(collection) && collection.includes(name);
   }
 
+  // The participant's choice as it applies now: a saved codec the server no
+  // longer allows counts as "auto", as the picker shows it, but stays saved so
+  // it applies again if the server allows it again. allowed is null until the
+  // server has said.
+  function effectiveChoice(stored, allowed) {
+    return isCodec(stored) && Array.isArray(allowed) && !allowed.includes(stored) ? "auto" : stored;
+  }
+
   // The codec to send with, or null to leave the browser's own order alone.
   //   stored        the participant's choice: a codec name, or anything else
   //                 ("auto") to follow the server default
@@ -172,8 +180,16 @@
   // the wanted codec, the first reason that applies.
   function codecNote(options) {
     const {applied, stored, serverDefault, roomCodecs, device, avoided, simulcastCodecs} = options || {};
-    if (!isCodec(applied)) return "Uses the newest codec everyone in the room can play.";
     const wanted = isCodec(stored) ? stored : (isCodec(serverDefault) ? serverDefault : null);
+    if (!isCodec(applied)) {
+      // Name a codec only when this module will steer the browser to one.
+      if (!Array.isArray(device)) return "This browser chooses its own codec.";
+      if (!wanted || !chooseSendCodec({stored, serverDefault, roomCodecs, device, avoid: avoided, simulcastCodecs})) {
+        return "Automatic sends a codec everyone here can play.";
+      }
+      const sends = isCodec(stored) ? "Sends" : "Automatic sends";
+      return `${sends} ${codecLabel(wanted)}, or another codec if not everyone here can play it.`;
+    }
     let reason = "";
     if (wanted && wanted !== applied) {
       if (Array.isArray(device) && !device.includes(wanted)) {
@@ -272,7 +288,7 @@
 
   const utilities = Object.freeze({
     codecs, isCodec, codecLabel, isNewerCodec, codecNameFromMime, deviceCodecs,
-    fallbackOrder, chooseSendCodec, preferVideoCodec, cpuFallbackDue,
+    fallbackOrder, effectiveChoice, chooseSendCodec, preferVideoCodec, cpuFallbackDue,
     planCodecChange, codecNote, cpuFallbackWatched, addCpuSample,
     simulcastCapableCodecs, needsLayerMode, simulcastEncodings, simulcastCollapsed, stalledFallbackDue,
     encoderSilenceCounts

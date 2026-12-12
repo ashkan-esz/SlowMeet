@@ -87,7 +87,7 @@ assert.match(handler, /if \(screenShareRequest && routing\.screenShare\)/);
 assert.match(handler, /if \(routing\.joinRefused && !meeting\.hidden\) \{\s*returnToJoinForm\(routing\.joinRefused\);\s*return;/,
   "a refused reconnect must end the meeting instead of backing off");
 const returnToJoin = appSource.slice(appSource.indexOf("function returnToJoinForm("), appSource.indexOf("\nfunction connectSocket("));
-assert.match(returnToJoin, /intentionalClose = true;\s*\/\/[^\n]*\n\s*socket\?\.close\(\);\s*leave\.click\(\);\s*rejoin\?\.click\(\);/,
+assert.match(returnToJoin, /intentionalClose = true;\s*\/\/[^\n]*\n\s*socket\?\.close\(\);\s*leave\.click\(\);\s*showJoinForm\(\);/,
   "the refused reconnect must stop reconnecting, tear the meeting down and show the join form");
 assert.match(returnToJoin, /passwordInput\.focus\(\);/, "a password refusal must focus the password field");
 
