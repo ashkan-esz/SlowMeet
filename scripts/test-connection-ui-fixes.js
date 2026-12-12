@@ -135,4 +135,38 @@ assert.match(appSource, /updateParticipantCount\(\);\s*(\/\/[^\n]*\n\s*)*if \(re
     "the session-only relay switches in place, or reconnects when it cannot");
 }
 
+// A name of only spaces passes `required`; the submit handler must refuse it
+// before the stored name is overwritten or a socket is opened.
+{
+  const submitHandler = slice(appSource, "form.addEventListener(\"submit\", async (event) => {", "\n});");
+  const blankCheck = submitHandler.indexOf("if (!nameInput.value.trim()) {");
+  assert.ok(blankCheck >= 0, "the join form must reject a blank name");
+  assert.ok(blankCheck < submitHandler.indexOf("writeStoredValue(\"meeting.displayName\""),
+    "the blank-name check must run before the name is saved");
+  assert.ok(blankCheck < submitHandler.indexOf("refreshICEConfig("),
+    "the blank-name check must run before any network work");
+  assert.match(submitHandler.slice(blankCheck), /^[^}]*setCustomValidity\("Enter your name\."\);[^}]*setAttribute\("aria-invalid", "true"\);[^}]*return;/,
+    "a blank name must be flagged invalid on the field");
+  assert.match(appSource, /nameInput\.addEventListener\("input", \(\) => \{\s*nameInput\.setCustomValidity\(""\);\s*nameInput\.removeAttribute\("aria-invalid"\);/,
+    "editing the name must clear the invalid state");
+}
+
+// Rejoin joins straight away when the form already holds what it needs; a
+// refused reconnect only shows the form, so it cannot loop on the refusal.
+{
+  const rejoinHandler = slice(appSource, "rejoin?.addEventListener(\"click\", () => {", "\n});");
+  assert.match(rejoinHandler, /showJoinForm\(\);[\s\S]*if \(canRejoinDirectly\(\)\) form\.requestSubmit\(\);\s*else nameInput\.focus\(\);/,
+    "Rejoin must submit the form when it can, and focus the name only when it cannot");
+  const canRejoin = slice(appSource, "function canRejoinDirectly() {", "\n}");
+  assert.match(canRejoin, /nameInput\.value\.trim\(\)/, "Rejoin needs a name");
+  assert.match(canRejoin, /passwordField\.hidden \|\| Boolean\(passwordInput\.value\)/,
+    "Rejoin needs the password when the room has one");
+  const returnToJoin = slice(appSource, "function returnToJoinForm(", "\nfunction connectSocket(");
+  assert.doesNotMatch(returnToJoin, /rejoin\?\.click\(\)|requestSubmit/,
+    "a refused reconnect must not resubmit the join form");
+  const leaveHandler = slice(appSource, "leave.addEventListener(\"click\", () => {", "\nfunction canRejoinDirectly");
+  assert.match(leaveHandler, /rejoin\.textContent = canRejoinDirectly\(\) \? "Rejoin meeting" : "Back to join screen";/,
+    "the ended screen must say when the button only returns to the form");
+}
+
 console.log("connection UI fixes: ok");

@@ -5661,9 +5661,22 @@ document.addEventListener("visibilitychange", () => {
 refreshRoomRoster();
 
 nameInput.addEventListener("input", syncLoginURL);
+nameInput.addEventListener("input", () => {
+  nameInput.setCustomValidity("");
+  nameInput.removeAttribute("aria-invalid");
+});
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (joinButton.disabled) return;
+  // `required` accepts a name of only spaces, which the server refuses.
+  // Checked before anything is saved, so the stored name survives.
+  if (!nameInput.value.trim()) {
+    nameInput.setCustomValidity("Enter your name.");
+    nameInput.setAttribute("aria-invalid", "true");
+    nameInput.focus();
+    nameInput.reportValidity();
+    return;
+  }
   const requestedMethod = joinConnectionMethod?.value || "auto";
   joinButton.disabled = true;
   if (!(await refreshICEConfig(undefined))) {
@@ -5709,7 +5722,7 @@ function returnToJoinForm(refusal) {
   // Closed first, so leaving sends no "leave" on the refused socket.
   socket?.close();
   leave.click();
-  rejoin?.click();
+  showJoinForm();
   if (refusal === "password") {
     passwordField.hidden = false;
     showStatus("You were disconnected, and the meeting password has changed. Enter the new password to rejoin.");
@@ -5718,6 +5731,7 @@ function returnToJoinForm(refusal) {
     return;
   }
   showStatus("You were disconnected, and the room is now full. Try again after someone leaves.");
+  nameInput.focus();
 }
 
 function connectSocket(name, password) {
@@ -10133,12 +10147,26 @@ leave.addEventListener("click", () => {
   form.hidden = true;
   hiddenParticipantIDs.clear();
   if (meetingEnded) meetingEnded.hidden = false;
+  if (rejoin) rejoin.textContent = canRejoinDirectly() ? "Rejoin meeting" : "Back to join screen";
   joinButton.disabled = false;
   // #leave is hidden now; without this focus falls to <body>.
   document.querySelector("#meeting-ended-title")?.focus({ preventScroll: true });
 });
 
+// The join form still holds the name (and password) of the meeting just
+// left, so Rejoin can join straight away instead of stopping at the form.
+function canRejoinDirectly() {
+  return Boolean(nameInput.value.trim()) && (passwordField.hidden || Boolean(passwordInput.value));
+}
+
 rejoin?.addEventListener("click", () => {
+  showJoinForm();
+  // Focusing the name field would open the keyboard on phones mid-join.
+  if (canRejoinDirectly()) form.requestSubmit();
+  else nameInput.focus();
+});
+
+function showJoinForm() {
   hiddenParticipantIDs.clear();
   meetingEnded.hidden = true;
   welcomeGrid.hidden = false;
@@ -10148,8 +10176,7 @@ rejoin?.addEventListener("click", () => {
   // poison the join form.
   setJoinStatus("");
   statusRouter?.clear();
-  nameInput.focus();
   // Leaving disabled the roster preview; re-arm it now that the welcome
   // screen is visible again.
   queueRoomRosterRefresh();
-});
+}
