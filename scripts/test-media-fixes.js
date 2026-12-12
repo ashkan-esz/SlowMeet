@@ -537,6 +537,70 @@ const participantMenuKeys = slice(appSource, "participantMenu?.addEventListener(
   "\ndocument.addEventListener(\"pointerdown\"");
 assert.match(participantMenuKeys, /!\(event\.ctrlKey \|\| event\.metaKey \|\| event\.altKey\)\) \{[\s\S]*?event\.stopPropagation\(\);\s*const match =/,
   "every printable key in the participant menu is type-ahead, even without a match");
+// Holding a key auto-repeats keydown; a toggle must fire once per press.
+assert.match(shortcutSource, /const plainKey = singleKeys && [^\n]*&& !event\.repeat;/,
+  "held letter shortcuts must not auto-repeat their toggle");
+assert.match(meetingKeySource, /event\.key\.toLowerCase\(\) === "d"\) \{[\s\S]*?event\.preventDefault\(\);\s*if \(!event\.repeat\) mic\.click\(\);/,
+  "a held Ctrl/Cmd+D must toggle the microphone once");
+
+// The toolbar accessible name is built from the visible label and count
+// badge, so both must be current before updateControlLabel runs.
+const controlLabelSource = slice(appSource, "function updateControlLabel(button, label) {", "\n}\n");
+const controlLabelContext = { setControlHint: () => {} };
+vm.runInNewContext(`${controlLabelSource}\n}\nthis.updateControlLabel = updateControlLabel;`, controlLabelContext);
+const fakeControl = (id, text, badgeText) => {
+  const attributes = {};
+  const parts = {
+    "[data-control-label]": { textContent: text },
+    ".count-badge": badgeText === undefined ? null : { textContent: badgeText, hidden: false }
+  };
+  return {
+    id,
+    parts,
+    querySelector: (selector) => parts[selector],
+    setAttribute: (name, value) => { attributes[name] = value; },
+    attributes
+  };
+};
+const handButton = fakeControl("raise-hand", "Lower hand");
+controlLabelContext.updateControlLabel(handButton, "Lower hand");
+assert.equal(handButton.attributes["aria-label"], "Lower hand");
+const chatButton = fakeControl("chat", "Chat", "3");
+controlLabelContext.updateControlLabel(chatButton, "Open chat");
+assert.equal(chatButton.attributes["aria-label"], "3Chat: Open chat");
+chatButton.parts[".count-badge"].hidden = true;
+controlLabelContext.updateControlLabel(chatButton, "Close chat");
+assert.equal(chatButton.attributes["aria-label"], "Close chat");
+const raisedHandsSource = slice(appSource, "function updateRaisedHandsUI() {", "\n}\n");
+assert.ok(raisedHandsSource.indexOf("label.textContent = raised") <
+  raisedHandsSource.indexOf("updateControlLabel(raiseHand"),
+  "Raise hand must update its visible label before its accessible name");
+// A pending hand change must not disable the focused button (focus would drop);
+// the click handler ignores presses instead.
+assert.doesNotMatch(raisedHandsSource, /raiseHand\.disabled =/,
+  "Raise hand must not be disabled while its change is pending");
+assert.match(raisedHandsSource, /raiseHand\.setAttribute\("aria-disabled", String\(pendingHandState !== undefined\)\)/);
+assert.match(slice(appSource, "raiseHand?.addEventListener(\"click\", () => {", "\n});\n"),
+  /if \(pendingHandState !== undefined\) return;/, "Raise hand must ignore presses while pending");
+// Rebuilding the People list must put focus back on the participant's Show
+// tile button, or on the list once that tile is shown.
+const peopleRebuildSource = slice(appSource, "function renderPeopleList() {", "\nfunction updateParticipantCount()");
+assert.match(peopleRebuildSource, /if \(participantID === refocusParticipantID\) refocusTarget = showTile;/);
+assert.match(peopleRebuildSource, /refocusTarget\?\.focus\(\{ preventScroll: true \}\);/);
+const chatOpenSource = slice(appSource, "function setChatOpen(open, trigger = null, restoreFocus = true) {", "\n}\n");
+assert.ok(chatOpenSource.indexOf("chatBadge.hidden = true") <
+  chatOpenSource.indexOf('updateControlLabel(chatToggle, open ? "Close chat" : "Open chat")'),
+  "opening chat must hide the unread badge before relabelling, or the name keeps the stale count");
+const leaveSource = slice(appSource, "leave.addEventListener(\"click\", () => {", "\n});\n");
+assert.match(leaveSource, /chatBadge\.hidden = true;[\s\S]*?updateControlLabel\(chatToggle, "Open chat"\);/,
+  "leaving must relabel Chat after hiding its badge");
+
+// Hand-raise failures are toasts: system lines in a closed chat go unseen.
+const sendHandStateSource = slice(appSource, "function sendHandState(raised) {", "\n}\n");
+assert.doesNotMatch(sendHandStateSource, /addChatSystem\(/,
+  "hand-raise failures must not be reported only in the chat log");
+assert.equal((sendHandStateSource.match(/showToast\("[^"]+", "warning"\);/g) || []).length, 2,
+  "both hand-raise failures must show a warning toast");
 
 // IME composition keys (Enter commits, Escape cancels) must not send chat or
 // close panels; Safari reports the committing Enter as keyCode 229.
@@ -662,7 +726,7 @@ assert.match(appSource, /if \(meetingEnded\) meetingEnded\.hidden = false;[\s\S]
 const paginationSource = [
   slice(appSource, "function subscribedRemoteCameraIDs() {", "\n// cameraLayerForParticipant"),
   slice(appSource, "function updateParticipantPagination(", "\nfunction setParticipantPage("),
-  slice(appSource, "function setParticipantPage(", "\nfunction setPipPosition("),
+  slice(appSource, "function setParticipantPage(", "\nfunction markLocalParticipant("),
 ].join("\n");
 const paginationElements = new Map();
 for (let index = 0; index < 12; index += 1) {
@@ -701,6 +765,30 @@ assert.equal(paginationSandbox.participantPage, 1,
 paginationSandbox.setParticipantPage(-1);
 assert.equal(paginationSandbox.participantPage, 0,
   "Previous must move off the sharer's page while the share continues");
+// Next on the second-to-last page disables itself; keyboard focus must move
+// to Previous rather than fall to the page body.
+const fakePageButton = () => {
+  const button = { disabled: false, focus() { paginationSandbox.document.activeElement = button; } };
+  return button;
+};
+paginationSandbox.participantPagePrevious = fakePageButton();
+paginationSandbox.participantPageNext = fakePageButton();
+paginationSandbox.document = { activeElement: paginationSandbox.participantPageNext };
+paginationSandbox.setParticipantPage(1);
+assert.equal(paginationSandbox.participantPageNext.disabled, true, "Next is disabled on the last page");
+assert.equal(paginationSandbox.document.activeElement, paginationSandbox.participantPagePrevious,
+  "focus must move from the disabled Next to Previous");
+paginationSandbox.setParticipantPage(-1);
+assert.equal(paginationSandbox.document.activeElement, paginationSandbox.participantPageNext,
+  "focus must move from the disabled Previous to Next");
+// When people leave and the pager hides, both buttons are disabled; focus
+// must land on the grid rather than fall to the page body.
+paginationSandbox.participants.focus = () => { paginationSandbox.document.activeElement = paginationSandbox.participants; };
+for (let index = 9; index < 12; index += 1) paginationElements.delete(`remote-${index}`);
+paginationSandbox.updateParticipantPagination();
+assert.equal(paginationSandbox.participantPageNext.disabled, true, "an unpaginated grid disables Next");
+assert.equal(paginationSandbox.document.activeElement, paginationSandbox.participants,
+  "focus on a page button must move to the grid when the pager hides");
 
 // Leaving an expanded tile must not pull focus out of the chat rail; focus only
 // moves back while it is still in the meeting or was lost with the tile.

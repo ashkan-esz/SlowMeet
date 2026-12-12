@@ -1679,14 +1679,17 @@ for (const behavior of [
   "participantPageSize = 9",
   "updateParticipantPagination",
   "participantPagePrevious",
-  "dataset.remoteCount",
-  "setPipPosition",
-  "pipPositionForKey",
-  "ArrowUp",
-  "meeting.pipPosition"
+  "dataset.remoteCount"
 ]) {
   if (!appSource.includes(behavior)) {
-    throw new Error(`self-view PiP behavior is missing: ${behavior}`);
+    throw new Error(`participant pagination behavior is missing: ${behavior}`);
+  }
+}
+// The self-view is an ordinary grid cell, not a corner overlay; no arrow-key
+// corner moving may be promised or swallow keys.
+for (const removed of ["pipPosition", "move it between corners", "aria-keyshortcuts\", \"ArrowUp ArrowDown"]) {
+  if (appSource.includes(removed)) {
+    throw new Error(`dead self-view corner behavior is back: ${removed}`);
   }
 }
 for (const behavior of [
@@ -1820,16 +1823,11 @@ for (const style of [
     throw new Error(`active-speaker motion style is missing: ${style}`);
   }
 }
-for (const style of [
-  ".participant-grid.has-remote .participant-tile.is-local",
-  "width: 160px",
-  "height: 90px",
-  "data-pip-position=\"top-left\"",
-  "data-pip-position=\"bottom-right\""
-]) {
-  if (!styleSource.includes(style)) {
-    throw new Error(`self-view PiP style is missing: ${style}`);
-  }
+if (!styleSource.includes(".participant-grid.has-remote .participant-tile.is-local {\n  position: relative;")) {
+  throw new Error("the self-view tile must stay an in-flow grid cell beside remote tiles");
+}
+if (styleSource.includes("data-pip-position") || styleSource.includes("--pip-inset")) {
+  throw new Error("dead self-view corner styles are back");
 }
 for (const style of [
   ".participant-pagination",
