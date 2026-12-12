@@ -130,12 +130,18 @@ What to expect from it:
   a warning.
 - **It asks for a larger UDP receive buffer.** All TURN-over-UDP clients of
   an address share one listen socket, so each of those sockets requests a
-  2 MiB receive buffer. The kernel grants at most `net.core.rmem_max` (about
-  200 KB unless raised), and the size it reports is logged as
-  `udp_read_buffer` in `turn_server_started`. The request never shrinks a
-  buffer. If many participants are relayed over UDP and the host drops
-  datagrams, raise the limit, for example
-  `sysctl -w net.core.rmem_max=2097152`.
+  2 MiB receive buffer. Linux grants the request up to `net.core.rmem_max`
+  and gives the socket twice what it granted, the extra covering its own
+  per-packet bookkeeping; that doubled size is what it reports, logged as
+  `udp_read_buffer` in `turn_server_started`. With the default limit of
+  212992 bytes the kernel grants 212992 and the socket gets 425984 (about
+  416 KB), twice the untuned buffer; granting the full 2 MiB, logged as
+  4194304, needs `net.core.rmem_max` of at least 2097152, for example
+  `sysctl -w net.core.rmem_max=2097152`. The SFU's own media
+  sockets make the same request (see the ICE port range further down). The
+  request never shrinks a buffer. Raise the limit if many participants are
+  relayed over UDP and the host drops datagrams (`RcvbufErrors` in the `Udp`
+  line of `/proc/net/snmp` grows).
 - **A relay that cannot listen stops startup.** If a listen port is taken, the
   process exits with an error naming the port instead of running without a
   relay. A missing certificate is not fatal: TURN over UDP and TCP work, and
@@ -310,6 +316,17 @@ first connection and every recovery restart use all configured URLs of the
 method, so listing two `turns:` URLs as fallbacks for each other costs one TLS
 handshake and one allocation per rotation, not two.
 
+A rotation that cannot set up its fresh TURN connection (the server takes no
+new connection at that moment, or refuses the allocation because a quota or
+its relay port range is used up) leaves the call on the connection it has:
+the server keeps answering on the previous ICE pair for as long as the browser
+uses it. The browser notices that the call did not move within 6 seconds and
+rotates again 5 seconds later, this time on every configured URL of the
+method, so a second server takes over when the first one is the problem.
+Further tries wait 10 and 20 seconds, and never longer than the rotation
+interval. Until one succeeds the call stays on an ageing connection, which is
+what a plain TURN method does all the time.
+
 Administrators enable or disable each method on the admin page. A settings
 file saved before the rotating methods existed enables each rotating method
 whose plain counterpart was enabled.
@@ -449,7 +466,8 @@ text and shrink to about a tenth, which matters most with the rotating
 methods' offer/answer pair every `TURN_TCP_ROTATE_SECONDS`.
 
 `ICE_IPV4_ONLY=true` is the default. Set it to `false` only after testing IPv6
-on the target networks. `ICE_PUBLIC_IP` can rewrite host ICE candidates for a
+on the target networks; the SFU then uses IPv4 and IPv6, still over UDP only,
+and never dials out to a client's ICE-TCP candidate. `ICE_PUBLIC_IP` can rewrite host ICE candidates for a
 server behind 1:1 NAT; the VPS installer detects and sets the public IPv4
 address. The rewrite advertises every gathered address under the public one,
 so the server gathers on one IPv4 address only: `ICE_PUBLIC_IP` itself when
@@ -469,6 +487,16 @@ startup, and after an admin save, when the range is smaller than twice
 no free port logs a `webrtc_library` warning starting `Failed to listen` and
 offers no direct candidate. With `ICE_TRANSPORT_POLICY=relay` the SFU binds
 no port of the range, so there is no warning.
+
+Each of those sockets carries one participant's whole upload and asks for a
+2 MiB kernel receive buffer, as the relay's listen sockets do, so a short
+pause in reading it is less likely to drop the participant's media. The
+same `net.core.rmem_max` limit applies: with the default the socket gets
+425984 bytes (about 416 KB, twice the 212992 granted), and 2097152 or more
+grants the full 2 MiB, which the socket gets as 4194304. The size the kernel
+reports, twice what it granted, is logged once at startup as
+`ice_udp_read_buffer` (`reported`). The buffer takes memory only while
+datagrams wait in it.
 
 What the WebRTC library itself reports for a participant's peer (ICE, DTLS,
 SRTP, data channels, the interceptors) is logged as `webrtc_library` with the
@@ -721,7 +749,7 @@ relay sockets, and its TCP and TLS connections. On a host with one CPU that
 bookkeeping woke a second thread for almost every packet: in a five-person
 call it was about two thirds of the process's context switches and a tenth to
 a fifth of its CPU time, for direct and for relayed participants alike
-(`third_party/README.md`, change 7, `internal/rawsock`, and
+(`third_party/README.md`, change 8, `internal/rawsock`, and
 `docs/vps-cpu-investigation-measurements.md`). What is sent, when, and every
 setting are unchanged.
 

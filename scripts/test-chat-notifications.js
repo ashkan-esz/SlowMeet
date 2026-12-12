@@ -35,4 +35,15 @@ assert.match(indexSource, /<div id="toast-region" class="toast-region" role="sta
 assert.doesNotMatch(indexSource, /id="toast-region"[^>]*aria-atomic="true"/,
   "the toast region must not be atomic, so only newly added toasts are announced");
 
+// A hidden rail cannot scroll, so reopening it catches up: to the newest
+// message when the reader was at the bottom, otherwise the "New messages" pill.
+const setChatOpenSource = appSource.slice(appSource.indexOf("function setChatOpen("),
+  appSource.indexOf("\nfunction setOpenPanel("));
+assert.match(setChatOpenSource, /const hadUnread = unreadMessages > 0;\n\s*unreadMessages = 0;/,
+  "the unread count must be read before opening clears it");
+assert.match(setChatOpenSource, /requestAnimationFrame\(\(\) => \{[\s\S]*?if \(chatPinnedToBottom\) chatMessages\.scrollTop = chatMessages\.scrollHeight;\s*else if \(hadUnread && newMessages\) newMessages\.hidden = false;/,
+  "reopening chat must scroll to new messages or show the New messages pill");
+assert.match(indexSource, /<input id="key-shortcuts" type="checkbox" checked>/,
+  "Settings must offer a switch for single-key shortcuts");
+
 console.log("Chat notification checks passed");

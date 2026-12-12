@@ -63,17 +63,30 @@ type egressHeaderExtensions struct {
 }
 
 func newEgressHeaderExtensions(peer *webrtc.Peer, sender *pion.RTPSender) *egressHeaderExtensions {
+	e := newEgressHeaderExtensionsOn(peer, sender, nil)
+	if e == nil {
+		return nil
+	}
+	// The caller runs right after AddTrack returned this sender, so its
+	// transceiver is already attached: AddTrack sets it under pc.mu before
+	// returning (peerconnection.go:2480-2512). It stays there until
+	// RemoveTrack (rtptransceiver.go:378-380), after which the target is
+	// stopped.
+	e.lookupTransceiver()
+	return e
+}
+
+// newEgressHeaderExtensionsOn is newEgressHeaderExtensions for a sender whose
+// transceiver is already known, and takes no lock. A publication swap uses it
+// under r.mu: ReplaceTrack keeps the sender on the transceiver it had
+// (rtpsender.go ReplaceTrack never touches it), so the old target's
+// transceiver is still the sender's. A nil transceiver is looked up by
+// resolve, on the writer goroutine.
+func newEgressHeaderExtensionsOn(peer *webrtc.Peer, sender *pion.RTPSender, transceiver *pion.RTPTransceiver) *egressHeaderExtensions {
 	if peer == nil || sender == nil {
 		return nil
 	}
-	e := &egressHeaderExtensions{peer: peer, sender: sender}
-	// Both callers run right after AddTrack or ReplaceTrack returned this
-	// sender, so its transceiver is already attached: AddTrack sets it under
-	// pc.mu before returning (peerconnection.go:2480-2512) and ReplaceTrack
-	// keeps the sender on its transceiver. It stays there until RemoveTrack
-	// (rtptransceiver.go:378-380), after which the target is stopped.
-	e.lookupTransceiver()
-	return e
+	return &egressHeaderExtensions{peer: peer, sender: sender, transceiver: transceiver}
 }
 
 // lookupTransceiver finds the transceiver whose sender is e.sender. It takes

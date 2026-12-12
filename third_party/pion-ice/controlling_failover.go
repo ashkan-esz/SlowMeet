@@ -34,6 +34,23 @@ import (
 //
 // Checks for this go out at most once per check interval.
 //
+// Failed pairs. Before a pair is selected, pingAllCandidates marks a pair
+// Failed after maxBindingRequests unanswered checks (about 1.6 s with the
+// defaults), for example a direct pair whose path is down during a
+// restart's checks while the relay pair waits out its acceptance time. A
+// Failed pair is never a failover target, so the browser's check on one
+// (HandleBindingRequest in selection.go) puts it back in Waiting, as RFC
+// 8445 §7.3.1.4 asks. It sends no triggered check of its own: when the pair
+// is needed the failover's nominating check above is that check, and its
+// response marks the pair Succeeded; a triggered check on every revival would
+// be a second stream of checks outside the once-per-check-interval pacing.
+// A revived pair on the other kind of path than the selected one also
+// becomes eligible for the backup keepalive (backup_keepalive.go), whose
+// plain check can be the one that answers first; the switch then follows
+// that answer and the USE-CANDIDATE goes out right after it. Switching still
+// needs the pair's own answer, so a check from the remote alone never
+// selects it.
+//
 // Failback. A failover to a lower-priority pair is not for good: the agent
 // checks the pair it left once per keepalive and moves back once that pair
 // has answered every check for failbackHold (two consent windows), so a path
@@ -69,6 +86,22 @@ func (s *controllingFailoverState) resetFailback() {
 	s.left = nil
 	s.failbackCheckAt = time.Time{}
 	s.failbackOKSince = time.Time{}
+}
+
+// retarget moves the state held for oldPair to newPair, which replaced it
+// (agent.go, retargetPatchPairHolders): the probe keeps its start time, so a
+// pass-over carries on, and the failback keeps the pair it left.
+func (s *controllingFailoverState) retarget(oldPair, newPair *CandidatePair) {
+	if s.pending == oldPair {
+		s.pending = newPair
+	}
+	if s.left == oldPair {
+		s.left = newPair
+	}
+	if since, ok := s.probing[oldPair]; ok {
+		delete(s.probing, oldPair)
+		s.probing[newPair] = since
+	}
 }
 
 // unanswered reports whether pair is passed over: it has been checked for

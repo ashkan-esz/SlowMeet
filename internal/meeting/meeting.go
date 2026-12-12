@@ -25,6 +25,10 @@ type Participant struct {
 	JoinedAt   time.Time `json:"joined_at"`
 	RaisedHand bool      `json:"raised_hand"`
 	HandOrder  int       `json:"hand_order,omitempty"`
+	// HandVersion stamps the newest change to this participant's hand record
+	// (raise, lower, or a queue renumber caused by someone else). It is only
+	// sent on hand_state messages, never in roster snapshots.
+	HandVersion int64 `json:"-"`
 }
 
 type Meeting struct {
@@ -32,6 +36,9 @@ type Meeting struct {
 	max           int
 	participants  map[string]Participant
 	raisedHandIDs []string
+	// handVersion is the meeting-wide hand counter. Each stamped change takes
+	// the next value; versions are compared per participant, never room-wide.
+	handVersion int64
 }
 
 func New(maxParticipants int) *Meeting {
@@ -123,11 +130,13 @@ func (m *Meeting) SetRaisedHand(id string, raised bool) ([]Participant, error) {
 	if raised {
 		m.raisedHandIDs = append(m.raisedHandIDs, id)
 		participant.HandOrder = len(m.raisedHandIDs)
+		participant.HandVersion = m.nextHandVersionLocked()
 		m.participants[id] = participant
 		return []Participant{participant}, nil
 	}
 
 	participant.HandOrder = 0
+	participant.HandVersion = m.nextHandVersionLocked()
 	m.participants[id] = participant
 	for index, participantID := range m.raisedHandIDs {
 		if participantID == id {
@@ -140,16 +149,26 @@ func (m *Meeting) SetRaisedHand(id string, raised bool) ([]Participant, error) {
 	changed[0] = participant
 	for index, participantID := range m.raisedHandIDs {
 		queued := m.participants[participantID]
-		queued.HandOrder = index + 1
-		m.participants[participantID] = queued
+		if queued.HandOrder != index+1 {
+			queued.HandOrder = index + 1
+			queued.HandVersion = m.nextHandVersionLocked()
+			m.participants[participantID] = queued
+		}
 		changed = append(changed, queued)
 	}
 	return changed, nil
 }
 
+// nextHandVersionLocked advances the meeting-wide hand counter and returns the
+// value to stamp on a participant's hand record. The caller must hold m.mu.
+func (m *Meeting) nextHandVersionLocked() int64 {
+	m.handVersion++
+	return m.handVersion
+}
+
 // reindexRaisedHandsLocked renumbers the queue from position from onward and
-// returns the participants whose HandOrder actually changed. The caller must
-// hold m.mu.
+// returns the participants whose HandOrder actually changed, each stamped with
+// a new hand version. The caller must hold m.mu.
 func (m *Meeting) reindexRaisedHandsLocked(from int) []Participant {
 	var changed []Participant
 	for index := from; index < len(m.raisedHandIDs); index++ {
@@ -159,6 +178,7 @@ func (m *Meeting) reindexRaisedHandsLocked(from int) []Participant {
 			continue
 		}
 		participant.HandOrder = index + 1
+		participant.HandVersion = m.nextHandVersionLocked()
 		m.participants[participantID] = participant
 		changed = append(changed, participant)
 	}

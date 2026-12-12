@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"SlowMeet/internal/udpbuf"
 )
 
 func TestUDPListenersNeverGetASmallerReadBuffer(t *testing.T) {
@@ -18,9 +20,9 @@ func TestUDPListenersNeverGetASmallerReadBuffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer plain.Close()
-	untuned := udpReadBufferSize(plain)
+	untuned := udpbuf.Size(plain)
 	if untuned <= 0 {
-		t.Fatalf("udpReadBufferSize() = %d for a fresh socket", untuned)
+		t.Fatalf("udpbuf.Size() = %d for a fresh socket", untuned)
 	}
 
 	var logs bytes.Buffer
@@ -33,7 +35,7 @@ func TestUDPListenersNeverGetASmallerReadBuffer(t *testing.T) {
 	for _, conn := range server.udp {
 		// How much the kernel grants depends on net.core.rmem_max, so the
 		// one thing that holds on every host is that asking did no harm.
-		if tuned := udpReadBufferSize(conn.(*net.UDPConn)); tuned < untuned {
+		if tuned := udpbuf.Size(conn.(*net.UDPConn)); tuned < untuned {
 			t.Fatalf("listen socket %s has a %d-byte receive buffer, smaller than the default %d",
 				conn.LocalAddr(), tuned, untuned)
 		}

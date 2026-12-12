@@ -10,6 +10,9 @@
 //   1. TURN over TCP (rotating): rotations happen on schedule, and neither
 //      audio nor video pauses across them (the SFU keeps the old ICE pair
 //      alive until the restarted one is selected)
+//   1b. the TURN server in use stops taking new connections: the rotation
+//      that cannot land leaves the call where it is, and the next one moves
+//      it to the other server, again without a pause
 //   2. -> TURN over TCP: same peer configuration, rotation just stops
 //   3. -> Direct: in-place switch off the relay
 //   4. -> TURN over TCP (rotating): in-place switch back onto the relay
@@ -296,16 +299,23 @@ async function main() {
   const goCache = process.env.GOCACHE || path.join(os.tmpdir(), "slowmeet-media-e2e-gocache");
   const cleanup = [];
   try {
+    // Each TURN server reads its gate file for every new connection, so the
+    // test can make one refuse them while its established ones keep working.
+    const gateFiles = [0, 1].map((index) => path.join(os.tmpdir(), `slowmeet-relay-rotation-e2e-${process.pid}-gate-${index}`));
+    for (const gateFile of gateFiles) {
+      fs.writeFileSync(gateFile, "serve");
+      cleanup.push(async () => fs.rmSync(gateFile, { force: true }));
+    }
     const turnPort = await reserveLocalPort();
     const turn = startProcess("go", ["run", "./scripts/e2e-turn-server", "-listen", `127.0.0.1:${turnPort}`,
-      "-secret", turnSecret], { GOCACHE: goCache });
+      "-secret", turnSecret, "-gate-file", gateFiles[0]], { GOCACHE: goCache });
     cleanup.push(turn.stop);
     await waitFor(() => turn.output.join("").includes("turn-server listening"), "TURN test server", turn);
     // A second TURN server for the same method: a rotation must gather only
     // on the one that carries the call, not on both.
     const secondTurnPort = await reserveLocalPort();
     const secondTurn = startProcess("go", ["run", "./scripts/e2e-turn-server", "-listen", `127.0.0.1:${secondTurnPort}`,
-      "-secret", turnSecret], { GOCACHE: goCache });
+      "-secret", turnSecret, "-gate-file", gateFiles[1]], { GOCACHE: goCache });
     cleanup.push(secondTurn.stop);
     await waitFor(() => secondTurn.output.join("").includes("turn-server listening"), "second TURN test server", secondTurn);
 
@@ -435,6 +445,43 @@ async function main() {
       assert.equal(counters.serverRelayCandidates, 0,
         `${name}: a directly reachable server must not allocate TURN relays for itself`);
     }
+
+    // 1b. The TURN server Alice rotates on stops taking new connections.
+    // The rotation that cannot set up its fresh connection must change
+    // nothing (the SFU keeps answering on the old ICE pair), and the next
+    // one gathers on every server again and lands on the other one.
+    const turnPorts = [turnPort, secondTurnPort];
+    current = await state(alice);
+    const refusingIndex = turnPorts.findIndex((port) => current.turnURLs[0].includes(`:${port}`));
+    assert.ok(refusingIndex >= 0, `the kept server ${current.turnURLs[0]} must be one of the two`);
+    const otherPort = turnPorts[1 - refusingIndex];
+    const rotationsBeforeRefusal = current.restarts.length;
+    const refusalFrom = Date.now();
+    fs.writeFileSync(gateFiles[refusingIndex], "refuse");
+    let landedAfterMs;
+    [current, landedAfterMs] = await until(alice, (s) => s.connection === "connected" && s.relayURL !== null &&
+      s.relayURL.includes(`:${otherPort}`), "a rotation onto the other TURN server after one that could not land",
+    (rotateSeconds * 2 + 12) * 1000);
+    fs.writeFileSync(gateFiles[refusingIndex], "serve");
+    await delay(1000);
+    const refusalTo = Date.now();
+    assertSameSession(current, "refused rotation");
+    assert.equal(current.path, "relay/tcp");
+    assert.ok(current.restarts.length >= rotationsBeforeRefusal + 2,
+      "the move takes the rotation that could not land and the one after it");
+    assert.ok(current.restarts.every((r) => r.reason === "rotate"),
+      "a rotation that cannot land must not end in a recovery restart");
+    assert.doesNotMatch(current.statusText, /restart|reconnect|offline/i,
+      "a rotation that cannot land must not change the visible status");
+    assertSameSession(await state(bob), "Bob during the refused rotation");
+    for (const [name, page] of [["Alice", alice], ["Bob", bob]]) {
+      const flow = await continuity(page, refusalFrom, refusalTo);
+      console.log(`[refused rotation] ${name}: longest audio gap ${flow.audioGapMs} ms, longest video gap ${flow.videoGapMs} ms`);
+      assert.ok(flow.audioGapMs <= 400, `${name}: inbound audio paused ${flow.audioGapMs} ms around a rotation that could not land`);
+      assert.ok(flow.videoGapMs <= 600, `${name}: inbound video paused ${flow.videoGapMs} ms around a rotation that could not land`);
+    }
+    await assertBobHearsAlice("refused rotation");
+    console.log(`[refused rotation] call stayed up; on the other TURN server after ${(landedAfterMs / 1000).toFixed(1)}s`);
 
     // 2. Rotating -> plain of the same transport: nothing to renegotiate.
     const restartsBeforePlain = current.restarts.length;

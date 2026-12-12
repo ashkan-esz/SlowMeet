@@ -164,7 +164,15 @@ type publicationTarget struct {
 	track *pion.TrackLocalStaticRTP
 	// egress rewrites the publisher's header extensions for this receiver
 	// (egress_extensions.go); nil for targets built without a peer (tests).
-	egress      *egressHeaderExtensions
+	egress *egressHeaderExtensions
+	// transceiver is the receiver transceiver that owned the target's sender
+	// when the target was built (setEgress); nil if that lookup missed. It is
+	// set before the target is published and never changes, so code under
+	// r.mu reads it instead of calling GetTransceivers, which takes the
+	// receiver connection's pc.mu: CreateOffer holds that lock for its whole
+	// SDP build, and every audio packet and video frame in the room waits
+	// while r.mu is write-held.
+	transceiver *pion.RTPTransceiver
 	pending     chan *rtp.Packet
 	audio       *audioMailbox
 	done        chan struct{}
@@ -709,6 +717,18 @@ func newPublicationTarget(track *pion.TrackLocalStaticRTP, queueDepth int) *publ
 		track:   track,
 		pending: make(chan *rtp.Packet, queueDepth),
 		done:    make(chan struct{}),
+	}
+}
+
+// setEgress gives the target its egress rewriter and records the transceiver
+// that rewriter found for the sender. The caller runs it before the target is
+// published or its writer starts; after that only the writer touches egress,
+// whose own transceiver it may fill in later, while t.transceiver stays as
+// set here.
+func (t *publicationTarget) setEgress(egress *egressHeaderExtensions) {
+	t.egress = egress
+	if egress != nil {
+		t.transceiver = egress.transceiver
 	}
 }
 
@@ -1491,10 +1511,29 @@ func (r *Router) RequestVideoKeyFrameForPublisher(sourceID string, onError ...fu
 	}
 }
 
+// targetSenderNegotiated is senderNegotiated without the receiver
+// connection's lock, for callers that hold r.mu. It reads the transceiver the
+// target recorded when it was built; Sender and Mid are atomic loads (pion/
+// webrtc v4.2.23 rtptransceiver.go:215, 262). The sender check keeps
+// senderNegotiated's answer for a sender RemoveTrack took off that
+// transceiver. known is false when the target has no recorded transceiver;
+// the caller then asks senderNegotiated after releasing r.mu.
+func targetSenderNegotiated(peer *webrtc.Peer, sender *pion.RTPSender, target *publicationTarget) (negotiated, known bool) {
+	if peer == nil || sender == nil || peer.Connection() == nil {
+		return true, true
+	}
+	transceiver := target.transceiver
+	if transceiver == nil {
+		return false, false
+	}
+	return transceiver.Sender() == sender && transceiver.Mid() != "", true
+}
+
 // senderNegotiated reports whether sender has a negotiated media section on
 // peer's connection, that is, its transceiver has a mid. A sender added since
 // the connection's last local description has none yet. A router without a
-// real connection (tests) is taken as negotiated.
+// real connection (tests) is taken as negotiated. It takes the connection's
+// pc.mu (GetTransceivers), so it must not run under r.mu.
 func senderNegotiated(peer *webrtc.Peer, sender *pion.RTPSender) bool {
 	if peer == nil || sender == nil {
 		return true
@@ -1578,45 +1617,38 @@ func (r *Router) writeFirstVideoKeyFrame(pub *publication, onError func(error)) 
 // receiver cost a keyframe on all three layers of every good publisher. A
 // layer the receiver is not on is asked for when the receiver switches to it
 // (requestVideoKeyFrameForPublication), so a flag on it is cleared here.
+//
+// Whether a sender is negotiated is read from its target's recorded
+// transceiver, not from GetTransceivers: that takes the receiver connection's
+// pc.mu, which another goroutine's CreateOffer for this receiver can hold for
+// its whole SDP build, and r.mu is write-held here, so every audio packet and
+// video frame in the room would wait on it.
 func (r *Router) requestVideoKeyFrame(receiverID string, onError func(error), allSelected bool) {
 	var requests []*videoKeyFrameRetry
+	var unresolved []unresolvedNegotiation
 	r.mu.Lock()
 	now := time.Now()
+	peer := r.peers[receiverID]
 	for _, pub := range r.pubs {
-		if (pub.role != SourceRoleCamera && pub.role != SourceRoleScreen) || pub.source == nil || pub.remote == nil || pub.paused.Load() {
-			continue
-		}
-		if pub.senders[receiverID] == nil {
+		if !negotiationKeyFrameCandidate(pub, receiverID) {
 			continue
 		}
 		// The flag is cleared only once the sender is negotiated: a completion
 		// of an offer made before the sender was added does not carry it, and
 		// the keyframe belongs to the completion that does.
+		target := pub.tracks[receiverID]
 		newSender := false
-		if target := pub.tracks[receiverID]; target != nil && target.needsNegotiationKeyFrame.Load() &&
-			senderNegotiated(r.peers[receiverID], pub.senders[receiverID]) {
-			target.needsNegotiationKeyFrame.Store(false)
-			newSender = true
-		}
-		if !newSender && !allSelected {
-			continue
-		}
-		// An empty selection means no layer reaches the receiver right now,
-		// so no layer of the publication is asked on its behalf.
-		if pub.layer != "" && r.selectedCameraLayerLocked(pub, receiverID, now) != pub.layer {
-			continue
-		}
-		if newSender {
-			// A keyframe the pacer took before this receiver's sender was bound
-			// never reached it, and the running series would stop once that
-			// keyframe is seen forwarded. Restart the series so it asks again.
-			key := videoKeyFrameRequestKey{publicationKey: pub.key}
-			if existing := r.videoKeyFrameRetries[key]; existing != nil && existing.publication == pub {
-				existing.timer.Stop()
-				delete(r.videoKeyFrameRetries, key)
+		if target != nil && target.needsNegotiationKeyFrame.Load() {
+			negotiated, known := targetSenderNegotiated(peer, pub.senders[receiverID], target)
+			if !known {
+				unresolved = append(unresolved, unresolvedNegotiation{
+					pub: pub, target: target, sender: pub.senders[receiverID],
+				})
+				continue
 			}
+			newSender = negotiated
 		}
-		if request := r.scheduleVideoKeyFrameRetryLocked(pub, receiverID, onError); request != nil {
+		if request := r.negotiationKeyFrameLocked(pub, target, receiverID, newSender, allSelected, now, onError); request != nil {
 			requests = append(requests, request)
 		}
 	}
@@ -1625,6 +1657,93 @@ func (r *Router) requestVideoKeyFrame(receiverID string, onError func(error), al
 	for _, request := range requests {
 		r.writeFirstVideoKeyFrame(request.publication, request.onError)
 	}
+	if len(unresolved) > 0 {
+		r.requestUnresolvedVideoKeyFrames(receiverID, peer, unresolved, onError, allSelected)
+	}
+}
+
+// unresolvedNegotiation is a flagged target whose transceiver was not found
+// when it was built, so requestVideoKeyFrame cannot tell under r.mu whether
+// its sender is negotiated.
+type unresolvedNegotiation struct {
+	pub    *publication
+	target *publicationTarget
+	sender *pion.RTPSender
+}
+
+// requestUnresolvedVideoKeyFrames finishes requestVideoKeyFrame for targets
+// without a recorded transceiver. It walks the receiver connection's
+// transceivers (senderNegotiated, which takes pc.mu) with r.mu released, then
+// takes r.mu again and handles each target that is still its publication's
+// target for the receiver, as requestVideoKeyFrame would have.
+func (r *Router) requestUnresolvedVideoKeyFrames(receiverID string, peer *webrtc.Peer, unresolved []unresolvedNegotiation, onError func(error), allSelected bool) {
+	negotiated := make([]bool, len(unresolved))
+	for i, entry := range unresolved {
+		negotiated[i] = senderNegotiated(peer, entry.sender)
+	}
+
+	var requests []*videoKeyFrameRetry
+	r.mu.Lock()
+	now := time.Now()
+	for i, entry := range unresolved {
+		pub := entry.pub
+		if r.pubs[pub.key] != pub || r.peers[receiverID] != peer ||
+			pub.tracks[receiverID] != entry.target || pub.senders[receiverID] != entry.sender ||
+			!negotiationKeyFrameCandidate(pub, receiverID) {
+			continue
+		}
+		// The flag may have been cleared meanwhile (a concurrent completion,
+		// or a swap's own keyframe request); then this sender is not new here.
+		newSender := negotiated[i] && entry.target.needsNegotiationKeyFrame.Load()
+		if request := r.negotiationKeyFrameLocked(pub, entry.target, receiverID, newSender, allSelected, now, onError); request != nil {
+			requests = append(requests, request)
+		}
+	}
+	r.mu.Unlock()
+
+	for _, request := range requests {
+		r.writeFirstVideoKeyFrame(request.publication, request.onError)
+	}
+}
+
+// negotiationKeyFrameCandidate reports whether pub is a live camera or screen
+// publication with a sender to receiverID, the only kind requestVideoKeyFrame
+// asks for a keyframe.
+func negotiationKeyFrameCandidate(pub *publication, receiverID string) bool {
+	if (pub.role != SourceRoleCamera && pub.role != SourceRoleScreen) || pub.source == nil || pub.remote == nil || pub.paused.Load() {
+		return false
+	}
+	return pub.senders[receiverID] != nil
+}
+
+// negotiationKeyFrameLocked is requestVideoKeyFrame's decision for one
+// publication once it is known whether the receiver's sender is new
+// (newSender, which also clears target's flag). It returns the retry series
+// it started, whose first request the caller writes after releasing r.mu.
+// The caller must hold r.mu.
+func (r *Router) negotiationKeyFrameLocked(pub *publication, target *publicationTarget, receiverID string, newSender, allSelected bool, now time.Time, onError func(error)) *videoKeyFrameRetry {
+	if newSender {
+		target.needsNegotiationKeyFrame.Store(false)
+	}
+	if !newSender && !allSelected {
+		return nil
+	}
+	// An empty selection means no layer reaches the receiver right now,
+	// so no layer of the publication is asked on its behalf.
+	if pub.layer != "" && r.selectedCameraLayerLocked(pub, receiverID, now) != pub.layer {
+		return nil
+	}
+	if newSender {
+		// A keyframe the pacer took before this receiver's sender was bound
+		// never reached it, and the running series would stop once that
+		// keyframe is seen forwarded. Restart the series so it asks again.
+		key := videoKeyFrameRequestKey{publicationKey: pub.key}
+		if existing := r.videoKeyFrameRetries[key]; existing != nil && existing.publication == pub {
+			existing.timer.Stop()
+			delete(r.videoKeyFrameRetries, key)
+		}
+	}
+	return r.scheduleVideoKeyFrameRetryLocked(pub, receiverID, onError)
 }
 
 // scheduleVideoKeyFrameRetryLocked starts a keyframe retry series for pub, or
@@ -1841,7 +1960,11 @@ func (r *Router) migrateTargetsLocked(existing, replacement *publication) {
 		// The receiver's sender now carries a publication it has not decoded
 		// from yet, so its next negotiation asks for a keyframe.
 		target.needsNegotiationKeyFrame.Store(true)
-		target.egress = newEgressHeaderExtensions(r.peers[targetID], sender)
+		// The old target's transceiver, not a GetTransceivers lookup: that
+		// takes the receiver connection's pc.mu, which a CreateOffer can hold
+		// for its whole SDP build, and this runs under r.mu. The old target's
+		// egress is not read; it belongs to the old writer goroutine.
+		target.setEgress(newEgressHeaderExtensionsOn(r.peers[targetID], sender, oldTarget.transceiver))
 		target.continueAudioFrom(oldTarget, replacement.codec.ClockRate)
 		target.continueVideoFrom(oldTarget, replacement.codec.ClockRate)
 		replacement.tracks[targetID] = target
@@ -1913,7 +2036,7 @@ func (r *Router) applyTrackOps(ops []pendingTrackOp) {
 		// A new sender: packets sent before the receiver's answer are lost,
 		// so its next completed negotiation asks the publisher for a keyframe.
 		target.needsNegotiationKeyFrame.Store(true)
-		target.egress = newEgressHeaderExtensions(op.peer, sender)
+		target.setEgress(newEgressHeaderExtensions(op.peer, sender))
 		r.mu.Lock()
 		valid := r.pubs[op.pub.key] == op.pub &&
 			r.peers[op.targetID] == op.peer &&

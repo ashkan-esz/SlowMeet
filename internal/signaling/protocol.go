@@ -152,6 +152,7 @@ type Message struct {
 	VideoFacing        string               `json:"video_facing,omitempty"`
 	HandRaised         *bool                `json:"hand_raised,omitempty"`
 	HandOrder          int                  `json:"hand_order,omitempty"`
+	HandVersion        int64                `json:"hand_version,omitempty"`
 	MaxVideoBitrate    int                  `json:"max_video_bitrate,omitempty"`
 	MaxVideoFPS        int                  `json:"max_video_fps,omitempty"`
 	MaxAudioBitrate    int                  `json:"max_audio_bitrate,omitempty"`
@@ -361,6 +362,9 @@ func (m Message) Validate() error {
 	case TypeHandState:
 		if m.ParticipantID == "" || m.HandRaised == nil {
 			return fmt.Errorf("hand state requires participant_id and state")
+		}
+		if m.HandVersion < 0 {
+			return fmt.Errorf("hand state version must not be negative")
 		}
 	case TypeNetworkState:
 		if m.ParticipantID == "" {

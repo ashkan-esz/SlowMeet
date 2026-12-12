@@ -973,7 +973,7 @@ func (h *Hub) broadcastHandChanges(changed []meeting.Participant) {
 		h.broadcast(Message{
 			Version: ProtocolVersion, Type: TypeHandState,
 			ParticipantID: participant.ID, HandRaised: &raised,
-			HandOrder: participant.HandOrder,
+			HandOrder: participant.HandOrder, HandVersion: participant.HandVersion,
 		})
 	}
 }
@@ -1618,7 +1618,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					h.broadcast(Message{
 						Version: ProtocolVersion, Type: TypeHandState,
 						ParticipantID: participant.ID, HandRaised: &raised,
-						HandOrder: participant.HandOrder,
+						HandOrder: participant.HandOrder, HandVersion: participant.HandVersion,
 					})
 				}
 				continue

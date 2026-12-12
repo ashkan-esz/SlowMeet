@@ -839,6 +839,18 @@ if (selectedCandidatePair([nominatedPair]) !== nominatedPair) {
   if (selectedCandidatePair([transportFor("t-failed", "pair-failed"), failedSelected, selectedOnly]) !== selectedOnly) {
     throw new Error("a transport pointing at a non-succeeded pair must fall back to a succeeded pair");
   }
+  // Chrome sets the pair carrying media to "in-progress" while a consent
+  // check is in flight; on a link with a queue of seconds that is nearly every
+  // sample, and dropping the pair dropped the round trip and the send
+  // estimate exactly when they mattered (severe netem profile).
+  const checking = candidatePair("pair-checking", { state: "in-progress", responsesReceived: 4, currentRoundTripTime: 7.5 });
+  const neverAnswered = candidatePair("pair-new", { state: "in-progress", responsesReceived: 0 });
+  if (selectedCandidatePair([transportFor("t-c", "pair-checking"), checking]) !== checking ||
+      selectedCandidatePairRTT([transportFor("t-c", "pair-checking"), checking]) !== 7500 ||
+      selectedCandidatePair(new Map([["t-c", transportFor("t-c", "pair-checking")], ["pair-checking", checking]])) !== checking ||
+      selectedCandidatePair([transportFor("t-n", "pair-new"), neverAnswered]) !== null) {
+    throw new Error("a selected pair being re-checked keeps its RTT and estimate; a pair never answered does not count");
+  }
   if (selectedCandidatePair([selectedOnly, transportFor("t-a", "pair-a"), pairA]) !== pairA) {
     throw new Error("a transport-selected pair must take precedence over a selected-flag fallback");
   }
@@ -1397,8 +1409,8 @@ for (const name of ["async function doApplyProfile(", "function reconcileCameraS
 if ((appSource.match(/planCameraSimulcast\(/g) || []).length !== 1) {
   throw new Error("only the first offer's encodings may read planCameraSimulcast directly; every refit goes through fitCameraSimulcastEncodings");
 }
-if (!appSource.includes('setConnection("fair", "Reconnecting");') ||
-    !appSource.includes('setConnection("poor", "Offline");')) {
+if (!/setConnection\("fair", "Reconnecting"(?:, \{[^}]*\})?\);/.test(appSource) ||
+    !/setConnection\("poor", "Offline"(?:, \{[^}]*\})?\);/.test(appSource)) {
   throw new Error("signaling disconnects must be visible in the connection indicator");
 }
 if (!appSource.includes('mic.setAttribute("aria-pressed", String(audioAvailable && audioTrack.enabled));') ||
@@ -1406,9 +1418,30 @@ if (!appSource.includes('mic.setAttribute("aria-pressed", String(audioAvailable 
     !appSource.includes('screen.setAttribute("aria-pressed", String(Boolean(screenStream)));')) {
   throw new Error("meeting controls must expose their current toggle state");
 }
-if (!appSource.includes("screen.disabled = !screenShareEnabled || ownedByOther || Boolean(audioOnly?.checked);") ||
+if (!appSource.includes("screen.disabled = !screenShareEnabled || !screenCaptureSupported || ownedByOther || Boolean(audioOnly?.checked);") ||
     appSource.includes("screen.disabled = false;")) {
   throw new Error("disabled screen sharing must remain disabled after UI refresh");
+}
+if (!appSource.includes('const screenCaptureSupported = typeof navigator.mediaDevices?.getDisplayMedia === "function";') ||
+    !appSource.includes("screen.hidden = !screenCaptureSupported;") ||
+    !appSource.includes("mobileScreen.hidden = screen.hidden;")) {
+  throw new Error("screen share controls must be hidden where getDisplayMedia is unavailable");
+}
+{
+  const screenUIBody = appSource.match(/function updateScreenShareUI\(\) \{([\s\S]*?)\n\}/)?.[1] || "";
+  if (!screenUIBody.includes("mobileScreen.disabled = screen.disabled;") ||
+      !screenUIBody.includes('mobileScreen.setAttribute("aria-pressed", screen.getAttribute("aria-pressed"));') ||
+      !/mobileScreen\.textContent = /.test(screenUIBody)) {
+    throw new Error("the phone Share screen quick action must mirror the toolbar share state");
+  }
+  const receiveVideoBody = appSource.match(/function setReceiveVideo\(enabled\) \{([\s\S]*?)\n\}/)?.[1] || "";
+  if (!receiveVideoBody.includes("setReceiveVideoControlLabel(mobileReceiveVideo, enabled);")) {
+    throw new Error("the phone incoming-video quick action must follow the incoming-video state");
+  }
+  const leaveBody = appSource.match(/leave\.addEventListener\("click", \(\) => \{([\s\S]*?)\n\}\);/)?.[1] || "";
+  if (!/if \(document\.fullscreenElement\) document\.exitFullscreen\(\)\.catch/.test(leaveBody)) {
+    throw new Error("leaving must exit full screen so the ended page is visible");
+  }
 }
 if (!/\.device-preview\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/s.test(styleSource) ||
     !/\.meeting-layout-host video\.local-camera-preview\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/s.test(styleSource) ||
@@ -1683,8 +1716,8 @@ for (const behavior of [
 for (const behavior of [
   "const isFormField = event.target.matches(\"input, textarea, select\");",
   "if (event.key === \"Escape\")",
-  "if (event.key === \"Tab\" && meeting.classList.contains(\"sidebar-open\"))",
-  "connection.setAttribute(\"aria-expanded\", String(open));",
+  "if (event.key === \"Tab\" && railsAreModal() && meeting.classList.contains(\"sidebar-open\"))",
+  "connection.setAttribute(\"aria-expanded\", \"true\");",
   "cameraRequested = false;",
   "!audioOnly?.checked",
   "preserveAutomaticSuspension",
@@ -1738,12 +1771,22 @@ for (const behavior of [
   'chatRail.setAttribute("aria-hidden", "true")',
   "function setStatValue(element, value)",
   "function mediaAccessMessage(kind, error)",
-  'status.textContent = "Joining meeting…"',
+  'setJoinStatus("Joining meeting…")',
+  'setJoinStatus(errorText, "error")',
+  'setJoinStatus("Unable to connect.", "error")',
   'addChatSystem("Message could not be sent. Try again.")'
 ]) {
   if (!appSource.includes(behavior)) {
     throw new Error(`meeting state semantics are missing: ${behavior}`);
   }
+}
+// Join-form failures must read as errors: the in-meeting 11px dim status
+// style stays inside the meeting shell instead of overriding the join form.
+if (!/\.status-message\[data-level="error"\] \{ color: var\(--danger\); \}/.test(styleSource)) {
+  throw new Error("join-form errors must be styled with the danger colour");
+}
+if (/(^|\n)\.status-message \{ color: var\(--lm-text-dim\)/.test(styleSource)) {
+  throw new Error("the in-meeting status style must be scoped to .meeting-shell");
 }
 if (!/localParticipantID = participant\.id;\s+markLocalParticipant\(participant\.id\);\s+updateParticipantPagination\(\);/.test(appSource)) {
   throw new Error("local participant setup must mark the participant before refreshing pagination");
@@ -2219,8 +2262,11 @@ if (appSource.includes("classifyParticipantQuality(remoteStats")) {
     if (!appSource.includes(statement)) throw new Error(`stalled-video wiring is missing: ${statement}`);
   }
   const cssSource = fs.readFileSync(path.join(__dirname, "..", "web/css/style.css"), "utf8");
-  if (!/\.participant-tile\[data-camera="on"\]:not\(\[data-video-stalled="true"\]\) \.participant-avatar \{ display: none; \}/.test(cssSource)) {
-    throw new Error("the camera-on avatar rule must yield to a stalled tile");
+  if (!/\.participant-tile\[data-camera="on"\]\[data-receive-video="true"\]:not\(\[data-video-stalled="true"\]\) \.participant-avatar \{ display: none; \}/.test(cssSource)) {
+    throw new Error("the camera-on avatar rule must yield to a stalled tile and to a camera that is not received");
+  }
+  if (/\.participant-tile\[data-camera="on"\]:not\(\[data-video-stalled="true"\]\) \.participant-avatar \{ display: none; \}/.test(cssSource)) {
+    throw new Error("hiding the avatar on camera state alone blanks tiles whose video is not received");
   }
   if (!/\.participant-video-paused, \.participant-video-stalled \{ position: absolute;/.test(cssSource)) {
     throw new Error("the stalled chip must share the low-bandwidth chip style");

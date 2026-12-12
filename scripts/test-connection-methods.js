@@ -134,8 +134,10 @@ assert.match(appSource, /function armDirectPathWatchdog\(targetPeer, targetSocke
   "the watchdog only arms for direct-led connections when a relay fallback is enabled");
 assert.match(appSource, /if \(relayFallback && hasFreshDirectUdpFailure\(\)\) \{\s*return relayFallback;/,
   "a fresh remembered failure shortcuts \"Automatic\" joins onto the relay fallback");
-assert.match(appSource, /recordDirectUdpFailure\(\);\s*hidePathFallbackBanner\(\);\s*selectConnectionMethod\(autoRelayFallbackMethod\(\) \|\| "turn-tcp"\);/,
+assert.match(appSource, /pathFallbackSwitch\?\.addEventListener\("click", \(\) => \{\s*hidePathFallbackBanner\(\);\s*if \(connectionMethod === "auto"\) \{\s*useRelayForThisSession\(\);\s*return;\s*\}[\s\S]*?recordDirectUdpFailure\(\);\s*selectConnectionMethod\(autoRelayFallbackMethod\(\) \|\| "turn-tcp"\);/,
   "the banner switch button records the failure and switches to the relay fallback");
+assert.match(appSource, /function useRelayForThisSession\(\) \{\s*const relayMethod = autoRelayFallbackMethod\(\);[\s\S]*?recordDirectUdpFailure\(\);/,
+  "under Automatic the banner switch also records the failure before moving to the relay");
 assert.match(appSource, /values\.icePath = `Direct\/\$\{values\.iceTransport\.toUpperCase\(\)\}`;[\s\S]*?noteStableDirectPath\(\);/,
   "a live direct pair on a connected peer feeds the sustained-health gate");
 assert.match(appSource, /function noteStableDirectPath\(\) \{[\s\S]*?directPathStableSamples < directPathStableResetSeconds[\s\S]*?clearDirectUdpFailure\(\);/,
@@ -175,9 +177,10 @@ assert.match(appSource, /if \(connectionMethodSetAside\) \{\s*connectionMethodSe
   "a successful response must bring the set-aside method back before the selectors are validated");
 
 // A rotation gathers only on the selected relay's TURN URL; a recovery
-// restart and a method switch go back to the method's full list.
-assert.match(appSource, /narrowRotationServers\(targetPeer, relayServerURL\);\s*targetSocket\.send\(JSON\.stringify\(\{ version: 1, type: "ice_restart", reason: "rotate" \}\)\);/,
-  "the server list is narrowed just before a rotation restart is requested");
+// restart, a method switch and the rotation after one that did not land go
+// back to the method's full list.
+assert.match(appSource, /if \(relayRotation\.gatherWide\(\)\) \{[^}]*restoreRotationServers\(targetPeer\);\s*\} else \{\s*narrowRotationServers\(targetPeer, relayServerURL\);\s*\}\s*targetSocket\.send\(JSON\.stringify\(\{ version: 1, type: "ice_restart", reason: "rotate" \}\)\);/,
+  "the server list is narrowed, or put back after a rotation that did not land, just before a rotation restart is requested");
 assert.match(appSource, /function narrowRotationServers\(targetPeer, relayServerURL\) \{[\s\S]{0,400}narrowICEServersToURL\(\s*filteredICEServers\(appliedConnectionMethod\), relayServerURL\);[\s\S]{0,300}rotationNarrowedPeer = targetPeer;/,
   "narrowing starts from the applied method's servers and is remembered per peer");
 assert.match(appSource, /restoreRotationServers\(targetPeer\);\s*targetSocket\.send\(JSON\.stringify\(\{ version: 1, type: "ice_restart" \}\)\);/,
@@ -192,8 +195,10 @@ assert.ok(appScriptAt > pathMemoryScriptAt, "path-memory.js must load before app
 // Connection-method changes apply to the live peer instead of rejoining.
 const switchSource = appSource.slice(appSource.indexOf("function switchConnectionMethodInPlace()"),
   appSource.indexOf("function startRelayRotation()"));
-assert.match(appSource, /if \(!meeting\.hidden\) \{\s*if \(switchConnectionMethodInPlace\(\)\) \{[\s\S]*?return true;\s*\}\s*connectionMethodSwitchRequested = true;/,
+assert.match(appSource, /if \(!meeting\.hidden\) \{\s*if \(switchConnectionMethodInPlace\(\)\) \{[\s\S]*?return true;\s*\}\s*reconnectWithConnectionMethod\(method\.label\);/,
   "a method change first tries the in-place switch and only then falls back to the rejoin path");
+assert.match(appSource, /function reconnectWithConnectionMethod\(label\) \{\s*connectionMethodSwitchRequested = true;/,
+  "the rejoin path marks the reconnect as a method switch");
 assert.match(switchSource, /if \(nextMethod === appliedConnectionMethod\) return true;/);
 assert.match(switchSource, /if \(!methods\.sharesPeerConfiguration\(appliedConnectionMethod, nextMethod\)\) \{[\s\S]*?targetPeer\.setConfiguration\(\{ iceServers: servers, iceTransportPolicy: icePolicyForMethod\(nextMethod\) \}\);\s*targetSocket\.send\(JSON\.stringify\(\{ version: 1, type: "ice_restart", reason: "switch" \}\)\);/,
   "a different configuration is applied with setConfiguration and a planned ICE restart");

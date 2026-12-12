@@ -648,3 +648,47 @@ relay with a per-connection `TCP_NOTSENT_LOWAT`; see `docs/configuration.md`.)
 
 Not changed on purpose: the 24-hour expiry of a remembered direct-UDP failure
 is the only moment Automatic re-tests direct UDP.
+
+## Dec 11, 2026: a rotation that could not open its fresh TURN connection took the call down
+
+Found by making the loopback TURN server of `make test-relay-rotation-e2e`
+refuse new connections while its established ones kept working (what a TURN
+server out of allocation quota or relay ports does, and what a network that
+drops new flows for a moment looks like). On a rotating TURN/TCP call, 10 s
+interval, refused for 30 s:
+
+| | Before | After |
+|---|---|---|
+| Next rotation | sent, gathers nothing | same |
+| +7 s | browser "disconnected", stops sending | still connected, media both ways |
+| +10 s | server releases the old ICE pair | old pair kept while the browser uses it |
+| +12 s to +17 s | three recovery restarts, all fail | rotation retried, nothing else |
+| TURN serves again | rejoin; 15 s without media | next rotation lands; no gap |
+
+A plain `TURN over TCP` call does not notice such a server at all, so the
+rotating method was the less robust one there. Cause: the ICE restart is
+make-before-break on the server (the old pair keeps carrying media), but the
+server did not answer the browser's checks on the old pair, so Chrome dropped
+it after 7 s whether or not the new one existed.
+
+Fix, both halves needed:
+
+- **Server** (`third_party/pion-ice/legacy_pair.go`): while the restarted ICE
+  session has no pair, the old pair answers the browser's checks, is kept for
+  as long as the browser is heard on it, and keeps the agent from failing.
+  With a new pair selected nothing changes. The first version answered the
+  checks unconditionally and was wrong: with two TURN URLs the first narrowed
+  rotation gets a lower-priority candidate, Chrome only leaves the old pair
+  when its checks fail (3 s on loopback, unchanged), and it stayed on it until
+  the server released it, 1.5 s without uplink.
+- **Browser** (`web/js/relay-rotation.js`): a rotation is checked for landing.
+  Still on the relay candidate from before it 6 s after it settled, the next
+  rotation comes after 5 s (then 10, 20, never later than the interval)
+  instead of a whole interval later, and gathers on every TURN URL of the
+  method instead of the one in use.
+
+Checked in Chromium, 45 s of a TURN server that refuses, or accepts and never
+answers, new connections: no audio or video gap over 400 ms in either
+direction, no recovery restart, same WebSocket and peer. With two TURN servers
+and the one in use refusing, the call was on the other one 12 s after the
+rotation that could not land. `make test-relay-rotation-e2e` covers that case.

@@ -1248,13 +1248,17 @@ async function scenarioChatEmojiPicker() {
   await setupRoom();
   const sender = pages.get("P1");
   await openChat(sender);
-  await sender.locator("#chat-emoji").click();
-  await sender.locator("#chat-emoji-picker").waitFor({ state: "visible", timeout: 5000 });
   const emojiMessage = `emoji-probe-${Date.now()}`;
   await sender.locator("#chat-input").fill(emojiMessage);
+  await sender.locator("#chat-emoji").click();
+  await sender.locator("#chat-emoji-picker").waitFor({ state: "visible", timeout: 5000 });
   await sender.locator('#chat-emoji-picker button[data-emoji="👍"]').click();
   const composed = await sender.locator("#chat-input").inputValue();
   assert.equal(composed, `${emojiMessage}👍`, `emoji picker did not append to the composer: ${composed}`);
+  assert.equal(await sender.evaluate(() => document.querySelector("#chat-emoji-picker")?.hidden), true,
+    "picking an emoji must close the picker");
+  assert.equal(await sender.evaluate(() => document.activeElement?.id), "chat-input",
+    "picking an emoji must return focus to the composer");
   await sender.locator("#chat-form button[type=submit]").click();
   for (const page of pages.values()) await waitText(page, "#chat-messages", emojiMessage);
   await closeChat(sender);
@@ -1602,10 +1606,10 @@ async function scenarioChatUxDetails() {
   toastProbe, { timeout: 10000 });
 }
 
-// Escape has two tiers: an active stage focus consumes the first press, and
-// one further press dismisses every remaining popover/picker plus the open
-// panel together. Popover-style surfaces also close on outside pointerdown —
-// opening the reactions picker dismisses the connection popover.
+// Escape closes one layer per press, topmost first: the reaction picker, then
+// the chat rail, then the expanded tile. Popover-style surfaces also close on
+// outside pointerdown: opening the reactions picker dismisses the connection
+// popover.
 async function scenarioEscapePriorityChain() {
   await setupRoom();
   const page = pages.get("P1");
@@ -1619,25 +1623,28 @@ async function scenarioEscapePriorityChain() {
   await page.locator("#reactions").click();
   await page.locator("#reaction-picker").waitFor({ state: "visible", timeout: 5000 });
   await page.waitForFunction(() => document.querySelector("#connection-popover")?.hidden === true, null, { timeout: 5000 });
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelector("#reaction-picker")?.hidden === true, null, { timeout: 5000 });
+  await page.waitForFunction(() => document.activeElement?.id === "reactions", null, { timeout: 5000 });
   await page.keyboard.press("c");
   await page.waitForFunction(() => {
     const rail = document.querySelector("#chat-rail");
     return rail && !rail.hidden && rail.classList.contains("is-open");
   }, null, { timeout: 5000 });
+  await page.locator("#reactions").click();
+  await page.locator("#reaction-picker").waitFor({ state: "visible", timeout: 5000 });
 
   await page.keyboard.press("Escape");
-  await page.waitForFunction(() => document.querySelector("#meeting-layout-host")?.dataset.stageFocus === "false", null, { timeout: 5000 });
-  await page.waitForFunction(() => document.querySelector("#reaction-picker")?.hidden === false, null, { timeout: 5000 });
-  await page.waitForFunction(() => {
-    const rail = document.querySelector("#chat-rail");
-    return rail && !rail.hidden;
-  }, null, { timeout: 5000 });
-  await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.querySelector("#reaction-picker")?.hidden === true, null, { timeout: 5000 });
-  await page.waitForFunction(() => {
-    const rail = document.querySelector("#chat-rail");
-    return rail && rail.hidden;
-  }, null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.querySelector("#chat-rail")?.hidden), false,
+    "the first Escape must close only the reaction picker");
+  assert.equal(await page.evaluate(() => document.querySelector("#meeting-layout-host")?.dataset.stageFocus), "true");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelector("#chat-rail")?.hidden === true, null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.querySelector("#meeting-layout-host")?.dataset.stageFocus), "true",
+    "the second Escape must close only the chat rail");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelector("#meeting-layout-host")?.dataset.stageFocus === "false", null, { timeout: 5000 });
 }
 
 // During a member's reconnect grace window the other browsers show the
@@ -2702,18 +2709,7 @@ async function scenarioColdJoinUnderImpairment() {
     // the same trickle-or-degradation shape all-distinct-qualities accepts.
     // (Per-receiver aggregate comparisons are meaningless here: only P4
     // receives a clean stream at all.)
-    const p1IDForP4 = await participantIDFor(pages.get("P4"), names[0]);
-    const p1FramesOnP4Start = await tileVideoFrames(pages.get("P4"), p1IDForP4);
-    assert.ok(p1FramesOnP4Start >= 0, "P1's camera tile on the capped receiver exposes no frame counter");
-    await delay(5000);
-    const p1FramesOnP4End = await tileVideoFrames(pages.get("P4"), p1IDForP4);
-    const cleanDelta = p1FramesOnP4End - p1FramesOnP4Start;
-    if (cleanDelta > 0) {
-      console.log(`[cold-join] P1's clean camera decoded ${cleanDelta} frames on the capped receiver over the impaired window`);
-    } else {
-      await waitForDegradedCameraTile([pages.get("P4")], p1IDForP4);
-      console.log("[cold-join] the capped receiver's view of the clean camera shows the degradation reaction");
-    }
+    await assertCameraTrickleOrDegraded("P4", 0, "cold-join");
     // No camera-"on" tile wait here: a capped receiver may legitimately
     // pause P1's video to protect its own audio during the impairment —
     // the trickle-or-degradation check above is the in-window contract.
@@ -2850,18 +2846,7 @@ async function scenarioAllDistinctQualities() {
     // protect-audio pause / quality badge) — three inbound streams
     // oversubscribe the 150kbit class, so raw decode progress can sit at
     // zero while the room still honors the contract.
-    const p1IDForP4 = await participantIDFor(pages.get("P4"), names[0]);
-    const p1FramesOnP4Start = await tileVideoFrames(pages.get("P4"), p1IDForP4);
-    assert.ok(p1FramesOnP4Start >= 0, "P1's camera tile on the capped receiver exposes no frame counter");
-    await delay(5000);
-    const p1FramesOnP4End = await tileVideoFrames(pages.get("P4"), p1IDForP4);
-    const cleanDelta = p1FramesOnP4End - p1FramesOnP4Start;
-    if (cleanDelta > 0) {
-      console.log(`[distinct] P1's clean camera decoded ${cleanDelta} frames on the capped receiver`);
-    } else {
-      await waitForDegradedCameraTile([pages.get("P4")], p1IDForP4);
-      console.log("[distinct] the capped receiver's view of the clean camera shows the degradation reaction");
-    }
+    await assertCameraTrickleOrDegraded("P4", 0, "distinct");
     // No camera-"on" tile wait on the capped observer: with its own link
     // capped, protect-audio may legitimately pause P1's tile during the
     // impairment — the trickle-or-degradation check above is the contract.
@@ -4112,22 +4097,58 @@ async function waitForAdvancingAudioStreams(page, minimumStreams, label, timeout
 
 // A camera crossing an impaired link is acceptable in exactly two observable
 // shapes on its observer (the contract all-distinct-qualities documents):
-// frames still trickling through, or the visible degradation reaction — a
-// protect-audio pause or a degraded/poor quality badge.
-async function assertCameraTrickleOrDegraded(observerRole, senderIndex, tag) {
+// frames still trickling through, or the visible reaction to frames that
+// stopped. For a healthy sender seen through the observer's own impaired
+// download that reaction is the "Video stalled" chip (data-video-stalled: a
+// camera that is on but decoded no frame for 3 s), not the sender's badge:
+// the badge leaves the viewer's own download loss out of the sender's verdict
+// (af6cead, docs/network-testing.md "Remote tile badges" and "Video
+// stalled"). The sender-side reactions (protect-audio pause, degraded/poor
+// badge) still count. Polled over the whole window: a trickle of a frame
+// every few seconds can leave any single 5 s window empty.
+async function assertCameraTrickleOrDegraded(observerRole, senderIndex, tag, timeoutMs = 45000) {
   const observer = pages.get(observerRole);
   const participantID = await participantIDFor(observer, names[senderIndex]);
-  const framesStart = await tileVideoFrames(observer, participantID);
-  if (framesStart >= 0) {
-    await delay(5000);
-    const delta = await tileVideoFrames(observer, participantID) - framesStart;
-    if (delta > 0) {
-      console.log(`[${tag}] ${roles[senderIndex]}'s camera decoded ${delta} frames on ${observerRole} in 5s`);
-      return;
+  const deadline = Date.now() + timeoutMs;
+  let framesStart = null;
+  let last = null;
+  for (;;) {
+    const state = await observer.evaluate((id) => {
+      const tile = document.querySelector(`li[data-participant-id='${id}']`);
+      if (!tile) return { missing: true };
+      const video = tile.querySelector("video:not(.screen-video)");
+      const quality = tile.dataset.quality || "unknown";
+      return {
+        missing: false,
+        frames: video && typeof video.getVideoPlaybackQuality === "function"
+          ? video.getVideoPlaybackQuality().totalVideoFrames : -1,
+        camera: tile.dataset.camera,
+        quality,
+        stalled: tile.dataset.videoStalled === "true",
+        degraded: tile.dataset.camera === "paused" ||
+          tile.classList.contains("is-poor-connection") ||
+          quality === "degraded" || quality === "poor"
+      };
+    }, participantID);
+    last = state;
+    if (!state.missing) {
+      if (framesStart === null) {
+        assert.ok(state.frames >= 0, `${observerRole}'s tile for ${roles[senderIndex]} exposes no frame counter`);
+        framesStart = state.frames;
+      } else if (state.frames !== framesStart) {
+        console.log(`[${tag}] ${roles[senderIndex]}'s camera trickled ${state.frames - framesStart} frames on ${observerRole}`);
+        return;
+      }
+      if ((state.stalled && state.camera === "on") || state.degraded) {
+        console.log(`[${tag}] ${observerRole}'s view of ${roles[senderIndex]}'s camera shows the ${state.stalled ? "video-stalled" : "degradation"} reaction`);
+        return;
+      }
     }
+    if (Date.now() > deadline) {
+      throw new Error(`${observerRole}'s view of ${roles[senderIndex]}'s camera neither trickled nor showed a stalled or degraded tile in ${timeoutMs / 1000}s: ${JSON.stringify(last)}`);
+    }
+    await delay(500);
   }
-  await waitForDegradedCameraTile([observer], participantID);
-  console.log(`[${tag}] ${observerRole}'s view of ${roles[senderIndex]}'s camera shows the degradation reaction`);
 }
 
 // How many peer connections and signaling sockets a page has created so far,
@@ -5160,7 +5181,7 @@ async function scenarioAllFourImpaired() {
 
 const { startSignalingRelay } = require("./signaling-relay");
 
-const offlineText = "Offline. Select Leave to try again.";
+const offlineText = "Offline. Select the connection status to retry.";
 
 async function currentPeerState(page) {
   return page.evaluate(async () => {
@@ -6295,7 +6316,7 @@ const scenarios = [
   { name: "keyboard-shortcuts", description: "The m/v single-key shortcuts toggle mic and camera, c opens the chat rail and Escape closes it.", run: scenarioKeyboardShortcuts },
   { name: "chat-emoji-picker", description: "The composer's emoji picker appends to the draft and the message delivers to all four browsers.", run: scenarioChatEmojiPicker },
   { name: "chat-ux-details", description: "The new-messages jump button appears when scrolled up and clears on click, and a rail-closed message surfaces a preview toast.", run: scenarioChatUxDetails },
-  { name: "escape-priority-chain", description: "Escape dismisses stacked stage focus, connection popover, reaction picker, and chat rail in priority order.", run: scenarioEscapePriorityChain },
+  { name: "escape-priority-chain", description: "Escape closes one stacked layer per press: reaction picker, then chat rail, then stage focus.", run: scenarioEscapePriorityChain },
   { name: "responsive-layout", description: "Each participant view fits a 375-pixel viewport without horizontal overflow.", run: scenarioResponsiveLayout },
   { name: "departure-and-rejoin", description: "Drew leaves without a ghost tile, then rejoins the four-person roster.", run: scenarioDepartureAndRejoin },
   { name: "rejoin-via-button", description: "Drew rejoins through the post-leave Rejoin action with the name preserved and media re-establishes.", run: scenarioRejoinViaButton },

@@ -670,16 +670,28 @@ function statsEntries(report) {
   return Array.isArray(report) ? report : (report?.values?.() || []);
 }
 
-// The succeeded candidate pair with this id, or null. A Map-like report is
-// read with get(); for an array the last succeeded entry with the id wins.
+// Chrome moves a pair back to "in-progress" each time it sends a
+// connectivity (consent) check on it and to "succeeded" on the response, so
+// the pair carrying media reads "in-progress" whenever a check is in flight:
+// on a link whose queue holds seconds, on nearly every sample. A pair that has
+// had a response (responsesReceived > 0) has succeeded; its last round-trip
+// time and send estimate still describe the path.
+function pairHasSucceeded(stat) {
+  return stat.state === "succeeded" ||
+    (stat.state === "in-progress" && Number(stat.responsesReceived) > 0);
+}
+
+// The succeeded candidate pair with this id (pairHasSucceeded), or null. A
+// Map-like report is read with get(); for an array the last succeeded entry
+// with the id wins.
 function succeededPairById(report, lookup, id) {
   if (lookup) {
     const stat = lookup.get(id);
-    return stat && stat.type === "candidate-pair" && stat.id === id && stat.state === "succeeded" ? stat : null;
+    return stat && stat.type === "candidate-pair" && stat.id === id && pairHasSucceeded(stat) ? stat : null;
   }
   let found = null;
   for (const stat of report) {
-    if (stat?.type === "candidate-pair" && stat.id === id && stat.state === "succeeded") found = stat;
+    if (stat?.type === "candidate-pair" && stat.id === id && pairHasSucceeded(stat)) found = stat;
   }
   return found;
 }
@@ -695,7 +707,7 @@ function findSelectedCandidatePair(report, entries) {
   let moreTransportPairIds = null;
   for (const stat of entries || statsEntries(report)) {
     if (stat.type === "candidate-pair") {
-      if (stat.state !== "succeeded") continue;
+      if (!pairHasSucceeded(stat)) continue;
       if (fallback === null && (stat.selected === true || stat.nominated === true)) fallback = stat;
     } else if (stat.type === "transport" && stat.selectedCandidatePairId) {
       if (firstTransportPairId === null) firstTransportPairId = stat.selectedCandidatePairId;

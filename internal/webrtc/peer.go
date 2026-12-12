@@ -11,7 +11,6 @@ import (
 
 	ice "github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
-	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/interceptor/pkg/report"
 	"github.com/pion/interceptor/pkg/twcc"
 	"github.com/pion/logging"
@@ -249,16 +248,12 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	// it refuses costs nothing further down (resend_limit.go).
 	registry.Add(&resendLimiter{})
 	// What pion.ConfigureNackWithOptions does, with the generator replaced
-	// by one that can be told a resend arrived (nack_generator.go). The
-	// responder, which answers the receivers' requests, is the library's.
-	responder, err := nack.NewResponderInterceptor(nack.ResponderSize(nackResponderSize),
-		nack.WithResponderLoggerFactory(loggerFactory))
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
+	// by one that can be told a resend arrived (nack_generator.go) and the
+	// responder, which answers the receivers' requests, by one that lets go
+	// of packets no request can still name (nack_responder.go).
 	mediaEngine.RegisterFeedback(pion.RTCPFeedback{Type: "nack"}, pion.RTPCodecTypeVideo)
 	mediaEngine.RegisterFeedback(pion.RTCPFeedback{Type: "nack", Parameter: "pli"}, pion.RTPCodecTypeVideo)
-	registry.Add(responder)
+	registry.Add(nackResponderFactory{loggerFactory: loggerFactory})
 	nacks := newNackGenerator(MaxNacksPerLostPacket)
 	registry.Add(nacks)
 	if err := pion.ConfigureRTCPReportsWithOptions(registry,
@@ -289,6 +284,24 @@ const (
 	sctpMaxMessageSize = 16 * 1024
 )
 
+// inboundSRTPReplayWindow is how far, in packets, an inbound SRTP packet may
+// trail the newest one of its SSRC and still be decrypted. pion's default is
+// 64 (srtp/v3@v3.1.3 session_srtp.go), and an older packet is rejected as a
+// replay before decryption and logged only at debug (session.go), so the
+// router never sees it, although the router forwards late video for up to
+// videoRepairWindow (internal/media/video_repair.go).
+// Such packets are originals still queued on the path ICE just left: the
+// legacy pair after a restart, a TURN-TCP connection being rotated out, or a
+// relay after failback to a direct pair (third_party/README.md). On a
+// high-rate screen share 64 packets are a few tens of milliseconds, less
+// than that queue can hold. Each inbound SSRC has a window of its own, and
+// RTX resends come on their own SSRC, so only those late originals are
+// affected. Replay protection stays on; the window is a 1024-bit set per
+// SSRC instead of 64, and the shift on each new packet stays
+// allocation-free. SRTCP keeps pion's default: RTCP comes at a few packets
+// a second.
+const inboundSRTPReplayWindow = 1024
+
 // dtlsRetransmissionInterval is the server's first DTLS flight retransmit
 // timeout, instead of dtls' 1 s (see newPeerWithAddresses).
 const dtlsRetransmissionInterval = 250 * time.Millisecond
@@ -311,6 +324,7 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	settingEngine.LoggerFactory = newPionLoggerFactory(logger)
 	setICEAcceptanceWaits(&settingEngine)
 	settingEngine.SetSRTPProtectionProfiles(srtpProfileOrder(hardwareAES)...)
+	settingEngine.SetSRTPReplayProtectionWindow(inboundSRTPReplayWindow)
 	// The DTLS server's preference picks the SRTP profile. Browsers send the
 	// first offer, which would make the answering SFU the DTLS client and
 	// leave the choice to the browser; answer as the server instead so the
@@ -388,6 +402,12 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// data channel's read buffer from growing past its first 64 KiB.
 	settingEngine.SetSCTPMaxReceiveBufferSize(sctpMaxReceiveBufferSize)
 	settingEngine.SetSCTPMaxMessageSize(sctpMaxMessageSize)
+	// Larger kernel receive buffers on the agent's UDP sockets (ice_net.go).
+	network, err := newICENet()
+	if err != nil {
+		return nil, fmt.Errorf("create ICE network: %w", err)
+	}
+	settingEngine.SetNet(network)
 	if portMin != 0 || portMax != 0 {
 		if portMin < 1 || portMin > 65535 || portMax < 1 || portMax > 65535 || portMin > portMax {
 			return nil, fmt.Errorf("ICE UDP port range must be between 1 and 65535 with minimum <= maximum")
@@ -396,8 +416,24 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 			return nil, fmt.Errorf("configure ICE UDP port range: %w", err)
 		}
 	}
+	// The SFU carries media over UDP only, and says so instead of relying on
+	// pion/webrtc's default. That default is UDP4 and UDP6 today (webrtc/v4@
+	// v4.2.23 networktype.go lists TCP as not supported yet), but the ice
+	// agent's own default adds TCP4 and TCP6 with active ICE-TCP on. With
+	// those, every remote "tcptype passive" candidate a client signals makes
+	// the agent dial a TCP connection to it from each local address (the
+	// forked ice agent.go, addRemotePassiveTCPCandidate): a connection to an
+	// address the client names, which an ICE restart does not cancel
+	// (active_tcp.go). The SFU has no TCP mux, so such a pair through a
+	// browser's NAT would practically never succeed. Turning active ICE-TCP
+	// off alone prevents the dials whatever the network types. TURN over TCP
+	// and TLS is not affected: relay candidates are of the UDP types, and the
+	// transport to the TURN server is chosen from its URL.
+	settingEngine.DisableActiveTCP(true)
 	if ipv4Only {
 		settingEngine.SetNetworkTypes([]pion.NetworkType{pion.NetworkTypeUDP4})
+	} else {
+		settingEngine.SetNetworkTypes([]pion.NetworkType{pion.NetworkTypeUDP4, pion.NetworkTypeUDP6})
 	}
 	// Every remote candidate the agent accepts is paired with each local
 	// candidate and probed with STUN Binding Requests from the media port, so

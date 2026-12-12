@@ -336,7 +336,7 @@ if (!indexSource.includes('id="participant-menu-stage-focus"') ||
     !appSource.includes("function setStageFocusParticipant(participantID, trigger)") ||
     !appSource.includes('stageFocusParticipantID === owner.participantID') ||
     !appSource.includes('stageFocusExit?.addEventListener("click", () => clearStageFocus(true));') ||
-    !appSource.includes('if (stageFocusParticipantID) {\n      clearStageFocus(true);\n      return;\n    }') ||
+    !appSource.includes('if (stageFocusParticipantID) clearStageFocus(true);\n    return;\n  }') ||
     !appSource.includes('if (stageFocusParticipantID === owner.participantID) {\n      clearStageFocus(true);\n    }') ||
     !styleSource.includes('.meeting-layout-host[data-stage-focus="true"] .participant-tile.is-stage-focused') ||
     !styleSource.includes('.meeting-layout-host[data-stage-focus="true"] .participant-tile.is-stage-suppressed') ||
@@ -380,10 +380,10 @@ for (const behavior of [
   'if (stageFocusParticipantID) {',
   'clearStageFocus(true);',
   'if (document.fullscreenElement === meeting) {',
-  'if (connectionPopover && !connectionPopover.hidden) setConnectionPopoverOpen(false);',
-  'if (reactionPicker && !reactionPicker.hidden) setReactionPickerOpen(false);',
-  'if (chatEmojiPicker && !chatEmojiPicker.hidden) setChatEmojiPickerOpen(false);',
-  'closeOpenPanel();',
+  'if (connectionPopover && !connectionPopover.hidden) {\n      setConnectionPopoverOpen(false);\n      return;\n    }',
+  'if (reactionPicker && !reactionPicker.hidden) {\n      setReactionPickerOpen(false);\n      return;\n    }',
+  'if (chatEmojiPicker && !chatEmojiPicker.hidden) {\n      setChatEmojiPickerOpen(false);\n      return;\n    }',
+  'closeOpenPanel();\n      return;',
 ]) {
   if (!appSource.includes(behavior)) {
     throw new Error(`panel close behavior is missing: ${behavior}`);
@@ -465,6 +465,79 @@ for (const rule of [
   if (!styleSource.includes(rule)) {
     throw new Error(`meeting UI refinement rule is missing: ${rule}`);
   }
+}
+// Opening a side rail must not move the toolbar: on wide windows the toolbar
+// row spans both columns, and no control is hidden while a rail is open.
+if (!/@media \(min-width: 901px\) \{\n  \.meeting-shell \{ grid-template-areas: "header header" "stage rail" "bar bar"; \}/.test(styleSource)) {
+  throw new Error("the wide toolbar row must span the side rail column");
+}
+if (/\.meeting-shell\.has-rail \.meeting-toolbar #/.test(styleSource)) {
+  throw new Error("opening a side rail must not hide toolbar controls (the toolbar would shift)");
+}
+// Top-of-stage banners share one stacking column so they never overlap.
+const stageBanners = indexSource.match(/<div class="stage-banners">([\s\S]*?)\n          <\/div>\n/);
+if (!stageBanners || !["meeting-alert", "path-fallback-banner", "rotation-suggest-banner", "meeting-status"]
+  .every((id) => stageBanners[1].includes(`id="${id}"`))) {
+  throw new Error("the stage alerts, fallback banners and meeting status must share the stage-banners column");
+}
+const stageBannersRule = styleSource.match(/\.stage-banners \{([^}]*)\}/);
+if (!stageBannersRule || !/flex-direction: column;/.test(stageBannersRule[1]) || !/gap: 8px;/.test(stageBannersRule[1]) ||
+    !/pointer-events: none;/.test(stageBannersRule[1]) ||
+    !/\.stage-banners > \.meeting-alert,\n\.stage-banners > \.meeting-status \{\n  position: static;/.test(styleSource)) {
+  throw new Error("stage banners must stack in a flex column instead of fixed overlapping offsets");
+}
+if (!stageBannersRule || !/z-index: calc\(var\(--lm-z-popover, 1100\) - 1\);/.test(stageBannersRule[1])) {
+  throw new Error("stage banners must paint under the connection popover");
+}
+// A long toast wraps at the region's cap instead of widening its auto track
+// past the screen edge.
+if (!/\.toast-region \{[^}]*grid-template-columns: minmax\(0, max-content\);[^}]*max-width: min\(420px, calc\(100vw - 32px\)\);/.test(styleSource)) {
+  throw new Error("the toast track must be capped by the toast region width");
+}
+// Tile names wrap at spaces and stop at two lines.
+const tileNameRule = styleSource.match(/\n\.participant-name \{\n([^}]*)\}/);
+if (!tileNameRule || !/-webkit-line-clamp: 2;/.test(tileNameRule[1]) || !/overflow-wrap: break-word;/.test(tileNameRule[1]) ||
+    !/overflow: hidden;/.test(tileNameRule[1]) || /overflow-wrap: anywhere;/.test(tileNameRule[1])) {
+  throw new Error("participant tile names must clamp to two lines without breaking mid-word");
+}
+// On a landscape phone the connection popover scrolls instead of running
+// below the screen.
+const popoverRule = styleSource.match(/\n\.connection-popover \{\n([^}]*)\}/);
+if (!popoverRule || !/max-height: calc\(100dvh - 52px - 84px - 12px\);/.test(popoverRule[1]) ||
+    !/overflow-y: auto;/.test(popoverRule[1])) {
+  throw new Error("the connection popover must cap its height and scroll");
+}
+// The join error is revealed even when the sticky Join button covers it.
+if (!/if \(level === "error"\) status\.scrollIntoView\?\.\(\{ block: "nearest" \}\);/.test(appSource)) {
+  throw new Error("join-form errors must scroll the status line into view");
+}
+// The camera-off avatar is sized by its tile, not the viewport, and a tile too
+// short for the "Camera off" chip drops it.
+if (!/\.participant-video \{ container: tile \/ size; \}/.test(styleSource) ||
+    !/--avatar-size: clamp\(40px, 45cqmin, 132px\);/.test(styleSource) ||
+    !/@container tile \(max-height: 135px\) \{[^@]*\[data-camera="off"\]\[data-connection="connected"\] \.participant-state \{ display: none; \}/.test(styleSource) ||
+    // Only tiles whose chip is hidden may raise the avatar into the chip band.
+    /@container tile \(max-height: 135px\) \{[^@]*\n  \.participant-avatar \{/.test(styleSource) ||
+    !/inset: var\(--avatar-top, 50%\) auto auto 50%;\n  width: var\(--avatar-size\);\n  height: var\(--avatar-size\);/.test(styleSource) ||
+    /clamp\(72px, 13vw, 132px\)/.test(styleSource)) {
+  throw new Error("the camera-off avatar must scale with its tile");
+}
+// Short landscape: the overlay insets stay out of the in-flow desktop rail,
+// and the compact 48/64 rows win over the later 701px+ dock rows.
+const shortLandscapeBlocks = [...styleSource.matchAll(/@media \(max-height: 520px\) and \(orientation: landscape\) \{([^@]*?)\n\}/g)];
+if (shortLandscapeBlocks.length === 0 || shortLandscapeBlocks.some((block) => /meeting-sidebar|sidebar-backdrop/.test(block[1]))) {
+  throw new Error("short-landscape sidebar insets must not apply to the desktop rail");
+}
+if (!styleSource.includes("@media (max-width: 900px) and (max-height: 520px) and (orientation: landscape) {\n  .meeting-sidebar { inset-block-start: 48px; inset-block-end: 64px; }")) {
+  throw new Error("the overlay sidebar must keep its short-landscape insets");
+}
+const dockRows = styleSource.lastIndexOf("@media (min-width: 701px) and (max-width: 900px) {\n  .meeting-shell { grid-template-rows: 52px minmax(0, 1fr) 76px; }");
+const compactRows = styleSource.lastIndexOf("@media (min-width: 701px) and (max-height: 520px) and (orientation: landscape) {\n  .meeting-shell { grid-template-rows: 48px minmax(0, 1fr) 64px; }");
+if (dockRows < 0 || compactRows < dockRows) {
+  throw new Error("landscape phones must get the compact header and bar rows");
+}
+if (!styleSource.includes("@media (min-width: 701px) and (max-width: 900px) and (max-height: 520px) and (orientation: landscape) {\n  .chat-rail { inset-block-start: 48px; inset-block-end: 64px; }")) {
+  throw new Error("the chat overlay must match the compact landscape rows");
 }
 for (const rule of [
   "background: color-mix(in srgb, var(--chip-tone) 12%, var(--lm-surface-2));",

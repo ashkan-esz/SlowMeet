@@ -6,6 +6,9 @@ import (
 	"context"
 	"net/netip"
 	"time"
+
+	stunx "github.com/pion/ice/v4/internal/stun"
+	"github.com/pion/stun/v4"
 )
 
 // Upstream Restart is break-before-make: it clears the selected pair and
@@ -22,18 +25,36 @@ import (
 //   - Conn.Write uses it while no pair is selected;
 //   - non-STUN packets arriving on its local candidate from its remote
 //     address are still accepted;
-//   - STUN on it fails the new credentials and is ignored, as it should be.
+//   - while the restarted session has selected no pair, the remote's Binding
+//     requests on it, which still carry the credentials of the session it was
+//     selected in, are answered with those credentials and change nothing
+//     else (handleLegacyBindingRequest);
+//   - any other STUN on it fails the new credentials and is ignored.
+//
+// The remote keeps checking its old pair. With those checks unanswered a
+// browser gave the pair up about 7 s after the restart and stopped sending,
+// so a restart whose new session found no path (a rotation whose fresh TURN
+// connection could not be set up) took down a call that was working.
+// Answered, the old pair stays usable for the browser. The answers stop when
+// the restarted session selects a pair: a browser whose old pair outranks the
+// new one only leaves it once its checks there fail.
 //
 // Once a new pair is selected the agent stops sending on the legacy pair but
 // keeps receiving on it until the remote has been quiet there for
 // legacyPairDrainTimeout: a browser whose old pair outranks the new one (a
 // direct host pair replaced by a relay) keeps sending on the old pair until
-// its own connectivity timeout, several seconds after the restart. The legacy
-// pair is also released when it has been kept for legacyPairMaxLifetime, when
-// a later Restart replaces it with a newer selected pair, when the agent fails,
-// or when the agent closes. A Restart that comes before the previous one
-// selected a pair keeps the current legacy pair (and its deadline): it is
-// still the only path carrying data.
+// its own connectivity timeout, several seconds after the restart.
+//
+// While the restarted session has selected no pair, the legacy pair is kept
+// for as long as the remote is heard on it (data or checks): it is the only
+// path, and the agent does not fail for a session that finds none while it is
+// there. It is released once the remote has been silent on it for
+// legacyPairMaxLifetime, which for a restart that follows a dead path is
+// legacyPairMaxLifetime after the restart, as before. It is also released
+// when a later Restart replaces it with a newer selected pair, when the agent
+// fails, or when the agent closes. A Restart that comes before the previous
+// one selected a pair keeps the current legacy pair and its credentials: it
+// is still the only path carrying data.
 //
 // The patch assumes no ICE UDP/TCP mux. Restart removes the old ufrag from a
 // mux before the legacy pair is retained, which leaves the legacy pair
@@ -44,12 +65,14 @@ const (
 )
 
 // retainSelectedPairAsLegacy must run on the agent loop, before the selected
-// pair is cleared and the candidates are deleted.
-func (a *Agent) retainSelectedPairAsLegacy() {
+// pair is cleared and the candidates are deleted. username and localPwd are
+// those of the session the selected pair belongs to (the one being replaced).
+func (a *Agent) retainSelectedPairAsLegacy(username, localPwd string) {
 	pair := a.getSelectedPair()
 	if pair == nil {
 		// Restarted again before the previous restart selected a pair: the
-		// current legacy pair, if any, keeps bridging under its own deadline.
+		// current legacy pair, if any, keeps bridging with its own
+		// credentials and release schedule.
 		return
 	}
 	a.releaseLegacyPair()
@@ -57,6 +80,8 @@ func (a *Agent) retainSelectedPairAsLegacy() {
 	a.detachCandidate(a.localCandidates, pair.Local)
 	a.detachCandidate(a.remoteCandidates, pair.Remote)
 	a.legacyPair.Store(pair)
+	a.legacyUsername = username
+	a.legacyLocalPwd = localPwd
 	a.legacyPairDeadline = time.Now().Add(legacyPairMaxLifetime)
 	a.scheduleLegacyPairRelease(legacyPairMaxLifetime)
 }
@@ -94,18 +119,25 @@ func (a *Agent) scheduleLegacyPairRelease(after time.Duration) {
 			if a.legacyPair.Load() != pair {
 				return
 			}
-			// While draining, hold on for as long as the remote still sends
-			// application data on the legacy pair (bounded by the deadline).
 			quietFor := time.Since(pair.Remote.LastReceived())
-			if a.getSelectedPair() != nil && quietFor < legacyPairDrainTimeout &&
-				time.Now().Before(a.legacyPairDeadline) {
+			if a.getSelectedPair() == nil {
+				// The restarted session has no path. The legacy pair stays for
+				// as long as the remote uses it; the drain that follows a later
+				// selection gets a full deadline of its own.
+				if quietFor < legacyPairMaxLifetime {
+					a.legacyPairDeadline = time.Now().Add(legacyPairMaxLifetime)
+					a.scheduleLegacyPairRelease(legacyPairMaxLifetime - quietFor)
+
+					return
+				}
+				a.log.Warnf("Releasing legacy pair %s, silent for %s: the restarted session selected no pair",
+					pair, legacyPairMaxLifetime)
+			} else if quietFor < legacyPairDrainTimeout && time.Now().Before(a.legacyPairDeadline) {
+				// While draining, hold on for as long as the remote still sends
+				// application data on the legacy pair (bounded by the deadline).
 				a.scheduleLegacyPairRelease(legacyPairDrainTimeout - quietFor)
 
 				return
-			}
-			if a.getSelectedPair() == nil {
-				a.log.Warnf("Releasing legacy pair %s after %s: the restarted session selected no pair",
-					pair, legacyPairMaxLifetime)
 			}
 			a.releaseLegacyPair()
 		})
@@ -128,6 +160,8 @@ func (a *Agent) releaseLegacyPair() {
 		return
 	}
 	a.stopLegacyPairReleaseTimer()
+	a.legacyUsername = ""
+	a.legacyLocalPwd = ""
 
 	if err := pair.Local.close(); err != nil {
 		a.log.Warnf("Failed to close legacy local candidate %s: %v", pair.Local, err)
@@ -148,4 +182,44 @@ func (a *Agent) legacyRemoteCandidate(local Candidate, remote netip.AddrPort) Ca
 	}
 
 	return pair.Remote
+}
+
+// handleLegacyBindingRequest (agent loop) answers a Binding request the
+// remote sent on the legacy pair with the credentials of the session the pair
+// was selected in, and reports whether msg was such a request. The remote is
+// only told that the path still works: no pair is created, nominated or
+// selected, and the roles are not looked at. Once the restarted session has
+// selected a pair the legacy pair is on its way out and nothing is answered.
+// That request, and one with any other username, is left to the restarted
+// session, which refuses it as before.
+func (a *Agent) handleLegacyBindingRequest(msg *stun.Message, local Candidate, remote netip.AddrPort) bool {
+	if msg.Type.Class != stun.ClassRequest || a.getSelectedPair() != nil {
+		return false
+	}
+	pair := a.legacyPair.Load()
+	if pair == nil || !pair.Local.Equal(local) || !addrPortEqual(pair.Remote.addrPort(), remote) {
+		return false
+	}
+	if stunx.AssertUsername(msg, a.legacyUsername) != nil {
+		return false
+	}
+	if err := stun.MessageIntegrity([]byte(a.legacyLocalPwd)).Check(msg); err != nil {
+		a.log.Warnf("Discard legacy pair request with broken integrity from (%s), %v", remote, err)
+
+		return true
+	}
+
+	out, err := stun.Build(msg, stun.BindingSuccess,
+		&stun.XORMappedAddress{IP: remote.Addr().Unmap().AsSlice(), Port: int(remote.Port())},
+		stun.NewShortTermIntegrity(a.legacyLocalPwd),
+		stun.Fingerprint)
+	if err != nil {
+		a.log.Warnf("Failed to build the legacy pair binding success: %v", err)
+
+		return true
+	}
+	a.sendSTUN(out, pair.Local, pair.Remote)
+	pair.Remote.seen(false)
+
+	return true
 }

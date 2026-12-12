@@ -621,6 +621,37 @@ filtering — cut in pass 3 under the network-first constraint; GOMAXPROCS
 pinning — cut in pass 3; the 1 Hz `network_state` cadence — client adaptation
 depends on it.
 
+Built-in TURN relay data path (verified against pinned pion/turn v5.1.2).
+SlowMeet's own relay-socket reads are allocation-free, but the library still
+allocates on every relayed packet, inside code SlowMeet cannot reach:
+
+- Relay to client: `packetConnHandler` (`internal/allocation/allocation.go`)
+  builds a new `proto.ChannelData` for each datagram, and `Encode`
+  (`internal/proto/chandata.go`) grows its empty `Raw` and copies the
+  payload into it, about 1.25 KB for a 1200-byte packet.
+- Per-packet `Debugf` calls (`allocation.go` in `packetConnHandler`;
+  `internal/server/server.go` in `HandleRequest` and `handleDataPacket`;
+  `internal/server/turn.go` in `handleChannelData`) build their argument
+  lists at the call site: `len(...)` and `n` are boxed and
+  `req.SrcAddr.String()` is formatted, although SlowMeet's `Debugf` is a
+  no-op (`internal/turnserver/logging.go`).
+- Client to relay over TCP and TLS: `STUNConn.ReadFrom`
+  (`internal/proto/stun_conn.go`) copies each read into a temporary slice and
+  then appends that to its buffer.
+- Client to relay: `FiveTuple.Fingerprint`
+  (`internal/allocation/five_tuple.go`), used for the allocation lookup on
+  every ChannelData packet, calls `IP.To16()`, which allocates for a 4-byte
+  IPv4 address.
+
+Removing them needs a pion/turn fork (a reused per-allocation ChannelData
+buffer, guarded or removed `Debugf` calls, no inner copy in `STUNConn`, a
+non-allocating fingerprint). That would be a second fork to rebase on every
+upgrade, for allocations the seventh pass's numbers suggest cannot move GC
+cadence. Better proposed upstream than carried here. Re-open condition: a soak
+with at least one participant on turn-udp and one on turn-tcp whose alloc
+profile shows pion/turn above ~30% of allocated bytes, or a measurable CPU or
+GC cost on the default 0.75-CPU deployment (`SLOWMEET_CPUS`).
+
 ### Deferred, gated on profile evidence
 
 Ingress packet pooling with refcounted packet lifetime:

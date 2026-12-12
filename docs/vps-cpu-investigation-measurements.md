@@ -130,7 +130,7 @@ than anything in the server does.
 In the five days before the measurements, 86 of the 193 paths that VPS's
 participants connected on were relayed.
 
-### Raw UDP system calls (change 7 of `third_party/README.md`)
+### Raw UDP system calls (change 8 of `third_party/README.md`)
 
 Sending and receiving media datagrams without the scheduler's system call
 bookkeeping keeps the monitor thread asleep between packets. Three

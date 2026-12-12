@@ -4,11 +4,12 @@
 
 `go.mod` replaces `github.com/pion/ice/v4` with this directory. It is the
 upstream v4.4.7 source (non-test Go files, `go.mod`, `go.sum`, `LICENSE`)
-plus `pion-ice.patch`, which makes seven changes and adds their guard tests
+plus `pion-ice.patch`, which makes eight changes and adds their guard tests
 (`legacy_pair_test.go`, `nomination_follow_test.go`,
 `nomination_follow_wire_test.go`, `controlling_failover_test.go`,
 `remote_candidate_budget_test.go`, `duplicate_local_address_test.go`,
-`backup_keepalive_test.go`, `raw_udp_linux_test.go`). No exported API changes.
+`backup_keepalive_test.go`, `controlling_nomination_test.go`,
+`raw_udp_linux_test.go`). No exported API changes.
 
 ### 1. Make-before-break restarts (`legacy_pair.go`)
 
@@ -28,6 +29,28 @@ A restart issued before the previous one selected a pair keeps the current
 legacy pair. The legacy pair is released when the agent fails or closes; a
 legacy relay candidate is then closed in full, so its TURN client goes too.
 
+A restarted session may find no path at all: a rotation's fresh TURN
+connection can fail while the old one is fine. The legacy pair then stays the
+call's path for as long as the browser uses it:
+
+- the browser keeps checking its old pair with the old session's
+  credentials. While the restarted session has selected no pair, those
+  Binding requests are answered with the old credentials. Unanswered, Chrome
+  gave the pair up 7 s after the restart and stopped sending, and the legacy
+  pair was released at 10 s. Once a pair is selected the answers stop, as
+  before: a browser whose old pair outranks the new one (a direct pair
+  replaced by a relay, or a relay candidate of a TURN server that was first
+  in a longer list) only leaves it when its checks there fail;
+- the legacy pair is released when the browser has been silent on it for
+  10 s, not 10 s after the restart;
+- the agent does not fail from "checking" while it holds a legacy pair.
+
+Measured with real Chromium on a rotating TURN/TCP call whose TURN server
+refused every new connection for 30 s: before, the participant's media
+stopped 7 s after the next rotation and came back only with a rejoin after
+the server recovered (15 s without media); now there is no gap, and rotations
+resume when the server does.
+
 ### Make-before-break limits
 
 - **No ICE mux.** `Restart` removes the old ufrag from a UDP/TCP mux before
@@ -37,9 +60,10 @@ legacy relay candidate is then closed in full, so its TURN client goes too.
   `releaseLegacyPair`, plus a mux variant of the guard tests.
 - **Ports.** Without a mux each restart holds the legacy pair's UDP port until
   the legacy pair is released (from 500 ms after the new pair is selected, at
-  most 10 s after the restart), so a participant on a rotating method can use
-  two ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range
-  for that.
+  most 10 s after the restart; without a new pair, until the browser has been
+  silent on it for 10 s), so a participant on a rotating method can use two
+  ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range for
+  that.
 
 ### 2. Following the browser's nomination (`nomination_follow.go`)
 
@@ -103,7 +127,22 @@ browser still uses (a check or data from it within that window):
   left once per keepalive and moves back once that pair has answered every
   check for two consent windows (8 s), so a path that came back, or whose
   keepalive answers were only lost for a moment, is used again without
-  flapping on one that answers intermittently.
+  flapping on one that answers intermittently;
+- a pair the initial checks gave up on is not lost for good. Before a pair is
+  selected pion marks a pair Failed after 8 unanswered checks (about 1.6 s),
+  for example the direct pairs of a restart that runs while the direct path
+  is down and the relay pair takes longer than that to be selected. Upstream
+  nothing takes a pair out of Failed while controlling, so failover, failback
+  and the backup keepalive (change 6) skipped it for the rest of that ICE
+  generation even while the browser used it again. The patch puts a Failed
+  pair back in Waiting when the browser checks it (RFC 8445 §7.3.1.4). It
+  sends no triggered check for that: the failover's own nominating check is
+  that check, within the pacing above, and the pair is still selected only
+  once it answers. A revived pair on the other kind of path than the selected
+  one is also eligible again for the backup keepalive (change 6), whose plain
+  check may be the one answered first; the switch then follows that answer
+  and the USE-CANDIDATE goes out right after it. Failback still covers only a pair a failover left, so this
+  does not move a controlling agent back to a direct pair that recovered.
 
 Measured with real Chromium (`make test-controlling-failover-e2e`, direct
 UDP path cut): the downlink and uplink were on the relay 2.5-3.5 s later,
@@ -172,14 +211,97 @@ a minute into a call on the direct path its relay connection was gone,
 although its TURN allocation was still there. When the direct path then died
 there was nothing for changes 2 and 3 to switch to: the e2e test measured
 11-17 s until the app's recovery restart. The patch sends one plain check (no
-USE-CANDIDATE) every 10 s on the highest-priority pair on the other kind of
-path than the selected one (relayed while on a direct pair, direct while on a
-relay), and at once when such a pair first appears. The browser's
-connection keeps receiving, so it is kept and its TURN permission stays
-refreshed, and the answer keeps the pair's consent fresh. One STUN check per
-10 s per participant; lite agents send none.
+USE-CANDIDATE) every 10 s on the best pair of every path other than the
+selected pair's, and at once when such a pair first appears if the budget
+below allows (otherwise within 10 s). A path
+is the direct one or one relay connection, told apart by the relay
+candidate's address and port: a browser given TURN over UDP, TCP and TLS has
+three relay candidates, all UDP addresses on the TURN server, and keeping
+only the best of them (libwebrtc ranks TURN/UDP highest) left nothing to
+switch to when all of the client's UDP failed, taking the direct path and
+the TURN/UDP connection down together. The type preference in the relay
+candidate's priority is not used to tell them apart, because its values are
+libwebrtc's. The browser's connections keep receiving, so they are kept and
+their TURN permissions stay refreshed, and the answers keep the pairs'
+consent fresh.
 
-### 7. UDP sends and receives outside the scheduler's bookkeeping (`raw_udp_linux.go`)
+The best pair of a path is the highest-priority one with evidence that it
+works (it answered a check, or the browser still sends on it); a pair that
+never answered is checked only when its path has nothing better. By priority
+alone the browser's private host address (192.168.x.y), which outranks its
+server-reflexive one, was checked for the whole call while its real direct
+connection was dropped: pion marks a pair failed only during the checks
+before a selection. A pair whose backup check goes unanswered for a consent
+window (4 s) is passed over, ranked below every other pair, until 10 s and a
+window after that check, so the next pair of its path gets a check; then it
+is tried again. The pass-over outlasts the budget slot the dead pair's own
+check holds: when it ended after one more window, three kept paths filled
+the budget until then and the path's turn went straight back to the dead
+pair, so the working pair behind it was never checked. With three paths
+kept, a pair that answered once and then died and the working pair behind
+it now take turns, each checked every 20 s, inside Chromium's 30 s. A pair
+alone on its path keeps its 10 s checks while passed over.
+
+At most three paths are kept alive, the best ones, and at most three STUN
+checks go out per 10 s per participant (a pair that takes another's turn on
+its path, or a path that pushes another out of the best three, waits for
+that budget, at most 10 s); lite agents send none.
+
+### 7. Moving on from an unanswered nomination (`controlling_nomination.go`)
+
+Upstream a controlling agent with no selected pair nominates the best pair
+that has answered a check, and from then on only re-sends USE-CANDIDATE on
+that one pair, every check interval, until it answers. It never gives the
+nomination up and checks no other pair meanwhile. That is the SFU's agent
+after every relay rotation but the first and in about half of the direct
+calls (change 3), and with the acceptance waits of
+`internal/webrtc/ice_acceptance.go` a direct pair is nominated right after
+its first answer. When the direct path died in that moment (a path that
+polices STUN on UDP, where a fresh flow works briefly, as `web/js/app.js`
+describes), nothing was ever selected: the relay pair, still Waiting or
+trickled later, got no checks, and the failover of change 3 acts only on a
+selected pair. The downlink had no path until the agent failed from
+checking, 30 s later, while the browser, whose own checks were answered,
+reported connected and did not restart. On a rotating relay call the next
+rotation ended it; on a direct call nothing did.
+
+The patch changes only the time before a pair is selected:
+
+- while a nomination is pending the agent keeps checking the other pairs as
+  before the nomination (`pingAllCandidates`, the same checks and limits), so
+  a pair still Waiting or added later can answer and be nominated next;
+- a nominated pair that has answered nothing for as long as those checks
+  give an unanswered pair (`(maxBindingRequests+1)` check intervals, about
+  1.6 s with the defaults), counted from its first USE-CANDIDATE or from a
+  later answer to an earlier check, is marked Failed and its nomination
+  dropped. The same tick then nominates the best pair that has answered, if
+  its acceptance wait is over, or else keeps checking. A browser
+  check on the given-up pair puts it back in Waiting (change 3), so it is
+  checked again and can be nominated again once it answers.
+
+Once a pair is selected nothing changes, and `Restart` starts a fresh
+nomination as before.
+
+### Pairs replaced by a signaled candidate (changes 2, 3 and 6)
+
+With mDNS off, the browser's direct address often reaches the SFU first as a
+peer-reflexive candidate (from its check) and only later as a signaled
+server-reflexive one; after a network change the trickle can be seconds late,
+as the WebSocket reconnects too. Upstream then replaces every pair on the
+peer-reflexive candidate with a new pair object (RFC 8838 §11.4) and updates
+only its own holders of the old one. The patch's state held pairs too: the
+pair a failover left, the pair whose nominating check is in flight and the
+pairs being passed over (change 3), a remembered nomination (change 2) and
+the backup checks (change 6). Still holding the removed pair, the failback
+checked a candidate no longer in the checklist, whose answers were credited
+to the replacement, so it never moved back to the direct path; a remembered
+nomination verified the removed pair, so its switch was lost; and the backup
+keepalive took the replacement for a new pair. `replaceRemoteInPairs` now
+also calls `retargetPatchPairHolders`, which moves each of these to the
+replacement, keeping their times. The remembered nomination's timer reads
+the pairs from the state when it fires rather than capturing them.
+
+### 8. UDP sends and receives outside the scheduler's bookkeeping (`raw_udp_linux.go`)
 
 Upstream reads and writes a candidate's socket through `net.UDPConn`, whose
 `sendto` and `recvmsg` go through `syscall.Syscall6`. That marks the Go
@@ -225,15 +347,28 @@ the monitor thread is woken as before.
   `pion-ice/nomination_follow_wire_test.go`,
   `pion-ice/controlling_failover_test.go` and
   `pion-ice/backup_keepalive_test.go` (part of the patch) cover the backup
-  keepalive (pair choice, rate, no nomination, a pair that appears later), a
+  keepalive (pair choice, every relay connection of a browser given TURN
+  over UDP, TCP and TLS, the cap of three paths, rate, no nomination, a pair
+  that appears later, a pair that never answered next to one that did,
+  passing over a pair that stops answering, also with the budget full of
+  three paths, the schedule of a pair replaced
+  by a signaled candidate), a
   restart during a restart, inbound data on the legacy pair before any was
   cached, the drain, the release on close and on failure, the controlling
   failover (consent needed on both sides, the selected pair's grace period, a
   recovered whole-link stall, failback after the hold time, passing over a
   pair that does not answer, rate of checks, no flapping, media-only,
-  single-check and peer-reflexive triggers, Restart during a check), and
-  following, verifying, remembering and not flapping between nominations, the
-  last against a fake browser on real sockets whose paths are cut.
+  single-check and peer-reflexive triggers, Restart during a check, failback
+  to a peer-reflexive pair replaced by a signaled candidate, a pair that went
+  Failed in the initial checks and is used by the browser again, with and
+  without its own answer), and following, verifying, remembering (also across
+  such a replacement) and not flapping between nominations, the last against
+  a fake browser on real sockets whose paths are cut.
+- `pion-ice/controlling_nomination_test.go` (part of the patch) covers a
+  nomination that goes unanswered before any pair is selected: it stands
+  within the timeout, is given up after it and the next pair is nominated
+  and selected, also against the fake browser on real sockets with its own
+  ticker; and a pair added while a nomination is pending is checked.
 - `pion-ice/remote_candidate_budget_test.go` (part of the patch) covers the
   signaled and peer-reflexive limits, repeated candidates, the fresh
   budget after a restart that keeps a legacy pair, and that refused remote
@@ -249,8 +384,8 @@ the monitor thread is woken as before.
   and a later call on a closed socket, read deadlines, the same errors for
   destinations and sizes the socket refuses, concurrent senders, no
   allocation per datagram, and the off switch.
-- `make test` runs all eight guard files (`-run
-  'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive|RawUDP'`).
+- `make test` runs all nine guard files (`-run
+  'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive|ControllingNomination|RawUDP'`).
   `make test-pion-ice-patch` runs them together with upstream's own test
   suite, taken from the Go module cache, against the patched tree (about two
   minutes with the race detector).
@@ -282,18 +417,20 @@ the monitor thread is woken as before.
    resolve any rejects (the `Agent` fields and the loop teardown in
    `NewAgent`, `updateConnectionState`, `handleRoleConflict`'s log line,
    `Restart`, `setSelectedPair`, `validateNonSTUNTraffic`,
-   `addRemoteCandidate`, `shouldAcceptRemoteCandidate` in `agent.go`; the
+   `addRemoteCandidate`, `shouldAcceptRemoteCandidate`,
+   `replaceRemoteInPairs` and the new `retargetPatchPairHolders` after
+   `retargetKnownPairHolders` in `agent.go`; the
    controlled selector's `shouldSwitchSelectedPair` and
-   `HandleSuccessResponse`, and the controlling selector's
+   `HandleSuccessResponse`, and the controlling selector's fields, `Start`,
    `ContactCandidates`, `HandleBindingRequest` and `HandleSuccessResponse`,
    and the controlled selector's `ContactCandidates`, in `selection.go`;
    `Conn.Write` in `transport.go`; `localInterfaces` in `net.go`;
    `udpAddrPortReaderWriter` and `asAddrPortReaderWriter` in `addr.go`; the
    read in `newECNPacketReader` in `ecn_unix.go`;
    `legacy_pair.go`, `nomination_follow.go`, `controlling_failover.go`,
-   `remote_candidate_budget.go`, `backup_keepalive.go`, `raw_udp_linux.go`,
-   `raw_udp_other.go`, their tests and `duplicate_local_address_test.go` are
-   new files).
+   `remote_candidate_budget.go`, `backup_keepalive.go`,
+   `controlling_nomination.go`, `raw_udp_linux.go`, `raw_udp_other.go`, their
+   tests and `duplicate_local_address_test.go` are new files).
 3. Regenerate `pion-ice.patch` from a pristine copy
    (`diff -ruN a b > pion-ice.patch`), update the version in the heading
    above (`make test-pion-ice-patch` reads it), then run
@@ -303,9 +440,10 @@ the monitor thread is woken as before.
 
 If upstream gains make-before-break restarts, consent-based nomination
 following, failover while controlling, a remote candidate limit, one socket
-per local address or backup-pair keepalives, drop the matching part of the
-patch and keep its tests (and the `internal/webrtc` tests). Change 7 is a
-cost measure with no upstream counterpart: before dropping it, compare a call
-with `MEDIA_RAW_SYSCALLS=0` and without on a one-CPU host. Once upstream
-gains the other six and change 7 is no longer wanted, drop the replace and
-this directory.
+per local address, backup-pair keepalives or a controlling agent that moves
+on from an unanswered nomination, drop the matching part of the patch and
+keep its tests (and the `internal/webrtc` tests). Change 8 is a cost measure
+with no upstream counterpart: before dropping it, compare a call with
+`MEDIA_RAW_SYSCALLS=0` and without on a one-CPU host. Once upstream gains the
+other seven and change 8 is no longer wanted, drop the replace and this
+directory.

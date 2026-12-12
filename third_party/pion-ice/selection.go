@@ -29,12 +29,14 @@ type controllingSelector struct {
 	startTime     time.Time
 	agent         *Agent
 	nominatedPair *CandidatePair
+	nominatedAt   time.Time // SlowMeet patch: see controlling_nomination.go
 	log           logging.LeveledLogger
 }
 
 func (s *controllingSelector) Start() {
 	s.startTime = time.Now()
 	s.nominatedPair = nil
+	s.nominatedAt = time.Time{} // SlowMeet patch
 }
 
 func (s *controllingSelector) isNominatable(c Candidate) bool {
@@ -55,6 +57,7 @@ func (s *controllingSelector) isNominatable(c Candidate) bool {
 }
 
 func (s *controllingSelector) ContactCandidates() {
+	s.dropUnansweredNomination() // SlowMeet patch: see controlling_nomination.go
 	switch {
 	case s.agent.getSelectedPair() != nil:
 		if s.agent.validateSelectedPair() {
@@ -74,12 +77,17 @@ func (s *controllingSelector) ContactCandidates() {
 		}
 	case s.nominatedPair != nil:
 		s.nominatePair(s.nominatedPair)
+		// SlowMeet patch: the other pairs keep being checked while the
+		// nomination is unanswered, so there is a pair to nominate next if it
+		// never is. See controlling_nomination.go.
+		s.agent.pingAllCandidates()
 	default:
 		p := s.agent.getBestValidCandidatePair()
 		if p != nil && s.isNominatable(p.Local) && s.isNominatable(p.Remote) {
 			s.log.Tracef("Nominatable pair found, nominating (%s, %s)", p.Local, p.Remote)
 			p.nominated = true
 			s.nominatedPair = p
+			s.nominatedAt = time.Now() // SlowMeet patch
 			s.nominatePair(p)
 
 			return
@@ -128,6 +136,17 @@ func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local,
 		return
 	}
 	pair.UpdateRequestReceived()
+	// SlowMeet patch: a check from the remote on a Failed pair puts it back
+	// in Waiting (RFC 8445 §7.3.1.4), as the 487 path in agent.go does.
+	// Upstream nothing else revives a pair while controlling, so a pair that
+	// failed during a restart's initial checks stayed out of failover and
+	// the backup keepalive for the whole ICE generation, even while the
+	// remote kept using it. No triggered check here: see
+	// controlling_failover.go.
+	if pair.state == CandidatePairStateFailed {
+		pair.state = CandidatePairStateWaiting
+		pair.bindingRequestCount = 0
+	}
 	s.maybeFailover() // SlowMeet patch: see controlling_failover.go
 
 	if pair.state == CandidatePairStateSucceeded && s.nominatedPair == nil && s.agent.getSelectedPair() == nil {
@@ -141,6 +160,7 @@ func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local,
 				pair.Remote,
 			)
 			s.nominatedPair = pair
+			s.nominatedAt = time.Now() // SlowMeet patch
 			s.nominatePair(pair)
 		}
 	}

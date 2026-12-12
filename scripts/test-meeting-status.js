@@ -49,6 +49,29 @@ router.clear();
 assert.equal(joinStatus.textContent, "pre-join note", "clear should not rewrite the join form");
 assert.equal(meetingStatus.hidden, true, "clear should hide the banner mid-meeting");
 
+// A join-form failure carries level "error" for styling; the next neutral
+// message (progress text) drops it.
+{
+  const levelJoinStatus = { textContent: "", dataset: {} };
+  const levelRouter = createMeetingStatusRouter({ joinStatus: levelJoinStatus, isInMeeting: () => false });
+  levelRouter.show("That connection method is unavailable.", { level: "error" });
+  assert.equal(levelJoinStatus.dataset.level, "error", "a join failure should be marked as an error");
+  levelRouter.show("Joining meeting…");
+  assert.equal(levelJoinStatus.dataset.level, undefined, "progress text should not keep the error level");
+}
+
+// On phones the sticky Join button covers the status line below it, so a
+// join failure scrolls into view; progress text does not move the page.
+{
+  const scrolls = [];
+  const scrollJoinStatus = { textContent: "", dataset: {}, scrollIntoView: (options) => scrolls.push(options) };
+  const scrollRouter = createMeetingStatusRouter({ joinStatus: scrollJoinStatus, isInMeeting: () => false });
+  scrollRouter.show("Joining meeting…");
+  assert.equal(scrolls.length, 0, "progress text should not scroll the join form");
+  scrollRouter.show("This room is full.", { level: "error" });
+  assert.deepEqual(scrolls, [{ block: "nearest" }], "a join failure should scroll into view");
+}
+
 // A confirmation shown with a duration dismisses itself; the banner has no
 // close control, so without this it would stay up for the rest of the call.
 function createTimedRouter(inMeeting = () => true) {

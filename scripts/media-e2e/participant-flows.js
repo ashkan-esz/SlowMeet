@@ -659,7 +659,22 @@ const scenarios = [
       const moreButton = page.getByRole("button", { name: "Open more meeting controls", exact: true });
       await moreButton.focus();
       await page.keyboard.press("Enter");
-      const sidebar = page.getByRole("dialog", { name: "Meeting controls", exact: true });
+      // Beside the toolbar the sidebar is a region, and Tab walks on out of it
+      // to Mic and Leave.
+      const sidebarRegion = page.getByRole("complementary", { name: "Settings", exact: true });
+      await sidebarRegion.waitFor({ state: "visible" });
+      await sidebarRegion.evaluate((element) => {
+        const focusable = [...element.querySelectorAll("button, select, input, summary, textarea, [tabindex]")]
+          .filter((item) => !item.disabled && item.tabIndex >= 0 && item.offsetParent !== null && item.checkVisibility());
+        focusable.at(-1).focus();
+      });
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.querySelector("#meeting-sidebar").contains(document.activeElement)), false,
+        "the desktop sidebar must not trap Tab");
+      // Where it covers the stage (900 px and narrower) it is a modal dialog.
+      const desktopViewport = page.viewportSize();
+      await page.setViewportSize({ width: 800, height: desktopViewport.height });
+      const sidebar = page.getByRole("dialog", { name: "Settings", exact: true });
       await sidebar.waitFor({ state: "visible" });
       const focusOrder = await sidebar.evaluate((element) => [...element.querySelectorAll(
         "button, select, input, summary, textarea, [tabindex]"
@@ -681,9 +696,10 @@ const scenarios = [
       await page.keyboard.press("Escape");
       await page.waitForFunction(() => document.querySelector("#meeting-sidebar")?.getAttribute("aria-hidden") === "true");
       assert.equal(await page.evaluate(() => document.activeElement?.id), "more");
+      await page.setViewportSize(desktopViewport);
 
       await page.keyboard.press("c");
-      const chat = page.getByRole("dialog", { name: "Meeting chat", exact: true });
+      const chat = page.getByRole("complementary", { name: "Meeting chat", exact: true });
       await chat.waitFor({ state: "visible" });
       await page.waitForFunction(() => document.activeElement?.id === "chat-input", null, { timeout: 3000 });
       assert.equal(await page.evaluate(() => document.activeElement?.id), "chat-input");

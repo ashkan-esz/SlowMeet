@@ -48,7 +48,7 @@ The working tree also contained unrelated untracked `.zcode/` and `docs/project-
    cannot avoid without delaying packets. The Go scheduler's part of it (the
    monitor thread woken for almost every packet) was removed by sending and
    receiving media datagrams with raw system calls (`third_party/README.md`,
-   change 7): about two thirds fewer context switches, 20% less CPU on a
+   change 8): about two thirds fewer context switches, 20% less CPU on a
    bare-metal core and roughly a tenth less on that VPS. The LXC host of the
    November measurements has not been measured again.
 

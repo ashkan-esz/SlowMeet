@@ -2743,8 +2743,9 @@ async function testUnavailableMicrophone(browser, baseURL, contexts, traceContex
   const context = await createFailureTrackedContext(browser, baseURL, contexts, traceContexts);
   await context.addInitScript(() => {
     const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.slowMeetE2EMicrophoneMissing = true;
     navigator.mediaDevices.getUserMedia = (constraints) => {
-      if (constraints?.audio) {
+      if (constraints?.audio && window.slowMeetE2EMicrophoneMissing) {
         return Promise.reject(new DOMException("Requested microphone is unavailable", "NotFoundError"));
       }
       return original(constraints);
@@ -2754,11 +2755,20 @@ async function testUnavailableMicrophone(browser, baseURL, contexts, traceContex
   try {
     const page = await joinMeeting(context, "No microphone", baseURL);
     await waitForPeerConnection(page);
-    await page.waitForFunction(() => document.querySelector("#mic")?.disabled === true);
-    // The accessible label composes the visible "Mic" prefix with the status.
-    assert.ok((await page.locator("#mic").getAttribute("aria-label")).includes("Microphone unavailable"),
-      "the microphone control should report its unavailability");
-    console.log("[pass] unavailable microphone: meeting joined and microphone control is disabled");
+    await page.waitForFunction(() => /Microphone unavailable/.test(document.querySelector("#mic")?.getAttribute("aria-label") || ""));
+    // The Mic button stays usable: it retries the capture.
+    assert.equal(await page.locator("#mic").isDisabled(), false,
+      "the microphone control should stay usable to retry the capture");
+    assert.equal(await page.locator("#mic").getAttribute("aria-pressed"), "false");
+    assert.match(await page.locator("#meeting-status").textContent(), /No microphone found\. Connect one, then select Mic to try again\./,
+      "the in-call message should point at the Mic button, not give pre-join advice");
+    await page.evaluate(() => { window.slowMeetE2EMicrophoneMissing = false; });
+    await page.locator("#mic").click();
+    await page.waitForFunction(() => document.querySelector("#mic")?.getAttribute("aria-pressed") === "true",
+      null, { timeout: 15000 });
+    assert.equal(await page.locator("#meeting-status").isVisible(), false,
+      "the microphone message should clear once a capture works");
+    console.log("[pass] unavailable microphone: meeting joined and the Mic button retries the capture");
     passed = true;
   } finally {
     if (passed) await closeSuccessfulDiagnosticContext(context, contexts, traceContexts);

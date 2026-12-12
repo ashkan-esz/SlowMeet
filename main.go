@@ -16,6 +16,7 @@ import (
 	"SlowMeet/internal/config"
 	"SlowMeet/internal/httpserver"
 	"SlowMeet/internal/turnserver"
+	"SlowMeet/internal/udpbuf"
 	"SlowMeet/internal/webrtc"
 )
 
@@ -73,6 +74,13 @@ func run() error {
 		// prefers AES-CTR + HMAC-SHA1, the cheapest profile in software.
 		logger.Warn("aes_hardware_missing",
 			"effect", "media encryption runs in software and costs several times more CPU per packet")
+	}
+	// Every peer's ICE sockets ask for the same buffer and the kernel caps it
+	// the same way, so one probe at startup tells what they all get.
+	if size, err := webrtc.ICEUDPReadBuffer(); err != nil {
+		logger.Warn("ice_udp_read_buffer_unknown", "error", err)
+	} else {
+		logger.Info("ice_udp_read_buffer", "requested", udpbuf.ReadBuffer, "reported", size)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -178,6 +178,60 @@ func followTestAnswer(t *testing.T, peer net.PacketConn, req *stun.Message, to n
 	}
 }
 
+// followTestPrflx adds the browser's direct address as the agent first
+// learns it, from a check (a peer-reflexive remote candidate, on its own
+// socket, with a succeeded pair from the setup's local candidate). It also
+// returns a server-reflexive candidate with the same address, as the browser
+// signals it later; adding that replaces the pair (RFC 8838 §11.4).
+func followTestPrflx(t *testing.T, setup *followTestSetup) (*CandidatePair, net.PacketConn, Candidate) {
+	t.Helper()
+	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	port := peer.LocalAddr().(*net.UDPAddr).Port //nolint:forcetypeassert
+	prflx, err := NewCandidatePeerReflexive(&CandidatePeerReflexiveConfig{
+		Network: "udp", Address: "127.0.0.1", Port: port, Component: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srflx, err := NewCandidateServerReflexive(&CandidateServerReflexiveConfig{
+		Network: "udp", Address: "127.0.0.1", Port: port, Component: 1, RelAddr: "192.168.1.2", RelPort: port,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pair *CandidatePair
+	legacyTestOnLoop(t, setup.agent, func() {
+		setup.agent.remoteCandidates[NetworkTypeUDP4] = append(setup.agent.remoteCandidates[NetworkTypeUDP4], prflx)
+		pair = setup.agent.addPair(setup.local, prflx)
+		pair.state = CandidatePairStateSucceeded
+		pair.UpdateRoundTripTime(time.Millisecond)
+	})
+
+	return pair, peer, srflx
+}
+
+// followTestReplace signals srflx, which replaces the peer-reflexive pair
+// old, and returns the replacement pair.
+func followTestReplace(t *testing.T, setup *followTestSetup, old *CandidatePair, srflx Candidate) *CandidatePair {
+	t.Helper()
+	var accepted bool
+	var replacement *CandidatePair
+	legacyTestOnLoop(t, setup.agent, func() {
+		accepted = setup.agent.addRemoteCandidate(srflx)
+		replacement = setup.agent.findPair(setup.local, srflx)
+	})
+	if !accepted || replacement == nil || replacement == old || replacement.id != old.id {
+		t.Fatalf("precondition: signaling the address did not replace the peer-reflexive pair "+
+			"(accepted %v, pair %v)", accepted, replacement)
+	}
+
+	return replacement
+}
+
 // followTestVerify expects the agent's triggered check on peer and answers it.
 func followTestVerify(t *testing.T, peer net.PacketConn) {
 	t.Helper()
@@ -322,5 +376,40 @@ func TestFollowNominationLiteAgentSendsNoCheck(t *testing.T) {
 	}
 	if got := setup.selected(); got != setup.direct {
 		t.Fatalf("lite agent moved to a lower-priority pair %v", got)
+	}
+}
+
+// A lower-priority nomination remembered while the selected pair answers is
+// on the browser's peer-reflexive pair, and the browser then signals that
+// address, which replaces the pair. When the selected pair's consent runs
+// out, the replacement is verified and followed. Before, the retry verified
+// the removed pair, so its answer (credited to the replacement) followed
+// nothing.
+func TestFollowNominationRememberedAcrossPeerReflexiveReplacement(t *testing.T) {
+	log := &budgetTestLog{}
+	keepalive := 100 * time.Millisecond
+	setup := newFollowTestSetup(t, &AgentConfig{KeepaliveInterval: &keepalive, LoggerFactory: log})
+	prflx, peer, srflx := followTestPrflx(t, setup)
+	followTestAge(setup.direct, 0) // the selected pair still answers
+	setup.nominate(t, prflx.Remote)
+	var remembered bool
+	legacyTestOnLoop(t, setup.agent, func() { remembered = setup.agent.nominationFollow.pending != nil })
+	if got := setup.selected(); got != setup.direct || !remembered {
+		t.Fatalf("precondition: selected %v, nomination remembered %v; want the direct pair kept and the "+
+			"nomination remembered", got, remembered)
+	}
+
+	replacement := followTestReplace(t, setup, prflx, srflx)
+	// The selected pair's consent runs out 2*keepalive after its last answer.
+	req, from := followTestReadCheck(peer, time.Second)
+	if req == nil {
+		t.Fatal("the remembered nomination was not verified once the selected pair stopped answering")
+	}
+	followTestAnswer(t, peer, req, from)
+	if !setup.waitSelected(replacement) {
+		t.Fatalf("selected %v, want the replacement of the nominated pair", setup.selected())
+	}
+	if n := log.count("warn", "Failed to find pair"); n != 0 {
+		t.Fatalf("%d checks or answers on the removed peer-reflexive candidate", n)
 	}
 }
