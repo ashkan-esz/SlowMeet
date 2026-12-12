@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"SlowMeet/internal/config"
 	"SlowMeet/internal/meeting"
@@ -510,7 +511,22 @@ func loadStaticAssets(appName string) *staticAssets {
 	return assets
 }
 
+// appInitial is the meeting header's mark: the app name's first letter or
+// digit, upper-cased.
+func appInitial(appName string) string {
+	for _, r := range appName {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return string(unicode.ToUpper(r))
+		}
+	}
+	return ""
+}
+
 func buildStaticAssets(appName string) *staticAssets {
+	branding := strings.NewReplacer(
+		"{{APP_NAME}}", html.EscapeString(appName),
+		"{{APP_INITIAL}}", html.EscapeString(appInitial(appName)),
+	)
 	etags := make(map[string]string)
 	brandedHTML := make(map[string][]byte)
 	// precompressed holds level-9 gzip variants built once at startup: cold
@@ -531,7 +547,7 @@ func buildStaticAssets(appName string) *staticAssets {
 			return err
 		}
 		if strings.HasSuffix(name, ".html") {
-			contents = []byte(strings.ReplaceAll(string(contents), "{{APP_NAME}}", html.EscapeString(appName)))
+			contents = []byte(branding.Replace(string(contents)))
 			brandedHTML["/"+name] = contents
 			if name == "index.html" {
 				brandedHTML["/"] = contents

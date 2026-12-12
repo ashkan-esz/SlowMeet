@@ -1927,6 +1927,13 @@ button.control-button[aria-disabled="true"] { color: var(--lm-text-subtle); back
 
 @media (hover: none), (pointer: coarse) {
   .participant-menu-trigger { opacity: .88; }
+  /* The always-visible trigger keeps its 44px hit area but draws a smaller
+     disc, and the quality dot moves below it instead of hiding underneath. */
+  .participant-menu-trigger:not([aria-expanded="true"]):not(:focus-visible) {
+    background: radial-gradient(circle, rgba(13, 16, 20, .72) 0 15px, transparent 16px);
+    border-color: transparent;
+  }
+  .participant-quality { inset-block-start: 54px; inset-inline-end: 26px; }
 }
 
 @media (max-width: 900px) {
@@ -2390,7 +2397,6 @@ body { overflow-x: hidden; }
 .connection:focus-visible { outline: 2px solid var(--lm-focus, var(--focus)); outline-offset: 2px; }
 .network-chip__copy { display: grid; min-width: 0; gap: 1px; line-height: 1.1; }
 .network-chip__copy small { color: currentColor; font-size: 10px; font-weight: 600; opacity: .72; white-space: nowrap; }
-.participant-tile.is-poor-connection { border: 2px solid var(--lm-danger, var(--danger)) !important; box-shadow: 0 0 0 2px rgba(239,101,109,.22); }
 .chat-rail .rail-header { padding-inline: 20px; }
 @media (max-width: 500px) {
   .chat-rail .rail-header { padding-inline: 16px; padding-block-start: 16px; }
@@ -2936,19 +2942,32 @@ body { overflow-x: hidden; }
   .layout-filmstrip { scroll-behavior: auto; }
 }
 
-/* Keep the speaking frame inside clipped grid and filmstrip viewports. */
+/* Keep the speaking frame inside clipped grid and filmstrip viewports. The
+   frame is an overlay, not a border, so toggling it never resizes the video. */
 .meeting-layout-host[data-layout-mode="grid"] > .participant-grid > .participant-tile.is-speaking {
-  box-sizing: border-box;
   outline: 0;
-  border: 2px solid var(--lm-accent);
   box-shadow: none;
 }
 .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-main > .participant-tile.is-speaking,
 .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-filmstrip > .participant-tile.is-speaking {
-  box-sizing: border-box;
   outline: 0;
-  border: 2px solid var(--lm-accent);
   box-shadow: none;
+}
+.participant-tile.is-speaking::after,
+.participant-tile.is-poor-connection::after {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border: 2px solid var(--lm-accent);
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+}
+.participant-tile.is-poor-connection::after { border-color: var(--lm-danger, var(--danger)); }
+/* A poor connection must not hide who is talking: keep the accent ring outside, the danger ring inside. */
+.participant-tile.is-speaking.is-poor-connection::after {
+  border-color: var(--lm-accent);
+  box-shadow: inset 0 0 0 2px var(--lm-danger, var(--danger));
 }
 .meeting-layout-host[data-layout-mode="grid"] > .participant-grid > .participant-tile.is-speaking:focus-visible,
 .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-main > .participant-tile.is-speaking:focus-visible,
@@ -5159,6 +5178,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   inset-inline-start: 64px;
   max-width: calc(100% - 128px);
 }
+#meeting-layout-host .participant-tile.has-raised-hand > .participant-reaction { inset-inline-start: 64px; }
 
 /* People list: a raised hand stands out instead of trailing as grey text. */
 .people-list__item.is-hand-raised .people-list__state {

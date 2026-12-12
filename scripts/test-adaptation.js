@@ -1139,6 +1139,18 @@ for (const [width, height] of [[390, 844], [780, 493], [1440, 900]]) {
     throw new Error(`three participants should use a balanced 2x2 layout at ${width}x${height}`);
   }
 }
+// On a wide, short stage 2x2 halves the tiles; one row of three is much larger.
+const wideShortThree = chooseParticipantLayout({
+  width: 812, height: 247, count: 3, preferredColumns: 2, minTileWidth: 180, minTileHeight: 82
+});
+if (wideShortThree.columns !== 3 || wideShortThree.rows !== 1 || wideShortThree.tileWidth < 250) {
+  throw new Error("three participants should use one row when it gives clearly larger tiles than 2x2");
+}
+// One row only slightly larger (about 1.2x the tile area) keeps the balanced 2x2.
+const slightlyWideThree = chooseParticipantLayout({ width: 1100, height: 380, count: 3 });
+if (slightlyWideThree.columns !== 2 || slightlyWideThree.rows !== 2) {
+  throw new Error("three participants should keep 2x2 unless one row is clearly larger");
+}
 const tooNarrowForThree = chooseParticipantLayout({ width: 120, height: 600, count: 3, minTileWidth: 144 });
 if (tooNarrowForThree.columns !== 1 || tooNarrowForThree.rows !== 3) {
   throw new Error("three participants should fall back to one column when two tiles are too narrow");
