@@ -96,9 +96,10 @@
 
   // Choosing in the new control does what choosing in the select did: the
   // value changes and input and change events bubble from the select.
-  function choose(select, index) {
+  // With again, the option already chosen reports the events once more.
+  function choose(select, index, again) {
     const option = select.options[index];
-    if (!option || option.disabled || select.disabled || select.selectedIndex === index) return;
+    if (!option || option.disabled || select.disabled || (!again && select.selectedIndex === index)) return;
     select.selectedIndex = index;
     select.dispatchEvent(new Event("input", {bubbles: true}));
     select.dispatchEvent(new Event("change", {bubbles: true}));
@@ -225,8 +226,13 @@
     function pick(position) {
       const option = options[position];
       if (!option || option.disabled) return;
-      // The entry that stands for what is in force now changes nothing.
-      if (!option.inert) choose(select, option.index);
+      // The entry that stands for what is in force now changes nothing. The
+      // choice kept under it, picked again, is put in force when the app
+      // asks for that (data-picker-rechoose), as choosing "your limit in
+      // Custom" under Automatic does.
+      const rechoose = !option.checked && option.index === select.selectedIndex &&
+        select.dataset.pickerRechoose === "true";
+      if (!option.inert) choose(select, option.index, rechoose);
       setOpen(false);
       render();
     }

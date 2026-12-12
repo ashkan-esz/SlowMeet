@@ -348,6 +348,8 @@ input:hover, select:hover { border-color: var(--primary); }
 .device-result--error { color: var(--danger); border-color: #efc0bd; }
 .device-result--error::before { background: var(--danger); }
 .device-test-status { min-height: 1.2rem; margin: .7rem 0 0; color: var(--text-muted); font-size: .76rem; line-height: 1.4; }
+/* Outside the details so "Device test stopped." stays visible after Stop. */
+.device-test:not(.device-test--active) .device-test-status:empty { min-height: 0; margin: 0; }
 .device-test #stop-media-test { margin-top: .65rem; }
 
 .field-help { display: block; margin-top: .3rem; line-height: 1.4; }
@@ -1147,7 +1149,8 @@ html:has(.meeting-shell:not([hidden])) #root {
   transform-origin: 0 50%;
   transition: transform 120ms linear;
 }
-.settings-preview { background: #11151b; transform: scaleX(-1); }
+.settings-preview { background: #11151b; }
+.settings-preview--mirrored { transform: scaleX(-1); }
 .section-count { min-width: 22px; padding: 3px 7px; color: var(--lm-text-dim); background: var(--lm-surface-2); border-radius: 999px; font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; }
 .people-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .people-list__item { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 8px 0; border-block-end: 1px solid rgba(48, 58, 72, .55); }

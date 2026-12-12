@@ -3000,9 +3000,13 @@ function videoCodecRoomList() {
   return videoCodecsRoom || videoCodecsAllowed;
 }
 
+function videoCodecChoice() {
+  return window.SlowMeetVideoCodec.effectiveChoice(videoCodecStored, videoCodecsAllowed);
+}
+
 function videoCodecTarget() {
   return window.SlowMeetVideoCodec.chooseSendCodec({
-    stored: videoCodecStored, serverDefault: videoCodecServerDefault,
+    stored: videoCodecChoice(), serverDefault: videoCodecServerDefault,
     roomCodecs: videoCodecRoomList(), device: videoCodecsUsableDevice(),
     avoid: videoCodecsAvoided, simulcastCodecs: videoSimulcastCodecs()
   });
@@ -3027,7 +3031,7 @@ function applyLocalSDPChoices(description) {
 
 function videoCodecNoteText() {
   return window.SlowMeetVideoCodec.codecNote({
-    applied: videoCodecApplied, stored: videoCodecStored, serverDefault: videoCodecServerDefault,
+    applied: videoCodecApplied, stored: videoCodecChoice(), serverDefault: videoCodecServerDefault,
     roomCodecs: videoCodecRoomList(), device: videoCodecsUsableDevice(),
     avoided: videoCodecsAvoided, simulcastCodecs: videoSimulcastCodecs()
   });
@@ -3134,7 +3138,7 @@ function noteOutboundVideoStat(mimeType, limitationReason, streamID, framesEncod
     videoCodecDescribed = videoCodecApplied;
     renegotiateLocalMedia().catch(() => {});
   }
-  if (!codecs.cpuFallbackWatched({ sending, applied: videoCodecApplied, stored: videoCodecStored })) {
+  if (!codecs.cpuFallbackWatched({ sending, applied: videoCodecApplied, stored: videoCodecChoice() })) {
     if (videoCodecCpu.samples.length !== 0 || videoCodecCpu.lastAt !== 0) videoCodecCpu = { samples: [], lastAt: 0 };
     return;
   }
@@ -3640,14 +3644,24 @@ function stopDeviceTest() {
   testMedia.disabled = false;
 }
 
-function setDeviceOptions(select, devices, defaultLabel, preferredDeviceID = "") {
+// noun names one device of the kind ("Camera"); access is the permission that
+// lists them ("camera").
+function setDeviceOptions(select, devices, noun, access, preferredDeviceID = "") {
   if (!select) return;
   const previous = select.value;
-  select.replaceChildren(new Option(defaultLabel, ""));
-  devices.forEach((device, index) => {
-    const option = new Option(device.label || `${defaultLabel.replace("System ", "")} ${index + 1}`, device.deviceId);
+  select.replaceChildren(new Option("System default", ""));
+  // Before permission a browser lists a placeholder with an empty id and no
+  // label; it stands for the default, not for a device to pick.
+  const listed = devices.filter((device) => device.deviceId);
+  listed.forEach((device, index) => {
+    const option = new Option(device.label || `${noun} ${index + 1}`, device.deviceId);
     select.append(option);
   });
+  if (!listed.length && devices.length) {
+    const hint = new Option(`Allow ${access} access to choose a ${noun.toLowerCase()}`, "permission-needed");
+    hint.disabled = true;
+    select.append(hint);
+  }
   const desired = preferredDeviceID ?? previous;
   select.value = [...select.options].some((option) => option.value === desired) ? desired : "";
 }
@@ -3679,9 +3693,9 @@ async function refreshDeviceSelectors() {
   if (!navigator.mediaDevices?.enumerateDevices) return [];
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
   const videoInputs = devices.filter((device) => device.kind === "videoinput");
-  setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "System default", shownDeviceID("audio"));
-  setDeviceOptions(settingsCamera, videoInputs, "System default", shownDeviceID("video"));
-  setDeviceOptions(settingsSpeaker, devices.filter((device) => device.kind === "audiooutput"), "System default", selectedDeviceIDs.speaker);
+  setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "Microphone", "microphone", shownDeviceID("audio"));
+  setDeviceOptions(settingsCamera, videoInputs, "Camera", "camera", shownDeviceID("video"));
+  setDeviceOptions(settingsSpeaker, devices.filter((device) => device.kind === "audiooutput"), "Speaker", "microphone", selectedDeviceIDs.speaker);
   // Before camera permission a browser lists at most one placeholder camera,
   // so the count is re-read once the camera starts (enableCameraOnce).
   videoInputCount = videoInputs.length;
@@ -3880,7 +3894,7 @@ async function replaceLocalDevice(kind, deviceID, options = {}) {
       await applyProfile(profile.value, peer, screenStream || localStream, { userInitiated: true });
     }
     if (settingsPreview) {
-      settingsPreview.srcObject = localStream;
+      setSettingsPreviewStream(localStream);
       settingsPreview.hidden = !localStream.getVideoTracks().length;
     }
     setLocalMediaControls();
@@ -4304,7 +4318,7 @@ function setLocalMediaControls() {
     updateParticipantAriaLabel(local);
   }
   if (settingsPreview) {
-    settingsPreview.srcObject = localStream || null;
+    setSettingsPreviewStream(localStream);
     settingsPreview.hidden = !videoAvailable;
   }
   updateFlipCameraButton();
@@ -4656,7 +4670,8 @@ const bandwidthGroupHint = document.querySelector("#bandwidth-group-hint");
 // is selected needs no expanding. Setting a select's value from code fires no
 // change event, so the code paths that do it call this themselves.
 function syncBandwidthGroupHint() {
-  const label = profile.selectedOptions[0]?.textContent.trim().replace(/ \(server limit\)$/, "") || "";
+  const label = serverLimitedRowLabel(profile) ||
+    profile.selectedOptions[0]?.textContent.trim().replace(/ \(server limit\)$/, "") || "";
   setTextIfChanged(bandwidthGroupHint, label);
 }
 
@@ -4685,8 +4700,9 @@ function syncAutomaticRowValues() {
     [videoBitrateCapSelect, labels.videoBitrate]
   ]) {
     if (!select) continue;
-    if (!label) delete select.dataset.pickerDisplay;
-    else if (select.dataset.pickerDisplay !== label) select.dataset.pickerDisplay = label;
+    const shown = label || serverLimitedRowLabel(select);
+    if (!shown) delete select.dataset.pickerDisplay;
+    else if (select.dataset.pickerDisplay !== shown) select.dataset.pickerDisplay = shown;
     // The open list agrees with the closed row: Automatic is the checked
     // entry, and the choice kept in the row says what it is still for. The
     // quality row needs none of this; Automatic is its chosen option.
@@ -4694,9 +4710,13 @@ function syncAutomaticRowValues() {
     if (!label) {
       delete select.dataset.pickerChecked;
       delete select.dataset.pickerChosenNote;
+      delete select.dataset.pickerRechoose;
     } else {
       select.dataset.pickerChecked = "auto";
       select.dataset.pickerChosenNote = select === cameraQuality ? "your maximum" : "your limit in Custom";
+      // Picking the kept frame rate or bitrate again switches to Custom with
+      // it; the resolution under Automatic is already the maximum in force.
+      if (select !== cameraQuality) select.dataset.pickerRechoose = "true";
     }
   }
   // The estimates in the quality list move with the limits and the audio
@@ -4717,8 +4737,9 @@ function syncAutomaticRowValues() {
     [audioUploadQuality, own.audio]
   ]) {
     if (!select) continue;
-    if (!label) delete select.dataset.pickerDisplay;
-    else if (select.dataset.pickerDisplay !== label) select.dataset.pickerDisplay = label;
+    const shown = label || serverLimitedRowLabel(select);
+    if (!shown) delete select.dataset.pickerDisplay;
+    else if (select.dataset.pickerDisplay !== shown) select.dataset.pickerDisplay = shown;
   }
   // The group's header follows suit; outside Automatic it names the quality.
   if (labels.header) setTextIfChanged(bandwidthGroupHint, labels.header);
@@ -4743,6 +4764,15 @@ for (const details of settingsGroupDetails) {
 }
 meetingSidebar.addEventListener("change", syncBandwidthRows);
 syncBandwidthGroupHint();
+
+// Assigning srcObject reloads the video even when the stream is the same one,
+// so the Settings preview only takes a stream that changed. It follows the
+// camera's facing like the self-view: a back camera is not mirrored.
+function setSettingsPreviewStream(stream) {
+  const next = stream || null;
+  if (settingsPreview.srcObject !== next) settingsPreview.srcObject = next;
+  settingsPreview.classList.toggle("settings-preview--mirrored", cameraFlip.shouldMirror(localCameraFacing()));
+}
 
 // A back camera is never mirrored, for the sender or anyone watching, so text
 // held up to it reads correctly (camera-flip.js shouldMirror).
@@ -6479,7 +6509,7 @@ async function startWebRTC() {
       local.video.muted = true;
     }
     if (settingsPreview) {
-      settingsPreview.srcObject = localStream;
+      setSettingsPreviewStream(localStream);
       settingsPreview.hidden = !localStream.getVideoTracks().length;
     }
     await refreshDeviceSelectors();
@@ -8899,6 +8929,36 @@ function markServerLimit(option, allowed) {
   option.textContent = option.textContent.replace(/ \(server limit\)$/, "") + (allowed ? "" : " (server limit)");
 }
 
+// A row whose kept choice the server's limits now rule out names what is sent
+// instead, so it does not claim "Ultra" while High goes out. "" otherwise.
+function serverLimitedRowLabel(select) {
+  const chosen = select?.selectedOptions[0];
+  if (!hostLimitsKnown || !chosen?.disabled) return "";
+  const optionText = (option) => option?.textContent.replace(/ \(server limit\)$/, "").trim() || "";
+  let chosenText = chosen.textContent;
+  let inForce = "";
+  if (select === profile) {
+    const top = profiles[hostMaxProfileIndex()]?.name;
+    inForce = optionText([...profile.options].find((option) => option.value === top));
+  } else if (select === cameraQuality) {
+    inForce = optionText([...cameraQuality.options].find((option) => !option.disabled && cameraQualityPresets[option.value]));
+  } else if (select === audioUploadQuality) {
+    // "Max", not "Max · 32 kB/s": the second rate would push "(server limit)"
+    // out of the row.
+    chosenText = chosenText.split(" · ")[0];
+    inForce = hostLimits.maxAudioBitrate > 0 ? videoQuality.formatDataRate(hostLimits.maxAudioBitrate) : "";
+  } else {
+    const kind = videoCapSelects.find(([capSelect]) => capSelect === select)?.[1];
+    const bitrate = kind === "videoBitrate" || kind === "screenBitrate";
+    const screen = kind === "screenFps" || kind === "screenBitrate";
+    const limits = bitrate ? [hostLimits.maxVideoBitrate, screen && hostLimits.maxScreenBitrate] :
+      [hostLimits.maxVideoFPS, screen && hostLimits.maxScreenFPS];
+    const limit = Math.min(...limits.filter((value) => value > 0));
+    if (kind && Number.isFinite(limit)) inForce = bitrate ? videoQuality.formatDataRate(limit) : `${limit} FPS`;
+  }
+  return videoQuality.serverLimitedLabel(chosenText, inForce);
+}
+
 // The tallest camera picture the server allows: its maximum video quality's
 // height, and its maximum camera resolution when it sets one.
 function maxCameraHeight() {
@@ -10164,7 +10224,7 @@ leave.addEventListener("click", () => {
   latestDiagnosticValues = null;
   diagnostics.textContent = "Waiting for media statistics…";
   if (settingsPreview) {
-    settingsPreview.srcObject = null;
+    setSettingsPreviewStream(null);
     settingsPreview.hidden = true;
   }
   if (meetingAlert) meetingAlert.hidden = true;

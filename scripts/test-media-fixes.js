@@ -940,6 +940,36 @@ async function checkDeviceFallback() {
 }
 assert.match(slice(appSource, "function setDeviceOptions(", "\nconst deviceStorageKeys"), /preferredDeviceID \?\? previous/,
   "an empty preferred id selects System default, not the failed pick left in the select");
+
+// Unlabelled devices are named by kind, and the placeholder a browser lists
+// before permission is not offered as a second System default.
+{
+  const optionsSandbox = {
+    Option: function Option(text, value) { Object.assign(this, { text, value, disabled: false }); }
+  };
+  vm.runInNewContext(`${slice(appSource, "function setDeviceOptions(", "\nconst deviceStorageKeys")}
+this.setDeviceOptions = setDeviceOptions;`, optionsSandbox);
+  const makeSelect = () => ({
+    value: "", options: [],
+    replaceChildren(...options) { this.options = options; },
+    append(option) { this.options.push(option); }
+  });
+  const listed = (select) => select.options.map((option) => `${option.text}|${option.value}${option.disabled ? "|disabled" : ""}`);
+  const camera = makeSelect();
+  optionsSandbox.setDeviceOptions(camera, [{ deviceId: "", label: "" }], "Camera", "camera", "");
+  assert.deepEqual(listed(camera), ["System default|", "Allow camera access to choose a camera|permission-needed|disabled"]);
+  assert.equal(camera.value, "");
+  const speaker = makeSelect();
+  optionsSandbox.setDeviceOptions(speaker, [{ deviceId: "", label: "" }], "Speaker", "microphone", "");
+  assert.deepEqual(listed(speaker), ["System default|", "Allow microphone access to choose a speaker|permission-needed|disabled"]);
+  const mic = makeSelect();
+  optionsSandbox.setDeviceOptions(mic, [{ deviceId: "a", label: "" }, { deviceId: "b", label: "Headset" }], "Microphone", "microphone", "b");
+  assert.deepEqual(listed(mic), ["System default|", "Microphone 1|a", "Headset|b"]);
+  assert.equal(mic.value, "b");
+  const none = makeSelect();
+  optionsSandbox.setDeviceOptions(none, [], "Camera", "camera", "");
+  assert.deepEqual(listed(none), ["System default|"], "with no device at all there is nothing to allow");
+}
 assert.match(replaceLocalDevice, /if \(currentTrack && currentTrack === trackBeforeSwitch && currentTrack\.readyState === "live"\) \{\s*setSelectedDevice\(kind, previousDeviceID\);/,
   "a failed switch puts the picker back on the device still in use, not after the new track was adopted");
 assert.match(appSource, /refreshDeviceSelectors\(\)\.then\(offerReturnedDevices\)/);

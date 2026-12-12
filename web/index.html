@@ -89,8 +89,8 @@
               <span id="test-microphone" class="device-result">Microphone not tested</span>
             </div>
             <button id="stop-media-test" class="button-secondary" type="button" hidden>Stop test</button>
-            <p id="device-test-status" class="device-test-status" role="status"></p>
           </div>
+          <p id="device-test-status" class="device-test-status" role="status"></p>
         </section>
         <button id="join" class="button-primary" type="submit">Join meeting</button>
         <p id="status" class="status-message" role="status" aria-live="polite"></p>
@@ -205,7 +205,7 @@
             <div class="setting-line"><label for="video-bitrate-cap">Max bitrate</label><select id="video-bitrate-cap" aria-describedby="video-caps-help" data-picker="row"><option value="auto">Automatic</option><option value="3000">375 kB/s</option><option value="2000">250 kB/s</option><option value="1500">188 kB/s</option><option value="1000">125 kB/s</option><option value="650">81 kB/s</option><option value="400">50 kB/s</option><option value="250">31 kB/s</option><option value="150">19 kB/s</option></select></div>
             <p id="video-caps-help" class="setting-note">A ceiling: upload quality adapts to your network up to it, and the server's limits always win. Changing it switches upload quality to Custom.</p>
             <div class="setting-line"><label for="video-codec">Codec</label><select id="video-codec" aria-describedby="video-codec-note" data-picker="row"><option value="auto">Automatic</option></select></div>
-            <p id="video-codec-note" class="setting-note" role="status">Uses the newest codec everyone in the room can play.</p>
+            <p id="video-codec-note" class="setting-note" role="status">Automatic sends a codec everyone here can play.</p>
             </div>
             </section>
             <section class="settings-card-group" aria-labelledby="bandwidth-screen-title"><h4 id="bandwidth-screen-title" class="settings-card-group__title">Screen share</h4>
