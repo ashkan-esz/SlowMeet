@@ -224,3 +224,45 @@ was changed.
 None of these is a setting of the server. Which of them are worth changing
 on a given VPS has to be measured there; the largest factor seen, the host's
 steal time, is the provider's.
+
+### Three of those settings, tried on that VPS (December 13, 2026)
+
+- **Container limit raised to one CPU** (`SLOWMEET_CPUS=1.0`). On one vCPU
+  the quota can no longer be reached: the calls measured afterwards were
+  throttled 0 times (15–107 before).
+- **Relay and media ports reserved**
+  (`net.ipv4.ip_local_reserved_ports = 49152-50100` in a file of its own under
+  `/etc/sysctl.d`). The kernel no longer picks them as the local port of
+  another program's outgoing connection.
+- **The halt-poll idle driver**, loaded for the tests and unloaded again
+  (`modprobe cpuidle_haltpoll force=1`, which this host needs because it does
+  not offer the hypervisor's poll control; `guest_halt_poll_ns` set by hand).
+
+  The send benchmark, CPU of the test process:
+
+  | Pattern | No idle driver | 0.2 ms (default) | 1 ms | 3 ms |
+  | --- | ---: | ---: | ---: | ---: |
+  | wake only, 1,500 a second | 4.4% | 5.0% | 2.8% | 2.4% |
+  | wake only, 375 a second | 4.6–4.8% | 4.2% | 3.1% | 2.0% |
+  | one datagram, 1,500 a second | 9.4–11.2% | 9.8% | 5.7% | 5.6% |
+  | four datagrams, 375 a second | 8.6–9.7% | 7.6% | 5.7% | 4.8% |
+
+  With 1 ms and more the steal time during the tests went from 3–8% to 0,
+  and the slowest hundredth of the sends from 0.2–1 ms to 0.05–0.18 ms.
+
+  Four alternating 150-second five-person calls on the deployed build. The
+  laptop's uplink was losing so much that evening that the browsers paused
+  their cameras, so all four carried audio only (about 265 packets a second
+  in and 800 out), the same in each:
+
+  | Idle driver | Container CPU | Host steal | Host idle |
+  | --- | ---: | ---: | ---: |
+  | none | 17.6%, 16.1% | 6.3%, 5.1% | 73.1%, 71.7% |
+  | halt-poll, 2 ms | 11.4%, 11.6% | 1.4%, 1.6% | 81.9%, 81.1% |
+
+  What that costs is not in those figures: the guest counts polling as idle
+  time, the host does not. With 2 ms the vCPU polled for 18% of the time with
+  nobody in the room and 64% during a call (on top of 19% of work); with 1 ms,
+  5% with nobody in the room. Halt-poll lowers the figure the guest shows and
+  the stalls, by using more of the physical CPU. Whether a provider minds is
+  not something the guest can see.
