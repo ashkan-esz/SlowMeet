@@ -1960,9 +1960,10 @@ button.control-button[aria-disabled="true"] { color: var(--lm-text-subtle); back
   /* The always-visible trigger keeps its 44px hit area but draws a smaller
      disc, and the quality dot moves below it instead of hiding underneath. */
   .participant-menu-trigger:not([aria-expanded="true"]):not(:focus-visible) {
-    background: radial-gradient(circle, rgba(13, 16, 20, .72) 0 15px, transparent 16px);
+    background: radial-gradient(circle, rgba(13, 16, 20, .72) 0 13px, transparent 14px);
     border-color: transparent;
   }
+  .participant-menu-trigger svg { width: 15px; height: 15px; }
   .participant-quality { inset-block-start: 54px; inset-inline-end: 26px; }
 }
 
