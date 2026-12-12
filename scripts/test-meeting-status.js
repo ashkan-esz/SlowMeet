@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { createMeetingStatusRouter } = require("../web/js/meeting-status.js");
+const { createMeetingStatusRouter, createConnectionNotice } = require("../web/js/meeting-status.js");
 
 function createRouter(inMeeting) {
   const joinStatus = { textContent: "" };
@@ -149,5 +149,134 @@ bare.show("ignored");
 assert.equal(bare.message, "ignored", "show without sinks should still record the message");
 bare.clear();
 assert.equal(bare.message, "", "clear should reset the recorded message");
+
+// The measured "connection unstable" alert is a passing notice: it settles
+// after its few seconds so the stylesheet can fold it away on a phone, where
+// it covered the top tile for as long as the link stayed fair or poor.
+function createNotice(options = {}) {
+  const timers = new Map();
+  let nextTimer = 1;
+  const clock = { now: 1000000 };
+  const element = { hidden: false, dataset: {} };
+  const notice = createConnectionNotice({
+    element,
+    setTimeout: (callback, delay) => {
+      const id = nextTimer++;
+      timers.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
+    now: () => clock.now,
+    ...options
+  });
+  const fire = () => {
+    const pending = [...timers.entries()];
+    timers.clear();
+    pending.forEach(([, timer]) => timer.callback());
+  };
+  return { notice, element, timers, clock, fire };
+}
+
+const fairText = "Connection unstable. Audio is prioritized.";
+const poorText = "Connection unstable. Video may be reduced to keep audio connected.";
+{
+  const { notice, element, timers, clock, fire } = createNotice();
+  notice.sync(fairText);
+  assert.equal(element.dataset.settled, undefined, "a new warning should show first");
+  assert.equal(timers.size, 1, "a new warning should schedule one settle");
+  assert.equal([...timers.values()][0].delay, 6000, "the notice should stay up for six seconds by default");
+
+  // The stats loop calls sync once a second with the same text: that must
+  // neither restart the timer nor raise the notice again.
+  notice.sync(fairText);
+  assert.equal(timers.size, 1, "an unchanged warning should not reschedule");
+  fire();
+  assert.equal(element.dataset.settled, "true", "the notice should settle after its time");
+  clock.now += 300000;
+  notice.sync(fairText);
+  assert.equal(element.dataset.settled, "true", "a warning that never cleared should stay settled however long it lasts");
+  assert.equal(timers.size, 0, "a continuing warning should schedule nothing");
+
+  // The settle only marks the element; hidden stays the alert's own state,
+  // which diagnostics and the end-to-end checks read.
+  assert.equal(element.hidden, false, "the notice should not touch the hidden state");
+
+  // A worse level carries new text, so it is shown.
+  notice.sync(poorText);
+  assert.equal(element.dataset.settled, undefined, "an escalation should show");
+  fire();
+  assert.equal(element.dataset.settled, "true");
+
+  // Back to fair: that text was last raised five minutes ago, so it shows.
+  clock.now += 10000;
+  notice.sync(fairText);
+  assert.equal(element.dataset.settled, undefined, "a warning last raised long ago should show again");
+  fire();
+
+  // Poor again ten seconds later: raised twenty seconds ago, so it stays
+  // folded. Each text keeps its own quiet period.
+  clock.now += 10000;
+  notice.sync(poorText);
+  assert.equal(element.dataset.settled, "true", "a warning repeated within the quiet period should stay settled");
+  assert.equal(timers.size, 0, "a quiet repeat should schedule nothing");
+}
+
+// A marginal link flaps between good and fair every few seconds; only the
+// first raise in a minute is shown.
+{
+  const { notice, element, timers, clock, fire } = createNotice();
+  notice.sync(fairText);
+  clock.now += 3000;
+  notice.sync("");
+  assert.equal(timers.size, 0, "a cleared warning should cancel its settle");
+  assert.equal(element.dataset.settled, undefined, "a cleared warning should leave no mark for the next alert");
+  clock.now += 5000;
+  notice.sync(fairText);
+  assert.equal(element.dataset.settled, "true", "a flap inside the quiet period should not raise the notice again");
+  notice.sync("");
+  clock.now += 60000;
+  notice.sync(fairText);
+  assert.equal(element.dataset.settled, undefined, "a warning after the quiet period should show again");
+  assert.equal(timers.size, 1);
+  fire();
+
+  // A standing alert (reconnecting, offline) is passed as "" and must never
+  // inherit the settled mark from the warning before it.
+  notice.sync("");
+  assert.equal(element.dataset.settled, undefined, "a standing alert should not be folded away");
+
+  // A new meeting starts clean.
+  notice.sync(fairText);
+  assert.equal(element.dataset.settled, "true");
+  notice.reset();
+  assert.equal(element.dataset.settled, undefined, "reset should clear the mark");
+  notice.sync(fairText);
+  assert.equal(element.dataset.settled, undefined, "reset should forget the quiet period");
+}
+
+// A missing element is tolerated, and non-string input counts as no notice.
+{
+  const bareNotice = createConnectionNotice({ setTimeout: () => 1, clearTimeout: () => {} });
+  bareNotice.sync(fairText);
+  bareNotice.sync(undefined);
+  bareNotice.reset();
+}
+
+// app.js keeps the standing alerts up and feeds only the measured warning
+// to the notice; the stylesheet folds a settled notice on small screens only.
+{
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const appSource = fs.readFileSync(path.join(__dirname, "../web/js/app.js"), "utf8");
+  const styleSource = fs.readFileSync(path.join(__dirname, "../web/css/style.css"), "utf8");
+  assert.match(appSource,
+    /const standingAlert = label === "Reconnecting" \|\| label === "Offline" \|\| label === "Method unavailable";\n  connectionNotice\?\.sync\(standingAlert \? "" : alertText\);/,
+    "reconnecting, offline and method-unavailable alerts should stay up");
+  assert.match(appSource, /if \(meetingAlert\) meetingAlert\.hidden = true;\n  connectionNotice\?\.reset\(\);/,
+    "leaving the meeting should reset the notice");
+  assert.match(styleSource,
+    /@media \(max-width: 700px\), \(max-height: 520px\) and \(orientation: landscape\) \{\n  \.stage-banners > \.meeting-alert\[data-settled\] \{ display: none; \}\n\}/,
+    "a settled notice should fold away on phones only");
+}
 
 console.log("meeting status router tests passed");

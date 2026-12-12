@@ -1679,6 +1679,9 @@ const statusRouter = window.SlowMeetMeetingStatus
     isInMeeting: () => !meeting.hidden
   })
   : null;
+const connectionNotice = window.SlowMeetMeetingStatus && meetingAlert
+  ? window.SlowMeetMeetingStatus.createConnectionNotice({ element: meetingAlert })
+  : null;
 
 // showStatus surfaces a message on the join form while it is visible and on
 // the in-meeting banner afterwards, so mid-meeting errors are never written
@@ -6653,7 +6656,14 @@ function updateConnectionSummary(level, label) {
   if (meetingAlert.hidden !== !shouldAlert) meetingAlert.hidden = !shouldAlert;
   const alertLevel = level || "connecting";
   if (meetingAlert.dataset.level !== alertLevel) meetingAlert.dataset.level = alertLevel;
-  if (shouldAlert) setTextIfChanged(meetingAlert, connectionAlertText(level, label));
+  const alertText = shouldAlert ? connectionAlertText(level, label) : "";
+  if (shouldAlert) setTextIfChanged(meetingAlert, alertText);
+  // Only the measured-quality warning is a passing notice. Reconnecting,
+  // Offline and Method unavailable stay up: media is down and the text says
+  // what to do about it. Matched by exclusion, since two callers pass the
+  // chip's text, which is a round-trip time once media is measured.
+  const standingAlert = label === "Reconnecting" || label === "Offline" || label === "Method unavailable";
+  connectionNotice?.sync(standingAlert ? "" : alertText);
 }
 
 function connectionAlertText(level, label) {
@@ -10114,6 +10124,7 @@ leave.addEventListener("click", () => {
     settingsPreview.hidden = true;
   }
   if (meetingAlert) meetingAlert.hidden = true;
+  connectionNotice?.reset();
   if (selfView) selfView.checked = selfViewVisible;
   tileFitObserver?.disconnect();
   participantElements.clear();
