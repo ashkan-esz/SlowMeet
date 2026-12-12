@@ -652,7 +652,9 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .chat-composer__field { position: relative; flex: 1; min-width: 0; }
 .chat-composer textarea { display: block; width: 100%; min-height: 36px; max-height: 96px; resize: none; padding: 9px 44px 9px 10px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); font-size: 12px; line-height: 1.4; }
 #chat-input:focus { border-color: var(--lm-border); }
-#chat-input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+/* A text field shows this ring on every focus, taps included, so it is kept
+   thin and drawn over the field's own border instead of around it. */
+#chat-input:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 .chat-composer__hint { margin: 4px 2px 0; color: var(--lm-text-dim); font-size: 11px; line-height: 1.2; }
 .emoji-trigger { position: absolute; inset-block-end: -16px; inset-inline-end: 1px; display: grid; width: 36px; height: 36px; place-items: normal; padding: 0; color: var(--lm-text-dim); background: transparent; border: 0; border-radius: var(--lm-r-sm); font-size: 18px; }
 .emoji-trigger:hover, .emoji-trigger:focus-visible { color: var(--lm-text); }

@@ -2174,7 +2174,11 @@ function closeOpenPanel(restoreFocus = true) {
 function autoGrowChat() {
   if (!chatInput) return;
   chatInput.style.height = "auto";
-  chatInput.style.height = `${Math.min(chatInput.scrollHeight, 96)}px`;
+  // The field is border-box and scrollHeight leaves the border out. Without it
+  // the field came out a border short of its text, and the scrollbar that
+  // appeared for those two pixels covered the field's right edge.
+  const border = chatInput.offsetHeight - chatInput.clientHeight;
+  chatInput.style.height = `${Math.min(chatInput.scrollHeight + border, 96)}px`;
 }
 
 // Phones leave the layout at full height when the on-screen keyboard opens and
