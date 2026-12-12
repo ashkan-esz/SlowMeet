@@ -1095,11 +1095,16 @@ html:has(.meeting-shell:not([hidden])) #root {
   background: var(--lm-surface-3);
   border-color: var(--lm-border);
 }
-.stage-focus-exit {
+/* Doubled class: the generic .stage-action rules, including the phone ones
+   that shrink it to a 36px icon button, must not restyle this text pill. */
+.stage-action.stage-focus-exit {
   position: absolute;
   inset-block-start: 16px;
   inset-inline-start: 50%;
   z-index: calc(var(--lm-z-menu) - 1);
+  justify-content: center;
+  width: auto;
+  max-width: calc(100% - 24px);
   min-height: 44px;
   padding: 0 14px;
   color: var(--lm-text);
@@ -1109,9 +1114,15 @@ html:has(.meeting-shell:not([hidden])) #root {
   box-shadow: 0 12px 28px rgba(0, 0, 0, .28);
   font-size: 12px;
   font-weight: 750;
+  white-space: nowrap;
   transform: translateX(-50%);
 }
-.stage-focus-exit:hover, .stage-focus-exit:focus-visible {
+/* A phone's top row has no room beside the tile's status badge and menu
+   button, so the pill sits just under that row instead of over the badge. */
+@media (max-width: 500px) {
+  .stage-action.stage-focus-exit { inset-block-start: 68px; }
+}
+.stage-action.stage-focus-exit:hover, .stage-action.stage-focus-exit:focus-visible {
   background: var(--lm-surface-3);
   border-color: var(--lm-accent);
 }
