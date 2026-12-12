@@ -99,4 +99,15 @@ assert.ok(appSource.includes("element.tabIndex >= 0 && element.offsetParent !== 
 const pickerSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "select-picker.js"), "utf8");
 assert.match(pickerSource, /select\.addEventListener\("focus", \(\) => picker\.root\.querySelector\("\.picker__button"\)\?\.focus\(\)\);/,
   "focus on a hidden native select must move to the row button");
+// Safari does not focus a clicked button, so focusout never fires: an open
+// list must also close on a pointer press outside it, and a click focuses
+// the button so the arrow keys reach the list.
+assert.match(pickerSource, /if \(open\) root\.document\.addEventListener\("pointerdown", closeOnOutsidePointer, true\);\s*else root\.document\.removeEventListener\("pointerdown", closeOnOutsidePointer, true\);/,
+  "an open list must listen for outside presses, and only while open");
+assert.match(pickerSource, /if \(!wrapper\.contains\(event\.target\) && !label\?\.contains\(event\.target\)\) setOpen\(false\);/,
+  "a press on the row's label toggles the list itself and must not count as outside");
+assert.match(pickerSource, /buildRow\(select, id, label\?\.id \|\| "", line, label\)/,
+  "the row's label must reach the outside-press check");
+assert.match(pickerSource, /button\.addEventListener\("click", \(\) => \{\s*button\.focus\(\);\s*setOpen\(!open\);/,
+  "clicking the row must focus its button");
 console.log("Select picker tests passed");

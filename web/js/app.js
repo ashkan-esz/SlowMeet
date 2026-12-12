@@ -402,7 +402,6 @@ function microphoneUnavailableMessage(error) {
 
 const { hashName, initialsFor } = window.SlowMeetParticipantIdentity;
 
-const pipPositions = ["top-left", "top-right", "bottom-left", "bottom-right"];
 const participantPageSize = 9;
 let participantPage = 0;
 // The page is revealed to the sharer or pinned remotes only when those change,
@@ -829,7 +828,9 @@ function updateRaisedHandsUI() {
   const local = participantElements.get(localParticipantID);
   const raised = local?.item.dataset.handRaised === "true";
   if (raiseHand) {
-    raiseHand.disabled = pendingHandState !== undefined;
+    // aria-disabled, not disabled: disabling the focused button would drop
+    // keyboard focus; the click handler ignores presses while pending.
+    raiseHand.setAttribute("aria-disabled", String(pendingHandState !== undefined));
     raiseHand.setAttribute("aria-pressed", String(raised));
     // The accessible name is built from the visible label, so it changes first.
     const label = raiseHand.querySelector("[data-control-label]");
@@ -1014,6 +1015,12 @@ function renderPeopleList() {
   });
   if (signature === peopleListSignature) return;
   peopleListSignature = signature;
+  // The rebuild destroys a focused "Show tile" button; focus returns to the
+  // same participant's button, or to the list once that tile is shown.
+  const refocusParticipantID = peopleList.contains(document.activeElement)
+    ? document.activeElement.closest?.('[data-action="show-tile"]')?.dataset.participantId
+    : undefined;
+  let refocusTarget = refocusParticipantID === undefined ? undefined : peopleList;
   peopleList.replaceChildren();
   peopleMediaNodes.clear();
   peopleMediaKeys.clear();
@@ -1054,6 +1061,7 @@ function renderPeopleList() {
       showTile.dataset.participantId = participantID;
       showTile.textContent = "Show tile";
       showTile.setAttribute("aria-label", `Show ${element.name.textContent} tile`);
+      if (participantID === refocusParticipantID) refocusTarget = showTile;
       row.append(showTile);
     }
     const media = document.createElement("div");
@@ -1064,6 +1072,8 @@ function renderPeopleList() {
     peopleList.append(row);
   });
   if (peopleCount) peopleCount.textContent = String(participantElements.size);
+  if (refocusTarget === peopleList) peopleList.tabIndex = -1;
+  refocusTarget?.focus({ preventScroll: true });
   updatePeopleMedia();
 }
 
@@ -1112,18 +1122,13 @@ function updateParticipantAriaLabel(element) {
   const qualityState = participantQualityLabels[element.item.dataset.quality] || "unknown";
   const pinnedState = element.item.classList.contains("is-pinned") ? " Pinned." : "";
   const localState = element.item.classList.contains("is-local") ? " (You)" : "";
-  // The local tile becomes a corner self-view whenever a remote tile shares
-  // the grid; the arrow-key hint is only true in that state.
-  const selfView = element.item.classList.contains("is-local") && participants.classList.contains("has-remote")
-    ? " Self-view. Use arrow keys to move it between corners."
-    : "";
   const raisedHand = element.item.dataset.handRaised === "true";
   const handOrder = Number(element.item.dataset.handOrder) || 0;
   const handState = raisedHand
     ? ` Hand raised${raisedHandCount() > 1 && handOrder > 0 ? `, queue position ${handOrder}` : ""}.`
     : " Hand not raised.";
   const label = `${element.name.textContent}${localState}: camera ${cameraState}; microphone ${microphoneState}; ` +
-    `connection quality ${qualityState}.${handState}${pinnedState}${selfView}`;
+    `connection quality ${qualityState}.${handState}${pinnedState}`;
   if (element.item.getAttribute("aria-label") !== label) element.item.setAttribute("aria-label", label);
 }
 
@@ -1268,6 +1273,11 @@ function updateParticipantPagination() {
   if (participants.dataset.pinned !== pinnedValue) participants.dataset.pinned = pinnedValue;
   if (participantMenuOwner?.item.hidden) closeParticipantMenu(false);
   const paginated = remoteEntries.length > participantPageSize;
+  // Reaching the first or last page disables the button just pressed, and
+  // too few people hides the pager; hand keyboard focus to the other page
+  // button, or to the grid, instead of dropping it.
+  const focusedPageButton = [participantPagePrevious, participantPageNext]
+    .find((button) => button && button === document.activeElement);
   if (participantPagination) participantPagination.hidden = !paginated;
   if (participantPageStatus) {
     participantPageStatus.textContent = paginated
@@ -1276,6 +1286,11 @@ function updateParticipantPagination() {
   }
   if (participantPagePrevious) participantPagePrevious.disabled = !paginated || participantPage === 0;
   if (participantPageNext) participantPageNext.disabled = !paginated || participantPage >= pageCount - 1;
+  if (focusedPageButton?.disabled) {
+    const otherPageButton = focusedPageButton === participantPagePrevious ? participantPageNext : participantPagePrevious;
+    if (otherPageButton && !otherPageButton.disabled) otherPageButton.focus();
+    else participants.focus({preventScroll: true});
+  }
   requestParticipantLayout();
   const visibleCameraIDs = subscribedRemoteCameraIDs();
   sendVideoSubscriptions(receiveVideoEnabled ? visibleCameraIDs : []);
@@ -1286,33 +1301,14 @@ function setParticipantPage(delta) {
   updateParticipantPagination();
 }
 
-function setPipPosition(item, position, persist = true) {
-  const normalized = pipPositions.includes(position) ? position : "bottom-right";
-  item.dataset.pipPosition = normalized;
-  const element = participantElements.get(item.dataset.participantId);
-  if (element) updateParticipantAriaLabel(element);
-  if (persist) writeStoredValue("meeting.pipPosition", normalized);
-}
-
 function markLocalParticipant(participantID) {
   const element = participantElements.get(participantID);
   if (!element) return;
   element.item.classList.add("is-local");
   if (element.youBadge) element.youBadge.hidden = false;
   element.item.tabIndex = 0;
-  element.item.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
-  setPipPosition(element.item, readStoredValue("meeting.pipPosition") || "bottom-right", false);
   updateParticipantCount();
   updateRaisedHandsUI();
-}
-
-function pipPositionForKey(position, key) {
-  const [vertical, horizontal] = position.split("-");
-  if (key === "ArrowUp") return `top-${horizontal}`;
-  if (key === "ArrowDown") return `bottom-${horizontal}`;
-  if (key === "ArrowLeft") return `${vertical}-left`;
-  if (key === "ArrowRight") return `${vertical}-right`;
-  return undefined;
 }
 
 function closeParticipantMenu(restoreFocus = true) {
@@ -1465,13 +1461,7 @@ meetingLayoutHost.addEventListener("keydown", (event) => {
     });
     if (participantFocusStatus) participantFocusStatus.textContent =
       `${item.querySelector(".participant-name")?.textContent || "Participant"} focused.`;
-    return;
   }
-  if (!item.classList.contains("is-local") || !participants.classList.contains("has-remote")) return;
-  const position = pipPositionForKey(item.dataset.pipPosition || "bottom-right", event.key);
-  if (!position) return;
-  event.preventDefault();
-  setPipPosition(item, position);
 });
 
 meetingLayoutHost.addEventListener("click", (event) => {
