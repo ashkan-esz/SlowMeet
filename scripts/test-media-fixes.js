@@ -537,6 +537,58 @@ const participantMenuKeys = slice(appSource, "participantMenu?.addEventListener(
   "\ndocument.addEventListener(\"pointerdown\"");
 assert.match(participantMenuKeys, /!\(event\.ctrlKey \|\| event\.metaKey \|\| event\.altKey\)\) \{[\s\S]*?event\.stopPropagation\(\);\s*const match =/,
   "every printable key in the participant menu is type-ahead, even without a match");
+// Holding a key auto-repeats keydown; a toggle must fire once per press.
+assert.match(shortcutSource, /const plainKey = singleKeys && [^\n]*&& !event\.repeat;/,
+  "held letter shortcuts must not auto-repeat their toggle");
+assert.match(meetingKeySource, /event\.key\.toLowerCase\(\) === "d"\) \{[\s\S]*?event\.preventDefault\(\);\s*if \(!event\.repeat\) mic\.click\(\);/,
+  "a held Ctrl/Cmd+D must toggle the microphone once");
+
+// The toolbar accessible name is built from the visible label and count
+// badge, so both must be current before updateControlLabel runs.
+const controlLabelSource = slice(appSource, "function updateControlLabel(button, label) {", "\n}\n");
+const controlLabelContext = { setControlHint: () => {} };
+vm.runInNewContext(`${controlLabelSource}\n}\nthis.updateControlLabel = updateControlLabel;`, controlLabelContext);
+const fakeControl = (id, text, badgeText) => {
+  const attributes = {};
+  const parts = {
+    "[data-control-label]": { textContent: text },
+    ".count-badge": badgeText === undefined ? null : { textContent: badgeText, hidden: false }
+  };
+  return {
+    id,
+    parts,
+    querySelector: (selector) => parts[selector],
+    setAttribute: (name, value) => { attributes[name] = value; },
+    attributes
+  };
+};
+const handButton = fakeControl("raise-hand", "Lower hand");
+controlLabelContext.updateControlLabel(handButton, "Lower hand");
+assert.equal(handButton.attributes["aria-label"], "Lower hand");
+const chatButton = fakeControl("chat", "Chat", "3");
+controlLabelContext.updateControlLabel(chatButton, "Open chat");
+assert.equal(chatButton.attributes["aria-label"], "3Chat: Open chat");
+chatButton.parts[".count-badge"].hidden = true;
+controlLabelContext.updateControlLabel(chatButton, "Close chat");
+assert.equal(chatButton.attributes["aria-label"], "Close chat");
+const raisedHandsSource = slice(appSource, "function updateRaisedHandsUI() {", "\n}\n");
+assert.ok(raisedHandsSource.indexOf("label.textContent = raised") <
+  raisedHandsSource.indexOf("updateControlLabel(raiseHand"),
+  "Raise hand must update its visible label before its accessible name");
+const chatOpenSource = slice(appSource, "function setChatOpen(open, trigger = null, restoreFocus = true) {", "\n}\n");
+assert.ok(chatOpenSource.indexOf("chatBadge.hidden = true") <
+  chatOpenSource.indexOf('updateControlLabel(chatToggle, open ? "Close chat" : "Open chat")'),
+  "opening chat must hide the unread badge before relabelling, or the name keeps the stale count");
+const leaveSource = slice(appSource, "leave.addEventListener(\"click\", () => {", "\n});\n");
+assert.match(leaveSource, /chatBadge\.hidden = true;[\s\S]*?updateControlLabel\(chatToggle, "Open chat"\);/,
+  "leaving must relabel Chat after hiding its badge");
+
+// Hand-raise failures are toasts: system lines in a closed chat go unseen.
+const sendHandStateSource = slice(appSource, "function sendHandState(raised) {", "\n}\n");
+assert.doesNotMatch(sendHandStateSource, /addChatSystem\(/,
+  "hand-raise failures must not be reported only in the chat log");
+assert.equal((sendHandStateSource.match(/showToast\("[^"]+", "warning"\);/g) || []).length, 2,
+  "both hand-raise failures must show a warning toast");
 
 // IME composition keys (Enter commits, Escape cancels) must not send chat or
 // close panels; Safari reports the committing Enter as keyCode 229.

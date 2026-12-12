@@ -831,9 +831,10 @@ function updateRaisedHandsUI() {
   if (raiseHand) {
     raiseHand.disabled = pendingHandState !== undefined;
     raiseHand.setAttribute("aria-pressed", String(raised));
-    updateControlLabel(raiseHand, raised ? "Lower hand" : "Raise hand");
+    // The accessible name is built from the visible label, so it changes first.
     const label = raiseHand.querySelector("[data-control-label]");
     if (label) label.textContent = raised ? "Lower hand" : "Raise hand";
+    updateControlLabel(raiseHand, raised ? "Lower hand" : "Raise hand");
   }
 }
 
@@ -2083,9 +2084,6 @@ function setChatOpen(open, trigger = null, restoreFocus = true) {
     }, 0);
   }
   chatToggle?.setAttribute("aria-pressed", String(open));
-  if (chatToggle) {
-    updateControlLabel(chatToggle, open ? "Close chat" : "Open chat");
-  }
   if (open) {
     const hadUnread = unreadMessages > 0;
     unreadMessages = 0;
@@ -2099,6 +2097,10 @@ function setChatOpen(open, trigger = null, restoreFocus = true) {
       if (chatPinnedToBottom) chatMessages.scrollTop = chatMessages.scrollHeight;
       else if (hadUnread && newMessages) newMessages.hidden = false;
     });
+  }
+  // After the badge is hidden: a visible count is part of the accessible name.
+  if (chatToggle) {
+    updateControlLabel(chatToggle, open ? "Close chat" : "Open chat");
   }
 }
 
@@ -2403,7 +2405,7 @@ document.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {
     // The chord works from the chat composer and settings fields too.
     event.preventDefault();
-    mic.click();
+    if (!event.repeat) mic.click();
     return;
   }
   if (event.key === "Tab" && railsAreModal() && meeting.classList.contains("sidebar-open")) {
@@ -2429,7 +2431,8 @@ document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   const singleKeys = singleKeyShortcutsEnabled && !event.target.closest(keyOwningWidgets);
   // Letter shortcuts must not fire on browser chords such as Ctrl+C or Cmd+S.
-  const plainKey = singleKeys && !(event.ctrlKey || event.metaKey || event.altKey);
+  // A held key auto-repeats; a toggle must fire once per press.
+  const plainKey = singleKeys && !(event.ctrlKey || event.metaKey || event.altKey) && !event.repeat;
   if (plainKey && key === "m") mic.click();
   else if (plainKey && key === "v") camera.click();
   else if (plainKey && key === "c") chatToggle?.click();
@@ -9274,7 +9277,7 @@ function sendVideoSubscriptions(cameraParticipantIDs) {
 
 function sendHandState(raised) {
   if (socket?.readyState !== WebSocket.OPEN || !localParticipantID) {
-    addChatSystem("Hand raising is unavailable while the meeting reconnects.");
+    showToast("Hand raising is unavailable while the meeting reconnects.", "warning");
     return;
   }
   pendingHandState = raised;
@@ -9289,7 +9292,7 @@ function sendHandState(raised) {
   } catch (_) {
     pendingHandState = undefined;
     updateRaisedHandsUI();
-    addChatSystem("Could not update your raised-hand state.");
+    showToast("Could not update your raised-hand state. Try again.", "warning");
     return;
   }
   // If the server echo is lost, the button must not stay disabled forever.
@@ -10086,6 +10089,7 @@ leave.addEventListener("click", () => {
     chatBadge.textContent = "";
   }
   chatToggle?.classList.remove("has-unread");
+  if (chatToggle) updateControlLabel(chatToggle, "Open chat");
   if (newMessages) newMessages.hidden = true;
   updateControlLabel(mic, "Unmute microphone");
   mic.setAttribute("aria-pressed", "false");
