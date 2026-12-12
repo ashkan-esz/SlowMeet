@@ -1239,8 +1239,26 @@ func TestFrontendUsesConfiguredAppNameAndEscapesHTML(t *testing.T) {
 		if !strings.Contains(body, `aria-label="Example &#34;Meet&#34; &amp; &lt;Meet&gt; home"`) {
 			t.Errorf("%s body does not contain an escaped brand label", path)
 		}
-		if strings.Contains(body, "{{APP_NAME}}") || strings.Contains(body, "<Meet>") {
+		if strings.Contains(body, "{{APP_NAME}}") || strings.Contains(body, "{{APP_INITIAL}}") || strings.Contains(body, "<Meet>") {
 			t.Errorf("%s contains an unresolved or unescaped app name", path)
+		}
+		if path != "/admin.html" && !strings.Contains(body, `<span class="room-mark" aria-hidden="true">E</span>`) {
+			t.Errorf("%s header mark does not show the app name's initial", path)
+		}
+	}
+}
+
+func TestAppInitial(t *testing.T) {
+	for name, want := range map[string]string{
+		"SlowMeet":    "S",
+		"  acme meet": "A",
+		`"Meet"`:      "M",
+		"über":        "Ü",
+		"42 Rooms":    "4",
+		"&<>":         "",
+	} {
+		if got := appInitial(name); got != want {
+			t.Errorf("appInitial(%q) = %q, want %q", name, got, want)
 		}
 	}
 }

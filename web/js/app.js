@@ -708,7 +708,10 @@ function updateParticipantLayout() {
       }
       if (filmstripContainer.dataset.overflow !== "false") filmstripContainer.dataset.overflow = "false";
     }
-    if (mode === "pinned") return;
+    if (mode === "pinned") {
+      positionParticipantMenu();
+      return;
+    }
   }
 
   if (visibleItems.length === 0) {
@@ -738,6 +741,8 @@ function updateParticipantLayout() {
   setStylePropertyIfChanged(layoutContainer, "--layout-rows", String(layout.rows));
   if (participants.dataset.columns !== String(layout.columns)) {
     participants.dataset.columns = String(layout.columns);
+  }
+  if (participants.dataset.rows !== String(layout.rows)) {
     participants.dataset.rows = String(layout.rows);
   }
   positionParticipantMenu();
