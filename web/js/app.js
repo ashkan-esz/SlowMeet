@@ -1341,9 +1341,9 @@ function positionParticipantMenu() {
   const triggerTop = triggerBounds.top - stageBounds.top;
   let left = triggerLeft + triggerBounds.width - menuWidth;
   let top = triggerTop + triggerBounds.height + 6;
-  if (top + menuHeight > stageBounds.height - padding) {
-    top = triggerTop - menuHeight - 6;
-  }
+  const above = top + menuHeight > stageBounds.height - padding;
+  if (above) top = triggerTop - menuHeight - 6;
+  participantMenu.dataset.placement = above ? "above" : "below";
   left = Math.max(padding, Math.min(left, stageBounds.width - menuWidth - padding));
   top = Math.max(padding, Math.min(top, stageBounds.height - menuHeight - padding));
   participantMenu.style.insetInlineStart = `${left}px`;
@@ -1443,6 +1443,8 @@ function openParticipantMenu(participantID, trigger) {
   participantMenuSelfView.textContent = selfViewVisible ? "Hide self-view" : "Show self-view";
   participantMenu.hidden = false;
   trigger.setAttribute("aria-expanded", "true");
+  // Place it before the first paint so it never shows at the last tile's spot.
+  positionParticipantMenu();
   requestAnimationFrame(() => {
     positionParticipantMenu();
     const firstItem = [...participantMenu.querySelectorAll('[role="menuitem"]')]

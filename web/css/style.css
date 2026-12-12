@@ -3872,17 +3872,40 @@ body { overflow-x: hidden; }
   background: var(--lm-bg);
 }
 
-@media (max-width: 480px) {
+/* The menu opens over the tile it belongs to, so it grows from its trigger
+   and gives touch input the pressed feedback that hover cannot. */
+.participant-menu {
+  overscroll-behavior: contain;
+  transform-origin: 100% 0;
+  animation: participant-menu-in 120ms ease-out;
+}
+.participant-menu[data-placement="above"] { transform-origin: 100% 100%; }
+.participant-menu button {
+  white-space: nowrap;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.participant-menu button:active { background: var(--lm-surface-active); border-color: var(--lm-border); }
+@keyframes participant-menu-in {
+  from { opacity: 0; transform: scale(.96); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .participant-menu { animation: none; }
+}
+
+/* Phones, in either orientation: a phone tile is barely taller than the full
+   size menu, so the rows are shorter and the box only as wide as its labels. */
+@media (max-width: 480px), (max-height: 480px) and (pointer: coarse) {
   .participant-menu {
-    min-width: 144px;
+    gap: 0;
+    min-width: 112px;
     max-width: min(190px, calc(100% - 16px));
-    gap: 2px;
     padding: 4px;
   }
 
   .participant-menu button {
-    padding-inline: 8px;
-    font-size: 11px;
+    min-height: 36px;
+    padding-inline: 9px;
   }
 }
 
