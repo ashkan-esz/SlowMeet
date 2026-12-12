@@ -165,6 +165,9 @@ type AddrPortReaderWriter interface {
 // raw *net.UDPConn to the transport-neutral AddrPortReaderWriter interface.
 type udpAddrPortReaderWriter struct {
 	conn *net.UDPConn
+	// send is the raw sender of raw_udp_linux.go, or nil to write through
+	// conn.
+	send func([]byte, netip.AddrPort) (int, error)
 }
 
 func (c *udpAddrPortReaderWriter) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
@@ -172,6 +175,10 @@ func (c *udpAddrPortReaderWriter) ReadFromAddrPort(b []byte) (int, netip.AddrPor
 }
 
 func (c *udpAddrPortReaderWriter) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	if c.send != nil {
+		return c.send(b, addr)
+	}
+
 	return c.conn.WriteToUDPAddrPort(b, addr)
 }
 
@@ -184,7 +191,7 @@ func asAddrPortReaderWriter(conn net.PacketConn) AddrPortReaderWriter {
 	// Match only the concrete type so wrappers embedding *net.UDPConn do not
 	// accidentally bypass their ReadFrom and WriteTo implementations.
 	if udpConn, ok := conn.(*net.UDPConn); ok {
-		return &udpAddrPortReaderWriter{conn: udpConn}
+		return &udpAddrPortReaderWriter{conn: udpConn, send: newUDPSender(udpConn)}
 	}
 
 	addrPortConn, _ := conn.(AddrPortReaderWriter)

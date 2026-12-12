@@ -920,6 +920,13 @@ html:has(.meeting-shell:not([hidden])) #root {
   transform: none;
   pointer-events: auto;
 }
+/* On a phone the alert pill covers the top tile's name and menu. Once the
+   measured-quality notice has had its few seconds (data-settled, set by
+   createConnectionNotice) it folds away; the connection chip keeps showing
+   the level. Wider stages have room for it, so it stays there. */
+@media (max-width: 700px), (max-height: 520px) and (orientation: landscape) {
+  .stage-banners > .meeting-alert[data-settled] { display: none; }
+}
 
 .participant-grid {
   display: flex;

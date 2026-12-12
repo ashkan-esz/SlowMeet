@@ -13,11 +13,9 @@ import (
 // tcpOption reads an IPPROTO_TCP option from a TCP connection.
 func tcpOption(t *testing.T, conn net.Conn, option int, name string) int {
 	t.Helper()
-	tcp, ok := conn.(*net.TCPConn)
-	if !ok {
-		t.Fatalf("connection is %T, want *net.TCPConn", conn)
-	}
-	raw, err := tcp.SyscallConn()
+	// An accepted connection is the TCP socket inside the wrapper that makes
+	// its reads and writes raw (internal/rawsock).
+	raw, err := tcpConnUnder(t, conn).SyscallConn()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -45,3 +45,230 @@ Capture began at approximately 23:18:23 UTC on November 12, 2026. Duration was 1
 | `github.com/pion/webrtc/v4.(*RTPSender).ReadRTCP` | 0 s | 0% | 0.70 s | 12.22% |
 
 Within `relayRTCP`, the 10-second profile attributed 700 ms cumulative CPU to `sender.ReadRTCP()` and 3.54 s cumulative CPU to the `source.WriteRTCP(routeRTCPFeedback(...))` line. Cumulative rows overlap and must not be added together. CPU profiles alone do not establish feedback packet counts, packet types responsible for writes, or the root cause of time in the kernel.
+
+## December 11–12, 2026: one-vCPU KVM VPS, five-person call
+
+A different machine from the one above: a KVM guest with one vCPU (Skylake,
+2.1 GHz, page-table isolation and IBRS on), 1 GB of memory, the default
+0.75-CPU container limit, clients on direct UDP. The RTCP forwarding that
+dominated the November profiles is gone from these (it was removed in
+between); what follows is what was left.
+
+Workload: five headless Chrome participants on one laptop, each with a
+generated camera (about 140 kbit/s, 15 fps) and a microphone that never goes
+quiet, so every participant's audio is forwarded to the other four at 50
+packets a second. A real meeting with silence suppression sends less audio.
+The server received about 360 and sent about 1,430 media packets a second;
+with RTCP and STUN the host counted about 550 datagrams in and 1,550 out.
+
+### Deployed container, five minutes
+
+| Container CPU | User | System | Quota throttling | Host steal | CPU per datagram |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 42.9% | 25.5% | 17.4% | 104 periods, 1.2 s | 29% | about 200 µs |
+
+The same build pinned to one laptop core with `GOMAXPROCS=1`, with the same
+five browsers and packet rates on the loopback interface, used 3.6%. Idle,
+the container used 0.01%.
+
+### Where the time went
+
+A 60-second Go CPU profile of the same build during the call attributed 40%
+of the samples to `sendto` (about 93 µs for each of 1,560 sends a second) and
+3.5% to `recvmsg`. Per-thread counters over the same window:
+
+- the runtime's monitor thread (sysmon) slept and woke 1,750–2,050 times a
+  second and used 5–6% of the CPU itself;
+- three or four other threads shared the work, each preempted several hundred
+  times a second;
+- the host counted about 5,000 context switches a second, against about
+  1,000 with nobody in the room.
+
+A send benchmark on the same host (1,500 datagrams a second to an address
+outside it) showed that the time is not in the system call:
+
+| Pattern | Process CPU | Wall time in the sends |
+| --- | ---: | --- |
+| one datagram every 0.67 ms | 13–17% | median 24–31 µs, 1 in 100 above 0.7–1.9 ms |
+| four every 2.7 ms | 18–20% | median 96 µs for the four, 1 in 100 above 8–10 ms |
+| sixteen every 10.6 ms | 7–8% | |
+| 150 every 100 ms | 3.4–4.7% | |
+| wake-ups only, no sends, 1,500 a second | 4.5–6% | |
+| four every 2.7 ms to the loopback address | 10% | median 133 µs, 1 in 100 above 0.6 ms |
+
+The same packets cost four to five times more when they are spread out than
+when they are sent back to back, and the stalls of several milliseconds are
+absent on the loopback path. On this host the cost is in each wake from idle
+and the first datagram through the virtual network device after it, during
+which the hypervisor takes the vCPU away; steal time rose from 7–15% idle to
+20–37% during every call. One `sendmmsg` for sixteen datagrams cost no less
+than sixteen `sendto` calls (8.5–9.1% against 7.3–8.0%). An SFU forwards each
+packet when it arrives, so it cannot choose the back-to-back pattern without
+adding delay.
+
+### Relayed participants and the time of day
+
+The same deployed build was measured again some hours later, with every
+participant forced onto the built-in relay and then direct, 150 seconds
+each. The relay leg was TURN over UDP in every run: the page did not apply
+TURN over TCP or TLS on that VPS when asked to.
+
+| Path | Container CPU | Host steal | Datagrams in / out per second |
+| --- | ---: | ---: | --- |
+| relayed, three runs | 34.7%, 38.5%, 34.6% | 11.8%, 16.2%, 11.6% | about 2,500 / 3,580 |
+| relayed, two runs an hour later | 32.5%, 31.2% | 9.2%, 7.8% | about 2,510 / 3,590 |
+| direct, right after those | 26.7% | 7.5% | 787 / 1,867 |
+
+A relayed packet crosses three of the relay's sockets inside the server, two
+of them over the loopback interface, so the datagram count more than doubles
+while the CPU rises by about a fifth: the loopback legs wake nothing and pass
+no virtual network device. The direct figure, 26.7%, is the build and
+workload that took 42.9% in the evening; what changed is the host's steal
+time, 29% then and 7.5% now. On this host the neighbours move the figure more
+than anything in the server does.
+
+In the five days before the measurements, 86 of the 193 paths that VPS's
+participants connected on were relayed.
+
+### Raw UDP system calls (change 8 of `third_party/README.md`)
+
+Sending and receiving media datagrams without the scheduler's system call
+bookkeeping keeps the monitor thread asleep between packets. Three
+interleaved pairs of 150-second calls and one pair of 5-minute calls on a
+second copy of the server on the same VPS (same limits,
+`MEDIA_RAW_SYSCALLS=0` for "standard"):
+
+| Pair | Standard calls | Raw calls | Context switches (standard → raw) | Throttled periods | Host steal |
+| --- | ---: | ---: | --- | --- | --- |
+| 1 | 37.6% | 36.2% | 5,182 → 1,855 /s | 56 → 28 | 20.6% → 23.1% |
+| 2 | 41.1% | 39.1% | 5,012 → 1,766 /s | 61 → 50 | 26.4% → 27.8% |
+| 3 | 45.1% | 34.7% | 4,739 → 1,951 /s | 58 → 33 | 32.4% → 22.5% |
+| 4 (5 minutes) | 40.1% | 36.1% | 5,415 → 2,025 /s | 107 → 85 | 23.0% → 24.6% |
+| mean | 41.0% | 36.5% | | | |
+
+With raw calls the monitor thread woke about 250 times a second and one or
+two threads did the work. The CPU figures move with the host's steal time,
+which the server does not control, so the mean (11% less) is indicative only;
+the context switch counts did not vary. The same comparison on one pinned
+laptop core, where nothing but the server moves the figure, was 3.66% and
+3.56% with standard calls against 2.88% and 2.88% with raw calls (20% less),
+and 3,850 and 3,570 context switches a second against 910 and 930.
+
+With raw calls on the SFU's sockets only, a relayed call gained nothing: on
+the pinned laptop core it took 4.76% with standard calls and 5.62% with raw
+ones, with about 4,000 context switches a second either way, because the
+relay's own sockets still made `net`'s calls. With the relay's sockets on raw
+calls as well (`internal/rawsock`), two interleaved pairs of relayed calls
+took 4.96% and 4.66% with standard calls against 3.92% and 3.74% with raw
+ones (20% less), and 3,150 and 4,335 context switches a second against 964
+and 1,035. Relayed over TCP instead, where each packet also passes a stream
+connection, two pairs took 5.82% and 5.02% against 4.38% and 4.10% (22%
+less), and 3,768 and 3,187 context switches a second against 1,029 and 977.
+
+Both modes logged the same kinds of warnings, and only while participants
+joined or left (`media_publication_read_stopped` and a transport-cc write on
+a closed transport at leave, an RTCP stream that could not be opened and an
+ICE role conflict at join); none during a call. The server dropped nothing in
+either mode: its network queue has dropped no packet since boot, the UDP
+receive error counters did not move, and the loopback runs lost no packet. What the browsers counted as
+lost on the way to the laptop varied from 6 to 1,179 packets a run with no
+pattern by mode.
+Every participant decoded all four cameras in every 30-second report of every
+run; frame rates and packet loss moved with the laptop's uplink from run to
+run in both modes (13.7–14.6 fps encoded with standard calls, 14.5–15.0 with
+raw calls), with no pattern by mode.
+
+### What that VPS's own configuration adds
+
+Read on December 12, 2026 (Ubuntu 24.04, kernel 6.8.0-35, one vCPU); nothing
+was changed.
+
+- **The CPU figure includes stolen time.** The kernel is built without
+  `CONFIG_PARAVIRT_TIME_ACCOUNTING`, so time the hypervisor takes from the
+  vCPU while the server runs is charged to the server. `docker stats`, `htop`
+  and the container's CPU quota all count it. Host-wide, `/proc/stat` shows
+  it apart, as steal.
+- **The container's CPU limit throttles the server during calls.**
+  `SLOWMEET_CPUS=0.75` on a one-vCPU host: 15–107 throttled periods in each
+  call measured here, each one a pause of up to a quarter of a 100 ms period
+  for every participant. The limit also counts the stolen time above.
+- **Every idle moment is an exit to the hypervisor.** No cpuidle driver is
+  loaded (`current_driver` is `none`), so the vCPU halts as soon as it has
+  nothing to run, some 500 times a second during a call. The
+  `cpuidle-haltpoll` module, which polls briefly in the guest before
+  halting, is present and not loaded; its default polling time (0.2 ms) is
+  shorter than most gaps between packets here.
+- **Page-table isolation and IBRS are on** (Skylake guest), which makes
+  every system call and interrupt dearer. Turning mitigations off needs a
+  reboot and trades away protection between processes on the VPS.
+- The network path is short: `ufw` accepts media packets on its
+  established-connection rule, the queue discipline is `fq`, and the network
+  queue has dropped nothing. The virtio network device has one queue, sends
+  a completion interrupt per packet (`tx-frames 1`) and has no UDP
+  segmentation offload.
+- `tuned` runs the `virtual-guest` profile. The other services are light:
+  `xray`, the busiest, had used 33 minutes of CPU in five days.
+- Since boot the kernel had dropped 268,109 UDP datagrams because a socket's
+  receive buffer was full. No socket open at the time of reading had any
+  drops (the relay's listeners have 4 MB buffers, every other media socket
+  the default 256 KB), and the counter did not move during any call measured
+  here, so they belong to sockets and moments that were not observed.
+- The range for outgoing connections' local ports
+  (`net.ipv4.ip_local_port_range`, 10240–65535) contains the media ports
+  (50000–50100) and the relay ports (49152–49999); `ip_local_reserved_ports`
+  is empty. Another program's outgoing connection can therefore hold a media
+  port for a while. The server then binds another one.
+- The container had been throttled in 2,676 of 150,076 periods since it
+  started, 35 seconds in all, and had peaked at 198 MB of its 384 MB.
+
+None of these is a setting of the server. Which of them are worth changing
+on a given VPS has to be measured there; the largest factor seen, the host's
+steal time, is the provider's.
+
+### Three of those settings, tried on that VPS (December 13, 2026)
+
+- **Container limit raised to one CPU** (`SLOWMEET_CPUS=1.0`). On one vCPU
+  the quota can no longer be reached: the calls measured afterwards were
+  throttled 0 times (15–107 before).
+- **Relay and media ports reserved**
+  (`net.ipv4.ip_local_reserved_ports = 49152-50100` in a file of its own under
+  `/etc/sysctl.d`). The kernel no longer picks them as the local port of
+  another program's outgoing connection.
+- **The halt-poll idle driver**, loaded for the tests and unloaded again
+  (`modprobe cpuidle_haltpoll force=1`, which this host needs because it does
+  not offer the hypervisor's poll control; `guest_halt_poll_ns` set by hand).
+
+  The send benchmark, CPU of the test process:
+
+  | Pattern | No idle driver | 0.2 ms (default) | 1 ms | 3 ms |
+  | --- | ---: | ---: | ---: | ---: |
+  | wake only, 1,500 a second | 4.4% | 5.0% | 2.8% | 2.4% |
+  | wake only, 375 a second | 4.6–4.8% | 4.2% | 3.1% | 2.0% |
+  | one datagram, 1,500 a second | 9.4–11.2% | 9.8% | 5.7% | 5.6% |
+  | four datagrams, 375 a second | 8.6–9.7% | 7.6% | 5.7% | 4.8% |
+
+  With 1 ms and more the steal time during the tests went from 3–8% to 0,
+  and the slowest hundredth of the sends from 0.2–1 ms to 0.05–0.18 ms.
+
+  Four alternating 150-second five-person calls on the deployed build. The
+  laptop's uplink was losing so much that evening that the browsers paused
+  their cameras, so all four carried audio only (about 265 packets a second
+  in and 800 out), the same in each:
+
+  | Idle driver | Container CPU | Host steal | Host idle |
+  | --- | ---: | ---: | ---: |
+  | none | 17.6%, 16.1% | 6.3%, 5.1% | 73.1%, 71.7% |
+  | halt-poll, 2 ms | 11.4%, 11.6% | 1.4%, 1.6% | 81.9%, 81.1% |
+
+  What that costs is not in those figures: the guest counts polling as idle
+  time, the host does not. With 2 ms the vCPU polled for 18% of the time with
+  nobody in the room and 64% during a call (on top of 19% of work); with 1 ms,
+  5% with nobody in the room. Halt-poll lowers the figure the guest shows and
+  the stalls, by using more of the physical CPU. Whether a provider minds is
+  not something the guest can see.
+
+  It was then left on at 1 ms, loaded at boot by a unit of its own
+  (`haltpoll-idle.service`; `systemctl disable --now` undoes it). The share
+  of time spent polling with nobody in the room depends on what else the
+  host carries: three later samples read 11%, 13% and 17% while another
+  service on the VPS was passing about 300 packets a second each way.

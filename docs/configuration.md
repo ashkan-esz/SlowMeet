@@ -740,3 +740,20 @@ Each participant's selected profile is logged once as `webrtc_ciphers`. The
 SFU always takes the DTLS server role so that its preference applies. AES-GCM
 adds 6 more bytes per packet than HMAC-SHA1. `go test ./internal/webrtc -run
 '^$' -bench SRTPEncrypt` measures the profiles on a given machine.
+
+### Media system calls
+
+On Linux (amd64 and arm64) the SFU and the built-in TURN relay read and write
+their media sockets with system calls that skip the Go scheduler's
+bookkeeping: each participant's media socket, the relay's UDP listener and
+relay sockets, and its TCP and TLS connections. On a host with one CPU that
+bookkeeping woke a second thread for almost every packet: in a five-person
+call it was about two thirds of the process's context switches and a tenth to
+a fifth of its CPU time, for direct and for relayed participants alike
+(`third_party/README.md`, change 8, `internal/rawsock`, and
+`docs/vps-cpu-investigation-measurements.md`). What is sent, when, and every
+setting are unchanged.
+
+`MEDIA_RAW_SYSCALLS=0` in the environment switches all of them back to Go's
+standard calls, for comparing the two on a given host. It is read once at
+startup.

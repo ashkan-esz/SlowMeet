@@ -15,6 +15,7 @@ import (
 
 	"SlowMeet/internal/config"
 	"SlowMeet/internal/netroute"
+	"SlowMeet/internal/rawsock"
 )
 
 var (
@@ -309,6 +310,7 @@ func (g *relayAddressGenerator) listen(port int) (net.PacketConn, net.Addr, erro
 		relayToRelay: g.relayToRelay,
 		relayAddr:    relayAddr,
 		relayAddrOK:  ok && relayAddr.Is4(),
+		raw:          rawsock.NewUDP(conn),
 	}, &net.UDPAddr{IP: g.addresses.relayIP, Port: port}, nil
 }
 
@@ -364,7 +366,10 @@ type relayPacketConn struct {
 	// only when relayAddrOK is set.
 	relayAddr   netip.Addr
 	relayAddrOK bool
-	closeOnce   sync.Once
+	// raw reads and writes the socket without the scheduler's system call
+	// bookkeeping (internal/rawsock), or is nil to use the socket itself.
+	raw       *rawsock.UDP
+	closeOnce sync.Once
 	// lastSource is the IPv4 source of the previous read, and lastAddr is the
 	// address ReadFrom returned for it. lastPublic is the same port at publicIP,
 	// built on first use. They are never modified once returned. Only ReadFrom
@@ -418,7 +423,11 @@ func (c *relayPacketConn) ReadFrom(buffer []byte) (int, net.Addr, error) {
 		// Same result as UDPConn.ReadFrom without its two allocations for an
 		// IPv4 source: the error and its nil address are what ReadFrom returns.
 		var ap netip.AddrPort
-		n, ap, err = udp.ReadFromUDPAddrPort(buffer)
+		if c.raw != nil {
+			n, ap, err = c.raw.ReadFromAddrPort(buffer)
+		} else {
+			n, ap, err = udp.ReadFromUDPAddrPort(buffer)
+		}
 		if err != nil {
 			return n, nil, err
 		}
@@ -462,9 +471,19 @@ func (c *relayPacketConn) WriteTo(payload []byte, destination net.Addr) (int, er
 		}
 		if c.addresses.translate && udp.IP.Equal(c.addresses.publicIP) {
 			if udpConn, ok := c.PacketConn.(*net.UDPConn); ok && c.relayAddrOK && udp.Port >= 0 && udp.Port <= 0xFFFF {
-				return udpConn.WriteToUDPAddrPort(payload, netip.AddrPortFrom(c.relayAddr, uint16(udp.Port)))
+				local := netip.AddrPortFrom(c.relayAddr, uint16(udp.Port))
+				if c.raw != nil {
+					return c.raw.WriteToAddrPort(payload, local)
+				}
+				return udpConn.WriteToUDPAddrPort(payload, local)
 			}
-			destination = &net.UDPAddr{IP: c.addresses.relayIP, Port: udp.Port}
+			udp = &net.UDPAddr{IP: c.addresses.relayIP, Port: udp.Port}
+			destination = udp
+		}
+		if c.raw != nil {
+			if target, ok := rawsock.AddrPortOf(udp); ok {
+				return c.raw.WriteToAddrPort(payload, target)
+			}
 		}
 	}
 	return c.PacketConn.WriteTo(payload, destination)

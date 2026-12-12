@@ -40,9 +40,12 @@ func newECNPacketReader(conn net.PacketConn) (packetReader, error) {
 	}
 
 	var oob [128]byte
+	// On Linux this is recvmsg without the scheduler's system call
+	// bookkeeping (raw_udp_linux.go); elsewhere it is udp.ReadMsgUDPAddrPort.
+	readMsg := newUDPMessageReader(udp)
 
 	return func(buf []byte, attrs packetio.Attributes) (int, netip.AddrPort, packetio.Attributes, error) {
-		n, oobn, flags, addr, readErr := udp.ReadMsgUDPAddrPort(buf, oob[:])
+		n, oobn, flags, addr, readErr := readMsg(buf, oob[:])
 		if readErr == nil && flags&unix.MSG_CTRUNC == 0 {
 			if ecn, present := parseECN(oob[:oobn]); present {
 				attrs.Set(ecnAttributeKey, ecn)

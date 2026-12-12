@@ -40,6 +40,18 @@ The working tree also contained unrelated untracked `.zcode/` and `docs/project-
 4. DONE 2026-11-15 — [RTCP parse-reuse A/B under impairment](rtcp-reuse-ab.md): the pre-reuse build (`32a6d4b`) and the reuse build ran the identical impaired four-person soak in a disposable netns, three runs per side. Behavior guards green on both; total CPU within noise (write-dominated, as the live profiles predicted); allocation rate down ~27% with the duplicated-parse site eliminated.
 5. The congestion-adaptation and chat-capacity timeouts were resolved on the current tree: both scenarios pass (the recorded timeouts pre-dated the client fixes), and the full four-person netns block is green in CI. Only consider a controlled production deployment and persistent quota adjustment after comparing CPU and call quality and establishing an appropriate rollback path.
 
+6. DONE 2026-12-12 — a five-person call was measured on a one-vCPU KVM VPS
+   after the RTCP forwarding was removed
+   ([measurements](vps-cpu-investigation-measurements.md#december-1112-2026-one-vcpu-kvm-vps-five-person-call)).
+   What is left there is the cost of each wake from idle and of the first
+   datagram through the virtual network device after it, which the server
+   cannot avoid without delaying packets. The Go scheduler's part of it (the
+   monitor thread woken for almost every packet) was removed by sending and
+   receiving media datagrams with raw system calls (`third_party/README.md`,
+   change 8): about two thirds fewer context switches, 20% less CPU on a
+   bare-metal core and roughly a tenth less on that VPS. The LXC host of the
+   November measurements has not been measured again.
+
 ## Artifact availability
 
 The original five-device binary profiles were temporary and deleted after analysis. The individual samples from the quota trial were not retained in the available session records. The linked measurements document preserves only the available aggregate results and printed profile summaries. Do not label a new capture as one of the original profiles.
