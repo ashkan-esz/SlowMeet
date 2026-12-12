@@ -266,3 +266,9 @@ steal time, is the provider's.
   5% with nobody in the room. Halt-poll lowers the figure the guest shows and
   the stalls, by using more of the physical CPU. Whether a provider minds is
   not something the guest can see.
+
+  It was then left on at 1 ms, loaded at boot by a unit of its own
+  (`haltpoll-idle.service`; `systemctl disable --now` undoes it). The share
+  of time spent polling with nobody in the room depends on what else the
+  host carries: three later samples read 11%, 13% and 17% while another
+  service on the VPS was passing about 300 packets a second each way.
