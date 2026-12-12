@@ -84,6 +84,25 @@ for (const match of sidebarSource.matchAll(/<select id="([^"]+)"[^>]*aria-descri
   assert.ok(sidebarSource.includes(`id="${match[2]}"`), `#${match[1]} names a help note that must exist: #${match[2]}`);
 }
 
+// Upload quality explains its three differently behaving choices on the
+// choices themselves (data-picker-hint), not in a paragraph under the list.
+const profileSelect = /<select id="profile"[^>]*>(.*?)<\/select>/.exec(sidebarSource);
+assert.ok(profileSelect, "the sidebar must contain the upload quality select");
+const profileHints = {};
+for (const match of profileSelect[1].matchAll(/<option value="([^"]+)"(?: data-picker-hint="([^"]*)")?>/g)) {
+  profileHints[match[1]] = match[2] || "";
+}
+for (const value of ["auto", "custom", "custom-fixed"]) {
+  assert.ok(profileHints[value], `upload quality "${value}" must carry a hint`);
+}
+for (const value of ["very-slow", "slow", "normal", "high", "very-good", "ultra"]) {
+  assert.equal(profileHints[value], "", `upload quality "${value}" is a plain fixed step and carries no hint`);
+}
+assert.ok(!sidebarSource.includes('id="profile-help"'), "the upload quality paragraph is replaced by option hints");
+const pickerHintSource = fs.readFileSync(path.join(__dirname, "..", "web", "js", "select-picker.js"), "utf8");
+assert.ok(pickerHintSource.includes('element("span", "picker__option-hint")'), "the row list must render an option's hint");
+assert.ok(pickerHintSource.includes('"data-picker-hint"]'), "a changed hint must re-render the row");
+
 const moduleScriptAt = indexSource.indexOf('<script defer src="/js/select-picker.js"></script>');
 const appScriptAt = indexSource.indexOf('<script defer src="/js/app.js"></script>');
 assert.ok(moduleScriptAt !== -1, "index.html must load select-picker.js");

@@ -56,6 +56,8 @@ const screenBitrateCapSelect = document.querySelector("#screen-bitrate-cap");
 const receiveQualitySelect = document.querySelector("#receive-quality");
 const receiveQualityRow = document.querySelector("#receive-quality-row");
 const receiveQualityHelp = document.querySelector("#receive-quality-help");
+// The row's card and heading: with the row hidden the card would be empty.
+const receiveQualityGroup = document.querySelector("#receive-quality-group");
 const settingsMic = document.querySelector("#settings-mic");
 const settingsCamera = document.querySelector("#settings-camera");
 const settingsSpeaker = document.querySelector("#settings-speaker");
@@ -3283,6 +3285,7 @@ async function refreshICEConfig(sessionToken) {
       simulcastEnabled = config.simulcast_enabled === true;
       if (receiveQualityRow) receiveQualityRow.hidden = !simulcastEnabled;
       if (receiveQualityHelp) receiveQualityHelp.hidden = !simulcastEnabled;
+      if (receiveQualityGroup) receiveQualityGroup.hidden = !simulcastEnabled;
       opusDTXServerDefault = typeof config.opus_dtx_enabled === "boolean" ? config.opus_dtx_enabled : null;
       refreshOpusDTXSwitch();
       updateVideoCodecChoice(true);

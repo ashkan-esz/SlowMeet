@@ -54,11 +54,83 @@
 
   let pickerCount = 0;
 
+  // A press outside an open row takes focus from it at mousedown. Closing
+  // the list right then would move everything under it before the button is
+  // released, so the click would land on whatever slid under the pointer, or
+  // on nothing: a row under an open one needed two clicks. While the primary
+  // button is held, a row that lost focus closes after the release instead.
+  // The click follows mouseup in the same task, so a timer runs after it.
+  let pressing = false;
+  let pressTarget = null;
+  let pressesWatched = false;
+  const afterPress = new Set();
+
+  function endPress() {
+    if (!pressing) return;
+    pressing = false;
+    const pressed = pressTarget;
+    pressTarget = null;
+    const waiting = [...afterPress];
+    afterPress.clear();
+    if (waiting.length) root.setTimeout(() => waiting.forEach((run) => run(pressed)), 0);
+  }
+
+  function watchPresses() {
+    if (pressesWatched) return;
+    pressesWatched = true;
+    root.document.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      pressing = true;
+      pressTarget = event.target;
+    }, true);
+    // A press can end without a mouseup here: a release over a disabled
+    // control sends only pointerup, and a drag, a context menu, a cancelled
+    // touch or a release outside the window may send neither. pointerup
+    // comes before the click in the same task, like mouseup.
+    for (const name of ["pointerup", "mouseup", "dragend", "pointercancel", "contextmenu"]) {
+      root.document.addEventListener(name, endPress, true);
+    }
+    root.addEventListener("blur", endPress);
+  }
+
+  function scrollerOf(node) {
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      if (parent.scrollHeight > parent.clientHeight && /auto|scroll/.test(root.getComputedStyle(parent).overflowY)) return parent;
+    }
+    return null;
+  }
+
+  // A list that closes above what was just pressed pulls it up by the list's
+  // height, possibly out of the panel. The panel is scrolled back by as much
+  // as the pressed element moved, so it stays under the pointer. Where the
+  // browser has already kept it in place (scroll anchoring), nothing moved
+  // and nothing is done.
+  function closeHolding(pressed, wrapper, close) {
+    const scroller = pressed?.isConnected && !wrapper.contains(pressed) ? scrollerOf(wrapper) : null;
+    if (!scroller || !scroller.contains(pressed) || !pressed.getClientRects().length) {
+      close();
+      return;
+    }
+    const before = pressed.getBoundingClientRect().top;
+    close();
+    if (!pressed.getClientRects().length) return;
+    const moved = pressed.getBoundingClientRect().top - before;
+    if (moved) scroller.scrollTop += moved;
+  }
+
   function readOptions(select) {
     return [...select.options].map((option, index) => {
       const parts = optionParts(option.textContent, option.title, option.disabled);
-      return {index, label: parts.label, detail: parts.detail, disabled: option.disabled};
+      return {index, label: parts.label, detail: parts.detail, hint: optionHint(option), disabled: option.disabled};
     });
+  }
+
+  // An option may explain itself in a sentence (data-picker-hint), shown
+  // under its name in the list. That keeps what "Custom fixed" means on
+  // Custom fixed, instead of in a paragraph about several options elsewhere.
+  function optionHint(option) {
+    const hint = option?.getAttribute?.("data-picker-hint");
+    return typeof hint === "string" ? hint.trim() : "";
   }
 
   // The list as the row shows it. Normally that is the select's options with
@@ -86,6 +158,7 @@
         index: -1,
         label: select.dataset.pickerCheckedLabel || "Automatic",
         detail: "",
+        hint: "",
         disabled: false,
         checked: true,
         inert: true
@@ -170,6 +243,11 @@
           detail.textContent = option.detail;
           item.append(detail);
         }
+        if (option.hint) {
+          const hint = element("span", "picker__option-hint");
+          hint.textContent = option.hint;
+          item.append(hint);
+        }
         return item;
       }));
     }
@@ -248,8 +326,14 @@
         showActive();
       }
     });
+    const closeIfFocusLeft = (pressed) => {
+      if (wrapper.contains(root.document.activeElement)) return;
+      closeHolding(pressed, wrapper, () => setOpen(false));
+    };
     wrapper.addEventListener("focusout", (event) => {
-      if (!wrapper.contains(event.relatedTarget)) setOpen(false);
+      if (wrapper.contains(event.relatedTarget)) return;
+      if (pressing) afterPress.add(closeIfFocusLeft);
+      else setOpen(false);
     });
     button.addEventListener("keydown", (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -312,6 +396,7 @@
   function enhance(select) {
     if (!select || select.dataset.pickerReady === "true") return null;
     if (select.dataset.picker !== "row") return null;
+    watchPresses();
     pickerCount += 1;
     const id = `${select.id || "select"}-picker-${pickerCount}`;
     const label = select.id ? root.document.querySelector(`label[for="${select.id}"]`) : null;
@@ -359,7 +444,7 @@
       characterData: true,
       attributes: true,
       attributeFilter: ["disabled", "title", "label", "selected", "data-picker-display", "data-picker-checked",
-        "data-picker-checked-label", "data-picker-chosen-note"]
+        "data-picker-checked-label", "data-picker-chosen-note", "data-picker-hint"]
     });
     picker.render();
     return picker;

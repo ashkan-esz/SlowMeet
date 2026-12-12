@@ -1728,6 +1728,16 @@ html:has(.meeting-shell:not([hidden])) #root {
 .meeting-sidebar .settings-card .setting-line--row { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: stretch; gap: 0; min-height: 0; margin: 0; padding: 0; }
 .meeting-sidebar .settings-card .setting-line--row > label { display: flex; align-items: center; min-height: 40px; padding-inline-start: 12px; color: var(--lm-text); font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .meeting-sidebar .settings-card .setting-line--row:not(.is-open):hover { background: rgba(255, 255, 255, .04); }
+/* The two upload quality rows decide what everything under them may do, so
+   they are marked apart from the ceilings beside them: an accent tint, and
+   the chosen value in the lighter accent (--lm-focus), which keeps 4.5:1 on
+   the tint where --lm-accent itself does not. */
+.meeting-sidebar .settings-card .setting-line--primary { background: var(--lm-accent-soft); }
+.meeting-sidebar .settings-card .setting-line--primary.setting-line--row:not(.is-open):hover { background: rgba(133, 173, 255, .24); }
+.meeting-sidebar .settings-card .setting-line--primary > label { font-weight: 700; }
+.meeting-sidebar .settings-card .setting-line--primary .picker__button,
+.meeting-sidebar .settings-card .setting-line--primary .picker__button[aria-expanded="true"] { color: var(--lm-focus); font-weight: 700; }
+.meeting-sidebar .settings-card .setting-line--primary .picker__button::after { border-color: var(--lm-focus); }
 .picker--row { display: contents; }
 .picker__button { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; min-height: 40px; padding: 0 12px 0 14px; color: var(--lm-text-muted); background: transparent; border: 0; border-radius: 0; font-size: 12px; font-weight: 500; }
 .meeting-sidebar .picker__button:focus-visible { outline-offset: -2px; }
@@ -1755,6 +1765,8 @@ html:has(.meeting-shell:not([hidden])) #root {
 .picker__option-detail { grid-column: 2; color: var(--lm-text-muted); font-size: 11px; font-weight: 400; }
 .picker__list--inline-detail .picker__option { grid-template-columns: 14px minmax(0, 1fr) auto; }
 .picker__list--inline-detail .picker__option-detail { grid-column: 3; text-align: end; white-space: nowrap; }
+/* An option's own explanation, on a line under its name and figure. */
+.picker__option-hint { grid-column: 2 / -1; padding-block-end: 2px; color: var(--lm-text-muted); font-size: 11px; font-weight: 400; line-height: 1.4; }
 .picker__option[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 @media (prefers-reduced-motion: reduce) {
   .picker__button, .picker__button::after { transition: none; }
@@ -1780,7 +1792,7 @@ html:has(.meeting-shell:not([hidden])) #root {
   .meeting-sidebar .settings-card .setting-line--row > label { min-height: 48px; padding-inline-start: 14px; font-size: 15px; }
   .picker__button { min-height: 48px; padding-inline: 14px; font-size: 15px; }
   .picker__option { min-height: 44px; font-size: 15px; }
-  .picker__option-detail { font-size: 12px; }
+  .picker__option-detail, .picker__option-hint { font-size: 12px; }
   .settings-card-group__title { font-size: 12px; }
   .meeting-sidebar .settings-card > .switch-row { padding: 12px 14px; }
   .meeting-sidebar .settings-card > .switch-row strong { font-size: 15px; }

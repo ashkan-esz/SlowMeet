@@ -136,7 +136,7 @@ const app = fs.readFileSync(path.join(root, "web/js/app.js"), "utf8");
 const moduleScript = html.indexOf('<script defer src="/js/video-quality.js"></script>');
 assert.ok(moduleScript > 0, "index.html must load video-quality.js");
 assert.ok(moduleScript < html.indexOf('<script defer src="/js/app.js"></script>'), "video-quality.js must load before app.js");
-assert.match(html, /<option value="custom">Custom \(my limits\)<\/option><option value="custom-fixed">Custom fixed \(my limits\)<\/option><\/select>/,
+assert.match(html, /<option value="custom"[^>]*>Custom \(my limits\)<\/option><option value="custom-fixed"[^>]*>Custom fixed \(my limits\)<\/option><\/select>/,
   "the profile select must offer Custom and Custom fixed last");
 // Custom fixed is built from the same limits as Custom but never adapts: its
 // ladder is the top step alone, and the adaptation loop skips it.
