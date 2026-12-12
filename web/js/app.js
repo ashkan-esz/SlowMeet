@@ -2174,8 +2174,56 @@ function closeOpenPanel(restoreFocus = true) {
 function autoGrowChat() {
   if (!chatInput) return;
   chatInput.style.height = "auto";
-  chatInput.style.height = `${Math.min(chatInput.scrollHeight, 96)}px`;
+  // The field is border-box and scrollHeight leaves the border out. Without it
+  // the field came out a border short of its text, and the scrollbar that
+  // appeared for those two pixels covered the field's right edge.
+  const border = chatInput.offsetHeight - chatInput.clientHeight;
+  chatInput.style.height = `${Math.min(chatInput.scrollHeight + border, 96)}px`;
 }
+
+// Phones leave the layout at full height when the on-screen keyboard opens and
+// pan the page until the focused field shows. That pushed the chat header off
+// screen and left the messages scrolling with the page. While the keyboard is
+// up, style.css fits the open chat to the visible strip instead
+// (.keyboard-open, keyboard-inset.js). The visual viewport only reports
+// changes, so nothing here runs while the keyboard is still.
+let keyboardFrame = 0;
+let keyboardApplied = "";
+
+function syncKeyboardViewport() {
+  keyboardFrame = 0;
+  const viewport = window.visualViewport;
+  if (!viewport || typeof keyboardViewport !== "function") return;
+  const visible = keyboardViewport({
+    layoutHeight: document.documentElement.clientHeight,
+    viewportHeight: viewport.height,
+    offsetTop: viewport.offsetTop,
+    scale: viewport.scale,
+  });
+  const applied = visible.open ? `${visible.top}:${visible.height}` : "";
+  if (applied === keyboardApplied) return;
+  keyboardApplied = applied;
+  meeting.classList.toggle("keyboard-open", visible.open);
+  if (visible.open) {
+    meeting.style.setProperty("--keyboard-top", `${visible.top}px`);
+    meeting.style.setProperty("--keyboard-height", `${visible.height}px`);
+  } else {
+    meeting.style.removeProperty("--keyboard-top");
+    meeting.style.removeProperty("--keyboard-height");
+  }
+  // The message list just changed height; a reader at the newest message
+  // stays there.
+  if (chatPinnedToBottom && chatMessages && chatRail && !chatRail.hidden) {
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
+}
+
+function scheduleKeyboardViewport() {
+  if (!keyboardFrame) keyboardFrame = requestAnimationFrame(syncKeyboardViewport);
+}
+
+window.visualViewport?.addEventListener("resize", scheduleKeyboardViewport);
+window.visualViewport?.addEventListener("scroll", scheduleKeyboardViewport);
 
 chatToggle?.addEventListener("click", () => setOpenPanel("chat", chatToggle));
 closeChat?.addEventListener("click", () => closeOpenPanel());
