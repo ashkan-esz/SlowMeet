@@ -333,6 +333,46 @@ func TestControllingFailoverWholeLinkStallStays(t *testing.T) {
 	}
 }
 
+// The same stall, begun right after the relay pair answered a check (as it
+// does after each backup keepalive, every 10 s in a call), so its consent is
+// fresh when the direct pair's runs out. That answer is from before the
+// stall and must not move the selection to a pair that stalled with it.
+func TestControllingFailoverWholeLinkStallAfterBackupAnswerStays(t *testing.T) {
+	const keepalive = 100 * time.Millisecond
+	browser, _ := newWireSetupRole(t, keepalive, true)
+	browser.connectControlling(keepalive)
+	var changes atomic.Int64
+	if err := browser.agent.OnSelectedCandidatePairChange(func(Candidate, Candidate) { changes.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go browser.runControlledBrowser(stop, 20*time.Millisecond, browser.direct)
+
+	relayPair := browser.pair(browser.relay)
+	before := relayPair.LastResponseReceivedAt()
+	legacyTestOnLoop(t, browser.agent, func() {
+		browser.agent.getSelector().PingCandidate(relayPair.Local, relayPair.Remote)
+	})
+	wireWaitFor(t, time.Second, "relay pair answered a check", func() bool {
+		return relayPair.LastResponseReceivedAt().After(before)
+	})
+
+	for _, path := range []*wirePath{browser.direct, browser.relay} {
+		path.dropIn.Store(true)
+		path.dropOut.Store(true)
+	}
+	time.Sleep(3 * keepalive) // longer than the consent window
+	for _, path := range []*wirePath{browser.direct, browser.relay} {
+		path.dropIn.Store(false)
+		path.dropOut.Store(false)
+	}
+	time.Sleep(10 * keepalive)
+	if got := changes.Load(); got != 0 {
+		t.Fatalf("%d selected-pair changes across a recovered stall that followed an answer on the relay pair", got)
+	}
+}
+
 // After a failover the pair left behind is checked, and once it has answered
 // for failbackHold the agent moves back to it, not before.
 func TestControllingFailoverFailsBack(t *testing.T) {
@@ -439,10 +479,13 @@ func (u *cfUnit) respond(t *testing.T, req *stun.Message, remote Candidate) {
 }
 
 // A stale selected pair and another pair the remote uses whose consent is
-// fresh: the switch needs no check on that pair, only the selected pair's
-// own check going unanswered for the grace period, and the remote is told
+// fresh. That consent is from before the selected pair went quiet, so it
+// does not count (a stall of the whole link that began after it has taken
+// both pairs down): the other pair still gets a nominating check of its own,
+// and nothing moves until it answers. Then the switch follows once the
+// selected pair has left its own checks unanswered, and the remote is told
 // with USE-CANDIDATE.
-func TestControllingFailoverSwitchesToPairWithFreshConsent(t *testing.T) {
+func TestControllingFailoverNeedsAnswerAfterSelectedWentQuiet(t *testing.T) {
 	u := newCFUnit(t)
 	legacyTestOnLoop(t, u.agent, func() {
 		cfAge(u.direct, time.Second, -1)
@@ -452,37 +495,99 @@ func TestControllingFailoverSwitchesToPairWithFreshConsent(t *testing.T) {
 	if req, _ := followTestReadCheck(u.directPeer, time.Second); req == nil {
 		t.Fatal("the stale selected pair was not checked before the failover")
 	}
+	req := cfReadUseCandidate(t, u.relayPeer, time.Second)
+	if req == nil {
+		t.Fatal("the relay pair got no check of its own: its consent is from before the selected pair went quiet")
+	}
+	time.Sleep(100 * time.Millisecond) // past the selected pair's grace period
+	if got := u.selected(); got != u.direct {
+		t.Fatalf("switched to %v on consent from before the selected pair went quiet", got)
+	}
+	legacyTestOnLoop(t, u.agent, func() { u.relay.UpdateRequestReceived() }) // the remote still uses it
+	u.respond(t, req, u.remoteRelay)
 	if !u.waitSelected(u.relay) {
-		t.Fatalf("selected %v, want the relay pair (fresh consent)", u.selected())
+		t.Fatalf("selected %v, want the relay pair once it answered", u.selected())
 	}
 	if cfReadUseCandidate(t, u.relayPeer, time.Second) == nil {
 		t.Fatal("the relay pair was not nominated to the remote")
 	}
 }
 
-// The other pair is already fresh, but the stale selected pair gets the grace
+// cfStaleSelectedRelayAnswered sets up a stale selected (direct) pair and a
+// relay pair the remote uses that has answered its nominating check since,
+// so only the direct pair's own checks stand between it and a failover. It
+// returns the first of those checks and where it came from.
+func cfStaleSelectedRelayAnswered(t *testing.T) (*cfUnit, *stun.Message, net.Addr) {
+	t.Helper()
+	u := newCFUnit(t)
+	legacyTestOnLoop(t, u.agent, func() {
+		cfAge(u.direct, time.Second, -1)
+		cfAge(u.relay, time.Second, 0)
+		u.sel.maybeFailover()
+	})
+	nominating := cfReadUseCandidate(t, u.relayPeer, time.Second)
+	if nominating == nil {
+		t.Fatal("precondition: no nominating check on the relay pair")
+	}
+	first, from := followTestReadCheck(u.directPeer, time.Second)
+	if first == nil {
+		t.Fatal("the stale selected pair was not checked")
+	}
+	u.respond(t, nominating, u.remoteRelay)
+	if got := u.selected(); got != u.direct {
+		t.Fatalf("switched to %v without waiting for the selected pair's checks", got)
+	}
+
+	return u, first, from
+}
+
+// The other pair has answered, but the stale selected pair gets the grace
 // period to answer its own check: when it answers in time (a stall that just
 // ended), nothing moves.
 func TestControllingFailoverGivesSelectedPairGrace(t *testing.T) {
-	u := newCFUnit(t)
-	var selected *CandidatePair
-	legacyTestOnLoop(t, u.agent, func() {
-		cfAge(u.direct, time.Second, -1)
-		cfAge(u.relay, 0, 0)
-		u.sel.maybeFailover()
-		selected = u.agent.getSelectedPair()
-	})
-	if selected != u.direct {
-		t.Fatalf("switched to %v without waiting for the selected pair's check", selected)
-	}
-	req, from := followTestReadCheck(u.directPeer, time.Second)
-	if req == nil {
-		t.Fatal("the stale selected pair was not checked")
-	}
-	followTestAnswer(t, u.directPeer, req, from)
-	time.Sleep(100 * time.Millisecond) // past the grace period
+	u, first, from := cfStaleSelectedRelayAnswered(t)
+	followTestAnswer(t, u.directPeer, first, from)
+	time.Sleep(150 * time.Millisecond) // past every check and the grace period
 	if got := u.selected(); got != u.direct {
 		t.Fatalf("switched to %v although the selected pair answered within the grace period", got)
+	}
+}
+
+// One unanswered check is not enough. On a link that loses packets at random
+// two keepalives in a row are lost every so often, and the selected pair's
+// first check after that may be lost too; the next one is answered and
+// nothing moves.
+func TestControllingFailoverOneLostCheckDoesNotMove(t *testing.T) {
+	u, _, _ := cfStaleSelectedRelayAnswered(t) // the first check is lost
+	second, from := followTestReadCheck(u.directPeer, time.Second)
+	if second == nil {
+		t.Fatal("the selected pair got no second check")
+	}
+	followTestAnswer(t, u.directPeer, second, from)
+	time.Sleep(150 * time.Millisecond) // past every check and the grace period
+	if got := u.selected(); got != u.direct {
+		t.Fatalf("switched to %v although the selected pair answered its second check", got)
+	}
+}
+
+// The selected pair is given up after failoverSelectedChecks checks in a row
+// went unanswered, and a check is never sent in place of a failover that is
+// due.
+func TestControllingFailoverCountsUnansweredChecks(t *testing.T) {
+	u, _, _ := cfStaleSelectedRelayAnswered(t)
+	if !u.waitSelected(u.relay) {
+		t.Fatalf("selected %v, want the relay pair after the selected pair's checks went unanswered", u.selected())
+	}
+	checks := 1 // the first was read by the setup
+	for {
+		req, _ := followTestReadCheck(u.directPeer, 50*time.Millisecond)
+		if req == nil {
+			break
+		}
+		checks++
+	}
+	if checks != failoverSelectedChecks {
+		t.Fatalf("%d checks on the selected pair before the failover, want %d", checks, failoverSelectedChecks)
 	}
 }
 

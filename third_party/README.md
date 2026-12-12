@@ -115,12 +115,26 @@ moves it when the selected pair has stopped answering pion's keepalives
 (the same consent window as change 2) to the highest-priority other pair the
 browser still uses (a check or data from it within that window):
 
-- the selected pair gets one more check of its own and counts as dead only if
-  that check goes unanswered for a grace period (three of its RTTs, at least
-  a check interval, at most 1 s), so after a stall of the whole link (a
-  Wi-Fi roam) the recovered pair stays selected;
-- the other pair must answer too: pion nominates it with a USE-CANDIDATE
-  check and switches on the response. A pair checked for a whole consent
+- the selected pair gets three more checks of its own, a check interval
+  apart, and counts as dead only if none is answered, the last one for a
+  grace period (three of its RTTs, at least a check interval, at most 1 s),
+  so after a stall of the whole link (a Wi-Fi roam) the recovered pair stays
+  selected. One check was too few on a link that loses packets at random:
+  two lost keepalives make the pair stale, and a third loss then moved the
+  selection off a pair that worked. With a fake browser on real sockets,
+  default timings, a 40 ms round trip and the same loss on both paths,
+  5-minute calls, six per loss rate: at 20 % loss each way 2 to 6 selection
+  changes per call with one check (12 to 43 s of each call on the relay) and
+  none with three; at 30 %, 2 to 8 with one, and with three none in four
+  calls and 2 in each of the other two. The two extra checks add two check
+  intervals (0.4 s) to a real failover;
+- the other pair must answer too, and after the selected pair went quiet:
+  pion nominates it with a USE-CANDIDATE check and switches on the response.
+  Consent from before does not count, however fresh. Each backup keepalive
+  (change 6) leaves the relay pair with fresh consent for a consent window,
+  and a stall of the whole link that began in that time moved the selection
+  to the relay, which had stalled with it, and back after the failback hold:
+  20 of 20 times in a test, none since. A pair checked for a whole consent
   window without answering is passed over for one window, so the next one
   gets its turn. These checks go out at most once per check interval;
 - a failover to a lower-priority pair is undone: pion checks the pair it
@@ -145,7 +159,8 @@ browser still uses (a check or data from it within that window):
   does not move a controlling agent back to a direct pair that recovered.
 
 Measured with real Chromium (`make test-controlling-failover-e2e`, direct
-UDP path cut): the downlink and uplink were on the relay 2.5-3.5 s later,
+UDP path cut): the downlink was on the relay 3.9 s later and the uplink
+3.7 s later in three runs (2.5-3.5 s while the selected pair got one check),
 with no ICE restart from the app, instead of staying on the dead path until
 the agent fails 30 s later. The failover needs the browser to still have a
 connection on another pair; change 6 keeps it. Where there is none (Firefox
@@ -355,8 +370,11 @@ the monitor thread is woken as before.
   by a signaled candidate), a
   restart during a restart, inbound data on the legacy pair before any was
   cached, the drain, the release on close and on failure, the controlling
-  failover (consent needed on both sides, the selected pair's grace period, a
-  recovered whole-link stall, failback after the hold time, passing over a
+  failover (an answer needed on both sides, the other pair's from after the
+  selected pair went quiet, the selected pair's grace period, one lost check
+  not moving the selection, the number of unanswered checks before it does, a
+  recovered whole-link stall, also one that follows an answer on the relay
+  pair, failback after the hold time, passing over a
   pair that does not answer, rate of checks, no flapping, media-only,
   single-check and peer-reflexive triggers, Restart during a check, failback
   to a peer-reflexive pair replaced by a signaled candidate, a pair that went
