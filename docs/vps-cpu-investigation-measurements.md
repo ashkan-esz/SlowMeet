@@ -419,9 +419,32 @@ packets a second in and 800 out, the same for both builds.
   expired audio in its queues (one baseline call, 0.05 packets a second).
 - Two calls, one of each build, did not get all five browsers into the room
   over the laptop's path and are not counted.
-- Not measured: a call with cameras on, and the evening peak, where a wake
-  costs more.
+- Not measured: the evening peak, where a wake costs more.
 - Both builds logged the same kinds of warnings, at join (a sender report
   before the DTLS handshake, an ICE role conflict) and at leave
   (`media_publication_read_stopped` with EOF, an RTCP stream that could not
   be opened), none during a call.
+
+With cameras on, an hour later (23:05–23:40 UTC, steal 5–7%): three browsers,
+the most the laptop's path carried without the cameras pausing (with four the
+decoded frame rate halved). Each browser sent a camera at about 12 fps and
+received the other two; about 200 packets a second in and 395 out. Four calls
+of each build, alternating, 150 seconds each:
+
+| Build | CPU of the server, by call | Mean | Server's context switches a second | Host's | Steal |
+| --- | --- | ---: | ---: | ---: | ---: |
+| baseline | 11.0%, 11.4%, 11.4%, 10.8% | 11.2% | 650 | 1,818 | 6.4% |
+| timers on the grid | 11.0%, 10.2%, 9.8%, 10.0% | 10.3% | 516 | 1,624 | 5.4% |
+
+- 8% less CPU and a fifth fewer context switches in the server, the same
+  pattern as the audio-only calls.
+- Video was the same for both builds: 34.0 against 34.7 frames a second
+  encoded in all, 67.9 against 69.5 decoded. Every browser decoded both of
+  the others' cameras in every 30-second report.
+- The browsers lost 50–720 packets in 30 seconds while the laptop's path was
+  lossy (calls 2–5, both builds) and 1–100 after it cleared (calls 6–8, both
+  builds), so the repair path ran in both. Neither build expired audio or
+  was throttled.
+
+The deployed server, with nobody in its room after the update, used 0.017%
+of the vCPU and woke once a second: a grid lane with no ticker sets no timer.
