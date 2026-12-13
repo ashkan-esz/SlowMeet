@@ -161,7 +161,7 @@ const keptPublicationResumeTimeout = 30 * time.Second
 // block the publisher's read loop or delay the other receivers; overflowing
 // drops the packet and the receiver recovers via RTCP feedback.
 type publicationTarget struct {
-	track *pion.TrackLocalStaticRTP
+	track *egressTrack
 	// egress rewrites the publisher's header extensions for this receiver
 	// (egress_extensions.go); nil for targets built without a peer (tests).
 	egress *egressHeaderExtensions
@@ -712,7 +712,7 @@ func targetQueueDepth(remote *pion.TrackRemote) int {
 	return targetVideoQueueDepth
 }
 
-func newPublicationTarget(track *pion.TrackLocalStaticRTP, queueDepth int) *publicationTarget {
+func newPublicationTarget(track *egressTrack, queueDepth int) *publicationTarget {
 	return &publicationTarget{
 		track:   track,
 		pending: make(chan *rtp.Packet, queueDepth),
@@ -1046,7 +1046,7 @@ func (r *Router) VideoDrops() metrics.VideoDropSnapshot {
 	return r.videoDrops.Snapshot()
 }
 
-func (r *Router) newTarget(track *pion.TrackLocalStaticRTP, pub *publication) *publicationTarget {
+func (r *Router) newTarget(track *egressTrack, pub *publication) *publicationTarget {
 	target := newPublicationTarget(track, targetQueueDepth(pub.remote))
 	if pub.remote != nil && pub.remote.Kind() == pion.RTPCodecTypeAudio {
 		target.audio = newAudioMailbox(&r.audioDrops, time.Now)
@@ -1948,8 +1948,7 @@ func (r *Router) migrateTargetsLocked(existing, replacement *publication) {
 		if sender == nil || replacement.remote == nil {
 			continue
 		}
-		local, err := pion.NewTrackLocalStaticRTP(
-			replacement.codec, replacement.trackID, replacement.streamID)
+		local, err := newEgressTrack(replacement.codec, replacement.trackID, replacement.streamID)
 		if err != nil {
 			continue
 		}
@@ -2015,7 +2014,7 @@ func (r *Router) applyTrackOps(ops []pendingTrackOp) {
 			_ = op.peer.RemoveTrack(op.sender)
 			continue
 		}
-		local, err := pion.NewTrackLocalStaticRTP(op.pub.codec, op.pub.trackID, op.pub.streamID)
+		local, err := newEgressTrack(op.pub.codec, op.pub.trackID, op.pub.streamID)
 		if err != nil {
 			continue
 		}
