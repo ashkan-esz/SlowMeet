@@ -16,6 +16,7 @@ const participantTileSelector = [
   "#participants li[data-participant-id]",
   "#pinned-main li[data-participant-id]",
   "#pinned-filmstrip li[data-participant-id]",
+  "#self-float-layer li[data-participant-id]",
   "#layout-parking li[data-participant-id]"
 ].join(", ");
 

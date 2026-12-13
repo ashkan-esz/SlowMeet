@@ -872,7 +872,9 @@ async function scenarioSimultaneousReactions() {
   }));
   const expectedReactions = names.map((name, index) => ({ name, emoji: index % 2 ? "🎉" : "👏" }));
   await Promise.all([...pages.values()].map((page) => page.waitForFunction((expected) => expected.every(({ name, emoji }) => {
-    const tile = [...document.querySelectorAll("#participants > .participant-tile")]
+    // Each sender's own tile floats in #self-float-layer, outside #participants.
+    const tile = [...document.querySelectorAll("#meeting-layout-host .participant-tile")]
+      .filter((participant) => !participant.closest("#layout-parking"))
       .find((participant) => participant.textContent.includes(name));
     return tile?.querySelector(".participant-reaction")?.textContent === emoji;
   }), expectedReactions, { timeout: 10000 })));
@@ -6460,7 +6462,7 @@ async function saveFailure(error) {
   for (const [role, page] of pages) {
     const diagnostics = await page.evaluate(async () => ({ url: location.href, status: document.querySelector("#status")?.textContent,
       meetingStatus: document.querySelector("#meeting-status")?.textContent,
-      roster: [...document.querySelectorAll("#participants > li")].map((item) => item.textContent),
+      roster: [...document.querySelectorAll("#meeting-layout-host .participant-tile")].filter((item) => !item.closest("#layout-parking")).map((item) => item.textContent),
       sharing: { owner: document.querySelector("#participants")?.dataset.sharingOwner,
         tiles: [...document.querySelectorAll("li[data-participant-id]")].map((item) => ({ id: item.dataset.participantId, name: item.textContent,
           connection: item.dataset.connection, sharing: item.dataset.sharing, camera: item.dataset.camera,

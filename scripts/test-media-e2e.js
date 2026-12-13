@@ -306,7 +306,7 @@ async function diagnostics(page) {
   return page.evaluate(async () => {
     const peer = window.__slowMeetTest?.peerConnections.at(-1);
     if (!peer) return { peer: "missing" };
-    const activeTileSelector = "#participants li[data-participant-id], #pinned-main li[data-participant-id], #pinned-filmstrip li[data-participant-id]";
+    const activeTileSelector = "#participants li[data-participant-id], #pinned-main li[data-participant-id], #pinned-filmstrip li[data-participant-id], #self-float-layer li[data-participant-id]";
     const activeVideoSelector = "#participants video[data-media-role], #pinned-main video[data-media-role], #pinned-filmstrip video[data-media-role]";
     const activeAudioSelector = "#participants li[data-participant-id] audio, #pinned-main li[data-participant-id] audio, #pinned-filmstrip li[data-participant-id] audio";
     const report = await peer.getStats();
@@ -1297,7 +1297,7 @@ async function createScenarioFixture({
         assert.deepEqual(unhealthy, [],
           `${label}: healthy audio must not trigger connection warnings or degraded tiles: ${JSON.stringify(samples)}`);
         const renderedTiles = await pageForRole(fixture, receiverRole).evaluate(() =>
-          [...document.querySelectorAll("#participants li[data-participant-id], #pinned-main li[data-participant-id], #pinned-filmstrip li[data-participant-id]")].map((tile) => {
+          [...document.querySelectorAll("#participants li[data-participant-id], #pinned-main li[data-participant-id], #pinned-filmstrip li[data-participant-id], #self-float-layer li[data-participant-id]")].map((tile) => {
             const badge = tile.querySelector(".participant-quality");
             return {
               local: tile.classList.contains("is-local"),
@@ -1455,7 +1455,7 @@ async function createScenarioFixture({
     },
     async assertNoDuplicateParticipants() {
       for (const role of joined) {
-        const summary = await pageForRole(fixture, role).locator("#participants li[data-participant-id], #pinned-main li[data-participant-id], #pinned-filmstrip li[data-participant-id]")
+        const summary = await pageForRole(fixture, role).locator("#participants li[data-participant-id], #pinned-main li[data-participant-id], #pinned-filmstrip li[data-participant-id], #self-float-layer li[data-participant-id]")
           .evaluateAll((items) => {
             const ids = items.map((item) => item.dataset.participantId);
             const videoKeys = [...document.querySelectorAll("#participants video[data-media-role], #pinned-main video[data-media-role], #pinned-filmstrip video[data-media-role]")]

@@ -281,8 +281,14 @@
             <button id="participant-menu-pin" type="button" role="menuitem" data-action="pin">Pin participant</button>
             <button id="participant-menu-stage-focus" type="button" role="menuitem" data-action="stage-focus">Expand tile</button>
             <button id="participant-menu-hide-tile" type="button" role="menuitem" data-action="hide-tile" hidden>Hide tile</button>
-            <button id="participant-menu-move-self" type="button" role="menuitem" data-action="move-self-view" hidden>Move self-view</button>
             <button id="participant-menu-self-view" type="button" role="menuitem" data-action="self-view" hidden>Hide self-view</button>
+            <div id="participant-menu-sizes" class="participant-menu__sizes" role="group" aria-label="Self-view size" hidden>
+              <div class="participant-menu__size-track">
+                <button type="button" role="menuitemradio" aria-checked="false" aria-label="Small" title="Small" data-action="self-size" data-size="small" hidden>S</button>
+                <button type="button" role="menuitemradio" aria-checked="false" aria-label="Medium" title="Medium" data-action="self-size" data-size="medium" hidden>M</button>
+                <button type="button" role="menuitemradio" aria-checked="false" aria-label="Large" title="Large" data-action="self-size" data-size="large" hidden>L</button>
+              </div>
+            </div>
           </div>
           <div id="reaction-overlay" class="reaction-overlay" aria-hidden="true"></div>
           <div id="reaction-announcements" class="sr-only" aria-live="polite" aria-atomic="true"></div>
