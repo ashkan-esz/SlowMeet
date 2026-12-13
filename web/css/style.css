@@ -5375,3 +5375,231 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .participant-flip-camera { transition: none; }
   .participant-flip-camera.is-pending svg { animation: none; }
 }
+
+/* Phone-size self-view. With a remote on the stage, app.js
+   (updateSelfViewFloat) moves the local tile out of the grid or filmstrip into
+   #self-float-layer, where it floats as a small corner tile and the other
+   tiles get the whole stage. The layer has no box, so the tile is placed
+   against the layout host. An expanded (stage-focused) self tile is left to
+   the stage-focus rules and fills the stage. */
+.self-float-layer { display: contents; list-style: none; }
+.self-float-layer:empty { display: none; }
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) {
+  --self-float-short: 84px;
+  --self-float-long: 126px;
+  --self-float-inset: 10px;
+  position: absolute;
+  inset-block: auto var(--self-float-inset);
+  inset-inline: auto var(--self-float-inset);
+  /* Above a keyboard-focused remote tile (4), below every stage overlay. */
+  z-index: 5;
+  width: var(--self-float-short);
+  height: var(--self-float-long);
+  aspect-ratio: auto;
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+  /* The tile is dragged between corners (app.js onSelfDragMove): a finger on
+     it must not scroll, select or call up the long-press menu. */
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused) {
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .55);
+}
+#meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused),
+#meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused) .participant-menu-trigger {
+  cursor: grabbing;
+}
+@media (orientation: landscape) {
+  #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) {
+    width: var(--self-float-long);
+    height: var(--self-float-short);
+  }
+}
+/* A running camera gives the tile its orientation (app.js
+   updateCameraVideoFit); the viewport orientation only covers a camera that
+   is off or has no frame yet. */
+#meeting-layout-host > #self-float-layer > .participant-tile[data-camera="on"][data-video-shape="portrait"]:not(.is-stage-focused) {
+  width: var(--self-float-short);
+  height: var(--self-float-long);
+}
+#meeting-layout-host > #self-float-layer > .participant-tile[data-camera="on"][data-video-shape="landscape"]:not(.is-stage-focused) {
+  width: var(--self-float-long);
+  height: var(--self-float-short);
+}
+/* Bottom right is the default corner; the arrow keys move the tile. */
+#meeting-layout-host > #self-float-layer > .participant-tile[data-pip-position="top-left"]:not(.is-stage-focused) {
+  inset-block: var(--self-float-inset) auto;
+  inset-inline: var(--self-float-inset) auto;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile[data-pip-position="top-right"]:not(.is-stage-focused) {
+  inset-block: var(--self-float-inset) auto;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile[data-pip-position="bottom-left"]:not(.is-stage-focused) {
+  inset-inline: var(--self-float-inset) auto;
+}
+/* The page controls sit at the bottom centre of the stage, except beside an
+   expanded tile, which hides them. */
+.stage-panel:has(> .participant-pagination:not([hidden])) #meeting-layout-host:not([data-stage-focus="true"]) > #self-float-layer > .participant-tile:not(.is-stage-focused):not([data-pip-position^="top"]) {
+  inset-block-end: 60px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused):focus-visible {
+  outline: 2px solid var(--lm-text);
+  outline-offset: 2px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile.is-focused:not(.is-stage-focused) {
+  box-shadow: inset 0 0 0 2px #fff, inset 0 0 0 4px var(--lm-accent), 0 6px 18px rgba(0, 0, 0, .45);
+}
+/* The corner tile is too small for the tile chrome. Its name, state and share
+   label stay in the tile's accessible name; the muted-mic badge, the raised
+   hand and the camera switch remain, smaller. */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-video::after,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-name,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-you,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-state,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-share-label,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-hand-order,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-menu-trigger svg {
+  display: none;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-meta {
+  inset-block-end: 4px;
+  inset-inline-start: 4px;
+  gap: 0;
+  max-width: none;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+/* Fill the small tile: bars beside a face this size waste it. */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .camera-video {
+  object-fit: cover;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-avatar {
+  --avatar-size: clamp(28px, 46cqmin, 52px);
+  --avatar-top: 50%;
+  font-size: calc(var(--avatar-size) * .4);
+}
+/* A tap anywhere on the tile opens its menu (pin, expand, hide self-view). */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-menu-trigger {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: none;
+  border: 0;
+  /* The tile's 10px radius less its 1px border. */
+  border-radius: 9px;
+  opacity: 0;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-menu-trigger:focus-visible,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-menu-trigger[aria-expanded="true"] {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--lm-accent);
+  opacity: 1;
+  /* Invisible beside the ring, but forced-colors mode paints it. */
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+}
+/* The camera switch sits above the full-tile menu target (z-index 5). */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-flip-camera {
+  z-index: 6;
+  inset-block-end: 4px;
+  inset-inline-end: 4px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-flip-camera svg {
+  width: 15px;
+  height: 15px;
+}
+/* A finger-size target around the smaller button. */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-flip-camera::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-hand-indicator {
+  inset-block-start: 4px;
+  inset-inline-start: 4px;
+  min-height: 20px;
+  padding: 3px 5px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-hand-indicator svg {
+  width: 12px;
+  height: 12px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-video-paused,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-video-stalled {
+  inset-block-start: 4px;
+  gap: 0;
+  padding: 4px;
+  font-size: 0;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-quality {
+  inset-block-start: 6px;
+  inset-inline-end: 6px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-reaction {
+  inset-block-start: 4px;
+  inset-inline-start: 4px;
+  min-width: 24px;
+  height: 24px;
+  padding-inline: 3px;
+  font-size: 14px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-reaction-bubble {
+  inset-block-end: 6px;
+  inset-inline-start: 50%;
+  width: 28px;
+  height: 28px;
+  font-size: 22px;
+}
+/* Expanded, the self tile fills the host, whose overflow clips an outer
+   speaking frame: it is drawn inside, as in the grid and the filmstrip. */
+.meeting-layout-host > .self-float-layer > .participant-tile.is-stage-focused.is-speaking {
+  box-sizing: border-box;
+  outline: 0;
+  border: 2px solid var(--lm-accent);
+  box-shadow: none;
+}
+.meeting-layout-host > .self-float-layer > .participant-tile.is-stage-focused.is-speaking:focus-visible {
+  outline: 2px solid var(--lm-text);
+  outline-offset: -4px;
+}
+/* With the self-view floating, a single remote tile fills the stage instead
+   of sitting in it as a centred 16:9 box. */
+.meeting-layout-host[data-self-float="true"][data-layout-mode="grid"] > .participant-grid[data-count="1"][data-columns="1"] {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+.meeting-layout-host[data-self-float="true"][data-layout-mode="grid"] > .participant-grid[data-count="1"][data-columns="1"] > .participant-tile {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  aspect-ratio: auto !important;
+  justify-self: stretch;
+  align-self: stretch;
+}
+/* Pinned layout: with the self-view out of the filmstrip, an empty strip
+   gives its row to the pinned tiles. */
+.meeting-layout-host[data-self-float="true"][data-layout-mode="pinned"] > .pinned-layout[data-unpinned-count="0"] {
+  grid-template-rows: minmax(0, 1fr);
+}
+.meeting-layout-host[data-self-float="true"][data-layout-mode="pinned"] > .pinned-layout[data-unpinned-count="0"] > .layout-filmstrip {
+  display: none;
+}
+/* The same at phone width when the self-view is pinned or hidden instead. */
+@media (max-width: 720px) {
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count][data-unpinned-count="0"] {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count][data-unpinned-count="0"] > .layout-filmstrip {
+    display: none;
+  }
+}

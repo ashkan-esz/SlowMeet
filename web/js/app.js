@@ -19,6 +19,7 @@ const pinnedLayout = document.querySelector("#pinned-layout");
 const pinnedMain = document.querySelector("#pinned-main");
 const pinnedFilmstrip = document.querySelector("#pinned-filmstrip");
 const layoutParking = document.querySelector("#layout-parking");
+const selfFloatLayer = document.querySelector("#self-float-layer");
 const mic = document.querySelector("#mic");
 const camera = document.querySelector("#camera");
 const flipCameraButton = document.querySelector("#flip-camera");
@@ -146,6 +147,7 @@ const participantMenuStageFocus = document.querySelector("#participant-menu-stag
 const participantMenuPin = document.querySelector("#participant-menu-pin");
 const participantMenuHideTile = document.querySelector("#participant-menu-hide-tile");
 const participantMenuSelfView = document.querySelector("#participant-menu-self-view");
+const participantMenuMoveSelf = document.querySelector("#participant-menu-move-self");
 const stageFocusExit = document.querySelector("#participant-stage-focus-exit");
 const networkLabel = document.querySelector("[data-network-label]");
 const statRTT = document.querySelector("#stat-rtt");
@@ -423,6 +425,9 @@ let participantMenuOwner;
 let stageFocusParticipantID;
 let stageFocusReturnTrigger;
 let layoutFrame;
+// True while the self tile floats in a corner (updateSelfViewFloat).
+let selfViewFloats = false;
+let selfFloatRenderPending = false;
 let preferredLayoutColumns = 0;
 let participantResizeObserver;
 let tileFitObserver;
@@ -462,8 +467,17 @@ function updateStageFocusState() {
   if (stageFocusExit && stageFocusExit.hidden !== !active) stageFocusExit.hidden = !active;
   participantElements.forEach((element, participantID) => {
     const focused = active && participantID === stageFocusParticipantID;
+    const focusChanged = element.item.classList.contains("is-stage-focused") !== focused;
     element.item.classList.toggle("is-stage-focused", focused);
-    element.item.classList.toggle("is-stage-suppressed", active && !focused);
+    // The floating self-view keeps its corner over an expanded tile.
+    const floatingSelf = selfViewFloats && participantID === localParticipantID;
+    element.item.classList.toggle("is-stage-suppressed", active && !focused && !floatingSelf);
+    // Expanded, the self tile is no corner tile: it drops the arrow-key hint.
+    if (focusChanged && floatingSelf) {
+      if (focused) element.item.removeAttribute("aria-keyshortcuts");
+      else element.item.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
+      updateParticipantAriaLabel(element);
+    }
   });
   return active;
 }
@@ -500,6 +514,8 @@ function setStageFocusParticipant(participantID, trigger) {
   const element = participantElements.get(participantID);
   if (!element || element.item.hidden || hiddenParticipantIDs.has(participantID) ||
       (participantID === localParticipantID && !meetingViewState.showSelfView)) return;
+  // An expanded self tile is no corner tile to drag.
+  if (participantID === localParticipantID) endSelfDrag(false);
   stageFocusParticipantID = participantID;
   stageFocusReturnTrigger = trigger || element.menuTrigger;
   updateStageFocusState();
@@ -512,6 +528,48 @@ function setStageFocusParticipant(participantID, trigger) {
 // every call. A missing matchMedia still yields a falsy result.
 const mobileLayoutQuery = typeof window.matchMedia === "function"
   ? window.matchMedia("(max-width: 720px)") : undefined;
+
+// Phone-size viewports in either orientation: a phone on its side is wider
+// than 720px but still short. There the self tile floats in a corner.
+const selfFloatQuery = typeof window.matchMedia === "function"
+  ? window.matchMedia("(max-width: 720px), (max-height: 520px) and (orientation: landscape)") : undefined;
+
+// Decides whether the self tile floats and marks it. Called from
+// updateParticipantPagination, which runs on every roster, pin and self-view
+// change; renderMeetingLayout then moves the tile into or out of the float
+// layer. Not every pagination is followed by a render, so a change queues one.
+function updateSelfViewFloat(hasVisibleRemote) {
+  const local = participantElements.get(localParticipantID);
+  const floats = Boolean(local && selfFloatLayer) && typeof shouldFloatSelfView === "function" &&
+    shouldFloatSelfView({
+      compactViewport: Boolean(selfFloatQuery?.matches),
+      showSelfView: selfViewVisible,
+      hasVisibleRemote,
+      localParticipantId: localParticipantID,
+      pinnedParticipantIds: pinnedParticipantIDs
+    });
+  if (local) {
+    local.item.classList.toggle("is-floating-self", floats);
+    // The arrow keys move the tile between corners only while it floats there.
+    if (floats && stageFocusParticipantID !== localParticipantID) {
+      local.item.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
+    } else {
+      local.item.removeAttribute("aria-keyshortcuts");
+    }
+  }
+  // A drag ends with the float: a resting pointer sends no event to end it,
+  // and the tile must not carry the drag offset into the grid.
+  if (!floats && typeof endSelfDrag === "function") endSelfDrag(false);
+  if (floats === selfViewFloats) return floats;
+  selfViewFloats = floats;
+  if (meetingLayoutHost) meetingLayoutHost.dataset.selfFloat = String(floats);
+  selfFloatRenderPending = true;
+  queueMicrotask(() => {
+    if (selfFloatRenderPending) renderMeetingLayout();
+  });
+  return floats;
+}
+selfFloatQuery?.addEventListener?.("change", () => updateParticipantPagination());
 
 // On phones the primary group holds only mic and camera, so Raise hand moves
 // into the secondary group next to Reactions. The button itself moves (not a
@@ -596,6 +654,7 @@ function isTailInOrder(container, list) {
 
 function renderMeetingLayout() {
   if (!meetingLayoutHost) return;
+  selfFloatRenderPending = false;
   const mode = currentMeetingLayoutMode();
   if (meetingLayoutHost.dataset.layoutMode !== mode) meetingLayoutHost.dataset.layoutMode = mode;
   const participantsHidden = mode !== "grid";
@@ -607,11 +666,15 @@ function renderMeetingLayout() {
     : participantOrder.filter((id) => !hiddenParticipantIDs.has(id)));
   const visible = [];
   const excluded = [];
+  // The floating self tile is in neither list: CSS alone places it, and the
+  // grid, the filmstrip and their counts hold the other tiles only.
+  let floatingSelf;
   for (const id of participantOrder) {
     const element = participantElements.get(id);
     if (!element) continue;
-    if (!element.item.hidden && visibleIDs.has(id)) visible.push(element);
-    else excluded.push(element);
+    if (element.item.hidden || !visibleIDs.has(id)) excluded.push(element);
+    else if (selfViewFloats && id === localParticipantID) floatingSelf = element;
+    else visible.push(element);
   }
   // reorder=false skips the DOM move when the container already holds these
   // tiles in order; class toggles and video visibility still run per element.
@@ -621,9 +684,15 @@ function renderMeetingLayout() {
     // Re-appending a node that is already the container's last child is a
     // DOM move that invalidates layout; skip it. This render fires on every
     // speaker change, and each moved tile costs a layout pass.
+    // Moving a tile to another list drops keyboard focus inside it to <body>;
+    // it is handed back. Only looked up when the tile really moves.
+    const moves = reorder && container.lastElementChild !== element.item;
+    const refocus = moves && element.item.contains(document.activeElement) ? document.activeElement : undefined;
     if (reorder && container.lastElementChild !== element.item) container.append(element.item);
+    if (refocus?.isConnected) refocus.focus({ preventScroll: true });
     updateParticipantVideoVisibility(element);
   };
+  append(selfFloatLayer, floatingSelf);
   if (mode === "grid") {
     const gridInOrder = isTailInOrder(participants, visible);
     visible.forEach((element) => append(participants, element, "", !gridInOrder));
@@ -767,6 +836,16 @@ function updateCameraVideoFit(element) {
   if (!element?.item || !element.cameraVideo || typeof chooseVideoFit !== "function") return;
   const box = element.fitBox ?? { width: element.item.clientWidth, height: element.item.clientHeight };
   const current = element.item.dataset.videoFit;
+  // The floating self-view takes the camera's orientation (style.css). A
+  // near-square picture names neither, and the tile follows the viewport.
+  const { videoWidth, videoHeight } = element.cameraVideo;
+  if (videoWidth > 0 && videoHeight > 0) {
+    const shape = videoHeight > videoWidth * 1.1 ? "portrait" : videoWidth > videoHeight * 1.1 ? "landscape" : "";
+    if ((element.item.dataset.videoShape || "") !== shape) {
+      if (shape) element.item.dataset.videoShape = shape;
+      else delete element.item.dataset.videoShape;
+    }
+  }
   const fit = chooseVideoFit({
     videoWidth: element.cameraVideo.videoWidth,
     videoHeight: element.cameraVideo.videoHeight,
@@ -1111,9 +1190,10 @@ function updateParticipantAriaLabel(element) {
   const qualityState = participantQualityLabels[element.item.dataset.quality] || "unknown";
   const pinnedState = element.item.classList.contains("is-pinned") ? " Pinned." : "";
   const localState = element.item.classList.contains("is-local") ? " (You)" : "";
-  // The local tile becomes a corner self-view whenever a remote tile shares
-  // the grid; the arrow-key hint is only true in that state.
-  const selfView = element.item.classList.contains("is-local") && participants.classList.contains("has-remote")
+  // The arrow-key hint is only true while the local tile floats in a corner
+  // (updateSelfViewFloat) and is not expanded to the whole stage.
+  const selfView = element.item.classList.contains("is-floating-self") &&
+    !element.item.classList.contains("is-stage-focused")
     ? " Self-view. Use arrow keys to move it between corners."
     : "";
   const raisedHand = element.item.dataset.handRaised === "true";
@@ -1240,6 +1320,8 @@ function updateParticipantPagination() {
   const first = participantPage * participantPageSize;
   const visibleEntries = remoteEntries.slice(first, first + participantPageSize);
   const visibleRemoteIDs = new Set(visibleEntries.map(([participantID]) => participantID));
+  // Decided before the tile pass, which refreshes the aria labels that name it.
+  const selfFloats = typeof updateSelfViewFloat === "function" && updateSelfViewFloat(remoteEntries.length > 0);
   participantElements.forEach((element, participantID) => {
     const localVisible = participantID === localParticipantID && selfViewVisible;
     const pinned = pinnedParticipantIDs.includes(participantID);
@@ -1253,7 +1335,9 @@ function updateParticipantPagination() {
     updateParticipantAriaLabel(element);
   });
   const visibleCount = [...participantElements.values()].filter((element) => !element.item.hidden).length;
-  const countValue = String(visibleCount);
+  // data-count is the number of tiles in the grid or filmstrip; a floating
+  // self tile is in neither.
+  const countValue = String(visibleCount - (selfFloats ? 1 : 0));
   if (participants.dataset.count !== countValue) participants.dataset.count = countValue;
   const remoteCountValue = String(visibleEntries.length);
   if (participants.dataset.remoteCount !== remoteCountValue) participants.dataset.remoteCount = remoteCountValue;
@@ -1299,7 +1383,6 @@ function markLocalParticipant(participantID) {
   element.item.classList.add("is-local");
   if (element.youBadge) element.youBadge.hidden = false;
   element.item.tabIndex = 0;
-  element.item.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
   setPipPosition(element.item, readStoredValue("meeting.pipPosition") || "bottom-right", false);
   updateParticipantCount();
   updateRaisedHandsUI();
@@ -1438,6 +1521,11 @@ function openParticipantMenu(participantID, trigger) {
   participantMenuHideTile.textContent = hiddenParticipantIDs.has(participantID) ? "Show tile" : "Hide tile";
   participantMenuSelfView.hidden = participantID !== localParticipantID;
   participantMenuSelfView.textContent = selfViewVisible ? "Hide self-view" : "Show self-view";
+  // A touch screen has no arrow keys to move the corner tile with.
+  if (participantMenuMoveSelf) {
+    participantMenuMoveSelf.hidden = !element.item.classList.contains("is-floating-self") ||
+      element.item.classList.contains("is-stage-focused");
+  }
   participantMenu.hidden = false;
   trigger.setAttribute("aria-expanded", "true");
   requestAnimationFrame(() => {
@@ -1466,12 +1554,135 @@ meetingLayoutHost.addEventListener("keydown", (event) => {
       `${item.querySelector(".participant-name")?.textContent || "Participant"} focused.`;
     return;
   }
-  if (!item.classList.contains("is-local") || !participants.classList.contains("has-remote")) return;
+  if (!item.classList.contains("is-floating-self") || item.classList.contains("is-stage-focused")) return;
   const position = pipPositionForKey(item.dataset.pipPosition || "bottom-right", event.key);
   if (!position) return;
   event.preventDefault();
   setPipPosition(item, position);
 });
+
+// Dragging the floating self-view. The tile follows the pointer inside the
+// stage and settles in the nearest corner on release. A press that moves less
+// than the threshold stays a tap and opens the tile's menu. The move and
+// release listeners exist only while a pointer is down on the tile.
+const selfDragThreshold = 8;
+let selfDrag;
+let selfDragSettle;
+let selfDragClickGuardUntil = 0;
+
+function onSelfDragMove(event) {
+  const drag = selfDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  // A mouse release can be lost (a context menu, a focus change) or arrive as
+  // a move while another button is held: no primary button, no drag.
+  if (event.pointerType === "mouse" && !(event.buttons & 1)) {
+    endSelfDrag(false);
+    return;
+  }
+  const { item } = drag;
+  if (!item.classList.contains("is-floating-self") || item.classList.contains("is-stage-focused")) {
+    endSelfDrag(false);
+    return;
+  }
+  const deltaX = event.clientX - drag.startX;
+  const deltaY = event.clientY - drag.startY;
+  if (!drag.active) {
+    if (Math.hypot(deltaX, deltaY) < selfDragThreshold) return;
+    drag.active = true;
+    closeParticipantMenu(false);
+    selfDragSettle?.cancel();
+    selfDragSettle = undefined;
+    const tile = item.getBoundingClientRect();
+    const stage = meetingLayoutHost.getBoundingClientRect();
+    drag.minX = stage.left - tile.left;
+    drag.maxX = stage.right - tile.right;
+    drag.minY = stage.top - tile.top;
+    drag.maxY = stage.bottom - tile.bottom;
+    item.classList.add("is-dragging");
+  }
+  // No preventDefault here: touch-action and user-select on the tile already
+  // keep the browser out, and Chrome drops the click of the tap that follows
+  // a touch whose moves were cancelled.
+  const x = Math.min(drag.maxX, Math.max(drag.minX, deltaX));
+  const y = Math.min(drag.maxY, Math.max(drag.minY, deltaY));
+  item.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
+
+function onSelfDragRelease(event) {
+  if (selfDrag && event.pointerId === selfDrag.pointerId) endSelfDrag(event.type === "pointerup");
+}
+
+// The bounds were measured for the stage as it was when the drag began.
+function onSelfDragResize() {
+  endSelfDrag(false);
+}
+
+// commit=false puts the tile back where the drag started (a cancelled touch,
+// a lost release, or a tile that stopped floating under the finger).
+function endSelfDrag(commit) {
+  const drag = selfDrag;
+  if (!drag) return;
+  selfDrag = undefined;
+  window.removeEventListener("pointermove", onSelfDragMove);
+  window.removeEventListener("pointerup", onSelfDragRelease);
+  window.removeEventListener("pointercancel", onSelfDragRelease);
+  window.removeEventListener("resize", onSelfDragResize);
+  if (!drag.active) return;
+  const { item } = drag;
+  const from = item.getBoundingClientRect();
+  item.classList.remove("is-dragging");
+  item.style.removeProperty("transform");
+  // The release is not a tap on the tile: its click must not open the menu.
+  selfDragClickGuardUntil = performance.now() + 400;
+  const floating = item.isConnected && item.classList.contains("is-floating-self") &&
+    !item.classList.contains("is-stage-focused");
+  if (!floating) return;
+  if (commit && typeof nearestSelfViewCorner === "function") {
+    const stage = meetingLayoutHost.getBoundingClientRect();
+    setPipPosition(item, nearestSelfViewCorner({
+      x: from.left + from.width / 2 - stage.left,
+      y: from.top + from.height / 2 - stage.top,
+      width: stage.width,
+      height: stage.height
+    }));
+  }
+  if (reducedMotionQuery?.matches || typeof item.animate !== "function") return;
+  const to = item.getBoundingClientRect();
+  if (from.left === to.left && from.top === to.top) return;
+  selfDragSettle = item.animate(
+    [{ transform: `translate(${Math.round(from.left - to.left)}px, ${Math.round(from.top - to.top)}px)` }, { transform: "none" }],
+    { duration: 180, easing: "ease-out" }
+  );
+}
+
+meetingLayoutHost.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+  // A new press is a new gesture. The guard covers only the click of the drag
+  // that just ended, and a touch drag never produces one.
+  endSelfDrag(false);
+  selfDragClickGuardUntil = 0;
+  const item = event.target.closest?.(".participant-tile.is-floating-self");
+  // The camera switch on the tile keeps its own press.
+  if (!item || item.classList.contains("is-stage-focused") || event.target.closest(".participant-flip-camera")) return;
+  // A tile still settling into its corner is not grabbed: the press would be
+  // measured against a position the tile is already leaving.
+  if (selfDragSettle?.playState === "running") return;
+  selfDrag = { item, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, active: false };
+  window.addEventListener("pointermove", onSelfDragMove);
+  window.addEventListener("pointerup", onSelfDragRelease);
+  window.addEventListener("pointercancel", onSelfDragRelease);
+  window.addEventListener("resize", onSelfDragResize);
+});
+
+// Capture phase, ahead of the menu handler below: the click that ends a drag
+// is dropped. A keyboard activation (detail 0) is never that click.
+meetingLayoutHost.addEventListener("click", (event) => {
+  if (event.detail === 0 || performance.now() >= selfDragClickGuardUntil) return;
+  selfDragClickGuardUntil = 0;
+  if (!event.target.closest?.(".participant-tile.is-local")) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
 
 meetingLayoutHost.addEventListener("click", (event) => {
   const trigger = event.target.closest?.(".participant-menu-trigger");
@@ -1497,10 +1708,17 @@ participantMenu?.addEventListener("click", (event) => {
   }
   if (action === "pin") {
     const shouldPin = !pinnedParticipantIDs.includes(owner.participantID);
+    // Only the floating self-view offers its menu beside another expanded
+    // tile. Pinning ends the float, so the expanded view closes first;
+    // otherwise the pinned tile would be hidden behind it.
+    if (stageFocusParticipantID && stageFocusParticipantID !== owner.participantID) clearStageFocus(false);
     setPinnedParticipant(owner.participantID, { userInitiated: true });
     if (participantFocusStatus) participantFocusStatus.textContent = shouldPin
       ? `${owner.item.querySelector(".participant-name")?.textContent || "Participant"} pinned.`
       : `${owner.item.querySelector(".participant-name")?.textContent || "Participant"} unpinned.`;
+  } else if (action === "move-self-view" && owner.item.classList.contains("is-floating-self")) {
+    setPipPosition(owner.item, typeof nextSelfViewCorner === "function"
+      ? nextSelfViewCorner(owner.item.dataset.pipPosition) : "bottom-right");
   } else if (action === "self-view" && owner.participantID === localParticipantID) {
     setSelfViewVisibility(false);
   } else if (action === "hide-tile" && owner.participantID !== localParticipantID) {
@@ -6198,6 +6416,7 @@ function resetMediaConnection() {
   pinnedMain.replaceChildren();
   pinnedFilmstrip.replaceChildren();
   layoutParking.replaceChildren();
+  selfFloatLayer?.replaceChildren();
   for (const timer of participantRemovalTimers.values()) clearTimeout(timer);
   participantRemovalTimers.clear();
   participants.replaceChildren();
@@ -10133,6 +10352,7 @@ leave.addEventListener("click", () => {
   pinnedMain.replaceChildren();
   pinnedFilmstrip.replaceChildren();
   layoutParking.replaceChildren();
+  selfFloatLayer?.replaceChildren();
   automaticPinnedParticipantID = null;
   automaticPinDismissedPairKey = null;
   clearTimeout(mediaStateRetryTimer);

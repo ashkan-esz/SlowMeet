@@ -7,6 +7,9 @@ const {
   participantPairKey,
   reconcileAutomaticParticipantPin,
   visibleParticipantIds,
+  shouldFloatSelfView,
+  nextSelfViewCorner,
+  nearestSelfViewCorner,
   parseDebugMode,
   createPoorConnectionFixture,
   chooseDebugParticipants,
@@ -140,7 +143,42 @@ if (visibleParticipantIds(["local", "p1", "p2"], "local", true, ["p2"]).join(","
     visibleParticipantIds(["local", "p1", "p2"], "local", false, ["p1"]).join(",") !== "p2") {
   throw new Error("hidden participant tiles should be excluded without changing the remaining order or self-view");
 }
-const five = chooseParticipantLayout({ width: 1200, height: 620, count: 5 });
+const floatingSelfState = {
+  compactViewport: true,
+  showSelfView: true,
+  hasVisibleRemote: true,
+  localParticipantId: "local",
+  pinnedParticipantIds: ["remote"]
+};
+if (!shouldFloatSelfView(floatingSelfState)) {
+  throw new Error("the self tile should float on a phone-size viewport once a remote tile is visible");
+}
+if (shouldFloatSelfView() ||
+    shouldFloatSelfView({ ...floatingSelfState, compactViewport: false }) ||
+    shouldFloatSelfView({ ...floatingSelfState, hasVisibleRemote: false }) ||
+    shouldFloatSelfView({ ...floatingSelfState, showSelfView: false }) ||
+    shouldFloatSelfView({ ...floatingSelfState, localParticipantId: undefined })) {
+  throw new Error("the self tile should stay a full tile on a desktop, alone, hidden, or before the local participant is known");
+}
+if (shouldFloatSelfView({ ...floatingSelfState, pinnedParticipantIds: ["remote", "local"] })) {
+  throw new Error("a self tile the user pinned should stay a full tile");
+}
+const selfViewCorners = ["bottom-right"];
+while (selfViewCorners.length < 5) selfViewCorners.push(nextSelfViewCorner(selfViewCorners.at(-1)));
+if (selfViewCorners.join(",") !== "bottom-right,bottom-left,top-left,top-right,bottom-right" ||
+    nextSelfViewCorner(undefined) !== "bottom-right" || nextSelfViewCorner("nowhere") !== "bottom-right") {
+  throw new Error("moving the self-view should step through all four corners and start from bottom right");
+}
+const dragStage = { width: 360, height: 700 };
+if (nearestSelfViewCorner({ ...dragStage, x: 60, y: 80 }) !== "top-left" ||
+    nearestSelfViewCorner({ ...dragStage, x: 300, y: 80 }) !== "top-right" ||
+    nearestSelfViewCorner({ ...dragStage, x: 60, y: 620 }) !== "bottom-left" ||
+    nearestSelfViewCorner({ ...dragStage, x: 300, y: 620 }) !== "bottom-right" ||
+    nearestSelfViewCorner({ ...dragStage, x: 180, y: 350 }) !== "bottom-right" ||
+    nearestSelfViewCorner() !== "bottom-right") {
+  throw new Error("a dragged self-view should settle in the corner nearest its centre, bottom right when in doubt");
+}
+const five =chooseParticipantLayout({ width: 1200, height: 620, count: 5 });
 if (five.columns !== 3 || five.rows !== 2 || five.rowCounts.join(",") !== "3,2") {
   throw new Error("five tiles should use the largest fitting responsive layout");
 }
@@ -610,5 +648,121 @@ if (appSource.includes('mode === "screen-share"') ||
     appSource.includes('screenShareMain') ||
     styleSource.includes('.screen-share-layout')) {
   throw new Error("screen sharing must not create a dedicated layout");
+}
+
+// Phone-size floating self-view.
+const pinnedLayoutIndex = indexSource.indexOf('id="pinned-layout"');
+const selfFloatLayerIndex = indexSource.indexOf('<ul id="self-float-layer" class="self-float-layer"');
+if (pinnedLayoutIndex < 0 || selfFloatLayerIndex < pinnedLayoutIndex ||
+    indexSource.indexOf('id="layout-parking"') < selfFloatLayerIndex) {
+  throw new Error("the self-view float layer should sit inside the layout host, after the pinned layout");
+}
+if (!appSource.includes('window.matchMedia("(max-width: 720px), (max-height: 520px) and (orientation: landscape)")') ||
+    !appSource.includes("updateSelfViewFloat(remoteEntries.length > 0)") ||
+    !appSource.includes("String(visibleCount - (selfFloats ? 1 : 0))") ||
+    !appSource.includes("append(selfFloatLayer, floatingSelf);") ||
+    !appSource.includes('active && !focused && !floatingSelf') ||
+    appSource.split("selfFloatLayer?.replaceChildren();").length !== 3) {
+  throw new Error("the floating self-view should be decided with the roster, kept out of the tile counts, and cleared on reset and leave");
+}
+const selfFloatSource = appSource.slice(
+  appSource.indexOf("function updateSelfViewFloat("),
+  appSource.indexOf("\nselfFloatQuery?.addEventListener")
+);
+const selfFloatClasses = new Set();
+const selfFloatAttributes = new Set();
+const selfFloatMicrotasks = [];
+const selfFloatSandbox = {
+  participantElements: new Map([["local", {
+    item: {
+      classList: { toggle(name, on) { if (on) selfFloatClasses.add(name); else selfFloatClasses.delete(name); } },
+      setAttribute(name) { selfFloatAttributes.add(name); },
+      removeAttribute(name) { selfFloatAttributes.delete(name); }
+    }
+  }]]),
+  localParticipantID: "local",
+  stageFocusParticipantID: undefined,
+  selfFloatLayer: {},
+  selfFloatQuery: { matches: true },
+  selfViewVisible: true,
+  pinnedParticipantIDs: [],
+  selfViewFloats: false,
+  selfFloatRenderPending: false,
+  meetingLayoutHost: { dataset: {} },
+  shouldFloatSelfView,
+  queueMicrotask(task) { selfFloatMicrotasks.push(task); },
+  renders: 0,
+  renderMeetingLayout() {
+    selfFloatSandbox.renders += 1;
+    selfFloatSandbox.selfFloatRenderPending = false;
+  }
+};
+require("node:vm").runInNewContext(`${selfFloatSource}\nthis.updateSelfViewFloat = updateSelfViewFloat;`, selfFloatSandbox);
+if (selfFloatSandbox.updateSelfViewFloat(true) !== true || !selfFloatClasses.has("is-floating-self") ||
+    !selfFloatAttributes.has("aria-keyshortcuts") ||
+    selfFloatSandbox.meetingLayoutHost.dataset.selfFloat !== "true" || selfFloatMicrotasks.length !== 1) {
+  throw new Error("a phone-size viewport with a remote should float the self tile and queue one layout render");
+}
+selfFloatMicrotasks.shift()();
+if (selfFloatSandbox.renders !== 1 || selfFloatSandbox.updateSelfViewFloat(true) !== true || selfFloatMicrotasks.length !== 0) {
+  throw new Error("an unchanged floating state must not queue another layout render");
+}
+selfFloatSandbox.selfFloatQuery.matches = false;
+if (selfFloatSandbox.updateSelfViewFloat(true) !== false || selfFloatClasses.has("is-floating-self") ||
+    selfFloatAttributes.has("aria-keyshortcuts") ||
+    selfFloatSandbox.meetingLayoutHost.dataset.selfFloat !== "false" || selfFloatMicrotasks.length !== 1) {
+  throw new Error("leaving the phone-size viewport should return the self tile to the layout");
+}
+// A render that already followed the change makes the queued one a no-op.
+selfFloatSandbox.renderMeetingLayout();
+selfFloatMicrotasks.shift()();
+if (selfFloatSandbox.renders !== 2) {
+  throw new Error("the queued layout render should be skipped once a render has run");
+}
+selfFloatSandbox.selfFloatQuery.matches = true;
+selfFloatSandbox.participantElements.clear();
+if (selfFloatSandbox.updateSelfViewFloat(true) !== false) {
+  throw new Error("without a local tile nothing floats");
+}
+const selfFloatSelectors = styleSource.match(/[^\n{},]*#self-float-layer > \.participant-tile[^\n{,]*/g) || [];
+if (selfFloatSelectors.length < 20 ||
+    selfFloatSelectors.some((selector) => !selector.includes(":not(.is-stage-focused)"))) {
+  throw new Error("every floating self-view rule must leave an expanded self tile to the stage-focus rules");
+}
+if (!/#meeting-layout-host > #self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \{[^}]*position: absolute;[^}]*z-index: 5;/.test(styleSource) ||
+    !styleSource.includes(".self-float-layer { display: contents; list-style: none; }") ||
+    !styleSource.includes('.meeting-layout-host[data-self-float="true"][data-layout-mode="pinned"] > .pinned-layout[data-unpinned-count="0"] > .layout-filmstrip {\n  display: none;') ||
+    !styleSource.includes('.meeting-layout-host[data-self-float="true"][data-layout-mode="grid"] > .participant-grid[data-count="1"][data-columns="1"] > .participant-tile {\n  width: 100% !important;\n  height: 100% !important;')) {
+  throw new Error("the floating self-view should sit over the stage and leave the whole stage to the other tiles");
+}
+// Dragging the floating self-view: the pointer listeners live only for the
+// length of a press, and the tile must not scroll the page under a finger.
+const selfDragSource = appSource.slice(
+  appSource.indexOf("function onSelfDragMove("),
+  appSource.indexOf('meetingLayoutHost.addEventListener("click", (event) => {\n  const trigger')
+);
+const selfDragWindowListeners = [
+  ["pointermove", "onSelfDragMove"],
+  ["pointerup", "onSelfDragRelease"],
+  ["pointercancel", "onSelfDragRelease"],
+  ["resize", "onSelfDragResize"]
+];
+const selfDragGuardReset = selfDragSource.indexOf("selfDragClickGuardUntil = 0;");
+if (selfDragWindowListeners.some(([type, handler]) =>
+      selfDragSource.split(`window.addEventListener("${type}", ${handler});`).length !== 2 ||
+      selfDragSource.split(`window.removeEventListener("${type}", ${handler});`).length !== 2) ||
+    !/selfDragClickGuardUntil = performance\.now\(\) \+ \d+;/.test(selfDragSource) ||
+    !/meetingLayoutHost\.addEventListener\("click", \(event\) => \{\n  if \(event\.detail === 0 \|\| performance\.now\(\) >= selfDragClickGuardUntil\) return;\n[^]*?event\.stopPropagation\(\);\n\}, true\);/.test(selfDragSource) ||
+    selfDragGuardReset < 0 || selfDragGuardReset > selfDragSource.indexOf('event.target.closest(".participant-flip-camera")') ||
+    !selfDragSource.includes('event.pointerType === "mouse" && !(event.buttons & 1)') ||
+    /function onSelfDragMove\([^]*?\n\}\n/.exec(selfDragSource)[0].includes("event.preventDefault()") ||
+    !selfDragSource.includes('selfDragSettle?.playState === "running"') ||
+    !appSource.includes('if (!floats && typeof endSelfDrag === "function") endSelfDrag(false);') ||
+    !selfDragSource.includes('meetingLayoutHost.addEventListener("pointerdown"') ||
+    !selfDragSource.includes('event.target.closest(".participant-flip-camera")') ||
+    !selfDragSource.includes("nearestSelfViewCorner({") ||
+    !selfDragSource.includes("reducedMotionQuery?.matches") ||
+    !/#meeting-layout-host > #self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \{[^}]*touch-action: none;/.test(styleSource)) {
+  throw new Error("the floating self-view should be draggable to a corner without leaving pointer listeners behind, opening the menu on release, or swallowing the next tap");
 }
 console.log("Meeting layout tests passed");
