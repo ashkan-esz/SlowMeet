@@ -144,4 +144,18 @@ assert.match(pickerSource, /buildRow\(select, id, label\?\.id \|\| "", line, lab
   "the row's label must reach the outside-press check");
 assert.match(pickerSource, /button\.addEventListener\("click", \(\) => \{\s*button\.focus\(\);\s*setOpen\(!open\);/,
   "clicking the row must focus its button");
+
+// The join page shows its connection type with the same control, as a form
+// field, and every type says in a line what it does.
+const joinSelect = /<select id="join-connection-method"([^>]*)>([\s\S]*?)<\/select>/.exec(indexSource);
+assert.ok(joinSelect, "the join form must contain the connection-type select");
+assert.match(joinSelect[1], /data-picker="field"/, "the join connection type must be shown as a picker field");
+const joinOptions = [...joinSelect[2].matchAll(/<option value="([^"]+)"(?: data-picker-hint="([^"]*)")?>/g)];
+assert.equal(joinOptions.length, 7);
+for (const [, value, hint] of joinOptions) assert.ok(hint, `join connection type "${value}" must carry a hint`);
+assert.ok(pickerSource.includes('enhanceAll(root.document.querySelector("#join-form"));'),
+  "the picker must also start on the join form");
+assert.ok(pickerSource.includes('kind === "field" ? ".form-field" : ".setting-line, .device-row"'),
+  "a picker field is laid out by its form field, a row by its settings line");
+assert.ok(!indexSource.includes("stored only in this browser"), "the join form no longer carries the stored-name note");
 console.log("Select picker tests passed");

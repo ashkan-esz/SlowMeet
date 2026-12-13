@@ -248,7 +248,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .status-dot--quiet { background: var(--border-strong); box-shadow: 0 0 0 .25rem var(--surface-raised); }
 .form-field { margin-top: 1rem; }
 label, legend { color: var(--text); font-size: .85rem; font-weight: 700; }
-label span, .field-help, .form-note { color: var(--text-muted); font-size: .78rem; font-weight: 400; }
+label span, .field-help { color: var(--text-muted); font-size: .78rem; font-weight: 400; }
 label span { margin-left: .15rem; }
 input, select {
   display: block;
@@ -282,7 +282,6 @@ input:hover, select:hover { border-color: var(--primary); }
 .status-message { min-height: 1.35rem; margin: .7rem 0 0; color: var(--text); font-size: .82rem; line-height: 1.45; }
 .status-message[data-level="warning"] { color: var(--warning); }
 .status-message[data-level="error"] { color: var(--danger); }
-.form-note { display: block; margin: .75rem 0 0; line-height: 1.45; }
 .device-test {
   margin-top: 1.25rem;
   padding: .75rem .85rem;
@@ -5047,7 +5046,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 
   .public-page .join-panel .button-primary { min-height: 50px; margin-top: .9rem; border-radius: 14px; font-size: 1rem; }
   .public-page .status-message { min-height: 0; margin-top: .5rem; }
-  .public-page .form-note { margin-top: .35rem; font-size: .75rem; text-align: center; }
+  .public-page .status-message:empty { margin-top: 0; }
 }
 
 /* Narrow phones: let toolbar buttons share the width instead of a fixed 44px
@@ -5584,6 +5583,80 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 @media (hover: none), (pointer: coarse) {
   /* iOS zooms the page into a focused field whose text is under 16px. */
   .chat-composer textarea { font-size: 16px; }
+}
+
+/* Join page: connection type. The native select stays in the form for the
+   app, and select-picker.js shows a field in the page's own colours: the
+   chosen type, and a list that drops over the form with a line on what each
+   type does (or why the server does not offer it). */
+.join-panel .form-field--picker { position: relative; }
+.public-page .join-panel select.picker-native { position: absolute; inset-block-start: 0; inset-inline-start: 0; width: 1px; min-width: 0; height: 1px; min-height: 0; margin: 0; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+.join-panel .picker--field { position: relative; display: block; margin-top: .4rem; }
+.join-panel .picker__button {
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  padding: .65rem .75rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  font-size: inherit;
+  font-weight: 400;
+  text-align: start;
+}
+.join-panel .picker__button:hover:not(:disabled),
+.join-panel .picker__button[aria-expanded="true"] { color: var(--text); border-color: var(--primary); }
+/* The shared rules draw the chevron and the check with the meeting's own
+   colour tokens, which the join page does not define. */
+.join-panel .picker__button::after { border-block-end: 1.5px solid var(--text-muted); border-inline-end: 1.5px solid var(--text-muted); transition: transform .15s ease; }
+.join-panel .picker__list {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline: 0;
+  z-index: 5;
+  max-height: min(26rem, 70vh);
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  box-shadow: 0 1rem 2.5rem rgba(0, 0, 0, .5);
+}
+.join-panel .picker__option { min-height: 44px; padding: .4rem .6rem; color: var(--text); border-radius: calc(var(--radius-card) - 4px); font-size: .88rem; line-height: 1.3; }
+.join-panel .picker__option::before { border-block-end: 1.5px solid var(--primary); border-inline-start: 1.5px solid var(--primary); }
+.join-panel .picker__option.is-active { background: var(--primary-soft); }
+.join-panel .picker__option-detail,
+.join-panel .picker__option-hint { padding: 0; color: var(--text-muted); font-size: .75rem; line-height: 1.35; }
+/* An unavailable type says why; what it would have done is beside the point. */
+.join-panel .picker__option[aria-disabled="true"] .picker__option-hint { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .join-panel .picker__button::after { transition: none; }
+}
+
+/* Join page on phones, simplified: connection type is one row (name left,
+   choice right) with its advice left to the list. */
+@media (max-width: 40rem) {
+  .public-page .join-panel .form-field--picker {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+  }
+  .public-page .join-panel .form-field--picker:has(.picker__button[aria-expanded="true"]) { border-color: var(--primary); }
+  .public-page .join-panel .form-field--picker > label { display: flex; align-items: center; align-self: stretch; min-height: 46px; padding-inline-start: .75rem; font-size: .9rem; font-weight: 400; cursor: pointer; }
+  .public-page .join-panel .picker--field { display: contents; }
+  .public-page .join-panel .picker__button { justify-content: flex-end; min-height: 46px; padding: 0 .75rem; color: var(--text-muted); background: transparent; border: 0; border-radius: 12px; font-size: .9rem; }
+  /* The row is the control, so the focus ring goes around the row. */
+  .public-page .join-panel .picker__button:focus-visible { outline: none; }
+  .public-page .join-panel .form-field--picker:has(.picker__button:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .public-page .join-panel .picker__list { grid-column: 1 / -1; border-radius: 12px; }
+  .public-page .join-panel .picker__option { font-size: .95rem; }
+  .public-page .join-panel .form-field--picker > .field-help { grid-column: 1 / -1; margin: 0; padding: 0 .75rem .6rem; }
+  .public-page .join-panel .form-field--picker > .field-help:not([data-reason="true"]) { display: none; }
 }
 
 /* Phone-size self-view. With a remote on the stage, app.js

@@ -2,7 +2,8 @@
 // value, and a list of choices that opens under the row. The <select> stays
 // in the page as the source of truth: the app keeps reading and writing it,
 // and the row built here mirrors it both ways. Without this script the
-// selects simply show.
+// selects simply show. The join page's connection type uses the same control
+// as a form field.
 (function exposeSelectPicker(root) {
   // A disabled option carries its reason at the end of its text, as in
   // "TURN over UDP (Not configured on this server)" or "375 kB/s (server
@@ -224,7 +225,7 @@
   // option list are placed by the row itself: the button beside the label,
   // the list across the row's full width underneath.
   function buildRow(select, id, labelId, line, label) {
-    const wrapper = element("div", "picker picker--row");
+    const wrapper = element("div", `picker picker--${select.dataset.picker === "field" ? "field" : "row"}`);
     const valueId = `${id}-value`;
     const listId = `${id}-list`;
     const button = element("button", "picker__button", {
@@ -435,15 +436,19 @@
     };
   }
 
+  // data-picker="row" is a line of the settings sidebar. data-picker="field"
+  // is a form field on the join page: the same control, laid out by the
+  // field, with its list dropping over what follows instead of pushing it.
   function enhance(select) {
     if (!select || select.dataset.pickerReady === "true") return null;
-    if (select.dataset.picker !== "row") return null;
+    const kind = select.dataset.picker;
+    if (kind !== "row" && kind !== "field") return null;
     watchPresses();
     pickerCount += 1;
     const id = `${select.id || "select"}-picker-${pickerCount}`;
     const label = select.id ? root.document.querySelector(`label[for="${select.id}"]`) : null;
     if (label && !label.id) label.id = `${id}-label`;
-    const line = select.closest(".setting-line, .device-row");
+    const line = select.closest(kind === "field" ? ".form-field" : ".setting-line, .device-row");
     const picker = buildRow(select, id, label?.id || "", line, label);
     const described = select.getAttribute("aria-describedby");
     if (described) picker.root.querySelector(".picker__button").setAttribute("aria-describedby", described);
@@ -452,7 +457,7 @@
     select.classList.add("picker-native");
     select.tabIndex = -1;
     select.setAttribute("aria-hidden", "true");
-    line?.classList.add("setting-line--row");
+    line?.classList.add(kind === "field" ? "form-field--picker" : "setting-line--row");
     select.after(picker.root);
     // The label still names the select, but the whole row is the control the
     // user sees: a click on the name opens or closes the row.
@@ -504,7 +509,10 @@
   if (typeof module !== "undefined" && module.exports) module.exports = utilities;
 
   if (root.document && root.MutationObserver && root.HTMLSelectElement) {
-    const start = () => enhanceAll(root.document.querySelector("#meeting-sidebar"));
+    const start = () => {
+      enhanceAll(root.document.querySelector("#meeting-sidebar"));
+      enhanceAll(root.document.querySelector("#join-form"));
+    };
     if (root.document.readyState === "loading") root.document.addEventListener("DOMContentLoaded", start);
     else start();
   }
