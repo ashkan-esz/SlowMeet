@@ -159,8 +159,13 @@ const scenarios = [
       const name = page.locator("#name");
       assert.equal(await name.getAttribute("required"), "");
       assert.equal(await name.getAttribute("maxlength"), "32");
-      assert.equal(await name.evaluate((input) => input.checkValidity()), false);
+      // With no saved name and none in the link, the field starts with a
+      // guest name, so Join works at once.
+      assert.match(await name.inputValue(), /^Guest-\d+$/);
+      assert.equal(await name.evaluate((input) => input.checkValidity()), true);
 
+      await name.fill("");
+      assert.equal(await name.evaluate((input) => input.checkValidity()), false);
       await page.locator("#join").click();
       assert.equal(await page.locator("#meeting").isVisible(), false, "an empty name must not join");
 
