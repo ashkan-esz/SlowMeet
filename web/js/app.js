@@ -2577,7 +2577,7 @@ chatForm?.addEventListener("submit", (event) => {
   const message = chatInput.value.trim();
   if (!message) return;
   if (!sendChatMessage(message)) return;
-  addChatMessage(nameInput.value.trim() || "You", message, false, true);
+  addChatMessage(localParticipantName || nameInput.value.trim() || "You", message, false, true);
   chatInput.value = "";
   autoGrowChat();
 });
@@ -2872,6 +2872,19 @@ function writeStoredValue(key, value) {
 const storedName = readStoredValue("meeting.displayName");
 if (storedName) nameInput.value = storedName;
 if (loginURLPreferences.hasUser) nameInput.value = loginURLPreferences.user;
+// With no name saved and none in the link, the field starts with a guest
+// name, so Join works at once. It becomes the visitor's own name only when
+// they type one: until then it is neither saved nor mirrored into the link,
+// or a shared link would hand every recipient the same guest name.
+let nameIsGenerated = false;
+if (!nameInput.value.trim()) {
+  nameInput.value = window.SlowMeetLoginURL.guestName();
+  nameIsGenerated = true;
+}
+// The name the server admitted us under, which has a number appended when
+// someone in the room already uses the name asked for.
+let localParticipantName = "";
+let announcedAssignedName;
 
 let socket;
 let socketGeneration = 0;
@@ -3716,7 +3729,7 @@ function refreshConnectionMethodSelectors({ authoritative = true } = {}) {
 function syncLoginURL() {
   const url = window.SlowMeetLoginURL.update(
     window.location.href,
-    nameInput.value,
+    nameIsGenerated ? "" : nameInput.value,
     joinConnectionMethod?.value || connectionMethod
   );
   window.history.replaceState(window.history.state, "", url);
@@ -6026,6 +6039,19 @@ document.addEventListener("visibilitychange", () => {
 });
 refreshRoomRoster();
 
+// Registered before the link sync below, which must already see the typed
+// name as the visitor's own.
+nameInput.addEventListener("input", () => {
+  nameIsGenerated = false;
+});
+// A guest name is there to be replaced: selected on focus, so typing
+// overwrites it. Deferred, because a click places the caret after focus.
+nameInput.addEventListener("focus", () => {
+  if (!nameIsGenerated) return;
+  requestAnimationFrame(() => {
+    if (nameIsGenerated && document.activeElement === nameInput) nameInput.select();
+  });
+});
 nameInput.addEventListener("input", syncLoginURL);
 nameInput.addEventListener("input", () => {
   nameInput.setCustomValidity("");
@@ -6064,7 +6090,8 @@ form.addEventListener("submit", async (event) => {
   hideRecordedConnectionHistory();
   updateConnectionHistoryControls();
   const name = nameInput.value.trim();
-  writeStoredValue("meeting.displayName", name);
+  if (!nameIsGenerated) writeStoredValue("meeting.displayName", name);
+  announcedAssignedName = undefined;
   stopDeviceTest();
   deviceTestStatus.textContent = "";
   intentionalClose = false;
@@ -6351,6 +6378,12 @@ function connectSocket(name, password) {
           localParticipantID = participant.id;
           markLocalParticipant(participant.id);
           updateParticipantPagination();
+          localParticipantName = participant.name;
+          // Said once per assigned name, not again on every resume.
+          if (participant.name !== name && participant.name !== announcedAssignedName) {
+            showToast(`${name} is already in the room. You joined as ${participant.name}.`);
+          }
+          announcedAssignedName = participant.name;
           publishAdmittedSocket = currentSocket;
           reconnectToken = message.reconnect_token;
           if (wasReconnectResume) {

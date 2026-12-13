@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -100,5 +101,91 @@ func TestRaisedHandQueueIsFIFOAndCompacts(t *testing.T) {
 	}
 	if changed, err = m.SetRaisedHand(third.ID, true); err != nil || len(changed) != 1 || changed[0].HandOrder != 1 {
 		t.Fatalf("raise after leave = %+v, error = %v", changed, err)
+	}
+}
+
+func TestJoinNumbersANameAlreadyInTheRoom(t *testing.T) {
+	m := New(10)
+	for _, step := range []struct{ name, want string }{
+		{"Sara", "Sara"},
+		{"Sara", "Sara-2"},
+		{" sara ", "sara-3"}, // letter case does not make a name different
+		{"Sara-2", "Sara-2-2"},
+		{"Ali", "Ali"},
+	} {
+		got, err := m.Join(step.name)
+		if err != nil {
+			t.Fatalf("Join(%q) error = %v", step.name, err)
+		}
+		if got.Name != step.want {
+			t.Fatalf("Join(%q) name = %q, want %q", step.name, got.Name, step.want)
+		}
+	}
+}
+
+func TestJoinReusesANumberFreedByALeave(t *testing.T) {
+	m := New(10)
+	if _, err := m.Join("Sara"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.Join("Sara")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third, err := m.Join("Sara"); err != nil || third.Name != "Sara-3" {
+		t.Fatalf("third Join() = %+v, error = %v, want Sara-3", third, err)
+	}
+	m.Leave(second.ID)
+	if again, err := m.Join("Sara"); err != nil || again.Name != "Sara-2" {
+		t.Fatalf("Join() after leave = %+v, error = %v, want Sara-2", again, err)
+	}
+}
+
+func TestJoinShortensALongNameToFitItsNumber(t *testing.T) {
+	m := New(20)
+	long := strings.Repeat("a", 32)
+	if _, err := m.Join(long); err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.Join(long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Repeat("a", 30) + "-2"; second.Name != want {
+		t.Fatalf("second name = %q, want %q", second.Name, want)
+	}
+
+	// The cut must not end on a space or on a joiner with nothing after it.
+	spaced := strings.Repeat("b", 29) + " cd"
+	if _, err := m.Join(spaced); err != nil {
+		t.Fatal(err)
+	}
+	trimmed, err := m.Join(spaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Repeat("b", 29) + "-2"; trimmed.Name != want {
+		t.Fatalf("trimmed name = %q, want %q", trimmed.Name, want)
+	}
+	for _, participant := range m.List() {
+		if !validName(participant.Name) {
+			t.Errorf("stored name %q is not a valid name", participant.Name)
+		}
+	}
+}
+
+func TestJoinIgnoringSkipsTheGivenParticipants(t *testing.T) {
+	m := New(10)
+	held, err := m.Join("Sara")
+	if err != nil {
+		t.Fatal(err)
+	}
+	isHeld := func(id string) bool { return id == held.ID }
+	rejoined, err := m.JoinIgnoring("Sara", isHeld)
+	if err != nil || rejoined.Name != "Sara" {
+		t.Fatalf("JoinIgnoring() = %+v, error = %v, want Sara", rejoined, err)
+	}
+	if next, err := m.JoinIgnoring("Sara", isHeld); err != nil || next.Name != "Sara-2" {
+		t.Fatalf("next JoinIgnoring() = %+v, error = %v, want Sara-2", next, err)
 	}
 }

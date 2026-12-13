@@ -1695,7 +1695,17 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// The join holds h.mu so that expireChatHistory's occupancy check
 			// cannot run between the join and the history it protects.
 			h.mu.Lock()
-			participant, err = h.Meeting.Join(msg.Name)
+			// A name already used in the room comes back with a number
+			// appended. Seats held for a reconnect do not count: a reloaded
+			// page joins again while its old seat is still held.
+			held := make(map[string]struct{}, len(h.pending))
+			for _, reconnect := range h.pending {
+				held[reconnect.participant.ID] = struct{}{}
+			}
+			participant, err = h.Meeting.JoinIgnoring(msg.Name, func(id string) bool {
+				_, ok := held[id]
+				return ok
+			})
 			if err == nil {
 				c.participant = participant
 				c.participantID = participant.ID

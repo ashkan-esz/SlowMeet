@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,20 @@ func New(maxParticipants int) *Meeting {
 	return &Meeting{max: maxParticipants, participants: make(map[string]Participant)}
 }
 
+// maxNameRunes is the longest display name, counted in characters.
+const maxNameRunes = 32
+
+// Join adds a participant. A name someone in the room already uses gets
+// "-2", "-3", ... appended, so the returned name can differ from the request.
 func (m *Meeting) Join(name string) (Participant, error) {
+	return m.JoinIgnoring(name, nil)
+}
+
+// JoinIgnoring is Join, except that the names of the participants ignore
+// reports do not count as taken. The hub passes the seats held for a
+// reconnect: someone who reloads the page joins again while the old seat is
+// still held, and must keep the name instead of becoming "name-2".
+func (m *Meeting) JoinIgnoring(name string, ignore func(id string) bool) (Participant, error) {
 	name = strings.TrimSpace(name)
 	if !validName(name) {
 		return Participant{}, ErrInvalidName
@@ -55,16 +69,51 @@ func (m *Meeting) Join(name string) (Participant, error) {
 	if len(m.participants) >= m.max {
 		return Participant{}, ErrMeetingFull
 	}
-	participant := Participant{ID: uuid.NewString(), Name: name, JoinedAt: time.Now().UTC()}
+	participant := Participant{ID: uuid.NewString(), Name: m.freeNameLocked(name, ignore), JoinedAt: time.Now().UTC()}
 	m.participants[participant.ID] = participant
 	return participant, nil
+}
+
+// freeNameLocked returns name, or name with the lowest numeric suffix from
+// "-2" up that no counted participant uses. Names differing only in letter
+// case count as the same.
+func (m *Meeting) freeNameLocked(name string, ignore func(id string) bool) string {
+	taken := func(candidate string) bool {
+		for id, participant := range m.participants {
+			if strings.EqualFold(participant.Name, candidate) && (ignore == nil || !ignore(id)) {
+				return true
+			}
+		}
+		return false
+	}
+	candidate := name
+	// Each participant rules out at most one candidate, so this ends within
+	// len(m.participants)+1 rounds.
+	for n := 2; taken(candidate); n++ {
+		candidate = suffixedName(name, n)
+	}
+	return candidate
+}
+
+// suffixedName appends "-n" to name, shortening name first when the result
+// would pass the length limit.
+func suffixedName(name string, n int) string {
+	suffix := "-" + strconv.Itoa(n)
+	if room := maxNameRunes - len(suffix); utf8.RuneCountInString(name) > room {
+		name = string([]rune(name)[:room])
+		// The cut can leave a space or a joiner that now joins nothing.
+		name = strings.TrimRightFunc(name, func(char rune) bool {
+			return unicode.IsSpace(char) || char == '‌' || char == '‍'
+		})
+	}
+	return name + suffix
 }
 
 func validName(name string) bool {
 	if !utf8.ValidString(name) {
 		return false
 	}
-	if n := utf8.RuneCountInString(name); n < 1 || n > 32 {
+	if n := utf8.RuneCountInString(name); n < 1 || n > maxNameRunes {
 		return false
 	}
 	for _, char := range name {
