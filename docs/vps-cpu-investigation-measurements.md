@@ -298,3 +298,7 @@ out. Four alternating 150-second calls:
   than 80 ms in a listener's queue because the process did not run for that
   long. A five-minute call before these four expired 483 packets in two
   minutes while the container was throttled 41 times.
+
+After that comparison halt-poll was removed from the VPS again (unit
+deleted, module unloaded). Of the three host settings tried there, only the
+reserved port range remains.
