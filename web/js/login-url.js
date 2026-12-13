@@ -24,7 +24,14 @@
     return `${url.pathname}${url.search}${url.hash}`;
   }
 
-  const utilities = Object.freeze({read, update});
+  // The name the join form starts with when the visitor has none saved and
+  // the link carries none. Two guests can draw the same number; the server
+  // then numbers the second one.
+  function guestName(random) {
+    return `Guest-${1 + Math.floor((random || Math.random)() * 999)}`;
+  }
+
+  const utilities = Object.freeze({read, update, guestName});
   root.SlowMeetLoginURL = utilities;
   if (typeof module !== "undefined" && module.exports) module.exports = utilities;
 })(globalThis);

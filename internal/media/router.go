@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"SlowMeet/internal/metrics"
+	"SlowMeet/internal/tickgrid"
 	"SlowMeet/internal/webrtc"
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
@@ -2567,7 +2568,7 @@ func (r *Router) forwardVideo(pub *publication) {
 	// more primary packets arrive and the wake was missed.
 	pub.wakeOnRTX()
 	defer pub.stopWakeOnRTX()
-	if err := pub.remote.SetReadDeadline(time.Now().Add(videoRTXReadPollInterval)); err != nil {
+	if err := pub.remote.SetReadDeadline(nextRTXReadPoll()); err != nil {
 		r.reportPublicationReadStop(pub, err)
 		return
 	}
@@ -2591,7 +2592,7 @@ func (r *Router) forwardVideo(pub *publication) {
 			// buffers — recognize both, or one lost-mid-gap read under delay
 			// tears down a live publication.
 			if readTimedOut(err) {
-				if err = pub.remote.SetReadDeadline(time.Now().Add(videoRTXReadPollInterval)); err == nil {
+				if err = pub.remote.SetReadDeadline(nextRTXReadPoll()); err == nil {
 					select {
 					case <-pub.stoppedChannel():
 						return
@@ -2659,6 +2660,15 @@ func (r *Router) forwardVideo(pub *publication) {
 }
 
 const videoRTXReadPollInterval = 100 * time.Millisecond
+
+// nextRTXReadPoll is the read deadline of a video loop's next poll: the next
+// point of the process's grid of the poll interval (internal/tickgrid). A
+// loop polls at least as often as with a deadline one interval from now, and
+// every publication's poll expires at the same moment, so the server wakes
+// once for all of them.
+func nextRTXReadPoll() time.Time {
+	return tickgrid.Next(time.Now(), videoRTXReadPollInterval)
+}
 
 // videoRTXWakeDelay is how long after a resend is read off the network the
 // video read loop is woken to take it. The library's repair reader queues

@@ -368,20 +368,37 @@ async function diagnostics(page) {
         receiveVideo: item.dataset.receiveVideo,
         sharing: item.dataset.sharing
       }));
-    const remoteAudios = [...document.querySelectorAll(activeAudioSelector)]
-      .map((audio) => ({
-        participantID: audio.closest("li")?.dataset.participantId || "",
-        participant: audio.closest("li")?.textContent?.trim() || "",
-        currentTime: audio.currentTime,
-        paused: audio.paused,
-        readyState: audio.readyState,
-        muted: audio.muted,
-        volume: audio.volume,
-        audioTracks: audio.srcObject?.getAudioTracks?.().map((track) => ({
-          readyState: track.readyState,
-          enabled: track.enabled,
-          muted: track.muted
-        })) || []
+    const remoteAudios = await Promise.all([...document.querySelectorAll(activeAudioSelector)]
+      .map(async (audio) => {
+        const tracks = audio.srcObject?.getAudioTracks?.() || [];
+        // Samples the receiver has handed to the output for this element's
+        // tracks (remoteAudioPlaybackAdvanced).
+        let samplesPlayedOut = 0;
+        for (const track of tracks) {
+          const receiver = receivers.find((candidate) => candidate.track?.id === track.id);
+          if (!receiver?.getStats) continue;
+          try {
+            for (const stat of (await receiver.getStats()).values()) {
+              if (stat.type !== "inbound-rtp" || (stat.kind || stat.mediaType) !== "audio") continue;
+              samplesPlayedOut += Number(stat.jitterBufferEmittedCount) || 0;
+            }
+          } catch (_) {}
+        }
+        return {
+          participantID: audio.closest("li")?.dataset.participantId || "",
+          participant: audio.closest("li")?.textContent?.trim() || "",
+          currentTime: audio.currentTime,
+          samplesPlayedOut,
+          paused: audio.paused,
+          readyState: audio.readyState,
+          muted: audio.muted,
+          volume: audio.volume,
+          audioTracks: tracks.map((track) => ({
+            readyState: track.readyState,
+            enabled: track.enabled,
+            muted: track.muted
+          }))
+        };
       }));
     const localAudioTrack = window.__slowMeetTest?.capturedTracks?.find((entry) =>
       entry.kind === "audio" && entry.track?.readyState === "live")?.track;
@@ -1511,8 +1528,8 @@ async function createScenarioFixture({
         `${label}: expected one live remote audio track`);
       assert.ok(afterAudio && !afterAudio.paused && !afterAudio.muted,
         `${label}: remote audio playback stopped: ${JSON.stringify(afterState.remoteAudios)}`);
-      assert.ok(afterAudio.currentTime > beforeAudio.currentTime,
-        `${label}: remote audio playback time did not advance (${beforeAudio.currentTime} -> ${afterAudio.currentTime})`);
+      assert.ok(remoteAudioPlaybackAdvanced(beforeAudio, afterAudio),
+        `${label}: remote audio playback did not advance: ${JSON.stringify({ beforeAudio, afterAudio })}`);
       console.log(`[pass] ${label}: remote audio element playback advanced`);
     },
     async assertAudioMarkerDelay(senderRole, receiverRole, label = `${senderRole} audio marker -> ${receiverRole}`) {
@@ -2090,27 +2107,45 @@ async function assertRemoteVideoMoves(page, role, label) {
   await page.waitForFunction(({ mediaRole, previousTime }) => [...document.querySelectorAll(`#participants video[data-media-role='${mediaRole}'], #pinned-main video[data-media-role='${mediaRole}'], #pinned-filmstrip video[data-media-role='${mediaRole}']`)]
     .some((video) => video.videoWidth > 0 && video.videoHeight > 0 && video.currentTime > previousTime + 0.5),
   { mediaRole: role, previousTime: startTime }, { timeout: 15000 });
-  await page.waitForFunction(async ({ mediaRole, previousFrames }) => {
-    const peer = window.__slowMeetTest?.peerConnections.at(-1);
-    if (!peer) return false;
-    const videos = [...document.querySelectorAll(`#participants video[data-media-role='${mediaRole}'], #pinned-main video[data-media-role='${mediaRole}'], #pinned-filmstrip video[data-media-role='${mediaRole}']`)];
-    let decodedFrames = 0;
-    for (const video of videos) {
-      for (const track of video.srcObject?.getVideoTracks?.() || []) {
-        const receiver = peer.getReceivers().find((candidate) => candidate.track?.id === track.id);
-        if (!receiver?.getStats) continue;
-        const report = await receiver.getStats();
-        for (const stat of report.values()) {
-          if (stat.type === "inbound-rtp" && (stat.kind || stat.mediaType) === "video") {
-            decodedFrames += Number(stat.framesDecoded) || 0;
-          }
-        }
-      }
-    }
-    return decodedFrames > previousFrames && videos.some((video) =>
-      video.videoWidth > 0 && video.videoHeight > 0 && !video.paused);
-  }, { mediaRole: role, previousFrames: beforeFrames }, { timeout: 15000 });
+  // Polled from here, not with page.waitForFunction: Playwright runs an async
+  // predicate once and returns whatever it resolves to, false included, so
+  // such a wait never waited. A video that resumes after a pause moves its
+  // clock past the half second above with its first frame; the caller's own
+  // frame comparison then ran 10 ms later, got the report of its first read
+  // again (same report timestamp) and failed on a video that was moving.
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    const videos = (await diagnostics(page)).remoteVideos.filter((video) => video.role === role);
+    const decodedFrames = videos.flatMap((video) => video.inboundVideoStats)
+      .reduce((total, stat) => total + (Number(stat.framesDecoded) || 0), 0);
+    if (decodedFrames > beforeFrames && videos.some((video) =>
+      video.width > 0 && video.height > 0 && !video.paused)) break;
+    assert.ok(Date.now() < deadline,
+      `${label}: decoded frame count did not advance (${beforeFrames} -> ${decodedFrames})`);
+    await delay(mediaProgressPollMs);
+  }
   console.log(`[pass] ${label}: remote ${role} video time advanced`);
+}
+
+// remoteAudioPlaybackAdvanced reports whether a remote audio element (a
+// remoteAudios entry of diagnostics) played between two samples: its clock
+// moved, or its receiver handed more decoded samples to the output.
+//
+// The clock alone is not enough in Chromium, where it follows the RTP
+// timestamps of the element's receive stream and can stand still while the
+// audio plays. Measured on page A of a pair, in both logged runs where the
+// first RTP timestamp of B's audio was 2^31 or more and not in the one where
+// it was below: the clock was already stopped at the first sample after the
+// join, at (2^32 - first RTP timestamp) / 48000 seconds (33398.16 s for
+// 2691854146, 24833.91 s for 3102939216), and stayed there for the 12 s
+// watched, while jitterBufferEmittedCount rose at 48000 a second,
+// concealedSamples stayed flat and totalAudioEnergy rose once the sender
+// unmuted. That value suggests it starts again only when the timestamps
+// wrap, hours later. Page B's clock ran in a run where A's audio started at
+// 3775570720, so the first timestamp is not the whole condition; what else
+// sets page A apart was not found. The page does not read the clock.
+function remoteAudioPlaybackAdvanced(before, after) {
+  return after.currentTime > before.currentTime || after.samplesPlayedOut > before.samplesPlayedOut;
 }
 
 function audioQualitySample(state) {
@@ -2277,8 +2312,8 @@ async function monitorAudio(label, sender, receiver, durationMs = 6000) {
     audio.audioTracks.some((track) => track.readyState === "live"));
   assert.ok(afterPlayback && !afterPlayback.paused && !afterPlayback.muted && afterPlayback.volume > 0,
     `${label}: remote audio element is not actively playing: ${JSON.stringify(receiverState.remoteAudios)}`);
-  assert.ok(beforePlayback && afterPlayback.currentTime > beforePlayback.currentTime,
-    `${label}: remote audio playback time did not advance: ${JSON.stringify({ beforePlayback, afterPlayback })}`);
+  assert.ok(beforePlayback && remoteAudioPlaybackAdvanced(beforePlayback, afterPlayback),
+    `${label}: remote audio playback did not advance: ${JSON.stringify({ beforePlayback, afterPlayback })}`);
   console.log(`[pass] ${label}: audio RTP advanced; ${JSON.stringify({
     sender: audioQualitySample(senderState),
     receiver: audioQualitySample(receiverState)
