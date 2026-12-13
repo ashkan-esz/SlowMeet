@@ -302,3 +302,33 @@ out. Four alternating 150-second calls:
 After that comparison halt-poll was removed from the VPS again (unit
 deleted, module unloaded). Of the three host settings tried there, only the
 reserved port range remains.
+
+### What stalls the server on that VPS (December 13, 2026, late evening)
+
+A probe outside the container, with no CPU limit, that sleeps 2 ms in a
+loop and records how late it wakes:
+
+| | Late by 5 ms or more | 20 ms or more | 40 ms or more | 80 ms or more | Worst | Steal |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| nobody in the room, 60 s | 331 | 11 | 2 | 0 | 55 ms | 26% |
+| during a five-person call, 90 s | 1,907 | 214 | 31 | 2 | 101 ms | 53% |
+
+- The whole vCPU is held back by the hypervisor, far more often while the
+  guest is busy. A process that does almost nothing is stalled too, so it is
+  not the server and not the container's limit.
+- A busy loop got 75% of the vCPU in the same minutes (24% stolen), while
+  the call, which wakes about a thousand times a second, lost over half. The
+  host makes a vCPU that has halted wait for its next turn; the loss is per
+  wake, which is the pattern a media server has.
+- During the call's 150 seconds the guest counted about 6% of real work, 52%
+  steal and 42% idle, and the container's figure, which includes the stolen
+  time, read 36.9%. The server expired 3.1 audio packets a second.
+- Across the 5-second samples of the four runs above, expired audio did not
+  follow the container's throttling (61% of the samples with drops were
+  throttled, 57% of those without) and followed steal only loosely (44%
+  against 35%).
+
+The server drops audio that waited more than 80 ms rather than deliver it
+late, by design. On this host at its peak that threshold is crossed because
+the vCPU is not run for that long, which no setting of the server or of the
+guest changes.
