@@ -166,13 +166,24 @@ const scenarios = [
 
       await name.fill("   ");
       if (fixture.password) await page.locator("#password").fill(fixture.password);
+      const socketsBefore = await page.evaluate(() => window.__slowMeetTest?.sockets?.length ?? 0);
       await page.locator("#join").click();
-      await page.waitForFunction(() => {
-        const status = document.querySelector("#status")?.textContent.trim() || "";
-        return Boolean(status && !status.includes("Joining meeting"));
-      }, null, { timeout: 15000 });
+      // The page refuses a name of only spaces itself, before any network
+      // work: the field is marked invalid and carries the message, and no
+      // status line is written.
+      await page.waitForFunction(() => document.querySelector("#name")?.getAttribute("aria-invalid") === "true",
+        null, { timeout: 15000 });
       assert.equal(await page.locator("#meeting").isVisible(), false, "whitespace-only names must be rejected");
-      assert.match(await page.locator("#status").textContent(), /name|required|valid|empty/i);
+      assert.match(await name.evaluate((input) => input.validationMessage), /name|required|valid|empty/i);
+      assert.equal(await name.evaluate((input) => input.checkValidity()), false);
+      assert.equal(await page.evaluate(() => window.__slowMeetTest?.sockets?.length ?? 0), socketsBefore,
+        "a whitespace-only name must not open a signaling socket");
+      assert.equal(await page.locator("#join").isDisabled(), false, "the join button must stay usable after a refused name");
+
+      await name.fill("Alice");
+      assert.equal(await name.getAttribute("aria-invalid"), null, "typing a name must clear the invalid mark");
+      assert.equal(await name.evaluate((input) => input.checkValidity()), true);
+      await name.fill("");
 
       await page.locator("#test-media").click();
       await page.locator("#stop-media-test").waitFor({ state: "visible", timeout: 15000 });
@@ -844,9 +855,14 @@ const scenarios = [
       await pageB.waitForFunction((selector) =>
         document.querySelectorAll(selector).length === 1,
       participantTileSelector, { timeout: 10000 });
+      // The join form still holds the name and password of the meeting just
+      // left, so Rejoin joins directly instead of stopping at the form.
+      assert.equal((await pageA.locator("#rejoin").textContent()).trim(), "Rejoin meeting");
+      const peersBeforeRejoin = (await fixture.diagnostics("A")).peerConnectionCount;
       await pageA.locator("#rejoin").click();
-      await pageA.locator("#join-form").waitFor({ state: "visible" });
-      await submitPrejoin(pageA, "Alice", fixture.password);
+      await pageA.locator("#meeting").waitFor({ state: "visible", timeout: 20000 });
+      await pageA.waitForFunction((count) => (window.__slowMeetTest?.peerConnections?.length ?? 0) > count,
+        peersBeforeRejoin, { timeout: 20000 });
       await fixture.waitForConnected("A");
       await fixture.waitForStability(1000, 30000);
       await fixture.refreshPeerBaseline();
