@@ -70,6 +70,43 @@ function visibleParticipantIds(participantOrder, localParticipantId, showSelfVie
     !hidden.has(id) && (showSelfView || id !== localParticipantId));
 }
 
+/**
+ * On a phone-size viewport the self tile leaves the grid or filmstrip and
+ * floats as a small corner tile, so the remote tiles get the whole stage.
+ * Alone in the room it stays a full tile, and so does a self tile the user
+ * pinned.
+ * @param {{compactViewport?: boolean, showSelfView?: boolean, hasVisibleRemote?: boolean, localParticipantId?: string, pinnedParticipantIds?: string[]}} state
+ */
+function shouldFloatSelfView({
+  compactViewport = false,
+  showSelfView = true,
+  hasVisibleRemote = false,
+  localParticipantId,
+  pinnedParticipantIds = []
+} = {}) {
+  if (!compactViewport || !showSelfView || !hasVisibleRemote || !localParticipantId) return false;
+  return !(Array.isArray(pinnedParticipantIds) && pinnedParticipantIds.includes(localParticipantId));
+}
+
+/**
+ * The corner after the given one, clockwise from bottom right. A touch screen
+ * has no arrow keys, so the tile's menu steps the floating self-view around.
+ * @param {string} [position]
+ */
+function nextSelfViewCorner(position) {
+  const corners = ["bottom-right", "bottom-left", "top-left", "top-right"];
+  return corners[(corners.indexOf(position) + 1) % corners.length];
+}
+
+/**
+ * The corner a dragged self-view settles in: the one nearest the tile's
+ * centre, given in stage coordinates.
+ * @param {{x?: number, y?: number, width?: number, height?: number}} point
+ */
+function nearestSelfViewCorner({ x, y, width, height } = {}) {
+  return `${y < height / 2 ? "top" : "bottom"}-${x < width / 2 ? "left" : "right"}`;
+}
+
 function parseDebugMode(search = "") {
   const value = new URLSearchParams(search).get("debug");
   const mode = Number(value);
@@ -170,6 +207,9 @@ if (typeof module !== "undefined") {
     participantPairKey,
     reconcileAutomaticParticipantPin,
     visibleParticipantIds,
+    shouldFloatSelfView,
+    nextSelfViewCorner,
+    nearestSelfViewCorner,
     parseDebugMode,
     createPoorConnectionFixture,
     chooseDebugParticipants,

@@ -2,7 +2,8 @@
 // value, and a list of choices that opens under the row. The <select> stays
 // in the page as the source of truth: the app keeps reading and writing it,
 // and the row built here mirrors it both ways. Without this script the
-// selects simply show.
+// selects simply show. The join page's connection type uses the same control
+// as a form field.
 (function exposeSelectPicker(root) {
   // A disabled option carries its reason at the end of its text, as in
   // "TURN over UDP (Not configured on this server)" or "375 kB/s (server
@@ -54,16 +55,24 @@
 
   let pickerCount = 0;
 
-  // A press outside an open row takes focus from it at mousedown. Closing
-  // the list right then would move everything under it before the button is
-  // released, so the click would land on whatever slid under the pointer, or
-  // on nothing: a row under an open one needed two clicks. While the primary
-  // button is held, a row that lost focus closes after the release instead.
-  // The click follows mouseup in the same task, so a timer runs after it.
+  // A press outside an open row closes it. Closing the list as the press
+  // begins would move everything under it before the button is released, so
+  // the click would land on whatever slid under the pointer, or on nothing: a
+  // row under an open one needed two clicks. While the primary button is
+  // held, a row that is to close does so after the release instead. The click
+  // follows mouseup in the same task, so a timer runs after it.
   let pressing = false;
   let pressTarget = null;
+  let pressSerial = 0;
   let pressesWatched = false;
   const afterPress = new Set();
+
+  function startPress(event) {
+    if (event.button !== 0) return;
+    pressing = true;
+    pressTarget = event.target;
+    pressSerial += 1;
+  }
 
   function endPress() {
     if (!pressing) return;
@@ -75,19 +84,30 @@
     if (waiting.length) root.setTimeout(() => waiting.forEach((run) => run(pressed)), 0);
   }
 
+  // These listeners are added before any row opens, so a row's own
+  // pointerdown listener always finds the press already under way.
   function watchPresses() {
     if (pressesWatched) return;
     pressesWatched = true;
-    root.document.addEventListener("mousedown", (event) => {
-      if (event.button !== 0) return;
-      pressing = true;
-      pressTarget = event.target;
+    root.document.addEventListener("pointerdown", startPress, true);
+    root.document.addEventListener("mousedown", startPress, true);
+    // A mouse's pointerup comes before its click in the same task, like
+    // mouseup, and is sent even over a disabled control, where mouseup is
+    // not. A tap's mousedown, mouseup and click come after its pointerup, so
+    // a touch press ends with those; one that sends none ends a moment later.
+    root.document.addEventListener("pointerup", (event) => {
+      if (event.pointerType === "mouse") {
+        endPress();
+        return;
+      }
+      const serial = pressSerial;
+      root.setTimeout(() => {
+        if (serial === pressSerial) endPress();
+      }, 400);
     }, true);
-    // A press can end without a mouseup here: a release over a disabled
-    // control sends only pointerup, and a drag, a context menu, a cancelled
-    // touch or a release outside the window may send neither. pointerup
-    // comes before the click in the same task, like mouseup.
-    for (const name of ["pointerup", "mouseup", "dragend", "pointercancel", "contextmenu"]) {
+    // A press can also end with none of those: a drag, a context menu, a
+    // cancelled touch, or a release outside the window.
+    for (const name of ["mouseup", "dragend", "pointercancel", "contextmenu"]) {
       root.document.addEventListener(name, endPress, true);
     }
     root.addEventListener("blur", endPress);
@@ -169,9 +189,10 @@
 
   // Choosing in the new control does what choosing in the select did: the
   // value changes and input and change events bubble from the select.
-  function choose(select, index) {
+  // With again, the option already chosen reports the events once more.
+  function choose(select, index, again) {
     const option = select.options[index];
-    if (!option || option.disabled || select.disabled || select.selectedIndex === index) return;
+    if (!option || option.disabled || select.disabled || (!again && select.selectedIndex === index)) return;
     select.selectedIndex = index;
     select.dispatchEvent(new Event("input", {bubbles: true}));
     select.dispatchEvent(new Event("change", {bubbles: true}));
@@ -203,8 +224,8 @@
   // The wrapper is laid out with display: contents, so the button and the
   // option list are placed by the row itself: the button beside the label,
   // the list across the row's full width underneath.
-  function buildRow(select, id, labelId, line) {
-    const wrapper = element("div", "picker picker--row");
+  function buildRow(select, id, labelId, line, label) {
+    const wrapper = element("div", `picker picker--${select.dataset.picker === "field" ? "field" : "row"}`);
     const valueId = `${id}-value`;
     const listId = `${id}-list`;
     const button = element("button", "picker__button", {
@@ -293,6 +314,8 @@
       line?.classList.toggle("is-open", open);
       button.setAttribute("aria-expanded", String(open));
       list.hidden = !open;
+      if (open) root.document.addEventListener("pointerdown", closeOnOutsidePointer, true);
+      else root.document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
       if (open) {
         const checked = options.findIndex((option) => option.checked);
         active = options[checked] && !options[checked].disabled ? checked : nextEnabledIndex(options, -1, 1);
@@ -303,13 +326,33 @@
     function pick(position) {
       const option = options[position];
       if (!option || option.disabled) return;
-      // The entry that stands for what is in force now changes nothing.
-      if (!option.inert) choose(select, option.index);
+      // The entry that stands for what is in force now changes nothing. The
+      // choice kept under it, picked again, is put in force when the app
+      // asks for that (data-picker-rechoose), as choosing "your limit in
+      // Custom" under Automatic does.
+      const rechoose = !option.checked && option.index === select.selectedIndex &&
+        select.dataset.pickerRechoose === "true";
+      if (!option.inert) choose(select, option.index, rechoose);
       setOpen(false);
       render();
     }
 
-    button.addEventListener("click", () => setOpen(!open));
+    // Safari does not focus a clicked button, so focusout alone would leave
+    // the list open after a click elsewhere and arrow keys would not reach it.
+    // The row's label toggles the list itself, so a press on it is not outside.
+    // A primary-button press closes the row once it is released (see
+    // watchPresses), so the click still lands where it was aimed.
+    const closeAfterPress = (pressed) => closeHolding(pressed, wrapper, () => setOpen(false));
+    function closeOnOutsidePointer(event) {
+      if (wrapper.contains(event.target) || label?.contains(event.target)) return;
+      if (pressing) afterPress.add(closeAfterPress);
+      else setOpen(false);
+    }
+
+    button.addEventListener("click", () => {
+      button.focus();
+      setOpen(!open);
+    });
     // Keep focus on the button while an option is pressed, so the list does
     // not close on blur before the click lands.
     list.addEventListener("mousedown", (event) => event.preventDefault());
@@ -393,16 +436,20 @@
     };
   }
 
+  // data-picker="row" is a line of the settings sidebar. data-picker="field"
+  // is a form field on the join page: the same control, laid out by the
+  // field, with its list dropping over what follows instead of pushing it.
   function enhance(select) {
     if (!select || select.dataset.pickerReady === "true") return null;
-    if (select.dataset.picker !== "row") return null;
+    const kind = select.dataset.picker;
+    if (kind !== "row" && kind !== "field") return null;
     watchPresses();
     pickerCount += 1;
     const id = `${select.id || "select"}-picker-${pickerCount}`;
     const label = select.id ? root.document.querySelector(`label[for="${select.id}"]`) : null;
     if (label && !label.id) label.id = `${id}-label`;
-    const line = select.closest(".setting-line, .device-row");
-    const picker = buildRow(select, id, label?.id || "", line);
+    const line = select.closest(kind === "field" ? ".form-field" : ".setting-line, .device-row");
+    const picker = buildRow(select, id, label?.id || "", line, label);
     const described = select.getAttribute("aria-describedby");
     if (described) picker.root.querySelector(".picker__button").setAttribute("aria-describedby", described);
 
@@ -410,7 +457,7 @@
     select.classList.add("picker-native");
     select.tabIndex = -1;
     select.setAttribute("aria-hidden", "true");
-    line?.classList.add("setting-line--row");
+    line?.classList.add(kind === "field" ? "form-field--picker" : "setting-line--row");
     select.after(picker.root);
     // The label still names the select, but the whole row is the control the
     // user sees: a click on the name opens or closes the row.
@@ -462,7 +509,10 @@
   if (typeof module !== "undefined" && module.exports) module.exports = utilities;
 
   if (root.document && root.MutationObserver && root.HTMLSelectElement) {
-    const start = () => enhanceAll(root.document.querySelector("#meeting-sidebar"));
+    const start = () => {
+      enhanceAll(root.document.querySelector("#meeting-sidebar"));
+      enhanceAll(root.document.querySelector("#join-form"));
+    };
     if (root.document.readyState === "loading") root.document.addEventListener("DOMContentLoaded", start);
     else start();
   }

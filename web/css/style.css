@@ -248,7 +248,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .status-dot--quiet { background: var(--border-strong); box-shadow: 0 0 0 .25rem var(--surface-raised); }
 .form-field { margin-top: 1rem; }
 label, legend { color: var(--text); font-size: .85rem; font-weight: 700; }
-label span, .field-help, .form-note { color: var(--text-muted); font-size: .78rem; font-weight: 400; }
+label span, .field-help { color: var(--text-muted); font-size: .78rem; font-weight: 400; }
 label span { margin-left: .15rem; }
 input, select {
   display: block;
@@ -282,7 +282,6 @@ input:hover, select:hover { border-color: var(--primary); }
 .status-message { min-height: 1.35rem; margin: .7rem 0 0; color: var(--text); font-size: .82rem; line-height: 1.45; }
 .status-message[data-level="warning"] { color: var(--warning); }
 .status-message[data-level="error"] { color: var(--danger); }
-.form-note { display: block; margin: .75rem 0 0; line-height: 1.45; }
 .device-test {
   margin-top: 1.25rem;
   padding: .75rem .85rem;
@@ -348,6 +347,8 @@ input:hover, select:hover { border-color: var(--primary); }
 .device-result--error { color: var(--danger); border-color: #efc0bd; }
 .device-result--error::before { background: var(--danger); }
 .device-test-status { min-height: 1.2rem; margin: .7rem 0 0; color: var(--text-muted); font-size: .76rem; line-height: 1.4; }
+/* Outside the details so "Device test stopped." stays visible after Stop. */
+.device-test:not(.device-test--active) .device-test-status:empty { min-height: 0; margin: 0; }
 .device-test #stop-media-test { margin-top: .65rem; }
 
 .field-help { display: block; margin-top: .3rem; line-height: 1.4; }
@@ -486,11 +487,6 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-grid[data-count="3"], .participant-grid[data-count="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
 .participant-grid[data-count="5"], .participant-grid[data-count="6"] { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
 .participant-grid[data-count="7"], .participant-grid[data-count="8"], .participant-grid[data-count="9"] { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); }
-.participant-grid.has-remote .participant-tile.is-local { position: absolute; inset-inline-end: var(--pip-inset, 16px); inset-block-end: var(--pip-inset, 16px); z-index: 3; width: 160px; height: 90px; min-height: 0; }
-.participant-grid.has-remote .participant-tile.is-local[data-pip-position="top-left"] { inset-inline-start: var(--pip-inset, 16px); inset-inline-end: auto; inset-block-start: var(--pip-inset, 16px); inset-block-end: auto; }
-.participant-grid.has-remote .participant-tile.is-local[data-pip-position="top-right"] { inset-inline-start: auto; inset-inline-end: var(--pip-inset, 16px); inset-block-start: var(--pip-inset, 16px); inset-block-end: auto; }
-.participant-grid.has-remote .participant-tile.is-local[data-pip-position="bottom-left"] { inset-inline-start: var(--pip-inset, 16px); inset-inline-end: auto; inset-block-start: auto; inset-block-end: var(--pip-inset, 16px); }
-.participant-grid.has-remote .participant-tile.is-local[data-pip-position="bottom-right"] { inset-inline-start: auto; inset-inline-end: var(--pip-inset, 16px); inset-block-start: auto; inset-block-end: var(--pip-inset, 16px); }
 .participant-grid.has-remote .participant-tile.is-local .participant-video { aspect-ratio: 16 / 9; }
 .participant-grid.has-remote .participant-tile.is-local .participant-name { font-size: 11px; }
 .participant-tile { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; min-height: 0; aspect-ratio: 16 / 9; padding: 0; overflow: hidden; background: #111318; border: 0; border-radius: var(--lm-r-md); box-shadow: none; isolation: isolate; contain: layout paint; }
@@ -729,7 +725,6 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
   .participant-grid[data-count="2"] { grid-template-columns: 1fr; grid-template-rows: repeat(2, minmax(0, 1fr)); }
   .participant-grid[data-count="5"], .participant-grid[data-count="6"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); }
   .participant-grid[data-count="7"], .participant-grid[data-count="8"], .participant-grid[data-count="9"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(5, minmax(0, 1fr)); }
-  .participant-grid.has-remote .participant-tile.is-local { --pip-inset: 12px; width: 128px; height: 72px; }
   .stage-action { font-size: 0; }
   .stage-action svg { margin: 0; }
 }
@@ -1167,7 +1162,8 @@ html:has(.meeting-shell:not([hidden])) #root {
   transform-origin: 0 50%;
   transition: transform 120ms linear;
 }
-.settings-preview { background: #11151b; transform: scaleX(-1); }
+.settings-preview { background: #11151b; }
+.settings-preview--mirrored { transform: scaleX(-1); }
 .section-count { min-width: 22px; padding: 3px 7px; color: var(--lm-text-dim); background: var(--lm-surface-2); border-radius: 999px; font-size: 11px; font-variant-numeric: tabular-nums; text-align: center; }
 .people-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .people-list__item { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 8px 0; border-block-end: 1px solid rgba(48, 58, 72, .55); }
@@ -1920,6 +1916,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 .control-button--danger { width: 72px; color: var(--lm-on-danger) !important; background: var(--lm-danger); border-color: var(--lm-danger); }
 .control-button--danger:hover { color: var(--lm-on-danger) !important; background: var(--lm-danger-hover); border-color: var(--lm-danger-hover); }
 button.control-button:disabled { color: var(--lm-text-subtle); background: transparent; border-color: transparent; }
+button.control-button[aria-disabled="true"] { color: var(--lm-text-subtle); background: transparent; border-color: transparent; cursor: progress; }
 
 [data-tooltip] { position: relative; }
 [data-tooltip]::after {
@@ -1961,6 +1958,14 @@ button.control-button:disabled { color: var(--lm-text-subtle); background: trans
 
 @media (hover: none), (pointer: coarse) {
   .participant-menu-trigger { opacity: .88; }
+  /* The always-visible trigger keeps its 44px hit area but draws a smaller
+     disc, and the quality dot moves below it instead of hiding underneath. */
+  .participant-menu-trigger:not([aria-expanded="true"]):not(:focus-visible) {
+    background: radial-gradient(circle, rgba(13, 16, 20, .72) 0 13px, transparent 14px);
+    border-color: transparent;
+  }
+  .participant-menu-trigger svg { width: 15px; height: 15px; }
+  .participant-quality { inset-block-start: 54px; inset-inline-end: 26px; }
 }
 
 @media (max-width: 900px) {
@@ -2424,7 +2429,6 @@ body { overflow-x: hidden; }
 .connection:focus-visible { outline: 2px solid var(--lm-focus, var(--focus)); outline-offset: 2px; }
 .network-chip__copy { display: grid; min-width: 0; gap: 1px; line-height: 1.1; }
 .network-chip__copy small { color: currentColor; font-size: 11px; font-weight: 600; opacity: .72; white-space: nowrap; }
-.participant-tile.is-poor-connection { border: 2px solid var(--lm-danger, var(--danger)) !important; box-shadow: 0 0 0 2px rgba(239,101,109,.22); }
 .chat-rail .rail-header { padding-inline: 20px; }
 @media (max-width: 500px) {
   .chat-rail .rail-header { padding-inline: 16px; padding-block-start: 16px; }
@@ -2970,19 +2974,32 @@ body { overflow-x: hidden; }
   .layout-filmstrip { scroll-behavior: auto; }
 }
 
-/* Keep the speaking frame inside clipped grid and filmstrip viewports. */
+/* Keep the speaking frame inside clipped grid and filmstrip viewports. The
+   frame is an overlay, not a border, so toggling it never resizes the video. */
 .meeting-layout-host[data-layout-mode="grid"] > .participant-grid > .participant-tile.is-speaking {
-  box-sizing: border-box;
   outline: 0;
-  border: 2px solid var(--lm-accent);
   box-shadow: none;
 }
 .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-main > .participant-tile.is-speaking,
 .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-filmstrip > .participant-tile.is-speaking {
-  box-sizing: border-box;
   outline: 0;
-  border: 2px solid var(--lm-accent);
   box-shadow: none;
+}
+.participant-tile.is-speaking::after,
+.participant-tile.is-poor-connection::after {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border: 2px solid var(--lm-accent);
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+}
+.participant-tile.is-poor-connection::after { border-color: var(--lm-danger, var(--danger)); }
+/* A poor connection must not hide who is talking: keep the accent ring outside, the danger ring inside. */
+.participant-tile.is-speaking.is-poor-connection::after {
+  border-color: var(--lm-accent);
+  box-shadow: inset 0 0 0 2px var(--lm-danger, var(--danger));
 }
 .meeting-layout-host[data-layout-mode="grid"] > .participant-grid > .participant-tile.is-speaking:focus-visible,
 .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-main > .participant-tile.is-speaking:focus-visible,
@@ -5029,7 +5046,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 
   .public-page .join-panel .button-primary { min-height: 50px; margin-top: .9rem; border-radius: 14px; font-size: 1rem; }
   .public-page .status-message { min-height: 0; margin-top: .5rem; }
-  .public-page .form-note { margin-top: .35rem; font-size: .75rem; text-align: center; }
+  .public-page .status-message:empty { margin-top: 0; }
 }
 
 /* Narrow phones: let toolbar buttons share the width instead of a fixed 44px
@@ -5218,6 +5235,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   inset-inline-start: 64px;
   max-width: calc(100% - 128px);
 }
+#meeting-layout-host .participant-tile.has-raised-hand > .participant-reaction { inset-inline-start: 64px; }
 
 /* People list: a raised hand stands out instead of trailing as grey text. */
 .people-list__item.is-hand-raised .people-list__state {
@@ -5432,6 +5450,118 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .participant-flip-camera.is-pending svg { animation: none; }
 }
 
+/* Raised hands, made hard to miss: a larger badge, an amber frame around the
+   whole tile (inside the speaking and poor-connection frames, which use the
+   tile's ::after, so all of them show), an amber toast when a
+   hand goes up, a tinted row in the People list, and a count on the People
+   button for hands whose tile is not on screen. */
+:root { --lm-hand: #facc15; --lm-on-hand: #1c1608; }
+.participant-hand-indicator {
+  inset-block-start: 8px;
+  inset-inline-start: 8px;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 11px 5px 8px;
+  color: var(--lm-on-hand);
+  background: var(--lm-hand);
+  border: 2px solid #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .5);
+  font-size: 14px;
+  transform-origin: 0 0;
+  /* Above the paused and stalled chips, which share the top edge on narrow tiles. */
+  z-index: 5;
+}
+[dir="rtl"] .participant-hand-indicator { transform-origin: 100% 0; }
+.participant-hand-indicator svg { width: 20px; height: 20px; stroke-width: 2.2; transform-origin: 50% 90%; }
+.participant-tile.has-raised-hand::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 3px var(--lm-hand), inset 0 0 24px color-mix(in srgb, var(--lm-hand) 30%, transparent);
+  pointer-events: none;
+}
+/* Step inside the 2px speaking or poor-connection frame, and inside both. */
+.participant-tile.has-raised-hand.is-speaking::before,
+.participant-tile.has-raised-hand.is-poor-connection::before { inset: 2px; }
+.participant-tile.has-raised-hand.is-speaking.is-poor-connection::before { inset: 4px; }
+/* The status chip and a reaction sit beside the badge, which is wider with a
+   queue number. */
+#meeting-layout-host .participant-tile.has-raised-hand .participant-state {
+  inset-inline-start: 68px;
+  max-width: calc(100% - 132px);
+}
+#meeting-layout-host .participant-tile.has-raised-hand > .participant-reaction { inset-inline-start: 68px; }
+#meeting-layout-host .participant-tile.has-raised-hand:has(.participant-hand-order:not([hidden])) .participant-state {
+  inset-inline-start: 96px;
+  max-width: calc(100% - 160px);
+}
+#meeting-layout-host .participant-tile.has-raised-hand:has(.participant-hand-order:not([hidden])) > .participant-reaction { inset-inline-start: 96px; }
+/* One short wave when the hand goes up, then it holds still. Transform and
+   opacity only, so the animation costs the call nothing. */
+@media (prefers-reduced-motion: no-preference) {
+  .participant-tile.hand-just-raised .participant-hand-indicator { animation: hand-badge-pop 600ms cubic-bezier(.2, .9, .3, 1.2) both; }
+  .participant-tile.hand-just-raised .participant-hand-indicator svg { animation: hand-wave 600ms ease-in-out 4; }
+  .participant-tile.hand-just-raised::before { animation: hand-frame-pulse 800ms ease-in-out 3; }
+}
+@keyframes hand-badge-pop { from { transform: scale(.5); opacity: 0; } 60% { transform: scale(1.3); opacity: 1; } to { transform: scale(1); } }
+@keyframes hand-wave { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-18deg); } 75% { transform: rotate(16deg); } }
+@keyframes hand-frame-pulse { 50% { opacity: .3; } }
+
+.toast.toast--hand {
+  color: var(--lm-on-hand);
+  background: var(--lm-hand);
+  border-color: rgba(255, 255, 255, .85);
+  font-weight: 700;
+}
+.toast.toast--hand { display: flex; align-items: center; gap: 9px; }
+/* The hand is drawn in the toast's own dark ink: a yellow emoji vanishes on amber. */
+.toast--hand::before {
+  content: "";
+  flex: none;
+  width: 20px;
+  height: 20px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.people-list__item.is-hand-raised {
+  margin-inline: -8px;
+  padding-inline: 8px;
+  background: color-mix(in srgb, var(--lm-hand) 13%, transparent);
+  border-inline-start: 3px solid var(--lm-hand);
+  border-radius: 6px;
+}
+.people-list__item.is-hand-raised .people-list__state { color: var(--lm-hand); font-size: 12px; font-weight: 700; }
+
+/* How many hands are up, in the header and on the People button: a hand whose
+   tile is on another page, in the filmstrip or off a phone's screen still
+   shows. Decorative: the toast and the tile labels speak for it. */
+#participant-count[data-raised-hands]::after,
+.meeting-toolbar #participants-button[data-raised-hands]::before {
+  content: attr(data-raised-hands) / "";
+  padding: 1px 6px 1px 18px;
+  color: var(--lm-on-hand);
+  background: var(--lm-hand) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231c1608' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") 5px center / 11px 11px no-repeat;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+#participant-count[data-raised-hands]::after { display: inline-block; margin-inline-start: 8px; vertical-align: 1px; }
+.meeting-toolbar #participants-button[data-raised-hands]::before {
+  position: absolute;
+  inset-block-end: -5px;
+  inset-inline-end: -12px;
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--lm-header);
+  font-size: 11px;
+  pointer-events: none;
+}
+
 /* On-screen keyboard. Phones keep the layout at full height when the keyboard
    opens and pan the page until the focused field shows, which pushed the chat
    header off screen and left the messages scrolling with the page. While the
@@ -5453,4 +5583,320 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 @media (hover: none), (pointer: coarse) {
   /* iOS zooms the page into a focused field whose text is under 16px. */
   .chat-composer textarea { font-size: 16px; }
+}
+
+/* Join page: connection type. The native select stays in the form for the
+   app, and select-picker.js shows a field in the page's own colours: the
+   chosen type, and a list that drops over the form with a line on what each
+   type does (or why the server does not offer it). */
+.join-panel .form-field--picker { position: relative; }
+.public-page .join-panel select.picker-native { position: absolute; inset-block-start: 0; inset-inline-start: 0; width: 1px; min-width: 0; height: 1px; min-height: 0; margin: 0; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+.join-panel .picker--field { position: relative; display: block; margin-top: .4rem; }
+.join-panel .picker__button {
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  padding: .65rem .75rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  font-size: inherit;
+  font-weight: 400;
+  text-align: start;
+}
+.join-panel .picker__button:hover:not(:disabled),
+.join-panel .picker__button[aria-expanded="true"] { color: var(--text); border-color: var(--primary); }
+/* The shared rules draw the chevron and the check with the meeting's own
+   colour tokens, which the join page does not define. */
+.join-panel .picker__button::after { border-block-end: 1.5px solid var(--text-muted); border-inline-end: 1.5px solid var(--text-muted); transition: transform .15s ease; }
+.join-panel .picker__list {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline: 0;
+  z-index: 5;
+  max-height: min(26rem, 70vh);
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  box-shadow: 0 1rem 2.5rem rgba(0, 0, 0, .5);
+}
+.join-panel .picker__option { min-height: 44px; padding: .4rem .6rem; color: var(--text); border-radius: calc(var(--radius-card) - 4px); font-size: .88rem; line-height: 1.3; }
+.join-panel .picker__option::before { border-block-end: 1.5px solid var(--primary); border-inline-start: 1.5px solid var(--primary); }
+.join-panel .picker__option.is-active { background: var(--primary-soft); }
+.join-panel .picker__option-detail,
+.join-panel .picker__option-hint { padding: 0; color: var(--text-muted); font-size: .75rem; line-height: 1.35; }
+/* An unavailable type says why; what it would have done is beside the point. */
+.join-panel .picker__option[aria-disabled="true"] .picker__option-hint { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .join-panel .picker__button::after { transition: none; }
+}
+
+/* Join page on phones, simplified: connection type is one row (name left,
+   choice right) with its advice left to the list. */
+@media (max-width: 40rem) {
+  .public-page .join-panel .form-field--picker {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+  }
+  .public-page .join-panel .form-field--picker:has(.picker__button[aria-expanded="true"]) { border-color: var(--primary); }
+  .public-page .join-panel .form-field--picker > label { display: flex; align-items: center; align-self: stretch; min-height: 46px; padding-inline-start: .75rem; font-size: .9rem; font-weight: 400; cursor: pointer; }
+  .public-page .join-panel .picker--field { display: contents; }
+  .public-page .join-panel .picker__button { justify-content: flex-end; min-height: 46px; padding: 0 .75rem; color: var(--text-muted); background: transparent; border: 0; border-radius: 12px; font-size: .9rem; }
+  /* The row is the control, so the focus ring goes around the row. */
+  .public-page .join-panel .picker__button:focus-visible { outline: none; }
+  .public-page .join-panel .form-field--picker:has(.picker__button:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .public-page .join-panel .picker__list { grid-column: 1 / -1; border-radius: 12px; }
+  .public-page .join-panel .picker__option { font-size: .95rem; }
+  .public-page .join-panel .form-field--picker > .field-help { grid-column: 1 / -1; margin: 0; padding: 0 .75rem .6rem; }
+  .public-page .join-panel .form-field--picker > .field-help:not([data-reason="true"]) { display: none; }
+}
+
+/* Phone-size self-view. With a remote on the stage, app.js
+   (updateSelfViewFloat) moves the local tile out of the grid or filmstrip into
+   #self-float-layer, where it floats as a small corner tile and the other
+   tiles get the whole stage. The layer has no box, so the tile is placed
+   against the layout host. An expanded (stage-focused) self tile is left to
+   the stage-focus rules and fills the stage. */
+.self-float-layer { display: contents; list-style: none; }
+.self-float-layer:empty { display: none; }
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) {
+  --self-float-short: 84px;
+  --self-float-long: 126px;
+  --self-float-inset: 10px;
+  position: absolute;
+  inset-block: auto var(--self-float-inset);
+  inset-inline: auto var(--self-float-inset);
+  /* Above a keyboard-focused remote tile (4), below every stage overlay. */
+  z-index: 5;
+  width: var(--self-float-short);
+  height: var(--self-float-long);
+  aspect-ratio: auto;
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+  /* The tile is dragged between corners (app.js onSelfDragMove): a finger on
+     it must not scroll, select or call up the long-press menu. */
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused) {
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .55);
+}
+#meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused),
+#meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused) .participant-menu-trigger {
+  cursor: grabbing;
+}
+@media (orientation: landscape) {
+  #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) {
+    width: var(--self-float-long);
+    height: var(--self-float-short);
+  }
+}
+/* A running camera gives the tile its orientation (app.js
+   updateCameraVideoFit); the viewport orientation only covers a camera that
+   is off or has no frame yet. */
+#meeting-layout-host > #self-float-layer > .participant-tile[data-camera="on"][data-video-shape="portrait"]:not(.is-stage-focused) {
+  width: var(--self-float-short);
+  height: var(--self-float-long);
+}
+#meeting-layout-host > #self-float-layer > .participant-tile[data-camera="on"][data-video-shape="landscape"]:not(.is-stage-focused) {
+  width: var(--self-float-long);
+  height: var(--self-float-short);
+}
+/* Bottom right is the default corner; the arrow keys move the tile. */
+#meeting-layout-host > #self-float-layer > .participant-tile[data-pip-position="top-left"]:not(.is-stage-focused) {
+  inset-block: var(--self-float-inset) auto;
+  inset-inline: var(--self-float-inset) auto;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile[data-pip-position="top-right"]:not(.is-stage-focused) {
+  inset-block: var(--self-float-inset) auto;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile[data-pip-position="bottom-left"]:not(.is-stage-focused) {
+  inset-inline: var(--self-float-inset) auto;
+}
+/* Beside an expanded tile the "Return to participants" pill and the tile's
+   menu button hold the top row on narrow phones (the pill sits at 68px up to
+   500px wide), so a top-corner self-view sits below them. */
+@media (max-width: 500px) {
+  #meeting-layout-host[data-stage-focus="true"] > #self-float-layer > .participant-tile[data-pip-position^="top"]:not(.is-stage-focused) {
+    inset-block-start: 120px;
+  }
+}
+/* The page controls sit at the bottom centre of the stage, except beside an
+   expanded tile, which hides them. */
+.stage-panel:has(> .participant-pagination:not([hidden])) #meeting-layout-host:not([data-stage-focus="true"]) > #self-float-layer > .participant-tile:not(.is-stage-focused):not([data-pip-position^="top"]) {
+  inset-block-end: 60px;
+}
+/* The speaking frame is the tile's ::after overlay, as on every other tile;
+   the outer outline would be a second ring. */
+#meeting-layout-host > #self-float-layer > .participant-tile.is-speaking:not(.is-stage-focused):not(:focus-visible) {
+  outline: 0;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused):focus-visible {
+  outline: 2px solid var(--lm-text);
+  outline-offset: 2px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile.is-focused:not(.is-stage-focused) {
+  box-shadow: inset 0 0 0 2px #fff, inset 0 0 0 4px var(--lm-accent), 0 6px 18px rgba(0, 0, 0, .45);
+}
+/* The corner tile is too small for the tile chrome. Its name, state and share
+   label stay in the tile's accessible name; the muted-mic badge, the raised
+   hand and the camera switch remain, smaller. */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-video::after,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-name,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-you,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-state,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-share-label,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-hand-order,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-menu-trigger svg {
+  display: none;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-meta {
+  inset-block-end: 4px;
+  inset-inline-start: 4px;
+  gap: 0;
+  max-width: none;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+/* Fill the small tile: bars beside a face this size waste it. */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .camera-video {
+  object-fit: cover;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-avatar {
+  --avatar-size: clamp(28px, 46cqmin, 52px);
+  --avatar-top: 50%;
+  font-size: calc(var(--avatar-size) * .4);
+}
+/* A tap anywhere on the tile opens its menu (pin, expand, hide self-view). */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-menu-trigger {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: none;
+  border: 0;
+  /* The tile's 10px radius less its 1px border. */
+  border-radius: 9px;
+  opacity: 0;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-menu-trigger:focus-visible,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-menu-trigger[aria-expanded="true"] {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--lm-accent);
+  opacity: 1;
+  /* Invisible beside the ring, but forced-colors mode paints it. */
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+}
+/* The camera switch sits above the full-tile menu target (z-index 5). */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-flip-camera {
+  z-index: 6;
+  inset-block-end: 4px;
+  inset-inline-end: 4px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-flip-camera svg {
+  width: 15px;
+  height: 15px;
+}
+/* A finger-size target around the smaller button. */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-flip-camera::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-hand-indicator {
+  inset-block-start: 4px;
+  inset-inline-start: 4px;
+  min-height: 20px;
+  padding: 3px 5px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-hand-indicator svg {
+  width: 12px;
+  height: 12px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-video-paused,
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-video-stalled {
+  inset-block-start: 4px;
+  gap: 0;
+  padding: 4px;
+  font-size: 0;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-quality {
+  inset-block-start: 6px;
+  inset-inline-end: 6px;
+}
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-reaction {
+  inset-block-start: 4px;
+  inset-inline-start: 4px;
+  min-width: 24px;
+  height: 24px;
+  padding-inline: 3px;
+  font-size: 14px;
+}
+/* Beside the raised-hand badge (26px wide at 4px), not over it. */
+#meeting-layout-host > #self-float-layer > .participant-tile.has-raised-hand:not(.is-stage-focused) > .participant-reaction { inset-inline-start: 34px; }
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-reaction-bubble {
+  inset-block-end: 6px;
+  inset-inline-start: 50%;
+  width: 28px;
+  height: 28px;
+  font-size: 22px;
+}
+/* Expanded, the self tile fills the host, whose overflow clips an outer
+   speaking frame: the ::after overlay draws it inside, as in the grid and
+   the filmstrip, so toggling it never resizes the video. */
+.meeting-layout-host > .self-float-layer > .participant-tile.is-stage-focused.is-speaking {
+  outline: 0;
+  box-shadow: none;
+}
+.meeting-layout-host > .self-float-layer > .participant-tile.is-stage-focused.is-speaking:focus-visible {
+  outline: 2px solid var(--lm-text);
+  outline-offset: -4px;
+}
+/* With the self-view floating, a single remote tile fills the stage instead
+   of sitting in it as a centred 16:9 box. */
+.meeting-layout-host[data-self-float="true"][data-layout-mode="grid"] > .participant-grid[data-count="1"][data-columns="1"] {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+.meeting-layout-host[data-self-float="true"][data-layout-mode="grid"] > .participant-grid[data-count="1"][data-columns="1"] > .participant-tile {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  aspect-ratio: auto !important;
+  justify-self: stretch;
+  align-self: stretch;
+}
+/* Pinned layout: with the self-view out of the filmstrip, an empty strip
+   gives its row to the pinned tiles. */
+.meeting-layout-host[data-self-float="true"][data-layout-mode="pinned"] > .pinned-layout[data-unpinned-count="0"] {
+  grid-template-rows: minmax(0, 1fr);
+}
+.meeting-layout-host[data-self-float="true"][data-layout-mode="pinned"] > .pinned-layout[data-unpinned-count="0"] > .layout-filmstrip {
+  display: none;
+}
+/* The same at phone width when the self-view is pinned or hidden instead. */
+@media (max-width: 720px) {
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count][data-unpinned-count="0"] {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count][data-unpinned-count="0"] > .layout-filmstrip {
+    display: none;
+  }
 }

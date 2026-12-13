@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
-  codecNameFromMime, deviceCodecs, fallbackOrder, chooseSendCodec, preferVideoCodec,
+  codecNameFromMime, deviceCodecs, fallbackOrder, effectiveChoice, chooseSendCodec, preferVideoCodec,
   cpuFallbackDue, isNewerCodec, codecLabel, planCodecChange, codecNote, cpuFallbackWatched, addCpuSample,
   simulcastCapableCodecs, needsLayerMode, simulcastEncodings, simulcastCollapsed
 } = require("../web/js/video-codec.js");
@@ -150,6 +150,17 @@ for (const [options, expected, label] of choices) {
 }
 assert.equal(chooseSendCodec(), null);
 
+// A saved pick the server no longer allows acts as Automatic, as the picker
+// shows it, so the server default is sent and not the codec next to the pick.
+assert.equal(effectiveChoice("av1", ["vp9", "vp8", "h264"]), "auto", "a disallowed pick counts as Automatic");
+assert.equal(effectiveChoice("vp9", ["vp9", "vp8"]), "vp9", "an allowed pick stays");
+assert.equal(effectiveChoice("av1", null), "av1", "the pick stays until the server has said what it allows");
+assert.equal(effectiveChoice("auto", ["vp8"]), "auto");
+assert.equal(chooseSendCodec({stored: effectiveChoice("av1", ["vp9", "vp8"]), serverDefault: "vp8",
+  roomCodecs: ["vp9", "vp8"], device: all}), "vp8", "a hidden pick does not pull the choice towards it");
+assert.equal(codecNote({applied: "vp8", stored: effectiveChoice("av1", ["vp9", "vp8"]), serverDefault: "vp8",
+  roomCodecs: ["vp9", "vp8"], device: all}), "Sending VP8.", "nor explain why the hidden pick is not sent");
+
 // --- CPU fallback ----------------------------------------------------------
 
 assert.equal(cpuFallbackDue(Array(10).fill("cpu")), true);
@@ -180,7 +191,17 @@ assert.equal(planCodecChange(), "none");
 // --- Settings note ---------------------------------------------------------
 
 const notes = [
-  [{applied: null}, "Uses the newest codec everyone in the room can play."],
+  [{applied: null, device: all}, "Automatic sends a codec everyone here can play."],
+  [{applied: null, stored: "auto", serverDefault: "vp8", roomCodecs: all, device: all},
+    "Automatic sends VP8, or another codec if not everyone here can play it."],
+  [{applied: null, stored: "av1", serverDefault: "vp8", roomCodecs: all, device: all},
+    "Sends AV1, or another codec if not everyone here can play it."],
+  // Nothing is steered: the browser keeps its own order, so no codec is named.
+  [{applied: null, stored: "av1", serverDefault: "vp8", device: null}, "This browser chooses its own codec."],
+  [{applied: null, stored: "auto", serverDefault: "vp8", roomCodecs: null, device: all},
+    "Automatic sends a codec everyone here can play."],
+  [{applied: null, stored: "auto", serverDefault: "av1", roomCodecs: ["av1", "vp9"], device: all, simulcastCodecs: ["vp8", "h264"]},
+    "Automatic sends a codec everyone here can play."],
   [{applied: "av1", stored: "auto", serverDefault: "av1", roomCodecs: all, device: all}, "Sending AV1."],
   [{applied: "vp9", stored: "auto", serverDefault: "av1", roomCodecs: ["vp9", "vp8"], device: all},
     "Sending VP9. Not everyone here can play AV1."],
@@ -205,7 +226,7 @@ const notes = [
 for (const [options, expected] of notes) {
   assert.equal(codecNote(options), expected);
 }
-assert.equal(codecNote(), "Uses the newest codec everyone in the room can play.");
+assert.equal(codecNote(), "This browser chooses its own codec.");
 
 // --- CPU fallback bookkeeping ----------------------------------------------
 
@@ -327,6 +348,9 @@ assert.match(appSource, /if \(videoCodecDescribed !== videoCodecApplied && peer 
   "video that starts after a codec change brings the description up to date");
 assert.match(appSource, /planCodecChange\(\{\s*target, applied: videoCodecApplied, roomCodecs: videoCodecRoomList\(\), immediate\s*\}\)/);
 assert.match(appSource, /return window\.SlowMeetVideoCodec\.codecNote\(\{/);
+assert.match(appSource, /function videoCodecChoice\(\) \{\s*return window\.SlowMeetVideoCodec\.effectiveChoice\(videoCodecStored, videoCodecsAllowed\);/);
+assert.equal((appSource.match(/stored: videoCodecChoice\(\)/g) || []).length, 3,
+  "the codec choice, its note and the CPU watch all use the pick as the picker shows it");
 assert.match(appSource, /codecs\.addCpuSample\(videoCodecCpu, \{ now: Date\.now\(\), cpuLimited: limitationReason === "cpu" \}\)/);
 assert.match(appSource, /noteOutboundVideoStat\(codecById\.get\(stat\.codecId\), stat\.qualityLimitationReason, stat\.id, stat\.framesEncoded,/);
 assert.match(appSource, /acceptsLayerMode\(contentType, "L1T1"\), acceptsLayerMode\(contentType, "L9T9"\)\]\)\s*\.then\(\(\[layered, anything\]\) => \{\s*if \(!layered \|\| anything\) return;\s*videoCodecsLayerable\.add\(codec\);/,

@@ -62,14 +62,14 @@
         </div>
         <div class="form-field" id="join-connection-method-field">
           <label for="join-connection-method">Connection type</label>
-          <select id="join-connection-method" autocomplete="off" aria-describedby="join-connection-method-help">
-            <option value="auto">Automatic</option>
-            <option value="direct">Direct</option>
-            <option value="turn-udp">TURN over UDP</option>
-            <option value="turn-tcp">TURN over TCP</option>
-            <option value="turn-tls">TURN over TLS</option>
-            <option value="turn-tcp-rotate">TURN over TCP (rotating)</option>
-            <option value="turn-tls-rotate">TURN over TLS (rotating)</option>
+          <select id="join-connection-method" autocomplete="off" aria-describedby="join-connection-method-help" data-picker="field">
+            <option value="auto" data-picker-hint="Starts direct and moves to a relay if the direct path fails.">Automatic</option>
+            <option value="direct" data-picker-hint="Straight to the server with no relay.">Direct</option>
+            <option value="turn-udp" data-picker-hint="Through the relay over UDP.">TURN over UDP</option>
+            <option value="turn-tcp" data-picker-hint="Through the relay over TCP, for networks that block UDP.">TURN over TCP</option>
+            <option value="turn-tls" data-picker-hint="Through the relay inside TLS, for strict firewalls.">TURN over TLS</option>
+            <option value="turn-tcp-rotate" data-picker-hint="TCP relay on a fresh connection every few seconds, for networks that choke long-lived ones.">TURN over TCP (rotating)</option>
+            <option value="turn-tls-rotate" data-picker-hint="TLS relay on a fresh connection every few seconds, for networks that choke long-lived ones.">TURN over TLS (rotating)</option>
           </select>
           <span id="join-connection-method-help" class="field-help">Automatic suits most networks. Choose a relay type if calls keep reconnecting.</span>
         </div>
@@ -89,19 +89,18 @@
               <span id="test-microphone" class="device-result">Microphone not tested</span>
             </div>
             <button id="stop-media-test" class="button-secondary" type="button" hidden>Stop test</button>
-            <p id="device-test-status" class="device-test-status" role="status"></p>
           </div>
+          <p id="device-test-status" class="device-test-status" role="status"></p>
         </section>
         <button id="join" class="button-primary" type="submit">Join meeting</button>
         <p id="status" class="status-message" role="status" aria-live="polite"></p>
-        <p class="form-note">Your name is stored only in this browser to make returning easier.</p>
       </form>
     </section>
 
     <section id="meeting" class="meeting-shell" hidden aria-labelledby="meeting-title">
       <header class="meeting-header">
         <div class="room-identity">
-          <span class="room-mark" aria-hidden="true">L</span>
+          <span class="room-mark" aria-hidden="true">{{APP_INITIAL}}</span>
           <div>
             <h1 id="meeting-title" tabindex="-1">{{APP_NAME}}</h1>
             <p id="participant-count" class="room-meta">1 participant</p>
@@ -135,7 +134,8 @@
           <div data-popover-stat="video" hidden><dt>Video in / out</dt><dd id="popover-stat-video"></dd></div>
           <div data-popover-stat="audio" hidden><dt>Audio in / out</dt><dd id="popover-stat-audio"></dd></div>
           <div data-popover-stat="available" hidden><dt>Outgoing capacity</dt><dd id="popover-stat-available"></dd></div>
-          <div data-popover-stat="resolution" hidden><dt>Resolution</dt><dd id="popover-stat-resolution"></dd></div>
+          <div data-popover-stat="send-resolution" hidden><dt>Sending resolution</dt><dd id="popover-stat-send-resolution"></dd></div>
+          <div data-popover-stat="receive-resolution" hidden><dt>Largest incoming</dt><dd id="popover-stat-receive-resolution"></dd></div>
         </dl>
         <p id="connection-popover-empty" class="connection-popover__empty">No live network sample yet.</p>
         <div class="connection-popover__actions">
@@ -204,7 +204,7 @@
             <div class="setting-line"><label for="video-bitrate-cap">Max bitrate</label><select id="video-bitrate-cap" aria-describedby="video-caps-help" data-picker="row"><option value="auto">Automatic</option><option value="3000">375 kB/s</option><option value="2000">250 kB/s</option><option value="1500">188 kB/s</option><option value="1000">125 kB/s</option><option value="650">81 kB/s</option><option value="400">50 kB/s</option><option value="250">31 kB/s</option><option value="150">19 kB/s</option></select></div>
             <p id="video-caps-help" class="setting-note">A ceiling: upload quality adapts to your network up to it, and the server's limits always win. Changing it switches upload quality to Custom.</p>
             <div class="setting-line"><label for="video-codec">Codec</label><select id="video-codec" aria-describedby="video-codec-note" data-picker="row"><option value="auto">Automatic</option></select></div>
-            <p id="video-codec-note" class="setting-note" role="status">Uses the newest codec everyone in the room can play.</p>
+            <p id="video-codec-note" class="setting-note" role="status">Automatic sends a codec everyone here can play.</p>
             </div>
             </section>
             <section class="settings-card-group" aria-labelledby="bandwidth-screen-title"><h4 id="bandwidth-screen-title" class="settings-card-group__title">Screen share</h4>
@@ -244,7 +244,7 @@
             <p class="setting-note settings-card-group__note">Remote participants are shown in pages of 9; your self-view stays visible.</p>
             </section>
             </div></details></section>
-          <section class="settings-section settings-group" aria-labelledby="diagnostics-group-title"><details data-settings-group="diagnostics"><summary><div class="settings-group__row"><span class="settings-group__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6.5 5 13L17 12h4"/></svg></span><h3 id="diagnostics-group-title">Diagnostics</h3></div></summary><div class="settings-group__body"><p id="effective-sending" class="setting-note">Sending: no camera</p><p id="effective-profile" class="setting-note">Effective profile: waiting for media</p><dl class="stats-list"><div hidden><dt>Path RTT</dt><dd id="stat-rtt"></dd></div><div hidden><dt>Jitter</dt><dd id="stat-jitter"></dd></div><div hidden><dt>Packet loss</dt><dd id="stat-loss"></dd></div><div hidden><dt>In / out</dt><dd id="stat-bitrate"></dd></div><div hidden><dt>Resolution</dt><dd id="stat-resolution"></dd></div></dl><button id="copy-diagnostics" class="text-button" type="button">Copy diagnostics</button><pre id="diagnostics">Waiting for media statistics…</pre><p id="diagnostics-status" class="status-message" role="status"></p><div class="connection-history__controls"><button id="start-history-recording" class="text-button" type="button">Start recording</button><button id="stop-history-recording" class="text-button" type="button" hidden>Stop recording</button><button id="show-connection-history" class="text-button" type="button" hidden aria-controls="connection-history" aria-expanded="false">Show history</button><button id="export-connection-history" class="text-button" type="button" hidden>Export JSON</button></div><p id="history-recording-status" class="status-message" role="status" aria-live="polite"></p></div></details></section>
+          <section class="settings-section settings-group" aria-labelledby="diagnostics-group-title"><details data-settings-group="diagnostics"><summary><div class="settings-group__row"><span class="settings-group__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6.5 5 13L17 12h4"/></svg></span><h3 id="diagnostics-group-title">Diagnostics</h3></div></summary><div class="settings-group__body"><p id="effective-sending" class="setting-note">Sending: no camera</p><p id="effective-profile" class="setting-note">Effective profile: waiting for media</p><dl class="stats-list"><div hidden><dt>Path RTT</dt><dd id="stat-rtt"></dd></div><div hidden><dt>Jitter</dt><dd id="stat-jitter"></dd></div><div hidden><dt>Packet loss</dt><dd id="stat-loss"></dd></div><div hidden><dt>Video in / out</dt><dd id="stat-bitrate"></dd></div><div hidden><dt>Sending resolution</dt><dd id="stat-send-resolution"></dd></div><div hidden><dt>Largest incoming</dt><dd id="stat-receive-resolution"></dd></div></dl><button id="copy-diagnostics" class="text-button" type="button">Copy diagnostics</button><pre id="diagnostics">Waiting for media statistics…</pre><p id="diagnostics-status" class="status-message" role="status"></p><div class="connection-history__controls"><button id="start-history-recording" class="text-button" type="button">Start recording</button><button id="stop-history-recording" class="text-button" type="button" hidden>Stop recording</button><button id="show-connection-history" class="text-button" type="button" hidden aria-controls="connection-history" aria-expanded="false">Show history</button><button id="export-connection-history" class="text-button" type="button" hidden>Export JSON</button></div><p id="history-recording-status" class="status-message" role="status" aria-live="polite"></p></div></details></section>
         </aside>
         <section class="stage-panel" aria-labelledby="participants-title">
           <div class="stage-banners">
@@ -270,16 +270,18 @@
           <div id="meeting-layout-host" class="meeting-layout-host" data-layout-mode="grid">
             <ul id="participants" class="participant-grid" data-count="0" tabindex="-1"></ul>
             <section id="pinned-layout" class="pinned-layout" hidden aria-label="Pinned participants"><ul id="pinned-main" class="layout-main"></ul><ul id="pinned-filmstrip" class="layout-filmstrip"></ul></section>
+            <ul id="self-float-layer" class="self-float-layer" aria-label="Self-view"></ul>
             <div id="layout-parking" class="layout-parking" hidden aria-hidden="true"></div>
           </div>
           <button id="participant-stage-focus-exit" class="stage-action stage-focus-exit" type="button" aria-label="Return to participants" hidden>Return to participants</button>
-          <div id="participant-pagination" class="participant-pagination" aria-label="Participant pages" hidden><button id="participant-page-previous" class="pagination-button" type="button" aria-label="Previous participant page">Previous</button><span id="participant-page-status" role="status" aria-live="polite">Page 1 of 1</span><button id="participant-page-next" class="pagination-button" type="button" aria-label="Next participant page">Next</button></div>
+          <div id="participant-pagination" class="participant-pagination" role="group" aria-label="Participant pages" hidden><button id="participant-page-previous" class="pagination-button" type="button" aria-label="Previous participant page">Previous</button><span id="participant-page-status" role="status" aria-live="polite">Page 1 of 1</span><button id="participant-page-next" class="pagination-button" type="button" aria-label="Next participant page">Next</button></div>
           <p id="participant-focus-status" class="sr-only" role="status" aria-live="polite"></p>
           <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
           <div id="participant-menu" class="participant-menu" role="menu" aria-label="Participant actions" hidden>
             <button id="participant-menu-pin" type="button" role="menuitem" data-action="pin">Pin participant</button>
             <button id="participant-menu-stage-focus" type="button" role="menuitem" data-action="stage-focus">Expand tile</button>
             <button id="participant-menu-hide-tile" type="button" role="menuitem" data-action="hide-tile" hidden>Hide tile</button>
+            <button id="participant-menu-move-self" type="button" role="menuitem" data-action="move-self-view" hidden>Move self-view</button>
             <button id="participant-menu-self-view" type="button" role="menuitem" data-action="self-view" hidden>Hide self-view</button>
           </div>
           <div id="reaction-overlay" class="reaction-overlay" aria-hidden="true"></div>

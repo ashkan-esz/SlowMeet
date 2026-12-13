@@ -19,6 +19,7 @@ const pinnedLayout = document.querySelector("#pinned-layout");
 const pinnedMain = document.querySelector("#pinned-main");
 const pinnedFilmstrip = document.querySelector("#pinned-filmstrip");
 const layoutParking = document.querySelector("#layout-parking");
+const selfFloatLayer = document.querySelector("#self-float-layer");
 const mic = document.querySelector("#mic");
 const camera = document.querySelector("#camera");
 const flipCameraButton = document.querySelector("#flip-camera");
@@ -148,13 +149,15 @@ const participantMenuStageFocus = document.querySelector("#participant-menu-stag
 const participantMenuPin = document.querySelector("#participant-menu-pin");
 const participantMenuHideTile = document.querySelector("#participant-menu-hide-tile");
 const participantMenuSelfView = document.querySelector("#participant-menu-self-view");
+const participantMenuMoveSelf = document.querySelector("#participant-menu-move-self");
 const stageFocusExit = document.querySelector("#participant-stage-focus-exit");
 const networkLabel = document.querySelector("[data-network-label]");
 const statRTT = document.querySelector("#stat-rtt");
 const statJitter = document.querySelector("#stat-jitter");
 const statLoss = document.querySelector("#stat-loss");
 const statBitrate = document.querySelector("#stat-bitrate");
-const statResolution = document.querySelector("#stat-resolution");
+const statSendResolution = document.querySelector("#stat-send-resolution");
+const statReceiveResolution = document.querySelector("#stat-receive-resolution");
 const more = document.querySelector("#more");
 const moreStateBadge = document.querySelector("#more-state-badge");
 
@@ -404,7 +407,6 @@ function microphoneUnavailableMessage(error) {
 
 const { hashName, initialsFor } = window.SlowMeetParticipantIdentity;
 
-const pipPositions = ["top-left", "top-right", "bottom-left", "bottom-right"];
 const participantPageSize = 9;
 let participantPage = 0;
 // The page is revealed to the sharer or pinned remotes only when those change,
@@ -425,6 +427,9 @@ let participantMenuOwner;
 let stageFocusParticipantID;
 let stageFocusReturnTrigger;
 let layoutFrame;
+// True while the self tile floats in a corner (updateSelfViewFloat).
+let selfViewFloats = false;
+let selfFloatRenderPending = false;
 let preferredLayoutColumns = 0;
 let participantResizeObserver;
 let tileFitObserver;
@@ -464,8 +469,17 @@ function updateStageFocusState() {
   if (stageFocusExit && stageFocusExit.hidden !== !active) stageFocusExit.hidden = !active;
   participantElements.forEach((element, participantID) => {
     const focused = active && participantID === stageFocusParticipantID;
+    const focusChanged = element.item.classList.contains("is-stage-focused") !== focused;
     element.item.classList.toggle("is-stage-focused", focused);
-    element.item.classList.toggle("is-stage-suppressed", active && !focused);
+    // The floating self-view keeps its corner over an expanded tile.
+    const floatingSelf = selfViewFloats && participantID === localParticipantID;
+    element.item.classList.toggle("is-stage-suppressed", active && !focused && !floatingSelf);
+    // Expanded, the self tile is no corner tile: it drops the arrow-key hint.
+    if (focusChanged && floatingSelf) {
+      if (focused) element.item.removeAttribute("aria-keyshortcuts");
+      else element.item.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
+      updateParticipantAriaLabel(element);
+    }
   });
   return active;
 }
@@ -502,6 +516,8 @@ function setStageFocusParticipant(participantID, trigger) {
   const element = participantElements.get(participantID);
   if (!element || element.item.hidden || hiddenParticipantIDs.has(participantID) ||
       (participantID === localParticipantID && !meetingViewState.showSelfView)) return;
+  // An expanded self tile is no corner tile to drag.
+  if (participantID === localParticipantID) endSelfDrag(false);
   stageFocusParticipantID = participantID;
   stageFocusReturnTrigger = trigger || element.menuTrigger;
   updateStageFocusState();
@@ -514,6 +530,48 @@ function setStageFocusParticipant(participantID, trigger) {
 // every call. A missing matchMedia still yields a falsy result.
 const mobileLayoutQuery = typeof window.matchMedia === "function"
   ? window.matchMedia("(max-width: 720px)") : undefined;
+
+// Phone-size viewports in either orientation: a phone on its side is wider
+// than 720px but still short. There the self tile floats in a corner.
+const selfFloatQuery = typeof window.matchMedia === "function"
+  ? window.matchMedia("(max-width: 720px), (max-height: 520px) and (orientation: landscape)") : undefined;
+
+// Decides whether the self tile floats and marks it. Called from
+// updateParticipantPagination, which runs on every roster, pin and self-view
+// change; renderMeetingLayout then moves the tile into or out of the float
+// layer. Not every pagination is followed by a render, so a change queues one.
+function updateSelfViewFloat(hasVisibleRemote) {
+  const local = participantElements.get(localParticipantID);
+  const floats = Boolean(local && selfFloatLayer) && typeof shouldFloatSelfView === "function" &&
+    shouldFloatSelfView({
+      compactViewport: Boolean(selfFloatQuery?.matches),
+      showSelfView: selfViewVisible,
+      hasVisibleRemote,
+      localParticipantId: localParticipantID,
+      pinnedParticipantIds: pinnedParticipantIDs
+    });
+  if (local) {
+    local.item.classList.toggle("is-floating-self", floats);
+    // The arrow keys move the tile between corners only while it floats there.
+    if (floats && stageFocusParticipantID !== localParticipantID) {
+      local.item.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
+    } else {
+      local.item.removeAttribute("aria-keyshortcuts");
+    }
+  }
+  // A drag ends with the float: a resting pointer sends no event to end it,
+  // and the tile must not carry the drag offset into the grid.
+  if (!floats && typeof endSelfDrag === "function") endSelfDrag(false);
+  if (floats === selfViewFloats) return floats;
+  selfViewFloats = floats;
+  if (meetingLayoutHost) meetingLayoutHost.dataset.selfFloat = String(floats);
+  selfFloatRenderPending = true;
+  queueMicrotask(() => {
+    if (selfFloatRenderPending) renderMeetingLayout();
+  });
+  return floats;
+}
+selfFloatQuery?.addEventListener?.("change", () => updateParticipantPagination());
 
 // On phones the primary group holds only mic and camera, so Raise hand moves
 // into the secondary group next to Reactions. The button itself moves (not a
@@ -598,6 +656,7 @@ function isTailInOrder(container, list) {
 
 function renderMeetingLayout() {
   if (!meetingLayoutHost) return;
+  selfFloatRenderPending = false;
   const mode = currentMeetingLayoutMode();
   if (meetingLayoutHost.dataset.layoutMode !== mode) meetingLayoutHost.dataset.layoutMode = mode;
   const participantsHidden = mode !== "grid";
@@ -609,11 +668,15 @@ function renderMeetingLayout() {
     : participantOrder.filter((id) => !hiddenParticipantIDs.has(id)));
   const visible = [];
   const excluded = [];
+  // The floating self tile is in neither list: CSS alone places it, and the
+  // grid, the filmstrip and their counts hold the other tiles only.
+  let floatingSelf;
   for (const id of participantOrder) {
     const element = participantElements.get(id);
     if (!element) continue;
-    if (!element.item.hidden && visibleIDs.has(id)) visible.push(element);
-    else excluded.push(element);
+    if (element.item.hidden || !visibleIDs.has(id)) excluded.push(element);
+    else if (selfViewFloats && id === localParticipantID) floatingSelf = element;
+    else visible.push(element);
   }
   // reorder=false skips the DOM move when the container already holds these
   // tiles in order; class toggles and video visibility still run per element.
@@ -623,9 +686,15 @@ function renderMeetingLayout() {
     // Re-appending a node that is already the container's last child is a
     // DOM move that invalidates layout; skip it. This render fires on every
     // speaker change, and each moved tile costs a layout pass.
+    // Moving a tile to another list drops keyboard focus inside it to <body>;
+    // it is handed back. Only looked up when the tile really moves.
+    const moves = reorder && container.lastElementChild !== element.item;
+    const refocus = moves && element.item.contains(document.activeElement) ? document.activeElement : undefined;
     if (reorder && container.lastElementChild !== element.item) container.append(element.item);
+    if (refocus?.isConnected) refocus.focus({ preventScroll: true });
     updateParticipantVideoVisibility(element);
   };
+  append(selfFloatLayer, floatingSelf);
   if (mode === "grid") {
     const gridInOrder = isTailInOrder(participants, visible);
     visible.forEach((element) => append(participants, element, "", !gridInOrder));
@@ -710,7 +779,10 @@ function updateParticipantLayout() {
       }
       if (filmstripContainer.dataset.overflow !== "false") filmstripContainer.dataset.overflow = "false";
     }
-    if (mode === "pinned") return;
+    if (mode === "pinned") {
+      positionParticipantMenu();
+      return;
+    }
   }
 
   if (visibleItems.length === 0) {
@@ -740,6 +812,8 @@ function updateParticipantLayout() {
   setStylePropertyIfChanged(layoutContainer, "--layout-rows", String(layout.rows));
   if (participants.dataset.columns !== String(layout.columns)) {
     participants.dataset.columns = String(layout.columns);
+  }
+  if (participants.dataset.rows !== String(layout.rows)) {
     participants.dataset.rows = String(layout.rows);
   }
   positionParticipantMenu();
@@ -769,6 +843,16 @@ function updateCameraVideoFit(element) {
   if (!element?.item || !element.cameraVideo || typeof chooseVideoFit !== "function") return;
   const box = element.fitBox ?? { width: element.item.clientWidth, height: element.item.clientHeight };
   const current = element.item.dataset.videoFit;
+  // The floating self-view takes the camera's orientation (style.css). A
+  // near-square picture names neither, and the tile follows the viewport.
+  const { videoWidth, videoHeight } = element.cameraVideo;
+  if (videoWidth > 0 && videoHeight > 0) {
+    const shape = videoHeight > videoWidth * 1.1 ? "portrait" : videoWidth > videoHeight * 1.1 ? "landscape" : "";
+    if ((element.item.dataset.videoShape || "") !== shape) {
+      if (shape) element.item.dataset.videoShape = shape;
+      else delete element.item.dataset.videoShape;
+    }
+  }
   const fit = chooseVideoFit({
     videoWidth: element.cameraVideo.videoWidth,
     videoHeight: element.cameraVideo.videoHeight,
@@ -816,6 +900,7 @@ function updateRaisedHandsUI() {
     const raised = element.item.dataset.handRaised === "true";
     const order = Number(element.item.dataset.handOrder) || 0;
     element.item.classList.toggle("has-raised-hand", raised);
+    if (!raised) element.item.classList.remove("hand-just-raised");
     if (element.handIndicator) {
       element.handIndicator.hidden = !raised;
       element.handIndicator.setAttribute("aria-label", raised
@@ -831,12 +916,38 @@ function updateRaisedHandsUI() {
   const local = participantElements.get(localParticipantID);
   const raised = local?.item.dataset.handRaised === "true";
   if (raiseHand) {
-    raiseHand.disabled = pendingHandState !== undefined;
+    // aria-disabled, not disabled: disabling the focused button would drop
+    // keyboard focus; the click handler ignores presses while pending.
+    raiseHand.setAttribute("aria-disabled", String(pendingHandState !== undefined));
     raiseHand.setAttribute("aria-pressed", String(raised));
-    updateControlLabel(raiseHand, raised ? "Lower hand" : "Raise hand");
+    // The accessible name is built from the visible label, so it changes first.
     const label = raiseHand.querySelector("[data-control-label]");
     if (label) label.textContent = raised ? "Lower hand" : "Raise hand";
+    updateControlLabel(raiseHand, raised ? "Lower hand" : "Raise hand");
   }
+  // The header and the People button carry the number of raised hands, so a
+  // hand on another page or behind a pinned tile still shows somewhere.
+  for (const target of [participantCount, participantsButton]) {
+    if (!target) continue;
+    if (count > 0) target.dataset.raisedHands = String(count);
+    else delete target.dataset.raisedHands;
+  }
+}
+
+// A hand going up is pointed out once, when it happens: the tile's badge waves
+// for a moment and, for someone else's hand, a toast names them, because their
+// tile may be on another page, in the filmstrip, or behind the chat. Hands
+// already up when the roster arrives are drawn raised without either.
+const HAND_RAISE_ATTENTION_MS = 2600;
+function noteHandRaised(element, participantID) {
+  const item = element.item;
+  item.classList.add("hand-just-raised");
+  clearTimeout(element.handAttentionTimer);
+  element.handAttentionTimer = setTimeout(() => {
+    item.classList.remove("hand-just-raised");
+  }, HAND_RAISE_ATTENTION_MS);
+  if (participantID === localParticipantID) return;
+  showToast(`${element.name.textContent || "Someone"} raised their hand`, "hand");
 }
 
 function acceptHandStateVersion(message) {
@@ -853,11 +964,13 @@ function updateParticipantHandState(message) {
   const element = participantElements.get(message.participant_id);
   if (!element) return;
   const raised = message.hand_raised === true;
+  const wasRaised = element.item.dataset.handRaised === "true";
   element.item.dataset.handRaised = String(raised);
   element.item.dataset.handOrder = raised ? String(Number(message.hand_order) || 0) : "0";
   if (message.participant_id === localParticipantID && pendingHandState === raised) {
     pendingHandState = undefined;
   }
+  if (raised && !wasRaised) noteHandRaised(element, message.participant_id);
   updateRaisedHandsUI();
   renderPeopleList();
 }
@@ -1015,6 +1128,12 @@ function renderPeopleList() {
   });
   if (signature === peopleListSignature) return;
   peopleListSignature = signature;
+  // The rebuild destroys a focused "Show tile" button; focus returns to the
+  // same participant's button, or to the list once that tile is shown.
+  const refocusParticipantID = peopleList.contains(document.activeElement)
+    ? document.activeElement.closest?.('[data-action="show-tile"]')?.dataset.participantId
+    : undefined;
+  let refocusTarget = refocusParticipantID === undefined ? undefined : peopleList;
   peopleList.replaceChildren();
   peopleMediaNodes.clear();
   peopleMediaKeys.clear();
@@ -1055,6 +1174,7 @@ function renderPeopleList() {
       showTile.dataset.participantId = participantID;
       showTile.textContent = "Show tile";
       showTile.setAttribute("aria-label", `Show ${element.name.textContent} tile`);
+      if (participantID === refocusParticipantID) refocusTarget = showTile;
       row.append(showTile);
     }
     const media = document.createElement("div");
@@ -1065,6 +1185,8 @@ function renderPeopleList() {
     peopleList.append(row);
   });
   if (peopleCount) peopleCount.textContent = String(participantElements.size);
+  if (refocusTarget === peopleList) peopleList.tabIndex = -1;
+  refocusTarget?.focus({ preventScroll: true });
   updatePeopleMedia();
 }
 
@@ -1113,9 +1235,10 @@ function updateParticipantAriaLabel(element) {
   const qualityState = participantQualityLabels[element.item.dataset.quality] || "unknown";
   const pinnedState = element.item.classList.contains("is-pinned") ? " Pinned." : "";
   const localState = element.item.classList.contains("is-local") ? " (You)" : "";
-  // The local tile becomes a corner self-view whenever a remote tile shares
-  // the grid; the arrow-key hint is only true in that state.
-  const selfView = element.item.classList.contains("is-local") && participants.classList.contains("has-remote")
+  // The arrow-key hint is only true while the local tile floats in a corner
+  // (updateSelfViewFloat) and is not expanded to the whole stage.
+  const selfView = element.item.classList.contains("is-floating-self") &&
+    !element.item.classList.contains("is-stage-focused")
     ? " Self-view. Use arrow keys to move it between corners."
     : "";
   const raisedHand = element.item.dataset.handRaised === "true";
@@ -1242,6 +1365,8 @@ function updateParticipantPagination() {
   const first = participantPage * participantPageSize;
   const visibleEntries = remoteEntries.slice(first, first + participantPageSize);
   const visibleRemoteIDs = new Set(visibleEntries.map(([participantID]) => participantID));
+  // Decided before the tile pass, which refreshes the aria labels that name it.
+  const selfFloats = typeof updateSelfViewFloat === "function" && updateSelfViewFloat(remoteEntries.length > 0);
   participantElements.forEach((element, participantID) => {
     const localVisible = participantID === localParticipantID && selfViewVisible;
     const pinned = pinnedParticipantIDs.includes(participantID);
@@ -1255,7 +1380,9 @@ function updateParticipantPagination() {
     updateParticipantAriaLabel(element);
   });
   const visibleCount = [...participantElements.values()].filter((element) => !element.item.hidden).length;
-  const countValue = String(visibleCount);
+  // data-count is the number of tiles in the grid or filmstrip; a floating
+  // self tile is in neither.
+  const countValue = String(visibleCount - (selfFloats ? 1 : 0));
   if (participants.dataset.count !== countValue) participants.dataset.count = countValue;
   const remoteCountValue = String(visibleEntries.length);
   if (participants.dataset.remoteCount !== remoteCountValue) participants.dataset.remoteCount = remoteCountValue;
@@ -1269,6 +1396,11 @@ function updateParticipantPagination() {
   if (participants.dataset.pinned !== pinnedValue) participants.dataset.pinned = pinnedValue;
   if (participantMenuOwner?.item.hidden) closeParticipantMenu(false);
   const paginated = remoteEntries.length > participantPageSize;
+  // Reaching the first or last page disables the button just pressed, and
+  // too few people hides the pager; hand keyboard focus to the other page
+  // button, or to the grid, instead of dropping it.
+  const focusedPageButton = [participantPagePrevious, participantPageNext]
+    .find((button) => button && button === document.activeElement);
   if (participantPagination) participantPagination.hidden = !paginated;
   if (participantPageStatus) {
     participantPageStatus.textContent = paginated
@@ -1277,6 +1409,11 @@ function updateParticipantPagination() {
   }
   if (participantPagePrevious) participantPagePrevious.disabled = !paginated || participantPage === 0;
   if (participantPageNext) participantPageNext.disabled = !paginated || participantPage >= pageCount - 1;
+  if (focusedPageButton?.disabled) {
+    const otherPageButton = focusedPageButton === participantPagePrevious ? participantPageNext : participantPagePrevious;
+    if (otherPageButton && !otherPageButton.disabled) otherPageButton.focus();
+    else participants.focus({preventScroll: true});
+  }
   requestParticipantLayout();
   const visibleCameraIDs = subscribedRemoteCameraIDs();
   sendVideoSubscriptions(receiveVideoEnabled ? visibleCameraIDs : []);
@@ -1287,24 +1424,27 @@ function setParticipantPage(delta) {
   updateParticipantPagination();
 }
 
-function setPipPosition(item, position, persist = true) {
-  const normalized = pipPositions.includes(position) ? position : "bottom-right";
-  item.dataset.pipPosition = normalized;
-  const element = participantElements.get(item.dataset.participantId);
-  if (element) updateParticipantAriaLabel(element);
-  if (persist) writeStoredValue("meeting.pipPosition", normalized);
-}
-
 function markLocalParticipant(participantID) {
   const element = participantElements.get(participantID);
   if (!element) return;
   element.item.classList.add("is-local");
   if (element.youBadge) element.youBadge.hidden = false;
   element.item.tabIndex = 0;
-  element.item.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
   setPipPosition(element.item, readStoredValue("meeting.pipPosition") || "bottom-right", false);
   updateParticipantCount();
   updateRaisedHandsUI();
+}
+
+// The corner the floating self-view sits in on a phone-size screen
+// (updateSelfViewFloat). Only the floating tile is positioned by it.
+const pipPositions = ["top-left", "top-right", "bottom-left", "bottom-right"];
+
+function setPipPosition(item, position, persist = true) {
+  const normalized = pipPositions.includes(position) ? position : "bottom-right";
+  item.dataset.pipPosition = normalized;
+  const element = participantElements.get(item.dataset.participantId);
+  if (element) updateParticipantAriaLabel(element);
+  if (persist) writeStoredValue("meeting.pipPosition", normalized);
 }
 
 function pipPositionForKey(position, key) {
@@ -1440,6 +1580,11 @@ function openParticipantMenu(participantID, trigger) {
   participantMenuHideTile.textContent = hiddenParticipantIDs.has(participantID) ? "Show tile" : "Hide tile";
   participantMenuSelfView.hidden = participantID !== localParticipantID;
   participantMenuSelfView.textContent = selfViewVisible ? "Hide self-view" : "Show self-view";
+  // A touch screen has no arrow keys to move the corner tile with.
+  if (participantMenuMoveSelf) {
+    participantMenuMoveSelf.hidden = !element.item.classList.contains("is-floating-self") ||
+      element.item.classList.contains("is-stage-focused");
+  }
   participantMenu.hidden = false;
   trigger.setAttribute("aria-expanded", "true");
   // Place it before the first paint so it never shows at the last tile's spot.
@@ -1468,14 +1613,136 @@ meetingLayoutHost.addEventListener("keydown", (event) => {
     });
     if (participantFocusStatus) participantFocusStatus.textContent =
       `${item.querySelector(".participant-name")?.textContent || "Participant"} focused.`;
-    return;
   }
-  if (!item.classList.contains("is-local") || !participants.classList.contains("has-remote")) return;
+  if (!item.classList.contains("is-floating-self") || item.classList.contains("is-stage-focused")) return;
   const position = pipPositionForKey(item.dataset.pipPosition || "bottom-right", event.key);
   if (!position) return;
   event.preventDefault();
   setPipPosition(item, position);
 });
+
+// Dragging the floating self-view. The tile follows the pointer inside the
+// stage and settles in the nearest corner on release. A press that moves less
+// than the threshold stays a tap and opens the tile's menu. The move and
+// release listeners exist only while a pointer is down on the tile.
+const selfDragThreshold = 8;
+let selfDrag;
+let selfDragSettle;
+let selfDragClickGuardUntil = 0;
+
+function onSelfDragMove(event) {
+  const drag = selfDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  // A mouse release can be lost (a context menu, a focus change) or arrive as
+  // a move while another button is held: no primary button, no drag.
+  if (event.pointerType === "mouse" && !(event.buttons & 1)) {
+    endSelfDrag(false);
+    return;
+  }
+  const { item } = drag;
+  if (!item.classList.contains("is-floating-self") || item.classList.contains("is-stage-focused")) {
+    endSelfDrag(false);
+    return;
+  }
+  const deltaX = event.clientX - drag.startX;
+  const deltaY = event.clientY - drag.startY;
+  if (!drag.active) {
+    if (Math.hypot(deltaX, deltaY) < selfDragThreshold) return;
+    drag.active = true;
+    closeParticipantMenu(false);
+    selfDragSettle?.cancel();
+    selfDragSettle = undefined;
+    const tile = item.getBoundingClientRect();
+    const stage = meetingLayoutHost.getBoundingClientRect();
+    drag.minX = stage.left - tile.left;
+    drag.maxX = stage.right - tile.right;
+    drag.minY = stage.top - tile.top;
+    drag.maxY = stage.bottom - tile.bottom;
+    item.classList.add("is-dragging");
+  }
+  // No preventDefault here: touch-action and user-select on the tile already
+  // keep the browser out, and Chrome drops the click of the tap that follows
+  // a touch whose moves were cancelled.
+  const x = Math.min(drag.maxX, Math.max(drag.minX, deltaX));
+  const y = Math.min(drag.maxY, Math.max(drag.minY, deltaY));
+  item.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
+
+function onSelfDragRelease(event) {
+  if (selfDrag && event.pointerId === selfDrag.pointerId) endSelfDrag(event.type === "pointerup");
+}
+
+// The bounds were measured for the stage as it was when the drag began.
+function onSelfDragResize() {
+  endSelfDrag(false);
+}
+
+// commit=false puts the tile back where the drag started (a cancelled touch,
+// a lost release, or a tile that stopped floating under the finger).
+function endSelfDrag(commit) {
+  const drag = selfDrag;
+  if (!drag) return;
+  selfDrag = undefined;
+  window.removeEventListener("pointermove", onSelfDragMove);
+  window.removeEventListener("pointerup", onSelfDragRelease);
+  window.removeEventListener("pointercancel", onSelfDragRelease);
+  window.removeEventListener("resize", onSelfDragResize);
+  if (!drag.active) return;
+  const { item } = drag;
+  const from = item.getBoundingClientRect();
+  item.classList.remove("is-dragging");
+  item.style.removeProperty("transform");
+  // The release is not a tap on the tile: its click must not open the menu.
+  selfDragClickGuardUntil = performance.now() + 400;
+  const floating = item.isConnected && item.classList.contains("is-floating-self") &&
+    !item.classList.contains("is-stage-focused");
+  if (!floating) return;
+  if (commit && typeof nearestSelfViewCorner === "function") {
+    const stage = meetingLayoutHost.getBoundingClientRect();
+    setPipPosition(item, nearestSelfViewCorner({
+      x: from.left + from.width / 2 - stage.left,
+      y: from.top + from.height / 2 - stage.top,
+      width: stage.width,
+      height: stage.height
+    }));
+  }
+  if (reducedMotionQuery?.matches || typeof item.animate !== "function") return;
+  const to = item.getBoundingClientRect();
+  if (from.left === to.left && from.top === to.top) return;
+  selfDragSettle = item.animate(
+    [{ transform: `translate(${Math.round(from.left - to.left)}px, ${Math.round(from.top - to.top)}px)` }, { transform: "none" }],
+    { duration: 180, easing: "ease-out" }
+  );
+}
+
+meetingLayoutHost.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+  // A new press is a new gesture. The guard covers only the click of the drag
+  // that just ended, and a touch drag never produces one.
+  endSelfDrag(false);
+  selfDragClickGuardUntil = 0;
+  const item = event.target.closest?.(".participant-tile.is-floating-self");
+  // The camera switch on the tile keeps its own press.
+  if (!item || item.classList.contains("is-stage-focused") || event.target.closest(".participant-flip-camera")) return;
+  // A tile still settling into its corner is not grabbed: the press would be
+  // measured against a position the tile is already leaving.
+  if (selfDragSettle?.playState === "running") return;
+  selfDrag = { item, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, active: false };
+  window.addEventListener("pointermove", onSelfDragMove);
+  window.addEventListener("pointerup", onSelfDragRelease);
+  window.addEventListener("pointercancel", onSelfDragRelease);
+  window.addEventListener("resize", onSelfDragResize);
+});
+
+// Capture phase, ahead of the menu handler below: the click that ends a drag
+// is dropped. A keyboard activation (detail 0) is never that click.
+meetingLayoutHost.addEventListener("click", (event) => {
+  if (event.detail === 0 || performance.now() >= selfDragClickGuardUntil) return;
+  selfDragClickGuardUntil = 0;
+  if (!event.target.closest?.(".participant-tile.is-local")) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
 
 meetingLayoutHost.addEventListener("click", (event) => {
   const trigger = event.target.closest?.(".participant-menu-trigger");
@@ -1501,10 +1768,17 @@ participantMenu?.addEventListener("click", (event) => {
   }
   if (action === "pin") {
     const shouldPin = !pinnedParticipantIDs.includes(owner.participantID);
+    // Only the floating self-view offers its menu beside another expanded
+    // tile. Pinning ends the float, so the expanded view closes first;
+    // otherwise the pinned tile would be hidden behind it.
+    if (stageFocusParticipantID && stageFocusParticipantID !== owner.participantID) clearStageFocus(false);
     setPinnedParticipant(owner.participantID, { userInitiated: true });
     if (participantFocusStatus) participantFocusStatus.textContent = shouldPin
       ? `${owner.item.querySelector(".participant-name")?.textContent || "Participant"} pinned.`
       : `${owner.item.querySelector(".participant-name")?.textContent || "Participant"} unpinned.`;
+  } else if (action === "move-self-view" && owner.item.classList.contains("is-floating-self")) {
+    setPipPosition(owner.item, typeof nextSelfViewCorner === "function"
+      ? nextSelfViewCorner(owner.item.dataset.pipPosition) : "bottom-right");
   } else if (action === "self-view" && owner.participantID === localParticipantID) {
     setSelfViewVisibility(false);
   } else if (action === "hide-tile" && owner.participantID !== localParticipantID) {
@@ -1567,6 +1841,7 @@ function showToast(message, variant) {
   const toast = document.createElement("div");
   toast.className = "toast";
   if (variant === "warning") toast.classList.add("toast--warning");
+  if (variant === "hand") toast.classList.add("toast--hand");
   toast.textContent = message;
   toastRegion.append(toast);
   setTimeout(() => toast.remove(), 4000);
@@ -2090,9 +2365,6 @@ function setChatOpen(open, trigger = null, restoreFocus = true) {
     }, 0);
   }
   chatToggle?.setAttribute("aria-pressed", String(open));
-  if (chatToggle) {
-    updateControlLabel(chatToggle, open ? "Close chat" : "Open chat");
-  }
   if (open) {
     const hadUnread = unreadMessages > 0;
     unreadMessages = 0;
@@ -2106,6 +2378,10 @@ function setChatOpen(open, trigger = null, restoreFocus = true) {
       if (chatPinnedToBottom) chatMessages.scrollTop = chatMessages.scrollHeight;
       else if (hadUnread && newMessages) newMessages.hidden = false;
     });
+  }
+  // After the badge is hidden: a visible count is part of the accessible name.
+  if (chatToggle) {
+    updateControlLabel(chatToggle, open ? "Close chat" : "Open chat");
   }
 }
 
@@ -2458,7 +2734,7 @@ document.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {
     // The chord works from the chat composer and settings fields too.
     event.preventDefault();
-    mic.click();
+    if (!event.repeat) mic.click();
     return;
   }
   if (event.key === "Tab" && railsAreModal() && meeting.classList.contains("sidebar-open")) {
@@ -2484,7 +2760,8 @@ document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   const singleKeys = singleKeyShortcutsEnabled && !event.target.closest(keyOwningWidgets);
   // Letter shortcuts must not fire on browser chords such as Ctrl+C or Cmd+S.
-  const plainKey = singleKeys && !(event.ctrlKey || event.metaKey || event.altKey);
+  // A held key auto-repeats; a toggle must fire once per press.
+  const plainKey = singleKeys && !(event.ctrlKey || event.metaKey || event.altKey) && !event.repeat;
   if (plainKey && key === "m") mic.click();
   else if (plainKey && key === "v") camera.click();
   else if (plainKey && key === "c") chatToggle?.click();
@@ -3054,9 +3331,13 @@ function videoCodecRoomList() {
   return videoCodecsRoom || videoCodecsAllowed;
 }
 
+function videoCodecChoice() {
+  return window.SlowMeetVideoCodec.effectiveChoice(videoCodecStored, videoCodecsAllowed);
+}
+
 function videoCodecTarget() {
   return window.SlowMeetVideoCodec.chooseSendCodec({
-    stored: videoCodecStored, serverDefault: videoCodecServerDefault,
+    stored: videoCodecChoice(), serverDefault: videoCodecServerDefault,
     roomCodecs: videoCodecRoomList(), device: videoCodecsUsableDevice(),
     avoid: videoCodecsAvoided, simulcastCodecs: videoSimulcastCodecs()
   });
@@ -3081,7 +3362,7 @@ function applyLocalSDPChoices(description) {
 
 function videoCodecNoteText() {
   return window.SlowMeetVideoCodec.codecNote({
-    applied: videoCodecApplied, stored: videoCodecStored, serverDefault: videoCodecServerDefault,
+    applied: videoCodecApplied, stored: videoCodecChoice(), serverDefault: videoCodecServerDefault,
     roomCodecs: videoCodecRoomList(), device: videoCodecsUsableDevice(),
     avoided: videoCodecsAvoided, simulcastCodecs: videoSimulcastCodecs()
   });
@@ -3188,7 +3469,7 @@ function noteOutboundVideoStat(mimeType, limitationReason, streamID, framesEncod
     videoCodecDescribed = videoCodecApplied;
     renegotiateLocalMedia().catch(() => {});
   }
-  if (!codecs.cpuFallbackWatched({ sending, applied: videoCodecApplied, stored: videoCodecStored })) {
+  if (!codecs.cpuFallbackWatched({ sending, applied: videoCodecApplied, stored: videoCodecChoice() })) {
     if (videoCodecCpu.samples.length !== 0 || videoCodecCpu.lastAt !== 0) videoCodecCpu = { samples: [], lastAt: 0 };
     return;
   }
@@ -3421,6 +3702,9 @@ function refreshConnectionMethodSelectors({ authoritative = true } = {}) {
   if (joinConnectionMethodHelp) {
     joinConnectionMethodHelp.textContent = reason ||
       "Automatic suits most networks. Choose a relay type if calls keep reconnecting.";
+    // Phones drop the general advice (each choice explains itself in the
+    // list) and keep the line only when it carries a reason.
+    joinConnectionMethodHelp.dataset.reason = String(Boolean(reason));
   }
   // The sidebar line speaks only when the chosen method has something to
   // say (why it is unavailable); the label already names the control.
@@ -3695,14 +3979,24 @@ function stopDeviceTest() {
   testMedia.disabled = false;
 }
 
-function setDeviceOptions(select, devices, defaultLabel, preferredDeviceID = "") {
+// noun names one device of the kind ("Camera"); access is the permission that
+// lists them ("camera").
+function setDeviceOptions(select, devices, noun, access, preferredDeviceID = "") {
   if (!select) return;
   const previous = select.value;
-  select.replaceChildren(new Option(defaultLabel, ""));
-  devices.forEach((device, index) => {
-    const option = new Option(device.label || `${defaultLabel.replace("System ", "")} ${index + 1}`, device.deviceId);
+  select.replaceChildren(new Option("System default", ""));
+  // Before permission a browser lists a placeholder with an empty id and no
+  // label; it stands for the default, not for a device to pick.
+  const listed = devices.filter((device) => device.deviceId);
+  listed.forEach((device, index) => {
+    const option = new Option(device.label || `${noun} ${index + 1}`, device.deviceId);
     select.append(option);
   });
+  if (!listed.length && devices.length) {
+    const hint = new Option(`Allow ${access} access to choose a ${noun.toLowerCase()}`, "permission-needed");
+    hint.disabled = true;
+    select.append(hint);
+  }
   const desired = preferredDeviceID ?? previous;
   select.value = [...select.options].some((option) => option.value === desired) ? desired : "";
 }
@@ -3734,9 +4028,9 @@ async function refreshDeviceSelectors() {
   if (!navigator.mediaDevices?.enumerateDevices) return [];
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
   const videoInputs = devices.filter((device) => device.kind === "videoinput");
-  setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "System default", shownDeviceID("audio"));
-  setDeviceOptions(settingsCamera, videoInputs, "System default", shownDeviceID("video"));
-  setDeviceOptions(settingsSpeaker, devices.filter((device) => device.kind === "audiooutput"), "System default", selectedDeviceIDs.speaker);
+  setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "Microphone", "microphone", shownDeviceID("audio"));
+  setDeviceOptions(settingsCamera, videoInputs, "Camera", "camera", shownDeviceID("video"));
+  setDeviceOptions(settingsSpeaker, devices.filter((device) => device.kind === "audiooutput"), "Speaker", "microphone", selectedDeviceIDs.speaker);
   // Before camera permission a browser lists at most one placeholder camera,
   // so the count is re-read once the camera starts (enableCameraOnce).
   videoInputCount = videoInputs.length;
@@ -3935,7 +4229,7 @@ async function replaceLocalDevice(kind, deviceID, options = {}) {
       await applyProfile(profile.value, peer, screenStream || localStream, { userInitiated: true });
     }
     if (settingsPreview) {
-      settingsPreview.srcObject = localStream;
+      setSettingsPreviewStream(localStream);
       settingsPreview.hidden = !localStream.getVideoTracks().length;
     }
     setLocalMediaControls();
@@ -4359,7 +4653,7 @@ function setLocalMediaControls() {
     updateParticipantAriaLabel(local);
   }
   if (settingsPreview) {
-    settingsPreview.srcObject = localStream || null;
+    setSettingsPreviewStream(localStream);
     settingsPreview.hidden = !videoAvailable;
   }
   updateFlipCameraButton();
@@ -4711,7 +5005,8 @@ const bandwidthGroupHint = document.querySelector("#bandwidth-group-hint");
 // is selected needs no expanding. Setting a select's value from code fires no
 // change event, so the code paths that do it call this themselves.
 function syncBandwidthGroupHint() {
-  const label = profile.selectedOptions[0]?.textContent.trim().replace(/ \(server limit\)$/, "") || "";
+  const label = serverLimitedRowLabel(profile) ||
+    profile.selectedOptions[0]?.textContent.trim().replace(/ \(server limit\)$/, "") || "";
   setTextIfChanged(bandwidthGroupHint, label);
 }
 
@@ -4740,8 +5035,9 @@ function syncAutomaticRowValues() {
     [videoBitrateCapSelect, labels.videoBitrate]
   ]) {
     if (!select) continue;
-    if (!label) delete select.dataset.pickerDisplay;
-    else if (select.dataset.pickerDisplay !== label) select.dataset.pickerDisplay = label;
+    const shown = label || serverLimitedRowLabel(select);
+    if (!shown) delete select.dataset.pickerDisplay;
+    else if (select.dataset.pickerDisplay !== shown) select.dataset.pickerDisplay = shown;
     // The open list agrees with the closed row: Automatic is the checked
     // entry, and the choice kept in the row says what it is still for. The
     // quality row needs none of this; Automatic is its chosen option.
@@ -4749,9 +5045,13 @@ function syncAutomaticRowValues() {
     if (!label) {
       delete select.dataset.pickerChecked;
       delete select.dataset.pickerChosenNote;
+      delete select.dataset.pickerRechoose;
     } else {
       select.dataset.pickerChecked = "auto";
       select.dataset.pickerChosenNote = select === cameraQuality ? "your maximum" : "your limit in Custom";
+      // Picking the kept frame rate or bitrate again switches to Custom with
+      // it; the resolution under Automatic is already the maximum in force.
+      if (select !== cameraQuality) select.dataset.pickerRechoose = "true";
     }
   }
   // The estimates in the quality list move with the limits and the audio
@@ -4772,8 +5072,9 @@ function syncAutomaticRowValues() {
     [audioUploadQuality, own.audio]
   ]) {
     if (!select) continue;
-    if (!label) delete select.dataset.pickerDisplay;
-    else if (select.dataset.pickerDisplay !== label) select.dataset.pickerDisplay = label;
+    const shown = label || serverLimitedRowLabel(select);
+    if (!shown) delete select.dataset.pickerDisplay;
+    else if (select.dataset.pickerDisplay !== shown) select.dataset.pickerDisplay = shown;
   }
   // The group's header follows suit; outside Automatic it names the quality.
   if (labels.header) setTextIfChanged(bandwidthGroupHint, labels.header);
@@ -4798,6 +5099,15 @@ for (const details of settingsGroupDetails) {
 }
 meetingSidebar.addEventListener("change", syncBandwidthRows);
 syncBandwidthGroupHint();
+
+// Assigning srcObject reloads the video even when the stream is the same one,
+// so the Settings preview only takes a stream that changed. It follows the
+// camera's facing like the self-view: a back camera is not mirrored.
+function setSettingsPreviewStream(stream) {
+  const next = stream || null;
+  if (settingsPreview.srcObject !== next) settingsPreview.srcObject = next;
+  settingsPreview.classList.toggle("settings-preview--mirrored", cameraFlip.shouldMirror(localCameraFacing()));
+}
 
 // A back camera is never mirrored, for the sender or anyone watching, so text
 // held up to it reads correctly (camera-flip.js shouldMirror).
@@ -5717,9 +6027,22 @@ document.addEventListener("visibilitychange", () => {
 refreshRoomRoster();
 
 nameInput.addEventListener("input", syncLoginURL);
+nameInput.addEventListener("input", () => {
+  nameInput.setCustomValidity("");
+  nameInput.removeAttribute("aria-invalid");
+});
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (joinButton.disabled) return;
+  // `required` accepts a name of only spaces, which the server refuses.
+  // Checked before anything is saved, so the stored name survives.
+  if (!nameInput.value.trim()) {
+    nameInput.setCustomValidity("Enter your name.");
+    nameInput.setAttribute("aria-invalid", "true");
+    nameInput.focus();
+    nameInput.reportValidity();
+    return;
+  }
   const requestedMethod = joinConnectionMethod?.value || "auto";
   joinButton.disabled = true;
   if (!(await refreshICEConfig(undefined))) {
@@ -5765,7 +6088,7 @@ function returnToJoinForm(refusal) {
   // Closed first, so leaving sends no "leave" on the refused socket.
   socket?.close();
   leave.click();
-  rejoin?.click();
+  showJoinForm();
   if (refusal === "password") {
     passwordField.hidden = false;
     showStatus("You were disconnected, and the meeting password has changed. Enter the new password to rejoin.");
@@ -5774,6 +6097,7 @@ function returnToJoinForm(refusal) {
     return;
   }
   showStatus("You were disconnected, and the room is now full. Try again after someone leaves.");
+  nameInput.focus();
 }
 
 function connectSocket(name, password) {
@@ -6251,6 +6575,7 @@ function resetMediaConnection() {
   pinnedMain.replaceChildren();
   pinnedFilmstrip.replaceChildren();
   layoutParking.replaceChildren();
+  selfFloatLayer?.replaceChildren();
   for (const timer of participantRemovalTimers.values()) clearTimeout(timer);
   participantRemovalTimers.clear();
   participants.replaceChildren();
@@ -6520,7 +6845,7 @@ async function startWebRTC() {
       local.video.muted = true;
     }
     if (settingsPreview) {
-      settingsPreview.srcObject = localStream;
+      setSettingsPreviewStream(localStream);
       settingsPreview.hidden = !localStream.getVideoTracks().length;
     }
     await refreshDeviceSelectors();
@@ -6604,7 +6929,8 @@ const popoverStatMap = {
   "stat-rtt": "popover-stat-rtt",
   "stat-jitter": "popover-stat-jitter",
   "stat-loss": "popover-stat-loss",
-  "stat-resolution": "popover-stat-resolution"
+  "stat-send-resolution": "popover-stat-send-resolution",
+  "stat-receive-resolution": "popover-stat-receive-resolution"
 };
 const popoverStatEntries = Object.entries(popoverStatMap);
 
@@ -7709,6 +8035,10 @@ const diagnosticsVideoPlayoutIDs = new Set();
 const diagnosticsFlowingTrackBuffers = [new Set(), new Set()];
 const diagnosticsPacketCounterBuffers = [new Map(), new Map()];
 
+function largerFrameStat(current, stat) {
+  return !current || stat.frameWidth * stat.frameHeight > current.frameWidth * current.frameHeight ? stat : current;
+}
+
 function pickScratchBuffer(buffers, inUse) {
   const buffer = buffers[0] === inUse ? buffers[1] : buffers[0];
   buffer.clear();
@@ -7741,7 +8071,12 @@ async function runDiagnosticsUpdate() {
     sentFps: null,
     receivedFps: null,
     framesDropped: null,
-    resolution: null,
+    sendResolution: null,
+    receiveResolution: null,
+    cameraResolution: null,
+    cameraFps: null,
+    screenResolution: null,
+    screenFps: null,
     codec: null,
     ice: currentPeer.iceConnectionState,
     iceCandidateType: null,
@@ -7760,6 +8095,18 @@ async function runDiagnosticsUpdate() {
   let sentScreenBytes = 0;
   let cameraSendFrame = null;
   let screenSendFrame = null;
+  // The largest frame of each kind of incoming video that is showing this
+  // tick. A stopped stream's stat keeps its last frame size, so it would
+  // otherwise show long after the video went away.
+  let receiveFrameStat = null;
+  let cameraReceiveFrameStat = null;
+  let screenReceiveFrameStat = null;
+  // A static screen share sends almost no packets while it stays on screen,
+  // so it counts while the share is active and its track is live instead.
+  const remoteScreenTrack = screenShareOwner && screenShareOwner !== localParticipantID
+    ? remoteScreenTracks.get(screenShareOwner)?.track
+    : null;
+  const activeRemoteScreenTrackID = remoteScreenTrack?.readyState === "live" ? remoteScreenTrack.id : null;
   const screenSenderMid = screenSender
     ? currentPeer.getTransceivers?.().find((transceiver) => transceiver.sender === screenSender)?.mid ?? null
     : null;
@@ -7890,7 +8237,6 @@ async function runDiagnosticsUpdate() {
         hasFrameDropStats = true;
         framesDropped += stat.framesDropped;
       }
-      if (stat.frameWidth && stat.frameHeight) values.resolution = `${stat.frameWidth}x${stat.frameHeight}`;
       values.codec = resolveCodecName(codecById, stat.codecId) || values.codec;
       noteOutboundVideoStat(codecById.get(stat.codecId), stat.qualityLimitationReason, stat.id, stat.framesEncoded,
         stat.rid, stat.scalabilityMode);
@@ -7925,14 +8271,16 @@ async function runDiagnosticsUpdate() {
       // video sending is suspended, let the still-flowing audio stream
       // provide the jitter signal instead.
       if (stat.jitter != null && !videoSuspended) values.jitterMs = Math.round(stat.jitter * 1000);
-      if (stat.frameWidth && stat.frameHeight) values.resolution = `${stat.frameWidth}x${stat.frameHeight}`;
       const role = remoteTrackRoles.get(stat.trackIdentifier);
-      if (role === "screen") {
-        values.screenResolution = `${stat.frameWidth || "?"}x${stat.frameHeight || "?"}`;
-        values.screenFps = stat.framesPerSecond ?? null;
-      } else if (role === "camera") {
-        values.cameraResolution = `${stat.frameWidth || "?"}x${stat.frameHeight || "?"}`;
-        values.cameraFps = stat.framesPerSecond ?? null;
+      const frameShowing = role === "screen"
+        ? stat.trackIdentifier === activeRemoteScreenTrackID
+        : packetDeltas?.received > 0;
+      if (frameShowing && stat.frameWidth > 0 && stat.frameHeight > 0) {
+        receiveFrameStat = largerFrameStat(receiveFrameStat, stat);
+        if (role === "screen") screenReceiveFrameStat = largerFrameStat(screenReceiveFrameStat, stat);
+        else if (role === "camera") cameraReceiveFrameStat = largerFrameStat(cameraReceiveFrameStat, stat);
+      }
+      if (role === "camera") {
         if (packetDeltas) {
           cameraLostSincePreviousSample += packetDeltas.lost;
           cameraReceivedSincePreviousSample += packetDeltas.received;
@@ -7960,6 +8308,15 @@ async function runDiagnosticsUpdate() {
       const participantID = participantForInboundStat(stat, trackStatsOwners);
       recordParticipantPacketDeltas(participantID, packetDeltas);
     }
+  }
+  if (receiveFrameStat) values.receiveResolution = `${receiveFrameStat.frameWidth}x${receiveFrameStat.frameHeight}`;
+  if (cameraReceiveFrameStat) {
+    values.cameraResolution = `${cameraReceiveFrameStat.frameWidth}x${cameraReceiveFrameStat.frameHeight}`;
+    values.cameraFps = cameraReceiveFrameStat.framesPerSecond ?? null;
+  }
+  if (screenReceiveFrameStat) {
+    values.screenResolution = `${screenReceiveFrameStat.frameWidth}x${screenReceiveFrameStat.frameHeight}`;
+    values.screenFps = screenReceiveFrameStat.framesPerSecond ?? null;
   }
   // Receivers absent from this report no longer carry a jitter baseline.
   pruneStaleSamples(videoPlayoutSamples, liveVideoPlayoutIDs);
@@ -8089,6 +8446,10 @@ async function runDiagnosticsUpdate() {
     cameraFrame: cameraSendFrame,
     screenFrame: screenSendFrame
   });
+  // A camera turned off keeps its stream, and its last frame size, in the stats.
+  if (cameraSendFrame && localPublishStats.camera?.off === false) {
+    values.sendResolution = `${cameraSendFrame.width}x${cameraSendFrame.height}`;
+  }
   syncPublishStatsSubscription();
   updatePeopleMedia();
   previousStats = {
@@ -8120,11 +8481,14 @@ async function runDiagnosticsUpdate() {
   setStatValue(statBitrate, values.inboundKbps == null && values.outboundKbps == null
     ? null
     : `${kilobytes(values.inboundKbps, "-")} / ${kilobytes(values.outboundKbps, "-")} kB/s`);
-  setStatValue(statResolution, values.resolution || null);
-  connectionMetrics.incomingCameraResolution = values.cameraResolution || connectionMetrics.incomingCameraResolution;
-  connectionMetrics.incomingCameraFps = values.cameraFps ?? connectionMetrics.incomingCameraFps;
-  connectionMetrics.incomingScreenResolution = values.screenResolution || connectionMetrics.incomingScreenResolution;
-  connectionMetrics.incomingScreenFps = values.screenFps ?? connectionMetrics.incomingScreenFps;
+  setStatValue(statSendResolution, values.sendResolution);
+  setStatValue(statReceiveResolution, values.receiveResolution);
+  // Every sample replaces the formats: a stream that stopped reads as
+  // "Not active" instead of keeping its last size.
+  connectionMetrics.incomingCameraResolution = values.cameraResolution;
+  connectionMetrics.incomingCameraFps = values.cameraFps;
+  connectionMetrics.incomingScreenResolution = values.screenResolution;
+  connectionMetrics.incomingScreenFps = values.screenFps;
   updateConnectionMetrics(values, heldRTT.rttMs);
   participantElements.forEach((element, id) => {
     if (element.item.dataset.debugPoorConnection === "true") {
@@ -8917,6 +9281,36 @@ function markServerLimit(option, allowed) {
   option.textContent = option.textContent.replace(/ \(server limit\)$/, "") + (allowed ? "" : " (server limit)");
 }
 
+// A row whose kept choice the server's limits now rule out names what is sent
+// instead, so it does not claim "Ultra" while High goes out. "" otherwise.
+function serverLimitedRowLabel(select) {
+  const chosen = select?.selectedOptions[0];
+  if (!hostLimitsKnown || !chosen?.disabled) return "";
+  const optionText = (option) => option?.textContent.replace(/ \(server limit\)$/, "").trim() || "";
+  let chosenText = chosen.textContent;
+  let inForce = "";
+  if (select === profile) {
+    const top = profiles[hostMaxProfileIndex()]?.name;
+    inForce = optionText([...profile.options].find((option) => option.value === top));
+  } else if (select === cameraQuality) {
+    inForce = optionText([...cameraQuality.options].find((option) => !option.disabled && cameraQualityPresets[option.value]));
+  } else if (select === audioUploadQuality) {
+    // "Max", not "Max · 32 kB/s": the second rate would push "(server limit)"
+    // out of the row.
+    chosenText = chosenText.split(" · ")[0];
+    inForce = hostLimits.maxAudioBitrate > 0 ? videoQuality.formatDataRate(hostLimits.maxAudioBitrate) : "";
+  } else {
+    const kind = videoCapSelects.find(([capSelect]) => capSelect === select)?.[1];
+    const bitrate = kind === "videoBitrate" || kind === "screenBitrate";
+    const screen = kind === "screenFps" || kind === "screenBitrate";
+    const limits = bitrate ? [hostLimits.maxVideoBitrate, screen && hostLimits.maxScreenBitrate] :
+      [hostLimits.maxVideoFPS, screen && hostLimits.maxScreenFPS];
+    const limit = Math.min(...limits.filter((value) => value > 0));
+    if (kind && Number.isFinite(limit)) inForce = bitrate ? videoQuality.formatDataRate(limit) : `${limit} FPS`;
+  }
+  return videoQuality.serverLimitedLabel(chosenText, inForce);
+}
+
 // The tallest camera picture the server allows: its maximum video quality's
 // height, and its maximum camera resolution when it sets one.
 function maxCameraHeight() {
@@ -9346,7 +9740,7 @@ function sendVideoSubscriptions(cameraParticipantIDs) {
 
 function sendHandState(raised) {
   if (socket?.readyState !== WebSocket.OPEN || !localParticipantID) {
-    addChatSystem("Hand raising is unavailable while the meeting reconnects.");
+    showToast("Hand raising is unavailable while the meeting reconnects.", "warning");
     return;
   }
   pendingHandState = raised;
@@ -9361,7 +9755,7 @@ function sendHandState(raised) {
   } catch (_) {
     pendingHandState = undefined;
     updateRaisedHandsUI();
-    addChatSystem("Could not update your raised-hand state.");
+    showToast("Could not update your raised-hand state. Try again.", "warning");
     return;
   }
   // If the server echo is lost, the button must not stay disabled forever.
@@ -10158,6 +10552,7 @@ leave.addEventListener("click", () => {
     chatBadge.textContent = "";
   }
   chatToggle?.classList.remove("has-unread");
+  if (chatToggle) updateControlLabel(chatToggle, "Open chat");
   if (newMessages) newMessages.hidden = true;
   updateControlLabel(mic, "Unmute microphone");
   mic.setAttribute("aria-pressed", "false");
@@ -10182,7 +10577,7 @@ leave.addEventListener("click", () => {
   latestDiagnosticValues = null;
   diagnostics.textContent = "Waiting for media statistics…";
   if (settingsPreview) {
-    settingsPreview.srcObject = null;
+    setSettingsPreviewStream(null);
     settingsPreview.hidden = true;
   }
   if (meetingAlert) meetingAlert.hidden = true;
@@ -10195,6 +10590,7 @@ leave.addEventListener("click", () => {
   pinnedMain.replaceChildren();
   pinnedFilmstrip.replaceChildren();
   layoutParking.replaceChildren();
+  selfFloatLayer?.replaceChildren();
   automaticPinnedParticipantID = null;
   automaticPinDismissedPairKey = null;
   clearTimeout(mediaStateRetryTimer);
@@ -10206,12 +10602,26 @@ leave.addEventListener("click", () => {
   form.hidden = true;
   hiddenParticipantIDs.clear();
   if (meetingEnded) meetingEnded.hidden = false;
+  if (rejoin) rejoin.textContent = canRejoinDirectly() ? "Rejoin meeting" : "Back to join screen";
   joinButton.disabled = false;
   // #leave is hidden now; without this focus falls to <body>.
   document.querySelector("#meeting-ended-title")?.focus({ preventScroll: true });
 });
 
+// The join form still holds the name (and password) of the meeting just
+// left, so Rejoin can join straight away instead of stopping at the form.
+function canRejoinDirectly() {
+  return Boolean(nameInput.value.trim()) && (passwordField.hidden || Boolean(passwordInput.value));
+}
+
 rejoin?.addEventListener("click", () => {
+  showJoinForm();
+  // Focusing the name field would open the keyboard on phones mid-join.
+  if (canRejoinDirectly()) form.requestSubmit();
+  else nameInput.focus();
+});
+
+function showJoinForm() {
   hiddenParticipantIDs.clear();
   meetingEnded.hidden = true;
   welcomeGrid.hidden = false;
@@ -10221,8 +10631,7 @@ rejoin?.addEventListener("click", () => {
   // poison the join form.
   setJoinStatus("");
   statusRouter?.clear();
-  nameInput.focus();
   // Leaving disabled the roster preview; re-arm it now that the welcome
   // screen is visible again.
   queueRoomRosterRefresh();
-});
+}
