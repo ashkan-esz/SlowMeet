@@ -673,8 +673,14 @@ func TestBitrateLimiterPacesOversizedPacketAndChargesDebt(t *testing.T) {
 	}
 }
 
+// newTestPublicationTarget wraps a pion track the test bound itself. The
+// wrapper then has no binding of its own and writes through pion's track.
 func newTestPublicationTarget(track *pion.TrackLocalStaticRTP) *publicationTarget {
-	return &publicationTarget{track: track, pending: make(chan *rtp.Packet, 2), done: make(chan struct{})}
+	var egress *egressTrack
+	if track != nil {
+		egress = &egressTrack{TrackLocalStaticRTP: track}
+	}
+	return &publicationTarget{track: egress, pending: make(chan *rtp.Packet, 2), done: make(chan struct{})}
 }
 
 func TestSlowVideoTargetDoesNotBlockOtherMedia(t *testing.T) {

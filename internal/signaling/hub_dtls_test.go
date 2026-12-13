@@ -175,9 +175,10 @@ func TestDTLSFailureWithICEConnectedEndsSignalingConnection(t *testing.T) {
 // When this server closes a peer connection while its DTLS handshake is
 // still running (a teardown, a superseded peer, the stream guard; every
 // such close goes through Peer.Close), the library stops DTLS and then ICE,
-// and the broken handshake sets the transport to failed with ICE still
-// reported connected. That is not a DTLS failure: it must be neither
-// counted as a connection failure nor logged as webrtc_dtls_failed.
+// and the handshake breaks. Up to pion/webrtc v4.2.23 that set the transport
+// to failed with ICE still reported connected; since v4.2.30 it stays
+// closed. Either way that is not a DTLS failure: it must be neither counted
+// as a connection failure nor logged as webrtc_dtls_failed.
 func TestServerCloseMidDTLSHandshakeIsNotCountedAsFailure(t *testing.T) {
 	hub, socketURL := newFourSeatHub(t, 5*time.Second)
 	// The hub answers as the DTLS server, so the browser's ClientHello is
@@ -216,7 +217,8 @@ func TestServerCloseMidDTLSHandshakeIsNotCountedAsFailure(t *testing.T) {
 	_ = peer.Close()
 	transport := peer.Connection().SCTP().Transport()
 	waitWithin(t, 5*time.Second, "broken handshake", func() bool {
-		return transport.State() == pion.DTLSTransportStateFailed
+		state := transport.State()
+		return state == pion.DTLSTransportStateClosed || state == pion.DTLSTransportStateFailed
 	})
 	// The failure report would run on a goroutine of its own.
 	deadline := time.Now().Add(300 * time.Millisecond)
