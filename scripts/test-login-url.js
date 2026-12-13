@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const {read, update} = require("../web/js/login-url.js");
+const {read, update, guestName} = require("../web/js/login-url.js");
 
 const connectionTypes = ["auto", "direct", "turn-tcp", "turn-tcp-rotate"];
 
@@ -59,5 +59,18 @@ assert.match(appSource, /joinConnectionMethod\?\.addEventListener\("change", \(\
   "connection method edits must update the link");
 assert.match(appSource, /iceConfigReady\.then\(\(\) => \{\s*if \(loginURLPreferences\.autoLogin\) form\.requestSubmit\(\);\s*\}\);/,
   "autologin must submit once after initial connection settings resolve");
+
+assert.equal(guestName(() => 0), "Guest-1");
+assert.equal(guestName(() => 0.9999), "Guest-999");
+assert.match(guestName(), /^Guest-[1-9]\d{0,2}$/);
+assert.match(appSource, /if \(!nameInput\.value\.trim\(\)\) \{\s*nameInput\.value = window\.SlowMeetLoginURL\.guestName\(\);\s*nameIsGenerated = true;/,
+  "a visitor with no saved or linked name must start with a guest name");
+assert.match(appSource, /nameIsGenerated \? "" : nameInput\.value,/,
+  "a generated guest name must not be mirrored into the shareable link");
+assert.match(appSource, /if \(!nameIsGenerated\) writeStoredValue\("meeting\.displayName", name\);/,
+  "a generated guest name must not be saved as the visitor's name");
+assert.ok(
+  appSource.indexOf("nameIsGenerated = false;") < appSource.indexOf('nameInput.addEventListener("input", syncLoginURL)'),
+  "typing must claim the name before the link sync reads it");
 
 console.log("Login URL behavior tests passed");
