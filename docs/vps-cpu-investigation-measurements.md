@@ -332,3 +332,9 @@ The server drops audio that waited more than 80 ms rather than deliver it
 late, by design. On this host at its peak that threshold is crossed because
 the vCPU is not run for that long, which no setting of the server or of the
 guest changes.
+
+The relay's raw calls were then checked on the deployed build with two
+150-second calls back to back, the same audio-only load in each: with all
+five participants relayed the container took 32.5% and the host counted
+2,276 context switches a second; direct, 28.2% and 1,770. Before the raw
+calls a direct call alone caused about 5,000.
