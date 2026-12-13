@@ -54,11 +54,102 @@
 
   let pickerCount = 0;
 
+  // A press outside an open row closes it. Closing the list as the press
+  // begins would move everything under it before the button is released, so
+  // the click would land on whatever slid under the pointer, or on nothing: a
+  // row under an open one needed two clicks. While the primary button is
+  // held, a row that is to close does so after the release instead. The click
+  // follows mouseup in the same task, so a timer runs after it.
+  let pressing = false;
+  let pressTarget = null;
+  let pressSerial = 0;
+  let pressesWatched = false;
+  const afterPress = new Set();
+
+  function startPress(event) {
+    if (event.button !== 0) return;
+    pressing = true;
+    pressTarget = event.target;
+    pressSerial += 1;
+  }
+
+  function endPress() {
+    if (!pressing) return;
+    pressing = false;
+    const pressed = pressTarget;
+    pressTarget = null;
+    const waiting = [...afterPress];
+    afterPress.clear();
+    if (waiting.length) root.setTimeout(() => waiting.forEach((run) => run(pressed)), 0);
+  }
+
+  // These listeners are added before any row opens, so a row's own
+  // pointerdown listener always finds the press already under way.
+  function watchPresses() {
+    if (pressesWatched) return;
+    pressesWatched = true;
+    root.document.addEventListener("pointerdown", startPress, true);
+    root.document.addEventListener("mousedown", startPress, true);
+    // A mouse's pointerup comes before its click in the same task, like
+    // mouseup, and is sent even over a disabled control, where mouseup is
+    // not. A tap's mousedown, mouseup and click come after its pointerup, so
+    // a touch press ends with those; one that sends none ends a moment later.
+    root.document.addEventListener("pointerup", (event) => {
+      if (event.pointerType === "mouse") {
+        endPress();
+        return;
+      }
+      const serial = pressSerial;
+      root.setTimeout(() => {
+        if (serial === pressSerial) endPress();
+      }, 400);
+    }, true);
+    // A press can also end with none of those: a drag, a context menu, a
+    // cancelled touch, or a release outside the window.
+    for (const name of ["mouseup", "dragend", "pointercancel", "contextmenu"]) {
+      root.document.addEventListener(name, endPress, true);
+    }
+    root.addEventListener("blur", endPress);
+  }
+
+  function scrollerOf(node) {
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      if (parent.scrollHeight > parent.clientHeight && /auto|scroll/.test(root.getComputedStyle(parent).overflowY)) return parent;
+    }
+    return null;
+  }
+
+  // A list that closes above what was just pressed pulls it up by the list's
+  // height, possibly out of the panel. The panel is scrolled back by as much
+  // as the pressed element moved, so it stays under the pointer. Where the
+  // browser has already kept it in place (scroll anchoring), nothing moved
+  // and nothing is done.
+  function closeHolding(pressed, wrapper, close) {
+    const scroller = pressed?.isConnected && !wrapper.contains(pressed) ? scrollerOf(wrapper) : null;
+    if (!scroller || !scroller.contains(pressed) || !pressed.getClientRects().length) {
+      close();
+      return;
+    }
+    const before = pressed.getBoundingClientRect().top;
+    close();
+    if (!pressed.getClientRects().length) return;
+    const moved = pressed.getBoundingClientRect().top - before;
+    if (moved) scroller.scrollTop += moved;
+  }
+
   function readOptions(select) {
     return [...select.options].map((option, index) => {
       const parts = optionParts(option.textContent, option.title, option.disabled);
-      return {index, label: parts.label, detail: parts.detail, disabled: option.disabled};
+      return {index, label: parts.label, detail: parts.detail, hint: optionHint(option), disabled: option.disabled};
     });
+  }
+
+  // An option may explain itself in a sentence (data-picker-hint), shown
+  // under its name in the list. That keeps what "Custom fixed" means on
+  // Custom fixed, instead of in a paragraph about several options elsewhere.
+  function optionHint(option) {
+    const hint = option?.getAttribute?.("data-picker-hint");
+    return typeof hint === "string" ? hint.trim() : "";
   }
 
   // The list as the row shows it. Normally that is the select's options with
@@ -86,6 +177,7 @@
         index: -1,
         label: select.dataset.pickerCheckedLabel || "Automatic",
         detail: "",
+        hint: "",
         disabled: false,
         checked: true,
         inert: true
@@ -96,9 +188,10 @@
 
   // Choosing in the new control does what choosing in the select did: the
   // value changes and input and change events bubble from the select.
-  function choose(select, index) {
+  // With again, the option already chosen reports the events once more.
+  function choose(select, index, again) {
     const option = select.options[index];
-    if (!option || option.disabled || select.disabled || select.selectedIndex === index) return;
+    if (!option || option.disabled || select.disabled || (!again && select.selectedIndex === index)) return;
     select.selectedIndex = index;
     select.dispatchEvent(new Event("input", {bubbles: true}));
     select.dispatchEvent(new Event("change", {bubbles: true}));
@@ -130,7 +223,7 @@
   // The wrapper is laid out with display: contents, so the button and the
   // option list are placed by the row itself: the button beside the label,
   // the list across the row's full width underneath.
-  function buildRow(select, id, labelId, line) {
+  function buildRow(select, id, labelId, line, label) {
     const wrapper = element("div", "picker picker--row");
     const valueId = `${id}-value`;
     const listId = `${id}-list`;
@@ -169,6 +262,11 @@
           const detail = element("span", "picker__option-detail");
           detail.textContent = option.detail;
           item.append(detail);
+        }
+        if (option.hint) {
+          const hint = element("span", "picker__option-hint");
+          hint.textContent = option.hint;
+          item.append(hint);
         }
         return item;
       }));
@@ -215,6 +313,8 @@
       line?.classList.toggle("is-open", open);
       button.setAttribute("aria-expanded", String(open));
       list.hidden = !open;
+      if (open) root.document.addEventListener("pointerdown", closeOnOutsidePointer, true);
+      else root.document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
       if (open) {
         const checked = options.findIndex((option) => option.checked);
         active = options[checked] && !options[checked].disabled ? checked : nextEnabledIndex(options, -1, 1);
@@ -225,13 +325,33 @@
     function pick(position) {
       const option = options[position];
       if (!option || option.disabled) return;
-      // The entry that stands for what is in force now changes nothing.
-      if (!option.inert) choose(select, option.index);
+      // The entry that stands for what is in force now changes nothing. The
+      // choice kept under it, picked again, is put in force when the app
+      // asks for that (data-picker-rechoose), as choosing "your limit in
+      // Custom" under Automatic does.
+      const rechoose = !option.checked && option.index === select.selectedIndex &&
+        select.dataset.pickerRechoose === "true";
+      if (!option.inert) choose(select, option.index, rechoose);
       setOpen(false);
       render();
     }
 
-    button.addEventListener("click", () => setOpen(!open));
+    // Safari does not focus a clicked button, so focusout alone would leave
+    // the list open after a click elsewhere and arrow keys would not reach it.
+    // The row's label toggles the list itself, so a press on it is not outside.
+    // A primary-button press closes the row once it is released (see
+    // watchPresses), so the click still lands where it was aimed.
+    const closeAfterPress = (pressed) => closeHolding(pressed, wrapper, () => setOpen(false));
+    function closeOnOutsidePointer(event) {
+      if (wrapper.contains(event.target) || label?.contains(event.target)) return;
+      if (pressing) afterPress.add(closeAfterPress);
+      else setOpen(false);
+    }
+
+    button.addEventListener("click", () => {
+      button.focus();
+      setOpen(!open);
+    });
     // Keep focus on the button while an option is pressed, so the list does
     // not close on blur before the click lands.
     list.addEventListener("mousedown", (event) => event.preventDefault());
@@ -248,8 +368,14 @@
         showActive();
       }
     });
+    const closeIfFocusLeft = (pressed) => {
+      if (wrapper.contains(root.document.activeElement)) return;
+      closeHolding(pressed, wrapper, () => setOpen(false));
+    };
     wrapper.addEventListener("focusout", (event) => {
-      if (!wrapper.contains(event.relatedTarget)) setOpen(false);
+      if (wrapper.contains(event.relatedTarget)) return;
+      if (pressing) afterPress.add(closeIfFocusLeft);
+      else setOpen(false);
     });
     button.addEventListener("keydown", (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -312,12 +438,13 @@
   function enhance(select) {
     if (!select || select.dataset.pickerReady === "true") return null;
     if (select.dataset.picker !== "row") return null;
+    watchPresses();
     pickerCount += 1;
     const id = `${select.id || "select"}-picker-${pickerCount}`;
     const label = select.id ? root.document.querySelector(`label[for="${select.id}"]`) : null;
     if (label && !label.id) label.id = `${id}-label`;
     const line = select.closest(".setting-line, .device-row");
-    const picker = buildRow(select, id, label?.id || "", line);
+    const picker = buildRow(select, id, label?.id || "", line, label);
     const described = select.getAttribute("aria-describedby");
     if (described) picker.root.querySelector(".picker__button").setAttribute("aria-describedby", described);
 
@@ -359,7 +486,7 @@
       characterData: true,
       attributes: true,
       attributeFilter: ["disabled", "title", "label", "selected", "data-picker-display", "data-picker-checked",
-        "data-picker-checked-label", "data-picker-chosen-note"]
+        "data-picker-checked-label", "data-picker-chosen-note", "data-picker-hint"]
     });
     picker.render();
     return picker;

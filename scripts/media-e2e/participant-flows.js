@@ -520,13 +520,56 @@ const scenarios = [
       const profileButton = page.locator('#profile + .picker [role="combobox"]');
       // A row's help note shows only while the row is open, and opening one
       // row closes another.
-      assert.equal(await noteShown("profile-help"), false, "a note should stay hidden until its row opens");
+      const fpsButton = page.locator('#video-fps-cap + .picker [role="combobox"]');
+      assert.equal(await noteShown("video-fps-help"), false, "a note should stay hidden until its row opens");
+      // Frame rate sits right under Resolution's open list. That list must
+      // not close while the button is held: the row would slide away from
+      // under the pointer and the click would open nothing.
       await qualityButton.click();
+      await fpsButton.click();
+      assert.equal(await fpsButton.getAttribute("aria-expanded"), "true", "one click should open a row under an open one");
+      await page.waitForFunction(() =>
+        document.querySelector('#camera-quality + .picker [role="combobox"]')?.getAttribute("aria-expanded") === "false",
+      null, { timeout: 5000 });
+      assert.equal(await noteShown("video-fps-help"), true, "an open row should show its note");
+      // A switch under an open list takes the first click too.
+      await qualityButton.click();
+      const selfViewBefore = await page.locator("#self-view").isChecked();
+      await page.locator('label[for="self-view"] .switch').click();
+      assert.equal(await page.locator("#self-view").isChecked(), !selfViewBefore, "one click should flip a switch under an open row");
+      await page.locator('label[for="self-view"] .switch').click();
+      assert.equal(await page.locator("#self-view").isChecked(), selfViewBefore);
+      await page.waitForFunction(() =>
+        document.querySelector('#camera-quality + .picker [role="combobox"]')?.getAttribute("aria-expanded") === "false",
+      null, { timeout: 5000 });
+      // With the open row scrolled off the top, its list closing must not
+      // carry the clicked row out of the panel with it: the row stays where
+      // it was pressed.
       await profileButton.click();
-      assert.equal(await qualityButton.getAttribute("aria-expanded"), "false", "opening a row should close the open one");
-      assert.equal(await noteShown("profile-help"), true, "an open row should show its note");
-      await profileButton.click();
-      assert.equal(await noteShown("profile-help"), false, "closing a row should hide its note again");
+      const fpsTop = () => page.evaluate(() =>
+        document.querySelector('#video-fps-cap + .picker [role="combobox"]').getBoundingClientRect().top);
+      await page.evaluate(() => {
+        const button = document.querySelector('#video-fps-cap + .picker [role="combobox"]');
+        let scroller = button.parentElement;
+        while (scroller && !(scroller.scrollHeight > scroller.clientHeight &&
+            /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+        scroller.scrollTop += button.getBoundingClientRect().top - (scroller.getBoundingClientRect().top + 150);
+      });
+      const fpsTopBefore = await fpsTop();
+      assert.ok(await page.evaluate(() =>
+        document.querySelector('#profile + .picker [role="combobox"]').getBoundingClientRect().bottom <
+          document.querySelector("#meeting-sidebar").getBoundingClientRect().top),
+      "the open row should be scrolled off the top for this check");
+      await fpsButton.click();
+      await page.waitForFunction(() =>
+        document.querySelector('#profile + .picker [role="combobox"]')?.getAttribute("aria-expanded") === "false",
+      null, { timeout: 5000 });
+      assert.equal(await fpsButton.getAttribute("aria-expanded"), "true", "the clicked row should open");
+      assert.ok(Math.abs(await fpsTop() - fpsTopBefore) <= 4,
+        `the clicked row should stay where it was pressed: ${fpsTopBefore} -> ${await fpsTop()}`);
+      assert.equal(await noteShown("video-fps-help"), true, "an open row should show its note");
+      await fpsButton.click();
+      assert.equal(await noteShown("video-fps-help"), false, "closing a row should hide its note again");
       const profileValue = page.locator("#profile + .picker .picker__value");
       const sidebarOpen = () => page.evaluate(() =>
         document.querySelector("#meeting-sidebar")?.getAttribute("aria-hidden") === "false");
@@ -578,6 +621,26 @@ const scenarios = [
             const detail = item.querySelector(".picker__option-detail").getBoundingClientRect();
             return { below: detail.top >= label.bottom - 1, beside: detail.left >= label.right - 1 && detail.top < label.bottom - 1 };
           }), id);
+      // Upload quality has no paragraph under its list: the three choices
+      // that behave differently each say so under their own name.
+      const optionHint = (label) => page.evaluate((name) => {
+        const item = [...document.querySelectorAll("#profile + .picker .picker__option")]
+          .find((entry) => entry.querySelector(".picker__option-label")?.textContent === name);
+        const hint = item?.querySelector(".picker__option-hint");
+        if (!hint) return null;
+        const labelBox = item.querySelector(".picker__option-label").getBoundingClientRect();
+        return { text: hint.textContent, below: hint.getBoundingClientRect().top >= labelBox.bottom - 1 };
+      }, label);
+      for (const [label, pattern] of [
+        ["Automatic", /^Adapts to your connection/],
+        ["Custom (my limits)", /^Adapts, but never above/],
+        ["Custom fixed (my limits)", /Does not adapt\.$/]
+      ]) {
+        const hint = await optionHint(label);
+        assert.ok(hint && pattern.test(hint.text) && hint.below,
+          `${label} should explain itself under its name: ${JSON.stringify(hint)}`);
+      }
+      assert.equal(await optionHint("High"), null, "a plain fixed quality needs no explanation");
       const profileOffsets = await detailOffsets("profile");
       assert.ok(profileOffsets.length > 0 && profileOffsets.every((item) => item.beside),
         `each upload figure should sit beside its quality's name: ${JSON.stringify(profileOffsets)}`);

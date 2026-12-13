@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {parseOpenGroups, serializeOpenGroups} = require("../web/js/settings-groups.js");
 
-const groups = ["connection", "bandwidth", "devices", "diagnostics"];
+const groups = ["connection", "bandwidth", "devices", "preferences", "diagnostics"];
 
 // The stored list is user-editable localStorage; every malformed value must
 // degrade to "everything collapsed" instead of throwing.
@@ -43,7 +43,7 @@ assert.equal(typeof globalThis.SlowMeetSettingsGroups.parseOpenGroups, "function
 const indexSource = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
 const markedGroups = [...indexSource.matchAll(/<details([^>]*)data-settings-group="([^"]+)"([^>]*)>/g)];
 assert.deepEqual(markedGroups.map((match) => match[2]), groups,
-  "index.html must carry the four settings groups in sidebar order");
+  "index.html must carry the five settings groups in sidebar order");
 for (const match of markedGroups) {
   assert.ok(!/\bopen\b/.test(match[1] + match[3]), `settings group ${match[2]} must start collapsed`);
 }
@@ -54,12 +54,33 @@ const bandwidthMarkup = indexSource.slice(bandwidthAt, indexSource.indexOf('data
 for (const id of [
   "profile", "camera-quality", "video-codec", "audio-upload-quality",
   "video-fps-cap", "video-bitrate-cap", "screen-fps-cap", "screen-bitrate-cap", "receive-quality",
-  "audio-only", "opus-dtx", "music-mode", "self-view",
   "video-codec-note",
-  "bandwidth-camera-title", "bandwidth-screen-title", "bandwidth-audio-title", "bandwidth-view-title"
+  "bandwidth-camera-title", "bandwidth-screen-title", "bandwidth-audio-title", "bandwidth-incoming-title"
 ]) {
   assert.ok(bandwidthMarkup.includes(`id="${id}"`), `the Bandwidth group must contain #${id}`);
 }
+// Bandwidth holds only pickers. The on/off switches live in Preferences, so
+// the rows that set what is sent are not buried among unrelated toggles.
+assert.ok(!bandwidthMarkup.includes('class="switch-row"'), "the Bandwidth group must not contain a switch");
+const preferencesAt = indexSource.indexOf('data-settings-group="preferences"');
+const preferencesMarkup = indexSource.slice(preferencesAt, indexSource.indexOf('data-settings-group="diagnostics"'));
+for (const id of [
+  "opus-dtx", "music-mode", "audio-only", "self-view", "key-shortcuts",
+  "preferences-audio-title", "preferences-view-title"
+]) {
+  assert.ok(preferencesMarkup.includes(`id="${id}"`), `the Preferences group must contain #${id}`);
+}
+// The two upload quality rows are marked apart from the ceilings under them.
+for (const id of ["profile", "audio-upload-quality"]) {
+  assert.ok(bandwidthMarkup.includes(`<div class="setting-line setting-line--primary"><label for="${id}">`),
+    `#${id} must sit in a primary row`);
+}
+assert.equal(bandwidthMarkup.split("setting-line--primary").length - 1, 2,
+  "only the two upload quality rows are primary");
+// Incoming video quality is the only row in its card, so the whole card
+// group is hidden with it: an empty card would show as a stray box.
+assert.match(bandwidthMarkup, /<section id="receive-quality-group" class="settings-card-group"[^>]* hidden>/,
+  "the incoming video card group starts hidden");
 // The two status lines the app writes ("Sending: ..." and the requested and
 // effective profile) are diagnostics now: the rows show what is applied.
 const diagnosticsMarkup = indexSource.slice(indexSource.indexOf('data-settings-group="diagnostics"'));

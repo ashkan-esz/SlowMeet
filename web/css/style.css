@@ -164,7 +164,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   background: var(--primary-soft);
   border-radius: 50%;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: .65rem;
+  font-size: .6875rem;
   font-weight: 800;
 }
 .room-roster {
@@ -348,6 +348,8 @@ input:hover, select:hover { border-color: var(--primary); }
 .device-result--error { color: var(--danger); border-color: #efc0bd; }
 .device-result--error::before { background: var(--danger); }
 .device-test-status { min-height: 1.2rem; margin: .7rem 0 0; color: var(--text-muted); font-size: .76rem; line-height: 1.4; }
+/* Outside the details so "Device test stopped." stays visible after Stop. */
+.device-test:not(.device-test--active) .device-test-status:empty { min-height: 0; margin: 0; }
 .device-test #stop-media-test { margin-top: .65rem; }
 
 .field-help { display: block; margin-top: .3rem; line-height: 1.4; }
@@ -486,13 +488,8 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-grid[data-count="3"], .participant-grid[data-count="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
 .participant-grid[data-count="5"], .participant-grid[data-count="6"] { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
 .participant-grid[data-count="7"], .participant-grid[data-count="8"], .participant-grid[data-count="9"] { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); }
-.participant-grid.has-remote .participant-tile.is-local { position: absolute; inset-inline-end: var(--pip-inset, 16px); inset-block-end: var(--pip-inset, 16px); z-index: 3; width: 160px; height: 90px; min-height: 0; }
-.participant-grid.has-remote .participant-tile.is-local[data-pip-position="top-left"] { inset-inline-start: var(--pip-inset, 16px); inset-inline-end: auto; inset-block-start: var(--pip-inset, 16px); inset-block-end: auto; }
-.participant-grid.has-remote .participant-tile.is-local[data-pip-position="top-right"] { inset-inline-start: auto; inset-inline-end: var(--pip-inset, 16px); inset-block-start: var(--pip-inset, 16px); inset-block-end: auto; }
-.participant-grid.has-remote .participant-tile.is-local[data-pip-position="bottom-left"] { inset-inline-start: var(--pip-inset, 16px); inset-inline-end: auto; inset-block-start: auto; inset-block-end: var(--pip-inset, 16px); }
-.participant-grid.has-remote .participant-tile.is-local[data-pip-position="bottom-right"] { inset-inline-start: auto; inset-inline-end: var(--pip-inset, 16px); inset-block-start: auto; inset-block-end: var(--pip-inset, 16px); }
 .participant-grid.has-remote .participant-tile.is-local .participant-video { aspect-ratio: 16 / 9; }
-.participant-grid.has-remote .participant-tile.is-local .participant-name { font-size: 10px; }
+.participant-grid.has-remote .participant-tile.is-local .participant-name { font-size: 11px; }
 .participant-tile { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; min-height: 0; aspect-ratio: 16 / 9; padding: 0; overflow: hidden; background: #111318; border: 0; border-radius: var(--lm-r-md); box-shadow: none; isolation: isolate; contain: layout paint; }
 .participant-tile[hidden] { display: none !important; }
 .participant-tile.is-speaking { box-shadow: inset 0 0 0 2px var(--lm-accent); }
@@ -514,7 +511,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-mic svg { width: 16px; height: 16px; }
 .participant-meta { position: absolute; left: 12px; bottom: 12px; z-index: 3; display: inline-flex; align-items: center; gap: 8px; max-width: calc(100% - 24px); min-width: 0; padding: 8px; color: #fff; background: rgba(0,0,0,.6); border-radius: 6px; }
 .participant-name { min-width: 0; overflow: hidden; color: #fff; font-size: 14px; font-weight: 500; line-height: 1.2; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0,0,0,.45); white-space: nowrap; }
-.participant-video-paused, .participant-video-stalled { position: absolute; inset-block-start: 8px; inset-inline-start: 50%; z-index: 4; display: inline-flex; align-items: center; gap: 5px; padding: 6px; color: #1c1608; background: rgba(251,191,36,.9); border-radius: 6px; font-size: 10px; font-weight: 750; line-height: 1; transform: translateX(-50%); white-space: nowrap; }
+.participant-video-paused, .participant-video-stalled { position: absolute; inset-block-start: 8px; inset-inline-start: 50%; z-index: 4; display: inline-flex; align-items: center; gap: 5px; padding: 6px; color: #1c1608; background: rgba(251,191,36,.9); border-radius: 6px; font-size: 11px; font-weight: 750; line-height: 1; transform: translateX(-50%); white-space: nowrap; }
 .participant-video-paused[hidden], .participant-video-stalled[hidden] { display: none; }
 .participant-video-paused svg, .participant-video-stalled svg { width: 13px; height: 13px; }
 .participant-quality { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; z-index: 4; width: 8px; height: 8px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 1px 4px rgba(0,0,0,.45); }
@@ -598,7 +595,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .chat-rail .rail-header { min-height: 0; align-items: flex-start; padding-block: 20px 0; }
 .rail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-block-end: 16px; border-block-end: 1px solid var(--lm-border); }
 .rail-header h2 { margin: 2px 0 0; font-size: 16px; }
-.rail-header .eyebrow { margin: 0; color: var(--lm-text-dim); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
+.rail-header .eyebrow { margin: 0; color: var(--lm-text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
 .settings-section { padding-block: 16px; border-block-end: 1px solid var(--lm-border); }
 .settings-section h3 { margin: 0 0 12px; font-size: 12px; }
 .device-row, .setting-line, .stats-list div { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block: 8px; }
@@ -608,7 +605,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block-start: 14px; cursor: pointer; }
 .switch-row strong, .switch-row small { display: block; }
 .switch-row strong { font-size: 12px; }
-.switch-row small { margin-block-start: 2px; color: var(--lm-text-dim); font-size: 10px; }
+.switch-row small { margin-block-start: 2px; color: var(--lm-text-dim); font-size: 11px; }
 .switch-row input { position: absolute; opacity: 0; }
 .switch { position: relative; width: 36px; height: 20px; flex: 0 0 auto; background: var(--lm-border); border-radius: 999px; transition: background-color var(--lm-dur) ease; }
 .switch::after { content: ""; position: absolute; inset-block-start: 3px; inset-inline-start: 3px; width: 14px; height: 14px; background: var(--lm-text-dim); border-radius: 50%; transition: transform var(--lm-dur) ease; }
@@ -640,11 +637,11 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .connection-history__table th, .connection-history__table td { padding: 7px 9px; border-block-end: 1px solid var(--lm-border); text-align: start; white-space: nowrap; }
 .connection-history__table th { color: var(--lm-text-dim); }
 .text-button { min-height: 28px; padding: 0; color: var(--lm-accent); background: transparent; border: 0; font-size: 11px; }
-.meeting-sidebar pre { max-height: 0; margin: 0; overflow: hidden; color: var(--lm-text-dim); font-size: 9px; }
+.meeting-sidebar pre { max-height: 0; margin: 0; overflow: hidden; color: var(--lm-text-dim); font-size: 11px; }
 .chat-messages { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; padding: 16px 12px; overflow-y: auto; }
 .chat-message { display: grid; gap: 3px; }
 .chat-message--new-speaker { margin-block-start: 8px; }
-.chat-message__meta { display: flex; align-items: baseline; gap: 6px; color: var(--lm-text-dim); font-size: 10px; }
+.chat-message__meta { display: flex; align-items: baseline; gap: 6px; color: var(--lm-text-dim); font-size: 11px; }
 .chat-message__meta time { opacity: .72; }
 .chat-message__body { max-width: 280px; padding: 8px 10px; color: var(--lm-text); background: rgba(255,255,255,.06); border-radius: 10px; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .chat-message--own { justify-items: end; }
@@ -655,8 +652,10 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .chat-composer__field { position: relative; flex: 1; min-width: 0; }
 .chat-composer textarea { display: block; width: 100%; min-height: 36px; max-height: 96px; resize: none; padding: 9px 44px 9px 10px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); font-size: 12px; line-height: 1.4; }
 #chat-input:focus { border-color: var(--lm-border); }
-#chat-input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-.chat-composer__hint { margin: 4px 2px 0; color: var(--lm-text-dim); font-size: 10px; line-height: 1.2; }
+/* A text field shows this ring on every focus, taps included, so it is kept
+   thin and drawn over the field's own border instead of around it. */
+#chat-input:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.chat-composer__hint { margin: 4px 2px 0; color: var(--lm-text-dim); font-size: 11px; line-height: 1.2; }
 .emoji-trigger { position: absolute; inset-block-end: -16px; inset-inline-end: 1px; display: grid; width: 36px; height: 36px; place-items: normal; padding: 0; color: var(--lm-text-dim); background: transparent; border: 0; border-radius: var(--lm-r-sm); font-size: 18px; }
 .emoji-trigger:hover, .emoji-trigger:focus-visible { color: var(--lm-text); }
 .emoji-picker { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 8px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); box-shadow: 0 12px 28px rgba(0,0,0,.24); }
@@ -676,17 +675,17 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-reaction-bubble--stage { inset-block-end: calc(16px + var(--reaction-stage-offset-y, 0px)); inset-inline-start: auto; inset-inline-end: calc(64px + var(--reaction-stage-offset-x, 0px) - var(--reaction-bubble-offset-x, 0px)); }
 .send-button { display: grid; width: 36px; height: 36px; min-height: 36px; place-items: center; padding: 0; color: var(--lm-bg); background: var(--lm-accent); border: 0; border-radius: var(--lm-r-sm); }
 .send-button svg { width: 16px; height: 16px; }
-.new-messages { position: absolute; inset-block-end: 62px; inset-inline: 50%; z-index: 2; width: max-content; min-height: 28px; padding: 0 10px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: 999px; font-size: 10px; transform: translateX(-50%); }
+.new-messages { position: absolute; inset-block-end: 62px; inset-inline: 50%; z-index: 2; width: max-content; min-height: 28px; padding: 0 10px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: 999px; font-size: 11px; transform: translateX(-50%); }
 .controls { grid-area: bar; display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; padding: 8px 16px; color: var(--lm-text); background: var(--lm-surface); border-block-start: 1px solid var(--lm-border); }
 .control-group { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; }
-.control-button { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 60px; min-width: 44px; height: 56px; min-height: 44px; padding: 4px; color: var(--lm-text-dim); background: transparent; border: 1px solid transparent; border-radius: var(--lm-r-sm); font-size: 10px; font-weight: 650; line-height: 1; white-space: nowrap; }
+.control-button { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 60px; min-width: 44px; height: 56px; min-height: 44px; padding: 4px; color: var(--lm-text-dim); background: transparent; border: 1px solid transparent; border-radius: var(--lm-r-sm); font-size: 11px; font-weight: 650; line-height: 1; white-space: nowrap; }
 .control-button:hover { color: var(--lm-text); background: var(--lm-surface-2); border-color: var(--lm-border); }
 .control-button[aria-pressed="true"] { color: var(--lm-accent); }
 .control-button[aria-pressed="false"]#mic { color: var(--lm-danger); }
 .control-button--quiet { margin-inline-start: auto; }
 .control-icon { position: relative; display: grid; width: 22px; height: 22px; place-items: center; }
 .control-icon svg { width: 19px; height: 19px; }
-.count-badge { position: absolute; inset-block-start: -5px; inset-inline-end: -7px; display: grid; min-width: 15px; height: 15px; place-items: center; padding: 0 3px; color: #fff; background: var(--lm-accent); border-radius: 999px; font-size: 9px; font-weight: 800; }
+.count-badge { position: absolute; inset-block-start: -5px; inset-inline-end: -7px; display: grid; min-width: 15px; height: 15px; place-items: center; padding: 0 3px; color: #fff; background: var(--lm-accent); border-radius: 999px; font-size: 11px; font-weight: 800; }
 .control-separator { width: 1px; height: 30px; margin-inline: 8px; background: var(--lm-border); }
 .control-button--danger { width: 72px; color: #fff !important; background: var(--lm-danger); border-color: var(--lm-danger); }
 .control-button--danger:hover { background: #c9363e; border-color: #c9363e; }
@@ -727,7 +726,6 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
   .participant-grid[data-count="2"] { grid-template-columns: 1fr; grid-template-rows: repeat(2, minmax(0, 1fr)); }
   .participant-grid[data-count="5"], .participant-grid[data-count="6"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); }
   .participant-grid[data-count="7"], .participant-grid[data-count="8"], .participant-grid[data-count="9"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(5, minmax(0, 1fr)); }
-  .participant-grid.has-remote .participant-tile.is-local { --pip-inset: 12px; width: 128px; height: 72px; }
   .stage-action { font-size: 0; }
   .stage-action svg { margin: 0; }
 }
@@ -736,7 +734,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
   .room-identity h1 { max-width: 42vw; }
   .network-chip { padding-inline: 8px; }
   .network-chip [data-network-label] { display: none; }
-  .control-button { width: 44px; font-size: 9px; }
+  .control-button { width: 44px; font-size: 11px; }
   .control-button--danger { width: 58px; }
   .control-separator { margin-inline: 0; }
 }
@@ -1031,7 +1029,7 @@ html:has(.meeting-shell:not([hidden])) #root {
   background: rgba(13, 16, 20, .76);
   border: 1px solid rgba(130, 173, 255, .3);
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
 }
 .participant-menu-trigger {
@@ -1095,11 +1093,16 @@ html:has(.meeting-shell:not([hidden])) #root {
   background: var(--lm-surface-3);
   border-color: var(--lm-border);
 }
-.stage-focus-exit {
+/* Doubled class: the generic .stage-action rules, including the phone ones
+   that shrink it to a 36px icon button, must not restyle this text pill. */
+.stage-action.stage-focus-exit {
   position: absolute;
   inset-block-start: 16px;
   inset-inline-start: 50%;
   z-index: calc(var(--lm-z-menu) - 1);
+  justify-content: center;
+  width: auto;
+  max-width: calc(100% - 24px);
   min-height: 44px;
   padding: 0 14px;
   color: var(--lm-text);
@@ -1109,9 +1112,15 @@ html:has(.meeting-shell:not([hidden])) #root {
   box-shadow: 0 12px 28px rgba(0, 0, 0, .28);
   font-size: 12px;
   font-weight: 750;
+  white-space: nowrap;
   transform: translateX(-50%);
 }
-.stage-focus-exit:hover, .stage-focus-exit:focus-visible {
+/* A phone's top row has no room beside the tile's status badge and menu
+   button, so the pill sits just under that row instead of over the badge. */
+@media (max-width: 500px) {
+  .stage-action.stage-focus-exit { inset-block-start: 68px; }
+}
+.stage-action.stage-focus-exit:hover, .stage-action.stage-focus-exit:focus-visible {
   background: var(--lm-surface-3);
   border-color: var(--lm-accent);
 }
@@ -1154,12 +1163,13 @@ html:has(.meeting-shell:not([hidden])) #root {
   transform-origin: 0 50%;
   transition: transform 120ms linear;
 }
-.settings-preview { background: #11151b; transform: scaleX(-1); }
-.section-count { min-width: 22px; padding: 3px 7px; color: var(--lm-text-dim); background: var(--lm-surface-2); border-radius: 999px; font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; }
+.settings-preview { background: #11151b; }
+.settings-preview--mirrored { transform: scaleX(-1); }
+.section-count { min-width: 22px; padding: 3px 7px; color: var(--lm-text-dim); background: var(--lm-surface-2); border-radius: 999px; font-size: 11px; font-variant-numeric: tabular-nums; text-align: center; }
 .people-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .people-list__item { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 8px 0; border-block-end: 1px solid rgba(48, 58, 72, .55); }
 .people-list__name { min-width: 0; overflow: hidden; color: var(--lm-text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.people-list__name small, .people-list__state { color: var(--lm-text-dim); font-size: 10px; }
+.people-list__name small, .people-list__state { color: var(--lm-text-dim); font-size: 11px; }
 .people-list__state { flex: 0 0 auto; }
 /* What each participant uploads: one block per stream, the kind and rate on
    top and the profile below. The block takes the row's full width; the name
@@ -1168,7 +1178,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 .people-list__name { flex: 1 1 0; }
 .people-list__media { display: grid; flex: 1 0 100%; gap: 4px; min-width: 0; }
 .people-list__media[hidden] { display: none; }
-.people-list__stream { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; min-width: 0; padding: 4px 8px; background: var(--lm-surface-2); border-radius: var(--lm-r-sm); font-size: 10px; line-height: 1.4; }
+.people-list__stream { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; min-width: 0; padding: 4px 8px; background: var(--lm-surface-2); border-radius: var(--lm-r-sm); font-size: 11px; line-height: 1.4; }
 .people-list__stream-title { color: var(--lm-text); font-weight: 600; }
 .people-list__stream-rate { color: var(--lm-text); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .people-list__stream.is-off .people-list__stream-rate { color: var(--lm-text-dim); }
@@ -1217,7 +1227,7 @@ html:has(.meeting-shell:not([hidden])) #root {
   background: transparent;
   border-color: transparent;
   border-radius: var(--lm-r-sm);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 650;
   text-overflow: clip;
 }
@@ -1544,7 +1554,7 @@ html:has(.meeting-shell:not([hidden])) #root {
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
-.participant-you { flex: 0 0 auto; color: var(--lm-text-muted); font-size: 10px; font-weight: 700; }
+.participant-you { flex: 0 0 auto; color: var(--lm-text-muted); font-size: 11px; font-weight: 700; }
 .participant-you::before { margin-inline-end: 4px; color: var(--lm-text-subtle); content: "·"; }
 .participant-mic { width: 16px; height: 16px; min-height: 16px; color: var(--lm-text); }
 .participant-mic.is-off { color: #fff; background: var(--lm-danger); border-radius: 4px; }
@@ -1649,7 +1659,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 /* Settings cards: each set of settings is a bordered card of one-line rows
    split by hairlines, under a small heading. */
 .settings-card-group { margin-block-start: 16px; }
-.settings-card-group__title { margin: 0 0 8px; color: var(--lm-text-muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.settings-card-group__title { margin: 0 0 8px; color: var(--lm-text-muted); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .meeting-sidebar .settings-card-group__note { margin: 8px 2px 0; }
 .settings-card { position: relative; overflow: hidden; background: var(--lm-surface-hover); border: 1px solid var(--lm-border); border-radius: var(--lm-radius-sm); }
 .settings-group__body > .settings-card { margin-block: 10px; }
@@ -1728,6 +1738,16 @@ html:has(.meeting-shell:not([hidden])) #root {
 .meeting-sidebar .settings-card .setting-line--row { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: stretch; gap: 0; min-height: 0; margin: 0; padding: 0; }
 .meeting-sidebar .settings-card .setting-line--row > label { display: flex; align-items: center; min-height: 40px; padding-inline-start: 12px; color: var(--lm-text); font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .meeting-sidebar .settings-card .setting-line--row:not(.is-open):hover { background: rgba(255, 255, 255, .04); }
+/* The two upload quality rows decide what everything under them may do, so
+   they are marked apart from the ceilings beside them: an accent tint, and
+   the chosen value in the lighter accent (--lm-focus), which keeps 4.5:1 on
+   the tint where --lm-accent itself does not. */
+.meeting-sidebar .settings-card .setting-line--primary { background: var(--lm-accent-soft); }
+.meeting-sidebar .settings-card .setting-line--primary.setting-line--row:not(.is-open):hover { background: rgba(133, 173, 255, .24); }
+.meeting-sidebar .settings-card .setting-line--primary > label { font-weight: 700; }
+.meeting-sidebar .settings-card .setting-line--primary .picker__button,
+.meeting-sidebar .settings-card .setting-line--primary .picker__button[aria-expanded="true"] { color: var(--lm-focus); font-weight: 700; }
+.meeting-sidebar .settings-card .setting-line--primary .picker__button::after { border-color: var(--lm-focus); }
 .picker--row { display: contents; }
 .picker__button { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; min-height: 40px; padding: 0 12px 0 14px; color: var(--lm-text-muted); background: transparent; border: 0; border-radius: 0; font-size: 12px; font-weight: 500; }
 .meeting-sidebar .picker__button:focus-visible { outline-offset: -2px; }
@@ -1755,6 +1775,8 @@ html:has(.meeting-shell:not([hidden])) #root {
 .picker__option-detail { grid-column: 2; color: var(--lm-text-muted); font-size: 11px; font-weight: 400; }
 .picker__list--inline-detail .picker__option { grid-template-columns: 14px minmax(0, 1fr) auto; }
 .picker__list--inline-detail .picker__option-detail { grid-column: 3; text-align: end; white-space: nowrap; }
+/* An option's own explanation, on a line under its name and figure. */
+.picker__option-hint { grid-column: 2 / -1; padding-block-end: 2px; color: var(--lm-text-muted); font-size: 11px; font-weight: 400; line-height: 1.4; }
 .picker__option[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 @media (prefers-reduced-motion: reduce) {
   .picker__button, .picker__button::after { transition: none; }
@@ -1780,7 +1802,7 @@ html:has(.meeting-shell:not([hidden])) #root {
   .meeting-sidebar .settings-card .setting-line--row > label { min-height: 48px; padding-inline-start: 14px; font-size: 15px; }
   .picker__button { min-height: 48px; padding-inline: 14px; font-size: 15px; }
   .picker__option { min-height: 44px; font-size: 15px; }
-  .picker__option-detail { font-size: 12px; }
+  .picker__option-detail, .picker__option-hint { font-size: 12px; }
   .settings-card-group__title { font-size: 12px; }
   .meeting-sidebar .settings-card > .switch-row { padding: 12px 14px; }
   .meeting-sidebar .settings-card > .switch-row strong { font-size: 15px; }
@@ -1895,6 +1917,7 @@ html:has(.meeting-shell:not([hidden])) #root {
 .control-button--danger { width: 72px; color: var(--lm-on-danger) !important; background: var(--lm-danger); border-color: var(--lm-danger); }
 .control-button--danger:hover { color: var(--lm-on-danger) !important; background: var(--lm-danger-hover); border-color: var(--lm-danger-hover); }
 button.control-button:disabled { color: var(--lm-text-subtle); background: transparent; border-color: transparent; }
+button.control-button[aria-disabled="true"] { color: var(--lm-text-subtle); background: transparent; border-color: transparent; cursor: progress; }
 
 [data-tooltip] { position: relative; }
 [data-tooltip]::after {
@@ -1936,6 +1959,14 @@ button.control-button:disabled { color: var(--lm-text-subtle); background: trans
 
 @media (hover: none), (pointer: coarse) {
   .participant-menu-trigger { opacity: .88; }
+  /* The always-visible trigger keeps its 44px hit area but draws a smaller
+     disc, and the quality dot moves below it instead of hiding underneath. */
+  .participant-menu-trigger:not([aria-expanded="true"]):not(:focus-visible) {
+    background: radial-gradient(circle, rgba(13, 16, 20, .72) 0 13px, transparent 14px);
+    border-color: transparent;
+  }
+  .participant-menu-trigger svg { width: 15px; height: 15px; }
+  .participant-quality { inset-block-start: 54px; inset-inline-end: 26px; }
 }
 
 @media (max-width: 900px) {
@@ -2087,7 +2118,7 @@ body { overflow-x: hidden; }
   #meeting-layout-host[data-debug-density="compact"] .participant-state {
     max-width: calc(100% - 12px);
     padding: 4px 7px;
-    font-size: 9px;
+    font-size: 11px;
     line-height: 1.1;
   }
 
@@ -2398,8 +2429,7 @@ body { overflow-x: hidden; }
 .connection:hover { border-color: currentColor; box-shadow: 0 4px 12px rgba(0,0,0,.12); }
 .connection:focus-visible { outline: 2px solid var(--lm-focus, var(--focus)); outline-offset: 2px; }
 .network-chip__copy { display: grid; min-width: 0; gap: 1px; line-height: 1.1; }
-.network-chip__copy small { color: currentColor; font-size: 10px; font-weight: 600; opacity: .72; white-space: nowrap; }
-.participant-tile.is-poor-connection { border: 2px solid var(--lm-danger, var(--danger)) !important; box-shadow: 0 0 0 2px rgba(239,101,109,.22); }
+.network-chip__copy small { color: currentColor; font-size: 11px; font-weight: 600; opacity: .72; white-space: nowrap; }
 .chat-rail .rail-header { padding-inline: 20px; }
 @media (max-width: 500px) {
   .chat-rail .rail-header { padding-inline: 16px; padding-block-start: 16px; }
@@ -2945,19 +2975,32 @@ body { overflow-x: hidden; }
   .layout-filmstrip { scroll-behavior: auto; }
 }
 
-/* Keep the speaking frame inside clipped grid and filmstrip viewports. */
+/* Keep the speaking frame inside clipped grid and filmstrip viewports. The
+   frame is an overlay, not a border, so toggling it never resizes the video. */
 .meeting-layout-host[data-layout-mode="grid"] > .participant-grid > .participant-tile.is-speaking {
-  box-sizing: border-box;
   outline: 0;
-  border: 2px solid var(--lm-accent);
   box-shadow: none;
 }
 .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-main > .participant-tile.is-speaking,
 .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-filmstrip > .participant-tile.is-speaking {
-  box-sizing: border-box;
   outline: 0;
-  border: 2px solid var(--lm-accent);
   box-shadow: none;
+}
+.participant-tile.is-speaking::after,
+.participant-tile.is-poor-connection::after {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border: 2px solid var(--lm-accent);
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+}
+.participant-tile.is-poor-connection::after { border-color: var(--lm-danger, var(--danger)); }
+/* A poor connection must not hide who is talking: keep the accent ring outside, the danger ring inside. */
+.participant-tile.is-speaking.is-poor-connection::after {
+  border-color: var(--lm-accent);
+  box-shadow: inset 0 0 0 2px var(--lm-danger, var(--danger));
 }
 .meeting-layout-host[data-layout-mode="grid"] > .participant-grid > .participant-tile.is-speaking:focus-visible,
 .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout > .layout-main > .participant-tile.is-speaking:focus-visible,
@@ -3855,17 +3898,40 @@ body { overflow-x: hidden; }
   background: var(--lm-bg);
 }
 
-@media (max-width: 480px) {
+/* The menu opens over the tile it belongs to, so it grows from its trigger
+   and gives touch input the pressed feedback that hover cannot. */
+.participant-menu {
+  overscroll-behavior: contain;
+  transform-origin: 100% 0;
+  animation: participant-menu-in 120ms ease-out;
+}
+.participant-menu[data-placement="above"] { transform-origin: 100% 100%; }
+.participant-menu button {
+  white-space: nowrap;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.participant-menu button:active { background: var(--lm-surface-active); border-color: var(--lm-border); }
+@keyframes participant-menu-in {
+  from { opacity: 0; transform: scale(.96); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .participant-menu { animation: none; }
+}
+
+/* Phones, in either orientation: a phone tile is barely taller than the full
+   size menu, so the rows are shorter and the box only as wide as its labels. */
+@media (max-width: 480px), (max-height: 480px) and (pointer: coarse) {
   .participant-menu {
-    min-width: 144px;
+    gap: 0;
+    min-width: 112px;
     max-width: min(190px, calc(100% - 16px));
-    gap: 2px;
     padding: 4px;
   }
 
   .participant-menu button {
-    padding-inline: 8px;
-    font-size: 11px;
+    min-height: 36px;
+    padding-inline: 9px;
   }
 }
 
@@ -4457,7 +4523,8 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 .connection-popover {
   --pop-tone: var(--lm-text-dim);
   gap: 11px;
-  width: min(300px, calc(100% - 32px));
+  /* Wide enough for three vitals with 11px labels ("Packet loss"). */
+  width: min(316px, calc(100% - 32px));
   padding: 12px;
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--pop-tone) 9%, transparent), transparent 100px),
@@ -4494,7 +4561,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 .connection-popover[data-level="connecting"] .connection-popover__badge .network-chip__bar:nth-child(3) { animation-delay: .3s; }
 .connection-popover[data-level="connecting"] .connection-popover__badge .network-chip__bar:nth-child(4) { animation-delay: .45s; }
 .connection-popover__title { flex: 1 1 auto; min-width: 0; }
-.connection-popover__title .eyebrow { color: var(--lm-text-dim); font-size: 9px; letter-spacing: .1em; }
+.connection-popover__title .eyebrow { color: var(--lm-text-dim); font-size: 11px; letter-spacing: .1em; }
 .connection-popover__heading h2 { margin: 1px 0 0; font-size: 14px; font-weight: 700; line-height: 1.2; }
 .connection-popover__heading .icon-button { align-self: flex-start; width: 26px; height: 26px; min-height: 26px; margin: -3px -3px 0 0; border-radius: 8px; }
 .connection-popover__heading .icon-button svg { width: 14px; height: 14px; }
@@ -4512,7 +4579,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   border-radius: 9px;
 }
 .connection-popover__vitals div[hidden] { display: none; }
-.connection-popover__vitals dt { overflow: hidden; color: var(--lm-text-dim); font-size: 9px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; text-overflow: ellipsis; }
+.connection-popover__vitals dt { overflow: hidden; color: var(--lm-text-dim); font-size: 11px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; white-space: nowrap; text-overflow: ellipsis; }
 .connection-popover__vitals dd { margin: 0; color: var(--lm-text); font-size: 15px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .connection-popover__stats { gap: 0; padding: 1px 10px; background: color-mix(in srgb, var(--lm-surface-2) 55%, transparent); border: 1px solid var(--lm-border); border-radius: 9px; }
@@ -4557,7 +4624,8 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
     inset-inline-start: auto;
     inset-inline-end: 10px;
     gap: 8px;
-    width: min(272px, calc(100% - 20px));
+    /* Wide enough for three vitals with 11px labels ("Packet loss"). */
+    width: min(292px, calc(100% - 20px));
     padding: 10px;
     border-radius: 12px;
   }
@@ -4565,17 +4633,17 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .connection-popover__badge { flex-basis: 28px; width: 28px; height: 28px; border-radius: 8px; }
   .connection-popover__badge svg { width: 14px; height: 14px; }
   .connection-popover__heading h2 { font-size: 13px; }
-  .connection-popover__copy { font-size: 10.5px; line-height: 1.4; }
+  .connection-popover__copy { font-size: 11px; line-height: 1.4; }
   .connection-popover__vitals { gap: 4px; }
-  .connection-popover__vitals div { gap: 2px; padding: 6px 7px 5px; border-radius: 8px; }
-  .connection-popover__vitals dt { font-size: 8.5px; }
+  .connection-popover__vitals div { gap: 2px; padding: 6px 6px 5px; border-radius: 8px; }
+  .connection-popover__vitals dt { font-size: 11px; letter-spacing: 0; }
   .connection-popover__vitals dd { font-size: 13px; }
   .connection-popover__stats { padding: 0 8px; border-radius: 8px; }
   .connection-popover__stats div { padding: 5px 0; }
   .connection-popover__stats dt,
-  .connection-popover__stats dd { font-size: 10.5px; }
+  .connection-popover__stats dd { font-size: 11px; }
   .connection-popover__actions { gap: 5px; }
-  .connection-popover__action { gap: 5px; min-height: 30px; padding: 0 8px; font-size: 10.5px; border-radius: 7px; }
+  .connection-popover__action { gap: 5px; min-height: 30px; padding: 0 8px; font-size: 11px; border-radius: 7px; }
   .connection-popover__action svg { width: 12px; height: 12px; flex-basis: 12px; }
 }
 
@@ -4609,7 +4677,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   background: transparent;
   border-color: transparent;
   border-radius: 13px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0;
   white-space: nowrap;
@@ -4912,30 +4980,30 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .chat-rail { inset-block-start: 48px; inset-block-end: 64px; }
 }
 
-/* Phones: a 44px single-line header ("Room · 2 participants") with a smaller
+/* Phones: a 40px single-line header ("Room · 2 participants") with a smaller
    mark and connection chip, giving the stage the height back. */
 @media (max-width: 700px) {
-  .meeting-shell { grid-template-rows: 44px minmax(0, 1fr) 56px; }
-  .meeting-header { height: 44px; min-height: 44px; padding-block: 0; padding-inline: 10px; gap: 8px; }
-  .room-identity { gap: 8px; }
-  .room-mark { flex: 0 0 24px; width: 24px; height: 24px; border-radius: 7px; font-size: 12px; }
+  .meeting-shell { grid-template-rows: 40px minmax(0, 1fr) 56px; }
+  .meeting-header { height: 40px; min-height: 40px; padding-block: 0; padding-inline: 10px; gap: 8px; }
+  .room-identity { gap: 7px; }
+  .room-mark { flex: 0 0 22px; width: 22px; height: 22px; border-radius: 6px; font-size: 11px; }
   .room-identity > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
   .room-identity h1 {
     flex: 0 1 auto;
     min-width: 0;
     max-width: none;
     overflow: hidden;
-    font-size: 14px;
+    font-size: 13px;
     line-height: 1.2;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .room-meta { flex: 0 0 auto; margin: 0; font-size: 11.5px; }
+  .room-meta { flex: 0 0 auto; margin: 0; font-size: 11px; }
   .room-meta::before { content: "·"; margin-inline-end: 6px; color: var(--lm-text-dim); }
   .network-chip.connection { min-height: 28px; gap: 5px; padding: 0 9px 0 7px; font-size: 11px; }
   .network-chip.connection .network-chip__icon,
   .network-chip.connection .network-chip__icon svg { width: 14px; height: 14px; flex-basis: 14px; }
-  .connection-popover { inset-block-start: 50px; }
+  .connection-popover { inset-block-start: 46px; }
 }
 
 /* Join page on phones: a short headline, the room roster as a small card,
@@ -5168,6 +5236,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   inset-inline-start: 64px;
   max-width: calc(100% - 128px);
 }
+#meeting-layout-host .participant-tile.has-raised-hand > .participant-reaction { inset-inline-start: 64px; }
 
 /* People list: a raised hand stands out instead of trailing as grey text. */
 .people-list__item.is-hand-raised .people-list__state {
@@ -5248,7 +5317,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
      the old 72px), with rounded top corners and a deeper shadow. */
   .meeting-sidebar {
     inset-block-end: 56px;
-    max-height: calc(100dvh - 44px - 56px - 16px);
+    max-height: calc(100dvh - 40px - 56px - 16px);
     padding: 4px 14px 14px;
     border: 1px solid var(--lm-border);
     border-block-end: 0;
@@ -5256,7 +5325,13 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
     box-shadow: 0 -16px 40px rgba(0, 0, 0, .5);
   }
   /* A darker backdrop, so the half-hidden tile behind the sheet recedes. */
-  .sidebar-backdrop { inset: 44px 0 56px; background: rgba(8, 10, 13, .66); }
+  .sidebar-backdrop { inset: 40px 0 56px; background: rgba(8, 10, 13, .66); }
+  /* The toolbar under an open sheet is out of play: the sheet's own controls
+     are the ones in reach, and two live rows of buttons read as one. The
+     backdrop runs down over the bar, so a tap there closes the sheet instead
+     of muting or leaving, and the bar is blurred into the background. */
+  .meeting-shell.sidebar-open .sidebar-backdrop { inset-block-end: 0; }
+  .meeting-shell.sidebar-open .meeting-toolbar { filter: blur(3px); }
 
   /* Header: the title is enough; the "Room controls" eyebrow goes. */
   .meeting-sidebar .rail-header { min-height: 0; padding-block: 10px; }
@@ -5376,6 +5451,141 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .participant-flip-camera.is-pending svg { animation: none; }
 }
 
+/* Raised hands, made hard to miss: a larger badge, an amber frame around the
+   whole tile (inside the speaking and poor-connection frames, which use the
+   tile's ::after, so all of them show), an amber toast when a
+   hand goes up, a tinted row in the People list, and a count on the People
+   button for hands whose tile is not on screen. */
+:root { --lm-hand: #facc15; --lm-on-hand: #1c1608; }
+.participant-hand-indicator {
+  inset-block-start: 8px;
+  inset-inline-start: 8px;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 11px 5px 8px;
+  color: var(--lm-on-hand);
+  background: var(--lm-hand);
+  border: 2px solid #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .5);
+  font-size: 14px;
+  transform-origin: 0 0;
+  /* Above the paused and stalled chips, which share the top edge on narrow tiles. */
+  z-index: 5;
+}
+[dir="rtl"] .participant-hand-indicator { transform-origin: 100% 0; }
+.participant-hand-indicator svg { width: 20px; height: 20px; stroke-width: 2.2; transform-origin: 50% 90%; }
+.participant-tile.has-raised-hand::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 3px var(--lm-hand), inset 0 0 24px color-mix(in srgb, var(--lm-hand) 30%, transparent);
+  pointer-events: none;
+}
+/* Step inside the 2px speaking or poor-connection frame, and inside both. */
+.participant-tile.has-raised-hand.is-speaking::before,
+.participant-tile.has-raised-hand.is-poor-connection::before { inset: 2px; }
+.participant-tile.has-raised-hand.is-speaking.is-poor-connection::before { inset: 4px; }
+/* The status chip and a reaction sit beside the badge, which is wider with a
+   queue number. */
+#meeting-layout-host .participant-tile.has-raised-hand .participant-state {
+  inset-inline-start: 68px;
+  max-width: calc(100% - 132px);
+}
+#meeting-layout-host .participant-tile.has-raised-hand > .participant-reaction { inset-inline-start: 68px; }
+#meeting-layout-host .participant-tile.has-raised-hand:has(.participant-hand-order:not([hidden])) .participant-state {
+  inset-inline-start: 96px;
+  max-width: calc(100% - 160px);
+}
+#meeting-layout-host .participant-tile.has-raised-hand:has(.participant-hand-order:not([hidden])) > .participant-reaction { inset-inline-start: 96px; }
+/* One short wave when the hand goes up, then it holds still. Transform and
+   opacity only, so the animation costs the call nothing. */
+@media (prefers-reduced-motion: no-preference) {
+  .participant-tile.hand-just-raised .participant-hand-indicator { animation: hand-badge-pop 600ms cubic-bezier(.2, .9, .3, 1.2) both; }
+  .participant-tile.hand-just-raised .participant-hand-indicator svg { animation: hand-wave 600ms ease-in-out 4; }
+  .participant-tile.hand-just-raised::before { animation: hand-frame-pulse 800ms ease-in-out 3; }
+}
+@keyframes hand-badge-pop { from { transform: scale(.5); opacity: 0; } 60% { transform: scale(1.3); opacity: 1; } to { transform: scale(1); } }
+@keyframes hand-wave { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-18deg); } 75% { transform: rotate(16deg); } }
+@keyframes hand-frame-pulse { 50% { opacity: .3; } }
+
+.toast.toast--hand {
+  color: var(--lm-on-hand);
+  background: var(--lm-hand);
+  border-color: rgba(255, 255, 255, .85);
+  font-weight: 700;
+}
+.toast.toast--hand { display: flex; align-items: center; gap: 9px; }
+/* The hand is drawn in the toast's own dark ink: a yellow emoji vanishes on amber. */
+.toast--hand::before {
+  content: "";
+  flex: none;
+  width: 20px;
+  height: 20px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.people-list__item.is-hand-raised {
+  margin-inline: -8px;
+  padding-inline: 8px;
+  background: color-mix(in srgb, var(--lm-hand) 13%, transparent);
+  border-inline-start: 3px solid var(--lm-hand);
+  border-radius: 6px;
+}
+.people-list__item.is-hand-raised .people-list__state { color: var(--lm-hand); font-size: 12px; font-weight: 700; }
+
+/* How many hands are up, in the header and on the People button: a hand whose
+   tile is on another page, in the filmstrip or off a phone's screen still
+   shows. Decorative: the toast and the tile labels speak for it. */
+#participant-count[data-raised-hands]::after,
+.meeting-toolbar #participants-button[data-raised-hands]::before {
+  content: attr(data-raised-hands) / "";
+  padding: 1px 6px 1px 18px;
+  color: var(--lm-on-hand);
+  background: var(--lm-hand) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231c1608' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") 5px center / 11px 11px no-repeat;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+#participant-count[data-raised-hands]::after { display: inline-block; margin-inline-start: 8px; vertical-align: 1px; }
+.meeting-toolbar #participants-button[data-raised-hands]::before {
+  position: absolute;
+  inset-block-end: -5px;
+  inset-inline-end: -12px;
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--lm-header);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+/* On-screen keyboard. Phones keep the layout at full height when the keyboard
+   opens and pan the page until the focused field shows, which pushed the chat
+   header off screen and left the messages scrolling with the page. While the
+   keyboard is up (app.js syncKeyboardViewport, keyboard-inset.js) the open
+   chat covers exactly the visible strip, composer on top of the keys. Only
+   the chat moves: the stage keeps its size, so no video tile is laid out
+   again. */
+@media (max-width: 900px) {
+  .meeting-shell.keyboard-open .chat-rail.is-open {
+    inset-block: var(--keyboard-top, 0px) auto;
+    height: var(--keyboard-height, 100%);
+    max-height: none;
+  }
+  /* The home indicator is under the keyboard, not under the composer. */
+  .meeting-shell.keyboard-open .chat-composer { padding-block-end: 12px; }
+}
+/* Reaching the first or last message does not start dragging the page. */
+.chat-messages { overscroll-behavior: contain; }
+@media (hover: none), (pointer: coarse) {
+  /* iOS zooms the page into a focused field whose text is under 16px. */
+  .chat-composer textarea { font-size: 16px; }
+}
+
 /* Phone-size self-view. With a remote on the stage, app.js
    (updateSelfViewFloat) moves the local tile out of the grid or filmstrip into
    #self-float-layer, where it floats as a small corner tile and the other
@@ -5441,10 +5651,23 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 #meeting-layout-host > #self-float-layer > .participant-tile[data-pip-position="bottom-left"]:not(.is-stage-focused) {
   inset-inline: var(--self-float-inset) auto;
 }
+/* Beside an expanded tile the "Return to participants" pill and the tile's
+   menu button hold the top row on narrow phones (the pill sits at 68px up to
+   500px wide), so a top-corner self-view sits below them. */
+@media (max-width: 500px) {
+  #meeting-layout-host[data-stage-focus="true"] > #self-float-layer > .participant-tile[data-pip-position^="top"]:not(.is-stage-focused) {
+    inset-block-start: 120px;
+  }
+}
 /* The page controls sit at the bottom centre of the stage, except beside an
    expanded tile, which hides them. */
 .stage-panel:has(> .participant-pagination:not([hidden])) #meeting-layout-host:not([data-stage-focus="true"]) > #self-float-layer > .participant-tile:not(.is-stage-focused):not([data-pip-position^="top"]) {
   inset-block-end: 60px;
+}
+/* The speaking frame is the tile's ::after overlay, as on every other tile;
+   the outer outline would be a second ring. */
+#meeting-layout-host > #self-float-layer > .participant-tile.is-speaking:not(.is-stage-focused):not(:focus-visible) {
+  outline: 0;
 }
 #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused):focus-visible {
   outline: 2px solid var(--lm-text);
@@ -5554,6 +5777,8 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   padding-inline: 3px;
   font-size: 14px;
 }
+/* Beside the raised-hand badge (26px wide at 4px), not over it. */
+#meeting-layout-host > #self-float-layer > .participant-tile.has-raised-hand:not(.is-stage-focused) > .participant-reaction { inset-inline-start: 34px; }
 #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-reaction-bubble {
   inset-block-end: 6px;
   inset-inline-start: 50%;
@@ -5562,11 +5787,10 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   font-size: 22px;
 }
 /* Expanded, the self tile fills the host, whose overflow clips an outer
-   speaking frame: it is drawn inside, as in the grid and the filmstrip. */
+   speaking frame: the ::after overlay draws it inside, as in the grid and
+   the filmstrip, so toggling it never resizes the video. */
 .meeting-layout-host > .self-float-layer > .participant-tile.is-stage-focused.is-speaking {
-  box-sizing: border-box;
   outline: 0;
-  border: 2px solid var(--lm-accent);
   box-shadow: none;
 }
 .meeting-layout-host > .self-float-layer > .participant-tile.is-stage-focused.is-speaking:focus-visible {

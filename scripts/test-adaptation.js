@@ -1139,6 +1139,18 @@ for (const [width, height] of [[390, 844], [780, 493], [1440, 900]]) {
     throw new Error(`three participants should use a balanced 2x2 layout at ${width}x${height}`);
   }
 }
+// On a wide, short stage 2x2 halves the tiles; one row of three is much larger.
+const wideShortThree = chooseParticipantLayout({
+  width: 812, height: 247, count: 3, preferredColumns: 2, minTileWidth: 180, minTileHeight: 82
+});
+if (wideShortThree.columns !== 3 || wideShortThree.rows !== 1 || wideShortThree.tileWidth < 250) {
+  throw new Error("three participants should use one row when it gives clearly larger tiles than 2x2");
+}
+// One row only slightly larger (about 1.2x the tile area) keeps the balanced 2x2.
+const slightlyWideThree = chooseParticipantLayout({ width: 1100, height: 380, count: 3 });
+if (slightlyWideThree.columns !== 2 || slightlyWideThree.rows !== 2) {
+  throw new Error("three participants should keep 2x2 unless one row is clearly larger");
+}
 const tooNarrowForThree = chooseParticipantLayout({ width: 120, height: 600, count: 3, minTileWidth: 144 });
 if (tooNarrowForThree.columns !== 1 || tooNarrowForThree.rows !== 3) {
   throw new Error("three participants should fall back to one column when two tiles are too narrow");
@@ -1452,6 +1464,15 @@ if (!/\.device-preview\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/s.test(styleSo
     !appSource.includes("updateVideoOrientation(screenShareOwner);")) {
   throw new Error("device and participant camera previews should be mirrored without changing self-view or screen shares");
 }
+// The Settings preview follows the camera's facing, and reassigning the
+// same stream would reload it on every control refresh.
+if (/\.settings-preview\s*\{[^}]*transform:/.test(styleSource) ||
+    !/\.settings-preview--mirrored\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/.test(styleSource) ||
+    !appSource.includes('settingsPreview.classList.toggle("settings-preview--mirrored", cameraFlip.shouldMirror(localCameraFacing()));') ||
+    !appSource.includes("if (settingsPreview.srcObject !== next) settingsPreview.srcObject = next;") ||
+    /settingsPreview\.srcObject = (?!next;)/.test(appSource)) {
+  throw new Error("the Settings preview must mirror only a front camera and keep its stream across control refreshes");
+}
 if (!appSource.includes('const streamPrefix = "slowmeet-";') ||
     !appSource.includes('return track.id?.split("|")[0] || "";') ||
     !appSource.includes("const stream = new MediaStream();") ||
@@ -1670,15 +1691,38 @@ for (const behavior of [
   "participantPageSize = 9",
   "updateParticipantPagination",
   "participantPagePrevious",
-  "dataset.remoteCount",
-  "setPipPosition",
-  "pipPositionForKey",
-  "ArrowUp",
-  "meeting.pipPosition"
+  "dataset.remoteCount"
 ]) {
   if (!appSource.includes(behavior)) {
-    throw new Error(`self-view PiP behavior is missing: ${behavior}`);
+    throw new Error(`participant pagination behavior is missing: ${behavior}`);
   }
+}
+// The self-view is an ordinary grid cell except on a phone-size screen, where
+// it floats in a corner (is-floating-self). Arrow-key corner moving may be
+// promised, announced or swallow keys only while it floats.
+if (!/const selfView = element\.item\.classList\.contains\("is-floating-self"\) &&\s*!element\.item\.classList\.contains\("is-stage-focused"\)\s*\? " Self-view\. Use arrow keys to move it between corners\."/.test(appSource) ||
+    appSource.split("move it between corners").length !== 2) {
+  throw new Error("the corner hint must be announced only while the self-view floats");
+}
+if (!/if \(!item\.classList\.contains\("is-floating-self"\) \|\| item\.classList\.contains\("is-stage-focused"\)\) return;\s*const position = pipPositionForKey\(/.test(appSource) ||
+    appSource.split("pipPositionForKey(").length !== 3) {
+  throw new Error("arrow keys must move the self-view only while it floats");
+}
+if (!/const floatingSelf = selfViewFloats && participantID === localParticipantID;[\s\S]{0,400}?if \(focusChanged && floatingSelf\) \{\s*if \(focused\) element\.item\.removeAttribute\("aria-keyshortcuts"\);/.test(appSource)) {
+  throw new Error("leaving the expanded view must restore the arrow-key shortcut only on a floating self-view");
+}
+if (!appSource.includes('participantMenuMoveSelf.hidden = !element.item.classList.contains("is-floating-self")') ||
+    !appSource.includes('action === "move-self-view" && owner.item.classList.contains("is-floating-self")') ||
+    !appSource.includes('closest?.(".participant-tile.is-floating-self")')) {
+  throw new Error("moving and dragging the self-view must be offered only while it floats");
+}
+const markLocalSource = appSource.slice(appSource.indexOf("function markLocalParticipant("), appSource.indexOf("const pipPositions"));
+if (!markLocalSource || markLocalSource.includes("aria-keyshortcuts")) {
+  throw new Error("the self-view must not promise arrow keys before it floats");
+}
+if (appSource.split('setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight")').length !== 3 ||
+    !/if \(floats && stageFocusParticipantID !== localParticipantID\) \{\s*local\.item\.setAttribute\("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight"\);/.test(appSource)) {
+  throw new Error("the arrow-key shortcut must be advertised only while the self-view floats");
 }
 for (const behavior of [
   "id=\"participant-menu\"",
@@ -1811,16 +1855,16 @@ for (const style of [
     throw new Error(`active-speaker motion style is missing: ${style}`);
   }
 }
-for (const style of [
-  ".participant-grid.has-remote .participant-tile.is-local",
-  "width: 160px",
-  "height: 90px",
-  "data-pip-position=\"top-left\"",
-  "data-pip-position=\"bottom-right\""
-]) {
-  if (!styleSource.includes(style)) {
-    throw new Error(`self-view PiP style is missing: ${style}`);
-  }
+if (!styleSource.includes(".participant-grid.has-remote .participant-tile.is-local {\n  position: relative;")) {
+  throw new Error("the self-view tile must stay an in-flow grid cell beside remote tiles");
+}
+// Corner styles exist only for the floating phone-size self-view.
+const cornerRules = styleSource.match(/^.*data-pip-position.*$/gm) || [];
+const floatingCorner = /#self-float-layer > \.participant-tile[^\s,]*data-pip-position[^\s,]*$/;
+if (styleSource.includes("--pip-inset") || cornerRules.length === 0 ||
+    cornerRules.some((rule) => rule.replace(/\s*\{\s*$/, "").split(",")
+      .some((selector) => selector.includes("data-pip-position") && !floatingCorner.test(selector.trim())))) {
+  throw new Error("self-view corner styles must apply only to the floating self-view");
 }
 for (const style of [
   ".participant-pagination",

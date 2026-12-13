@@ -196,6 +196,15 @@
     };
   }
 
+  // What a row shows when the server's limits rule out the choice kept in it:
+  // the choice and what is sent instead ("Ultra → High (server limit)"). The
+  // choice's own "(server limit)" mark is dropped; "" without both parts.
+  function serverLimitedLabel(chosen, inForce) {
+    const choice = typeof chosen === "string" ? chosen.replace(/ \(server limit\)$/, "").trim() : "";
+    const sent = typeof inForce === "string" ? inForce.trim() : "";
+    return choice && sent ? `${choice} → ${sent} (server limit)` : "";
+  }
+
   const utilities = Object.freeze({
     automaticChoiceLabels,
     automaticRowLabels,
@@ -207,6 +216,7 @@
     normalizeCap,
     capNumber,
     optionAllowed,
+    serverLimitedLabel,
     nearestCapOption,
     customTopLevel,
     customLadder,

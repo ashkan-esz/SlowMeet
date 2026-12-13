@@ -229,7 +229,8 @@ steal time, is the provider's.
 
 - **Container limit raised to one CPU** (`SLOWMEET_CPUS=1.0`). On one vCPU
   the quota can no longer be reached: the calls measured afterwards were
-  throttled 0 times (15–107 before).
+  throttled 0 times (15–107 before). The operator then chose to keep the
+  shipped limit, and it was set back to 0.75.
 - **Relay and media ports reserved**
   (`net.ipv4.ip_local_reserved_ports = 49152-50100` in a file of its own under
   `/etc/sysctl.d`). The kernel no longer picks them as the local port of
