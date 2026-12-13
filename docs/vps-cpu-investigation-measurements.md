@@ -338,3 +338,90 @@ The relay's raw calls were then checked on the deployed build with two
 five participants relayed the container took 32.5% and the host counted
 2,276 context switches a second; direct, 28.2% and 1,770. Before the raw
 calls a direct call alone caused about 5,000.
+
+## December 14, 2026: what wakes the server (local, one core)
+
+Not measured on a VPS. The server pinned to one laptop core with
+`GOMAXPROCS=1`, the five-browser call of the sections above on the loopback
+interface (about 360 media packets a second in, 1,440 out), and a 5-second Go
+execution trace in each run. A wake here is the scheduler's processor going
+from idle to running.
+
+Baseline, four runs: 664–904 wakes a second (mean 776) and 971–1,093
+voluntary context switches a second across the server's threads. In the first
+trace, by what ran first after each wake:
+
+| Woken by | Wakes a second |
+| --- | ---: |
+| a datagram arriving | 407 |
+| a NACK generator's 20 ms look (five peers, 250 timers a second) | 219 |
+| nothing: the wake before a timer is due (see below) | 203 |
+| a read deadline of the video loop's 100 ms poll (50 timers a second) | 31 |
+| transport-cc feedback, every 100 ms for each peer (50 timers a second) | 29 |
+| everything else (reports, sweeps, ICE, signaling) | about 15 |
+
+- **A timer that finds the server idle wakes it twice.** The Go runtime
+  waits for timers in whole milliseconds (`runtime/netpoll_epoll.go`, Go
+  1.26): a wait of 19.7 ms is asked for as 19 ms, the server wakes 0.7 ms
+  early with nothing to run, waits one more millisecond and wakes again. In
+  the trace 203 wakes a second ran no goroutine and the wake after each came
+  1.05 ms later (median).
+- About 350 timers a second fire in this call, each peer's at the phase that
+  peer joined at, against about 470 datagrams. Close to half of the wakes are
+  for timers.
+- The runs differ by a third with nothing changed, because a timer that
+  falls where a packet has just woken the server costs no wake, and the
+  phases differ from call to call.
+
+Timers of one period on one phase for the whole process (`internal/tickgrid`)
+fire in the same wake. Three or four runs of each build, interleaved:
+
+| Build | Wakes a second (mean) | Voluntary context switches a second (mean) | CPU of the core |
+| --- | --- | --- | --- |
+| baseline | 664–904 (776) | 971–1,093 (1,009) | 1.92–2.07% |
+| transport-cc feedback and sender reports on the grid | 653–808 (723) | 975–1,045 (1,002) | 1.89–1.98% |
+| and the NACK generators' look | 559–573 (567) | 742–919 (815) | 2.09–2.15% |
+| and the video loop's poll deadline | 467–532 (509) | 779–859 (824) | 2.00–2.15% |
+
+- The feedback and report timers alone are within the baseline's own spread.
+- With the NACK look on the grid the wakes fall by about a quarter and the
+  context switches by about a fifth; with the poll deadline as well, wakes by
+  about a third.
+- The CPU of the laptop core does not fall, and reads a little higher in the
+  last two rows. On that core a wake costs almost nothing; on the VPS above
+  it is most of the cost. What these changes are worth there has to be
+  measured there.
+- Every run forwarded the same packet rates, decoded all four cameras at
+  15 fps in every browser, lost no packet and dropped nothing in the server.
+
+### The same change on the one-vCPU VPS
+
+The VPS of the December 11–13 sections, at a quiet hour (22:00–23:00 UTC on
+December 13, steal 4% with nobody connected). The last build of the table
+above against the baseline, each as a second copy of the server beside the
+deployed one (0.75-CPU limit, direct UDP, relay off), with the room of the
+deployed one empty. Five browsers on the laptop, 150 seconds a call, the
+builds alternating. As on the days before, the laptop's path lost so much
+that the browsers paused their cameras: the load was audio only, about 255
+packets a second in and 800 out, the same for both builds.
+
+| Build | CPU of the server, by call | Mean | User / system | Server's context switches a second | Host's | Steal |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| baseline | 18.1%, 17.5%, 17.1%, 18.2%, 17.6% | 17.7% | 10.7% / 7.0% | 758 | 2,396 | 12.0% |
+| timers on the grid | 17.4%, 15.5%, 16.7%, 14.7% | 16.1% | 9.8% / 6.3% | 564 | 1,893 | 10.6% |
+
+- About a tenth less CPU (9%), a quarter fewer context switches in the
+  server and a fifth fewer on the host. The context switch counts did not
+  overlap between the builds in any call; the CPU figures nearly do (17.4%
+  against 17.1%), and steal, which the server does not control, was lower in
+  the calls of the new build.
+- Neither build was throttled more than twice in all its calls, and neither
+  expired audio in its queues (one baseline call, 0.05 packets a second).
+- Two calls, one of each build, did not get all five browsers into the room
+  over the laptop's path and are not counted.
+- Not measured: a call with cameras on, and the evening peak, where a wake
+  costs more.
+- Both builds logged the same kinds of warnings, at join (a sender report
+  before the DTLS handshake, an ICE role conflict) and at leave
+  (`media_publication_read_stopped` with EOF, an RTCP stream that could not
+  be opened), none during a call.
