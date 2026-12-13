@@ -13,6 +13,8 @@ import (
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
+
+	"SlowMeet/internal/tickgrid"
 )
 
 const (
@@ -254,7 +256,11 @@ func (g *nackGenerator) loop(writer interceptor.RTCPWriter) {
 	// due and batch hold one look's requests and are reused at every look.
 	var due []*rtcp.TransportLayerNack
 	var batch []rtcp.Packet
-	ticker := time.NewTicker(g.interval)
+	// The ticker is on the process's grid (internal/tickgrid): this
+	// generator looks every interval as before, at the same moments as the
+	// other peers' generators instead of at a phase of its own, so the
+	// server wakes once for all of them.
+	ticker := tickgrid.NewTicker(g.interval)
 	defer ticker.Stop()
 	for {
 		if !g.hasStreams() {
@@ -266,7 +272,7 @@ func (g *nackGenerator) loop(writer interceptor.RTCPWriter) {
 				return
 			case <-g.bound:
 			}
-			ticker.Reset(g.interval)
+			ticker.Start()
 			continue
 		}
 		select {

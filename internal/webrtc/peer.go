@@ -18,6 +18,7 @@ import (
 	pion "github.com/pion/webrtc/v4"
 
 	"SlowMeet/internal/netroute"
+	"SlowMeet/internal/tickgrid"
 )
 
 // MaxNacksPerLostPacket is how often the server asks a publisher again for
@@ -256,16 +257,28 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	registry.Add(nackResponderFactory{loggerFactory: loggerFactory})
 	nacks := newNackGenerator(MaxNacksPerLostPacket)
 	registry.Add(nacks)
+	// The sender reports' ticker is on the process's grid, like the
+	// congestion feedback's below. The receiver reports' cannot be replaced.
 	if err := pion.ConfigureRTCPReportsWithOptions(registry,
 		[]report.ReceiverOption{report.WithReceiverLoggerFactory(loggerFactory)},
-		report.WithSenderLoggerFactory(loggerFactory)); err != nil {
+		report.WithSenderLoggerFactory(loggerFactory),
+		report.SenderTicker(func(interval time.Duration) report.Ticker {
+			return tickgrid.NewTicker(interval)
+		})); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	if err := pion.ConfigureSimulcastExtensionHeaders(mediaEngine); err != nil {
 		return nil, nil, nil, nil, err
 	}
+	// The feedback ticker is on the process's grid: every peer's feedback
+	// still goes out every 100 ms, at the same moments as the other peers'
+	// instead of at a phase of its own, so the server wakes for all of them
+	// at once (internal/tickgrid).
 	if err := pion.ConfigureTWCCSenderWithOptions(mediaEngine, registry,
-		twcc.WithLoggerFactory(loggerFactory)); err != nil {
+		twcc.WithLoggerFactory(loggerFactory),
+		twcc.SendTicker(func(interval time.Duration) twcc.Ticker {
+			return tickgrid.NewTicker(interval)
+		})); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	return mediaEngine, registry, downlink, nacks, nil
