@@ -6340,7 +6340,7 @@ async function startWebRTC() {
     currentSocket.close();
     return;
   }
-  const currentPeer = new RTCPeerConnection({ iceServers: selectedICEServers, iceTransportPolicy: selectedICEPolicy });
+  const currentPeer = new RTCPeerConnection(meetingPeerConfiguration(selectedICEServers, selectedICEPolicy));
   restartRequested = false;
   iceRestartAttempts = 0;
   directDisconnectCounted = false;
@@ -6855,6 +6855,17 @@ function icePolicyForMethod(methodID) {
   return methodID === "direct" ? "all" : iceTransportPolicy;
 }
 
+// The meeting peer's configuration, for its constructor and for every later
+// setConfiguration. The first offer has an audio and a video section; with the
+// default "balanced" policy the browser gathers a second set of candidates for
+// the video section, opening a second connection to every TURN server, and
+// drops it when the SFU's answer bundles the two. "max-bundle" gathers once.
+// setConfiguration refuses a policy other than the one the peer was created
+// with, and an omitted one counts as "balanced", so no call may leave it out.
+function meetingPeerConfiguration(servers, transportPolicy) {
+  return { iceServers: servers, iceTransportPolicy: transportPolicy, bundlePolicy: "max-bundle" };
+}
+
 // Applies the effective connection method to the live peer without rejoining:
 // the signaling socket, room seat, tracks and senders all stay. Plain and
 // rotating variants of one transport share a peer configuration, so that
@@ -6877,7 +6888,7 @@ function switchConnectionMethodInPlace() {
     const servers = filteredICEServers(nextMethod);
     if (methods.requiresConfiguredICEServers(nextMethod) && servers.length === 0) return false;
     try {
-      targetPeer.setConfiguration({ iceServers: servers, iceTransportPolicy: icePolicyForMethod(nextMethod) });
+      targetPeer.setConfiguration(meetingPeerConfiguration(servers, icePolicyForMethod(nextMethod)));
       targetSocket.send(JSON.stringify({ version: 1, type: "ice_restart", reason: "switch" }));
       rotationNarrowedPeer = null;
     } catch (_) {
@@ -7103,7 +7114,7 @@ function narrowRotationServers(targetPeer, relayServerURL) {
     filteredICEServers(appliedConnectionMethod), relayServerURL);
   if (!servers) return;
   try {
-    targetPeer.setConfiguration({ iceServers: servers, iceTransportPolicy: icePolicyForMethod(appliedConnectionMethod) });
+    targetPeer.setConfiguration(meetingPeerConfiguration(servers, icePolicyForMethod(appliedConnectionMethod)));
     rotationNarrowedPeer = targetPeer;
   } catch (_) {
     // The full list keeps working; narrowing is only a saving.
@@ -7114,10 +7125,8 @@ function restoreRotationServers(targetPeer) {
   if (rotationNarrowedPeer !== targetPeer) return;
   rotationNarrowedPeer = null;
   try {
-    targetPeer.setConfiguration({
-      iceServers: filteredICEServers(appliedConnectionMethod),
-      iceTransportPolicy: icePolicyForMethod(appliedConnectionMethod)
-    });
+    targetPeer.setConfiguration(meetingPeerConfiguration(
+      filteredICEServers(appliedConnectionMethod), icePolicyForMethod(appliedConnectionMethod)));
   } catch (_) {
     // The restart still runs on the narrowed list.
   }

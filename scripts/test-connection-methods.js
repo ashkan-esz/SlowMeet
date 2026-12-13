@@ -200,9 +200,22 @@ assert.match(appSource, /if \(!meeting\.hidden\) \{\s*if \(switchConnectionMetho
 assert.match(appSource, /function reconnectWithConnectionMethod\(label\) \{\s*connectionMethodSwitchRequested = true;/,
   "the rejoin path marks the reconnect as a method switch");
 assert.match(switchSource, /if \(nextMethod === appliedConnectionMethod\) return true;/);
-assert.match(switchSource, /if \(!methods\.sharesPeerConfiguration\(appliedConnectionMethod, nextMethod\)\) \{[\s\S]*?targetPeer\.setConfiguration\(\{ iceServers: servers, iceTransportPolicy: icePolicyForMethod\(nextMethod\) \}\);\s*targetSocket\.send\(JSON\.stringify\(\{ version: 1, type: "ice_restart", reason: "switch" \}\)\);/,
+assert.match(switchSource, /if \(!methods\.sharesPeerConfiguration\(appliedConnectionMethod, nextMethod\)\) \{[\s\S]*?targetPeer\.setConfiguration\(meetingPeerConfiguration\(servers, icePolicyForMethod\(nextMethod\)\)\);\s*targetSocket\.send\(JSON\.stringify\(\{ version: 1, type: "ice_restart", reason: "switch" \}\)\);/,
   "a different configuration is applied with setConfiguration and a planned ICE restart");
 assert.doesNotMatch(switchSource, /iceRestartAttempts/, "a planned switch must not consume recovery restart attempts");
+// The meeting peer gathers one set of candidates (bundlePolicy "max-bundle").
+// setConfiguration throws when the policy differs from the constructor's, and
+// the callers swallow that error, so every configuration comes from one place.
+assert.match(appSource, /function meetingPeerConfiguration\(servers, transportPolicy\) \{\s*return \{ iceServers: servers, iceTransportPolicy: transportPolicy, bundlePolicy: "max-bundle" \};\s*\}/,
+  "the meeting peer is configured with max-bundle");
+assert.match(appSource, /const currentPeer = new RTCPeerConnection\(meetingPeerConfiguration\(selectedICEServers, selectedICEPolicy\)\);/,
+  "the meeting peer is created from the shared configuration");
+const peerReconfigurations = appSource.match(/\.setConfiguration\([^\n]*/g) || [];
+assert.equal(peerReconfigurations.length, 3, "every setConfiguration call is covered by this check");
+for (const call of peerReconfigurations) {
+  assert.match(call, /^\.setConfiguration\(meetingPeerConfiguration\(/,
+    `setConfiguration must keep the constructor's bundle policy: ${call}`);
+}
 assert.match(switchSource, /if \(methodSwitchSettled && isPeerConnectionConnected\(targetPeer\)\) return;\s*connectionMethodSwitchRequested = true;[\s\S]*?targetSocket\.close\(\);/,
   "a switch that has not settled and connected in time falls back to the rejoin path");
 assert.match(switchSource, /appliedConnectionMethod = nextMethod;\s*relayRotation\?\.reset\(\);\s*resetPlainRelayProbe\(\);/,

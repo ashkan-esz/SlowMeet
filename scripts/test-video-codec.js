@@ -338,7 +338,7 @@ assert.equal((appSource.match(/device: videoCodecsUsableDevice\(\),/g) || []).le
 assert.match(appSource, /if \(sending\) videoCodecsProven\.add\(sending\);/, "a codec that encoded a frame is never judged broken");
 assert.match(appSource, /const expecting = window\.SlowMeetVideoCodec\.encoderSilenceCounts\(\{[^;]*proven: videoCodecsProven\.has\(videoCodecApplied\)[^;]*lineNegotiated:[^;]*currentDirection/,
   "the page hands the no-encoder decision every fact it depends on");
-assert.match(appSource, /new RTCPeerConnection\(\{ iceServers: selectedICEServers[^\n]*\n(?:[^\n]*\n){0,8}?\s*videoCodecFramesEncoded\.clear\(\);/,
+assert.match(appSource, /new RTCPeerConnection\(meetingPeerConfiguration\(selectedICEServers[^\n]*\n(?:[^\n]*\n){0,8}?\s*videoCodecFramesEncoded\.clear\(\);/,
   "frame counts start over with each connection");
 assert.match(appSource, /stalledFallbackDue\(now - videoCodecStalledSince, codec\)\) return;\s*videoCodecStalledSince = 0;\s*videoCodecsBroken\.add\(codec\);/);
 assert.equal((appSource.match(/simulcastCodecs: videoSimulcastCodecs\(\)/g) || []).length, 2,
