@@ -1248,6 +1248,18 @@ async function createScenarioFixture({
       await page.locator("#join").click();
       await page.locator("#meeting").waitFor({ state: "visible", timeout: 20000 });
       await waitForPeerConnection(page, "connected", 20000);
+      // The first offer has an audio and a video section. Without max-bundle
+      // the browser gathers candidates (and TURN allocations) for both and
+      // drops the second set when the answer bundles them.
+      const gathering = await page.evaluate(() => ({
+        policy: window.__slowMeetTest.peerConnections.at(-1).getConfiguration().bundlePolicy,
+        mids: [...new Set(window.__slowMeetTest.signalingMessages
+          .filter((message) => message.direction === "out" && message.type === "candidate")
+          .map((message) => String(message.sdpMid)))]
+      }));
+      assert.equal(gathering.policy, "max-bundle", `${name} must create the meeting peer with max-bundle`);
+      assert.ok(gathering.mids.length <= 1,
+        `${name} trickled candidates for more than one media section: ${gathering.mids.join(", ")}`);
       joined.add(role);
       const state = await diagnostics(page);
       expectedPeerCounts.set(role, state.peerConnectionCount);

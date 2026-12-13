@@ -22,15 +22,19 @@ import (
 // highest-priority other pair the remote still uses: a check or application
 // data arrived on it within the consent window. It then
 //
-//   - checks the selected pair itself once more, and treats it as dead only
-//     when that check stays unanswered for failoverGrace (a few of its RTTs,
-//     at least one check interval). After a stall of the whole link the
-//     selected pair answers again and stays selected;
-//   - needs the other pair's consent: if it has not answered recently, the
-//     agent nominates it with a USE-CANDIDATE check first and switches on the
-//     response (once the selected pair is dead). A pair checked for a whole
-//     consent window without answering is passed over for one window, so the
-//     next one gets its turn.
+//   - checks the selected pair itself again, failoverSelectedChecks times a
+//     check interval apart, and treats it as dead only when none of them is
+//     answered, the last one for failoverGrace (a few of its RTTs, at least
+//     one check interval). On a link that only loses packets one of them
+//     gets through, and after a stall of the whole link the selected pair
+//     answers again; either way it stays selected;
+//   - needs an answer from the other pair that is newer than the selected
+//     pair's silence: the agent nominates it with a USE-CANDIDATE check and
+//     switches on the response (once the selected pair is dead). Consent
+//     from before does not count, however fresh: a stall of the whole link
+//     that began after it has taken that pair down too. A pair checked for a
+//     whole consent window without answering is passed over for one window,
+//     so the next one gets its turn.
 //
 // Checks for this go out at most once per check interval.
 //
@@ -66,6 +70,7 @@ type controllingFailoverState struct {
 
 	selectedCheck     time.Time // first check on the stale selected pair it has not answered
 	selectedCheckSent time.Time // last such check
+	selectedChecks    int       // such checks sent since selectedCheck
 
 	left            *CandidatePair // pair a failover moved away from
 	failbackCheckAt time.Time
@@ -80,7 +85,17 @@ func (s *controllingFailoverState) resetProbe() {
 	s.probing = nil
 	s.selectedCheck = time.Time{}
 	s.selectedCheckSent = time.Time{}
+	s.selectedChecks = 0
 }
+
+// failoverSelectedChecks is how many checks in a row the stale selected pair
+// must leave unanswered before it counts as dead. One was too few on a link
+// that loses packets at random: two keepalives lost in a row make the pair
+// stale, and one more lost check then moved the selection off a pair that
+// worked. Measured with a fake browser on a link losing 20 % each way, on
+// both paths alike: 2 to 6 selection changes in 5 minutes with one check,
+// none with three.
+const failoverSelectedChecks = 3
 
 func (s *controllingFailoverState) resetFailback() {
 	s.left = nil
@@ -202,12 +217,16 @@ func (s *controllingSelector) maybeFailover() {
 		return
 	}
 
-	s.checkSelected(selected, now)
-	if agent.pairConsentFresh(best, now) {
+	// The other pair must have answered since the selected pair went quiet.
+	// An older answer, however fresh its consent, says nothing about a stall
+	// of the whole link that began after it: the selection moved to a pair
+	// that was just as dead, and back again once the stall was over.
+	if !state.selectedCheck.IsZero() && !best.LastResponseReceivedAt().Before(state.selectedCheck) {
 		s.switchIfSelectedDead(best, selected, now)
 
 		return
 	}
+	s.checkSelected(selected, now)
 	if now.Sub(state.sentAt) < agent.checkInterval {
 		return
 	}
@@ -228,6 +247,7 @@ func (s *controllingSelector) checkSelected(selected *CandidatePair, now time.Ti
 	state := &s.agent.controllingFailover
 	if !state.selectedCheck.IsZero() && !selected.LastResponseReceivedAt().Before(state.selectedCheck) {
 		state.selectedCheck = time.Time{} // answered since: start over
+		state.selectedChecks = 0
 	}
 	if !state.selectedCheck.IsZero() && now.Sub(state.selectedCheckSent) < s.agent.checkInterval {
 		return
@@ -236,26 +256,44 @@ func (s *controllingSelector) checkSelected(selected *CandidatePair, now time.Ti
 		state.selectedCheck = now
 	}
 	state.selectedCheckSent = now
+	state.selectedChecks++
 	s.PingCandidate(selected.Local, selected.Remote)
 }
 
+// selectedDead (agent loop) reports whether the stale selected pair has left
+// failoverSelectedChecks checks in a row unanswered, the last of them for the
+// grace period.
+func (s *controllingSelector) selectedDead(selected *CandidatePair, now time.Time) bool {
+	state := &s.agent.controllingFailover
+
+	return state.selectedChecks >= failoverSelectedChecks &&
+		selected.LastResponseReceivedAt().Before(state.selectedCheck) &&
+		now.Sub(state.selectedCheckSent) >= s.agent.failoverGrace(selected)
+}
+
 // switchIfSelectedDead (agent loop) moves to pair, which has answered, once
-// the selected pair's own check has gone unanswered for the grace period;
-// before that it decides again when the grace period ends.
+// the selected pair counts as dead (selectedDead). Before that it sends the
+// selected pair's next check, if one is due, and decides again when that
+// check is due to be followed by another or, after the last, when its grace
+// period ends. The decision comes before the next check, so a check sent
+// here never puts off a failover that is already due.
 func (s *controllingSelector) switchIfSelectedDead(pair, selected *CandidatePair, now time.Time) {
 	agent := s.agent
 	state := &agent.controllingFailover
-	grace := agent.failoverGrace(selected)
-	if !state.selectedCheck.IsZero() && selected.LastResponseReceivedAt().Before(state.selectedCheck) &&
-		now.Sub(state.selectedCheck) >= grace {
+	if s.selectedDead(selected, now) {
 		s.failoverTo(pair, selected)
 		s.nominatePair(pair) // tell the remote which pair we now use
 
 		return
 	}
-	after := grace + 5*time.Millisecond
-	if !state.selectedCheck.IsZero() {
-		after = state.selectedCheck.Add(grace).Sub(now) + 5*time.Millisecond
+	s.checkSelected(selected, now)
+	wait := agent.checkInterval
+	if state.selectedChecks >= failoverSelectedChecks {
+		wait = agent.failoverGrace(selected)
+	}
+	after := state.selectedCheckSent.Add(wait).Sub(now) + 5*time.Millisecond
+	if after < 5*time.Millisecond {
+		after = 5 * time.Millisecond
 	}
 	state.timerMu.Lock()
 	defer state.timerMu.Unlock()

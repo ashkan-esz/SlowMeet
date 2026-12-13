@@ -102,9 +102,10 @@ const (
 	// the ICE agent counts after de-duplication too
 	// (third_party/pion-ice remote_candidate_budget.go), so the two budgets
 	// agree. A browser trickles about 10 to 30 per ICE generation even when
-	// multi-homed, dual-stack and with three TURN transports, and the
-	// unbundled first offer of the default "balanced" bundle policy can
-	// double that; the bound is the agent's own 100.
+	// multi-homed, dual-stack and with three TURN transports. The page asks
+	// for the "max-bundle" policy; a client on the default "balanced" one
+	// gathers for the audio and the video section of its first offer and
+	// can double that. The bound is the agent's own 100.
 	maxRemoteCandidatesPerGeneration = 100
 
 	// Failed meeting-password attempts are throttled per client IP to slow
