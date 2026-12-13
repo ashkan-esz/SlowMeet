@@ -273,3 +273,28 @@ steal time, is the provider's.
   of time spent polling with nobody in the room depends on what else the
   host carries: three later samples read 11%, 13% and 17% while another
   service on the VPS was passing about 300 packets a second each way.
+
+### The same VPS at its evening peak (December 13, 2026)
+
+With the raw system calls deployed, halt-poll at 1 ms and the 0.75-CPU
+limit. The laptop's path to the VPS lost a fifth of its packets while a call
+ran (a ping during the call lost 10 of 50, none before it; the VPS's own
+queues and sockets dropped nothing), so the browsers paused their cameras
+again and the load was audio only, about 260 packets a second in and 770
+out. Four alternating 150-second calls:
+
+| Idle driver | Container CPU | Host steal | Throttled periods | Audio expired in the server's queue |
+| --- | ---: | ---: | ---: | ---: |
+| halt-poll, 1 ms | 35.6%, 31.0% | 45.0%, 39.7% | 37, 26 | 0.9, 0.3 a second |
+| none | 34.3%, 31.0% | 40.0%, 33.1% | 28, 27 | 0.4, 0.5 a second |
+
+- At the peak halt-poll changes nothing that can be measured: the gain of a
+  third seen two nights earlier was at a quiet hour, when the host's steal
+  time was 5–6% without it. With the host this busy the steal time is, if
+  anything, a little higher with it.
+- The hour matters more than any setting: this audio-only load took 11.6% of
+  the vCPU at the quiet hour and 31–36% at the peak, with 33–47% steal.
+- The server itself dropped audio in every run: packets that waited more
+  than 80 ms in a listener's queue because the process did not run for that
+  long. A five-minute call before these four expired 483 packets in two
+  minutes while the container was throttled 41 times.
