@@ -56,6 +56,8 @@ const screenBitrateCapSelect = document.querySelector("#screen-bitrate-cap");
 const receiveQualitySelect = document.querySelector("#receive-quality");
 const receiveQualityRow = document.querySelector("#receive-quality-row");
 const receiveQualityHelp = document.querySelector("#receive-quality-help");
+// The row's card and heading: with the row hidden the card would be empty.
+const receiveQualityGroup = document.querySelector("#receive-quality-group");
 const settingsMic = document.querySelector("#settings-mic");
 const settingsCamera = document.querySelector("#settings-camera");
 const settingsSpeaker = document.querySelector("#settings-speaker");
@@ -1338,9 +1340,9 @@ function positionParticipantMenu() {
   const triggerTop = triggerBounds.top - stageBounds.top;
   let left = triggerLeft + triggerBounds.width - menuWidth;
   let top = triggerTop + triggerBounds.height + 6;
-  if (top + menuHeight > stageBounds.height - padding) {
-    top = triggerTop - menuHeight - 6;
-  }
+  const above = top + menuHeight > stageBounds.height - padding;
+  if (above) top = triggerTop - menuHeight - 6;
+  participantMenu.dataset.placement = above ? "above" : "below";
   left = Math.max(padding, Math.min(left, stageBounds.width - menuWidth - padding));
   top = Math.max(padding, Math.min(top, stageBounds.height - menuHeight - padding));
   participantMenu.style.insetInlineStart = `${left}px`;
@@ -1440,6 +1442,8 @@ function openParticipantMenu(participantID, trigger) {
   participantMenuSelfView.textContent = selfViewVisible ? "Hide self-view" : "Show self-view";
   participantMenu.hidden = false;
   trigger.setAttribute("aria-expanded", "true");
+  // Place it before the first paint so it never shows at the last tile's spot.
+  positionParticipantMenu();
   requestAnimationFrame(() => {
     positionParticipantMenu();
     const firstItem = [...participantMenu.querySelectorAll('[role="menuitem"]')]
@@ -2145,8 +2149,56 @@ function closeOpenPanel(restoreFocus = true) {
 function autoGrowChat() {
   if (!chatInput) return;
   chatInput.style.height = "auto";
-  chatInput.style.height = `${Math.min(chatInput.scrollHeight, 96)}px`;
+  // The field is border-box and scrollHeight leaves the border out. Without it
+  // the field came out a border short of its text, and the scrollbar that
+  // appeared for those two pixels covered the field's right edge.
+  const border = chatInput.offsetHeight - chatInput.clientHeight;
+  chatInput.style.height = `${Math.min(chatInput.scrollHeight + border, 96)}px`;
 }
+
+// Phones leave the layout at full height when the on-screen keyboard opens and
+// pan the page until the focused field shows. That pushed the chat header off
+// screen and left the messages scrolling with the page. While the keyboard is
+// up, style.css fits the open chat to the visible strip instead
+// (.keyboard-open, keyboard-inset.js). The visual viewport only reports
+// changes, so nothing here runs while the keyboard is still.
+let keyboardFrame = 0;
+let keyboardApplied = "";
+
+function syncKeyboardViewport() {
+  keyboardFrame = 0;
+  const viewport = window.visualViewport;
+  if (!viewport || typeof keyboardViewport !== "function") return;
+  const visible = keyboardViewport({
+    layoutHeight: document.documentElement.clientHeight,
+    viewportHeight: viewport.height,
+    offsetTop: viewport.offsetTop,
+    scale: viewport.scale,
+  });
+  const applied = visible.open ? `${visible.top}:${visible.height}` : "";
+  if (applied === keyboardApplied) return;
+  keyboardApplied = applied;
+  meeting.classList.toggle("keyboard-open", visible.open);
+  if (visible.open) {
+    meeting.style.setProperty("--keyboard-top", `${visible.top}px`);
+    meeting.style.setProperty("--keyboard-height", `${visible.height}px`);
+  } else {
+    meeting.style.removeProperty("--keyboard-top");
+    meeting.style.removeProperty("--keyboard-height");
+  }
+  // The message list just changed height; a reader at the newest message
+  // stays there.
+  if (chatPinnedToBottom && chatMessages && chatRail && !chatRail.hidden) {
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
+}
+
+function scheduleKeyboardViewport() {
+  if (!keyboardFrame) keyboardFrame = requestAnimationFrame(syncKeyboardViewport);
+}
+
+window.visualViewport?.addEventListener("resize", scheduleKeyboardViewport);
+window.visualViewport?.addEventListener("scroll", scheduleKeyboardViewport);
 
 chatToggle?.addEventListener("click", () => setOpenPanel("chat", chatToggle));
 closeChat?.addEventListener("click", () => closeOpenPanel());
@@ -3283,6 +3335,7 @@ async function refreshICEConfig(sessionToken) {
       simulcastEnabled = config.simulcast_enabled === true;
       if (receiveQualityRow) receiveQualityRow.hidden = !simulcastEnabled;
       if (receiveQualityHelp) receiveQualityHelp.hidden = !simulcastEnabled;
+      if (receiveQualityGroup) receiveQualityGroup.hidden = !simulcastEnabled;
       opusDTXServerDefault = typeof config.opus_dtx_enabled === "boolean" ? config.opus_dtx_enabled : null;
       refreshOpusDTXSwitch();
       updateVideoCodecChoice(true);
