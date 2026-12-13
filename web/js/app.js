@@ -1636,6 +1636,10 @@ function openParticipantMenu(participantID, trigger) {
     !element.item.classList.contains("is-stage-focused");
   participantMenuStageFocus.textContent = stageFocusParticipantID === participantID
     ? "Exit expanded view" : "Expand tile";
+  // data-state picks the icon of an item whose action flips (style.css).
+  participantMenuStageFocus.dataset.state = stageFocusParticipantID === participantID ? "on" : "off";
+  participantMenuPin.dataset.state = pinnedParticipantIDs.includes(participantID) ? "on" : "off";
+  participantMenuHideTile.dataset.state = hiddenParticipantIDs.has(participantID) ? "on" : "off";
   // The self-view is never expanded (setStageFocusParticipant).
   participantMenuStageFocus.hidden = isSelf;
   if (isSelf) {

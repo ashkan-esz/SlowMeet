@@ -1092,10 +1092,35 @@ html:has(.meeting-shell:not([hidden])) #root {
   background: var(--lm-surface-3);
   border-color: var(--lm-border);
 }
-/* The self-view's own menu (app.js openParticipantMenu sets data-variant): a
-   small control panel instead of a plain list. Two actions with icons, then
-   the size as a segmented control whose cells draw the tile at each size. */
-/* Compact: as wide as its longest label, short rows, at every screen size. */
+/* Every tile menu item leads with an icon for its action (drawn with a mask,
+   so it takes the item's colour). app.js openParticipantMenu marks the items
+   whose action flips with data-state. */
+.participant-menu > button::before {
+  content: "";
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin-inline-end: 10px;
+  background: currentColor;
+  opacity: .8;
+  -webkit-mask: var(--menu-icon) center / contain no-repeat;
+  mask: var(--menu-icon) center / contain no-repeat;
+}
+.participant-menu > [data-action="pin"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3h6v5l3 4v2H6v-2l3-4z'/%3E%3Cpath d='M12 14v7'/%3E%3C/svg%3E"); }
+.participant-menu > [data-action="pin"][data-state="on"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3h6v5l3 4v2H6v-2l3-4z'/%3E%3Cpath d='M12 14v7'/%3E%3Cpath d='M3 3l18 18'/%3E%3C/svg%3E"); }
+.participant-menu > [data-action="stage-focus"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 3h6v6'/%3E%3Cpath d='M9 21H3v-6'/%3E%3Cpath d='M21 3l-7 7'/%3E%3Cpath d='M3 21l7-7'/%3E%3C/svg%3E"); }
+.participant-menu > [data-action="stage-focus"][data-state="on"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 14h6v6'/%3E%3Cpath d='M20 10h-6V4'/%3E%3Cpath d='M14 10l7-7'/%3E%3Cpath d='M3 21l7-7'/%3E%3C/svg%3E"); }
+.participant-menu > [data-action="hide-tile"],
+.participant-menu > [data-action="self-view"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3l18 18'/%3E%3Cpath d='M10.5 6.2A9.6 9.6 0 0 1 12 6c5 0 8.5 4 9.5 6a13 13 0 0 1-2.6 3.4'/%3E%3Cpath d='M6.6 7.5A13 13 0 0 0 2.5 12c1 2 4.5 6 9.5 6a9.7 9.7 0 0 0 4.1-.9'/%3E%3Cpath d='M9.9 9.9a3 3 0 0 0 4.2 4.2'/%3E%3C/svg%3E"); }
+.participant-menu > [data-action="hide-tile"][data-state="on"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12C3.5 10 7 6 12 6s8.5 4 9.5 6c-1 2-4.5 6-9.5 6s-8.5-4-9.5-6z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
+@media (forced-colors: active) {
+  .participant-menu > button::before { background: ButtonText; forced-color-adjust: none; }
+}
+
+/* The self-view's own menu (data-variant="self-view"): a compact control
+   panel, as wide as its longest label with short rows at every screen size:
+   two actions, then the size as a segmented control whose cells draw the
+   tile at each size. */
 .participant-menu[data-variant="self-view"] {
   gap: 1px;
   min-width: 156px;
@@ -1105,24 +1130,7 @@ html:has(.meeting-shell:not([hidden])) #root {
   min-height: 34px;
   padding-inline: 8px;
 }
-.participant-menu[data-variant="self-view"] > button::before {
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
-  margin-inline-end: 8px;
-  background: currentColor;
-  opacity: .8;
-  -webkit-mask: var(--menu-icon) center / contain no-repeat;
-  mask: var(--menu-icon) center / contain no-repeat;
-}
-.participant-menu[data-variant="self-view"] > [data-action="pin"]::before {
-  content: "";
-  --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3h6v5l3 4v2H6v-2l3-4z'/%3E%3Cpath d='M12 14v7'/%3E%3C/svg%3E");
-}
-.participant-menu[data-variant="self-view"] > [data-action="self-view"]::before {
-  content: "";
-  --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3l18 18'/%3E%3Cpath d='M10.5 6.2A9.6 9.6 0 0 1 12 6c5 0 8.5 4 9.5 6a13 13 0 0 1-2.6 3.4'/%3E%3Cpath d='M6.6 7.5A13 13 0 0 0 2.5 12c1 2 4.5 6 9.5 6a9.7 9.7 0 0 0 4.1-.9'/%3E%3Cpath d='M9.9 9.9a3 3 0 0 0 4.2 4.2'/%3E%3C/svg%3E");
-}
+.participant-menu[data-variant="self-view"] > button::before { margin-inline-end: 8px; }
 /* No label: the group's accessible name says what the three cells are, and
    the track takes the whole row, edge to edge with the rows above. */
 .participant-menu__sizes {
@@ -1189,7 +1197,6 @@ html:has(.meeting-shell:not([hidden])) #root {
   background: var(--lm-accent);
 }
 @media (forced-colors: active) {
-  .participant-menu[data-variant="self-view"] > button::before { background: ButtonText; forced-color-adjust: none; }
   .participant-menu .participant-menu__sizes button[aria-checked="true"] {
     /* none: otherwise the browser paints a backplate behind the letter. */
     forced-color-adjust: none;
@@ -5975,8 +5982,9 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 /* The camera switch sits above the full-tile menu target (z-index 5). */
 #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-flip-camera {
   z-index: 6;
-  inset-block-end: 4px;
-  inset-inline-end: 4px;
+  /* 8px in, like the mic and raised-hand badges. */
+  inset-block-end: 8px;
+  inset-inline-end: 8px;
   width: 28px;
   height: 28px;
   min-width: 28px;

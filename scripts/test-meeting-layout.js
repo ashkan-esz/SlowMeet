@@ -1216,8 +1216,14 @@ if (!appSource.includes('participantMenu.dataset.variant = isSelf ? "self-view" 
     !appSource.includes("participantMenuSizeGroup?.contains(document.activeElement)")) {
   throw new Error("the self-view's menu should name the self-view, mark the chosen size, and open beside the tile when there is no room above or below");
 }
-if (!/\.participant-menu\[data-variant="self-view"\] > \[data-action="pin"\]::before \{\s*content: "";\s*--menu-icon: url\(/.test(styleSource) ||
-    !/\.participant-menu\[data-variant="self-view"\] > \[data-action="self-view"\]::before \{\s*content: "";\s*--menu-icon: url\(/.test(styleSource) ||
+if (!/\.participant-menu > button::before \{\s*content: "";[^}]*-webkit-mask: var\(--menu-icon\)[^}]*\bmask: var\(--menu-icon\)/.test(styleSource) ||
+    ['pin"]', 'pin"][data-state="on"]', 'stage-focus"]', 'stage-focus"][data-state="on"]', 'hide-tile"][data-state="on"]']
+      .some((item) => !styleSource.includes(`.participant-menu > [data-action="${item} { --menu-icon: url(`)) ||
+    !styleSource.includes('.participant-menu > [data-action="hide-tile"],\n.participant-menu > [data-action="self-view"] { --menu-icon: url(') ||
+    !appSource.includes('participantMenuStageFocus.dataset.state = stageFocusParticipantID === participantID ? "on" : "off";') ||
+    !appSource.includes('participantMenuPin.dataset.state = pinnedParticipantIDs.includes(participantID) ? "on" : "off";') ||
+    !appSource.includes('participantMenuHideTile.dataset.state = hiddenParticipantIDs.has(participantID) ? "on" : "off";') ||
+    !/self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \.participant-flip-camera \{\s*z-index: 6;\s*\/\*[^*]*\*\/\s*inset-block-end: 8px;\s*inset-inline-end: 8px;/.test(styleSource) ||
     /<span[^>]*>Size<\/span>/.test(selfMenuSource) ||
     !/<div id="participant-menu-sizes"[^>]*aria-label="Self-view size"/.test(selfMenuSource) ||
     !/\.participant-menu__size-track \{[^}]*grid-template-columns: repeat\(3, minmax\(40px, 1fr\)\);/.test(styleSource) ||
@@ -1229,6 +1235,6 @@ if (!/\.participant-menu\[data-variant="self-view"\] > \[data-action="pin"\]::be
     !/\.participant-menu \.participant-menu__sizes button:focus-visible \{[^}]*outline: 2px solid/.test(styleSource) ||
     !/@media \(forced-colors: active\) \{[^@]*\.participant-menu \.participant-menu__sizes button\[aria-checked="true"\] \{[^}]*background: Highlight;/.test(styleSource) ||
     !/max-height: max\(44px, calc\(100% - 2 \* var\(--self-float-inset\) - var\(--self-float-reserve-top\) - var\(--self-float-reserve-bottom\)\)\);/.test(styleSource)) {
-  throw new Error("the self-view's menu should draw its two actions with icons and its sizes as a compact segmented control that works in forced colours");
+  throw new Error("every tile menu item should lead with an icon for its action, and the self-view's sizes should be a compact segmented control that works in forced colours");
 }
 console.log("Meeting layout tests passed");
