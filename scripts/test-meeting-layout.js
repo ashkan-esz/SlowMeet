@@ -8,8 +8,16 @@ const {
   reconcileAutomaticParticipantPin,
   visibleParticipantIds,
   shouldFloatSelfView,
-  nextSelfViewCorner,
-  nearestSelfViewCorner,
+  normalizeSelfViewPosition,
+  formatSelfViewPosition,
+  selfViewTravel,
+  selfViewPositionFromRect,
+  moveSelfViewPosition,
+  selfViewSizes,
+  defaultSelfViewSize,
+  normalizeSelfViewSize,
+  nextSelfViewSize,
+  stepSelfViewSize,
   parseDebugMode,
   createPoorConnectionFixture,
   chooseDebugParticipants,
@@ -144,39 +152,71 @@ if (visibleParticipantIds(["local", "p1", "p2"], "local", true, ["p2"]).join(","
   throw new Error("hidden participant tiles should be excluded without changing the remaining order or self-view");
 }
 const floatingSelfState = {
-  compactViewport: true,
   showSelfView: true,
   hasVisibleRemote: true,
   localParticipantId: "local",
   pinnedParticipantIds: ["remote"]
 };
 if (!shouldFloatSelfView(floatingSelfState)) {
-  throw new Error("the self tile should float on a phone-size viewport once a remote tile is visible");
+  throw new Error("the self tile should float once a remote tile is visible");
 }
 if (shouldFloatSelfView() ||
-    shouldFloatSelfView({ ...floatingSelfState, compactViewport: false }) ||
     shouldFloatSelfView({ ...floatingSelfState, hasVisibleRemote: false }) ||
     shouldFloatSelfView({ ...floatingSelfState, showSelfView: false }) ||
     shouldFloatSelfView({ ...floatingSelfState, localParticipantId: undefined })) {
-  throw new Error("the self tile should stay a full tile on a desktop, alone, hidden, or before the local participant is known");
+  throw new Error("the self tile should stay a full tile alone, hidden, or before the local participant is known");
 }
 if (shouldFloatSelfView({ ...floatingSelfState, pinnedParticipantIds: ["remote", "local"] })) {
   throw new Error("a self tile the user pinned should stay a full tile");
 }
-const selfViewCorners = ["bottom-right"];
-while (selfViewCorners.length < 5) selfViewCorners.push(nextSelfViewCorner(selfViewCorners.at(-1)));
-if (selfViewCorners.join(",") !== "bottom-right,bottom-left,top-left,top-right,bottom-right" ||
-    nextSelfViewCorner(undefined) !== "bottom-right" || nextSelfViewCorner("nowhere") !== "bottom-right") {
-  throw new Error("moving the self-view should step through all four corners and start from bottom right");
+// The floating self-view's place: fractions of the room it has to move in.
+const samePosition = (position, x, y) => position.x === x && position.y === y;
+if (!samePosition(normalizeSelfViewPosition(undefined), 1, 1) ||
+    !samePosition(normalizeSelfViewPosition("nowhere"), 1, 1) ||
+    !samePosition(normalizeSelfViewPosition(","), 1, 1) ||
+    !samePosition(normalizeSelfViewPosition("0.25,0.8"), 0.25, 0.8) ||
+    !samePosition(normalizeSelfViewPosition({ x: -3, y: 7 }), 0, 1) ||
+    !samePosition(normalizeSelfViewPosition({ x: 0.33333, y: "x" }), 0.3333, 1) ||
+    ["constructor", "toString", "__proto__", "hasOwnProperty"].some((name) => !samePosition(normalizeSelfViewPosition(name), 1, 1)) ||
+    !samePosition(normalizeSelfViewPosition("top-left"), 0, 0) ||
+    !samePosition(normalizeSelfViewPosition("bottom-left"), 0, 1) ||
+    formatSelfViewPosition({ x: 0.33333, y: 2 }) !== "0.3333,1") {
+  throw new Error("a self-view position should be two clamped fractions, default bottom right, and read the corner names stored before");
 }
-const dragStage = { width: 360, height: 700 };
-if (nearestSelfViewCorner({ ...dragStage, x: 60, y: 80 }) !== "top-left" ||
-    nearestSelfViewCorner({ ...dragStage, x: 300, y: 80 }) !== "top-right" ||
-    nearestSelfViewCorner({ ...dragStage, x: 60, y: 620 }) !== "bottom-left" ||
-    nearestSelfViewCorner({ ...dragStage, x: 300, y: 620 }) !== "bottom-right" ||
-    nearestSelfViewCorner({ ...dragStage, x: 180, y: 350 }) !== "bottom-right" ||
-    nearestSelfViewCorner() !== "bottom-right") {
-  throw new Error("a dragged self-view should settle in the corner nearest its centre, bottom right when in doubt");
+const dragStage = { left: 10, top: 60, width: 1244, height: 640 };
+const dragMargins = { inset: 16, reserveTop: 50, reserveBottom: 0 };
+const dragTravel = selfViewTravel({ width: 224, height: 126 }, dragStage, dragMargins);
+if (dragTravel.left !== 26 || dragTravel.top !== 126 || dragTravel.width !== 988 || dragTravel.height !== 432 ||
+    selfViewTravel({ width: 400, height: 900 }, { left: 0, top: 0, width: 300, height: 500 }, { inset: 10 }).width !== 0 ||
+    selfViewTravel({ width: 400, height: 900 }, { left: 0, top: 0, width: 300, height: 500 }, { inset: 10 }).height !== 0) {
+  throw new Error("the room the self-view moves in is the stage less its margin and the bands kept clear, never negative");
+}
+if (!samePosition(selfViewPositionFromRect({ left: 26, top: 126, width: 224, height: 126 }, dragStage, dragMargins), 0, 0) ||
+    !samePosition(selfViewPositionFromRect({ left: 1014, top: 558, width: 224, height: 126 }, dragStage, dragMargins), 1, 1) ||
+    !samePosition(selfViewPositionFromRect({ left: 520, top: 342, width: 224, height: 126 }, dragStage, dragMargins), 0.5, 0.5) ||
+    !samePosition(selfViewPositionFromRect({ left: -500, top: 5000, width: 224, height: 126 }, dragStage, dragMargins), 0, 1) ||
+    !samePosition(selfViewPositionFromRect({ left: 0, top: 0, width: 400, height: 900 }, { left: 0, top: 0, width: 300, height: 500 }), 1, 1)) {
+  throw new Error("a dropped self-view should stay where it was dropped, inside the room it has");
+}
+// An axis with no room keeps the place the tile had there.
+if (!samePosition(selfViewPositionFromRect({ left: 160, top: 10, width: 227, height: 151 }, { left: 0, top: 0, width: 620, height: 164 }, { inset: 10 }, { x: 0.2, y: 0 }), 0.4021, 0) ||
+    !samePosition(selfViewPositionFromRect({ left: 10, top: 80, width: 640, height: 100 }, { left: 0, top: 0, width: 620, height: 400 }, { inset: 10 }, "0.7,0.3"), 0.7, 0.25)) {
+  throw new Error("a drag along the one axis that has room must not move the self-view on the other");
+}
+if (!samePosition(moveSelfViewPosition({ x: 1, y: 1 }, "ArrowLeft"), 0.9, 1) ||
+    !samePosition(moveSelfViewPosition({ x: 0.5, y: 0.5 }, "ArrowUp"), 0.5, 0.4) ||
+    !samePosition(moveSelfViewPosition("0,0", "ArrowUp"), 0, 0) ||
+    !samePosition(moveSelfViewPosition({ x: 0.95, y: 0.95 }, "ArrowRight"), 1, 0.95) ||
+    !samePosition(moveSelfViewPosition({ x: 0.5, y: 0.95 }, "ArrowDown"), 0.5, 1) ||
+    moveSelfViewPosition({ x: 0.5, y: 0.5 }, "Enter") !== undefined) {
+  throw new Error("arrow keys should nudge the self-view a step and stop at the edges");
+}
+if (selfViewSizes.join(",") !== "small,medium,large" || defaultSelfViewSize !== "medium" ||
+    normalizeSelfViewSize("huge") !== "medium" || normalizeSelfViewSize(undefined) !== "medium" ||
+    normalizeSelfViewSize("large") !== "large" || normalizeSelfViewSize("small") !== "small" ||
+    [nextSelfViewSize("small"), nextSelfViewSize("medium"), nextSelfViewSize("large"), nextSelfViewSize(undefined)].join(",") !== "medium,large,small,large" ||
+    [stepSelfViewSize("small", 1), stepSelfViewSize("large", 1), stepSelfViewSize("small", -1), stepSelfViewSize("medium", -1)].join(",") !== "medium,large,small,small") {
+  throw new Error("the self-view has three sizes, medium by default: a double tap wraps round them, plus and minus stop at the ends");
 }
 const five =chooseParticipantLayout({ width: 1200, height: 620, count: 5 });
 if (five.columns !== 3 || five.rows !== 2 || five.rowCounts.join(",") !== "3,2") {
@@ -574,6 +614,10 @@ const compactRows = styleSource.lastIndexOf("@media (min-width: 701px) and (max-
 if (dockRows < 0 || compactRows < dockRows) {
   throw new Error("landscape phones must get the compact header and bar rows");
 }
+if (!/@media \(min-width: 701px\) \{[^@]*\.meeting-shell \{ grid-template-rows: 48px minmax\(0, 1fr\) 76px; \}\n\}/.test(styleSource) ||
+    !styleSource.includes("@media (min-width: 901px) {\n  .meeting-header { min-height: 48px; }\n}")) {
+  throw new Error("the desktop header must be as tall as its 48px row");
+}
 if (!styleSource.includes("@media (min-width: 701px) and (max-width: 900px) and (max-height: 520px) and (orientation: landscape) {\n  .chat-rail { inset-block-start: 48px; inset-block-end: 64px; }")) {
   throw new Error("the chat overlay must match the compact landscape rows");
 }
@@ -658,34 +702,39 @@ if (!/\.participant-tile\.is-speaking\.is-poor-connection::after \{\s*border-col
   throw new Error("a poor connection must not hide the speaking frame");
 }
 if (!styleSource.includes("#meeting-layout-host .participant-tile.has-raised-hand > .participant-reaction { inset-inline-start: 64px; }") ||
-    !styleSource.includes("#meeting-layout-host > #self-float-layer > .participant-tile.has-raised-hand:not(.is-stage-focused) > .participant-reaction { inset-inline-start: 34px; }")) {
+    !styleSource.includes("#meeting-layout-host > #self-float-layer > .participant-tile.has-raised-hand:not(.is-stage-focused) > .participant-reaction { inset-inline-start: 38px; }") ||
+    !/self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \.participant-hand-indicator \{\s*inset-block-start: 8px;\s*inset-inline-start: 8px;/.test(styleSource)) {
   throw new Error("a reaction badge must sit beside a raised hand, not over it");
 }
 const coarseTileStyles = styleSource.match(/@media \(hover: none\), \(pointer: coarse\) \{\n  \.participant-menu-trigger \{ opacity: \.88; \}[\s\S]*?\n\}/)?.[0] || "";
 if (!/\.participant-menu-trigger:not\(\[aria-expanded="true"\]\):not\(:focus-visible\) \{\s*background: radial-gradient\(/.test(coarseTileStyles) ||
-    !/\.participant-quality \{ inset-block-start: 54px;/.test(coarseTileStyles)) {
+    !/\.participant-menu-trigger \{ inset-block-start: 4px; inset-inline-end: 4px; \}/.test(coarseTileStyles) ||
+    !/\.participant-quality \{ inset-block-start: 50px; inset-inline-end: 22px; \}/.test(coarseTileStyles)) {
   throw new Error("the touch tile menu must not cover the quality dot or most of a small tile");
 }
 
-// Phone-size floating self-view.
+// Floating self-view, at every window size.
 const pinnedLayoutIndex = indexSource.indexOf('id="pinned-layout"');
 const selfFloatLayerIndex = indexSource.indexOf('<ul id="self-float-layer" class="self-float-layer"');
 if (pinnedLayoutIndex < 0 || selfFloatLayerIndex < pinnedLayoutIndex ||
     indexSource.indexOf('id="layout-parking"') < selfFloatLayerIndex) {
   throw new Error("the self-view float layer should sit inside the layout host, after the pinned layout");
 }
-if (!appSource.includes('window.matchMedia("(max-width: 720px), (max-height: 520px) and (orientation: landscape)")') ||
+if (appSource.includes("selfFloatQuery") || appSource.includes("compactViewport") ||
     !appSource.includes("updateSelfViewFloat(remoteEntries.length > 0)") ||
     !appSource.includes("String(visibleCount - (selfFloats ? 1 : 0))") ||
     !appSource.includes("append(selfFloatLayer, floatingSelf);") ||
     !appSource.includes('active && !focused && !floatingSelf') ||
     appSource.split("selfFloatLayer?.replaceChildren();").length !== 3) {
-  throw new Error("the floating self-view should be decided with the roster, kept out of the tile counts, and cleared on reset and leave");
+  throw new Error("the floating self-view should be decided with the roster at every window size, kept out of the tile counts, and cleared on reset and leave");
 }
 const selfFloatSource = appSource.slice(
   appSource.indexOf("function updateSelfViewFloat("),
-  appSource.indexOf("\nselfFloatQuery?.addEventListener")
+  appSource.indexOf("\n// On phones the primary group holds only mic and camera")
 );
+if (!selfFloatSource.startsWith("function updateSelfViewFloat(") || selfFloatSource.length > 2500) {
+  throw new Error("updateSelfViewFloat should sit just before the phone toolbar grouping code");
+}
 const selfFloatClasses = new Set();
 const selfFloatAttributes = new Set();
 const selfFloatMicrotasks = [];
@@ -700,7 +749,6 @@ const selfFloatSandbox = {
   localParticipantID: "local",
   stageFocusParticipantID: undefined,
   selfFloatLayer: {},
-  selfFloatQuery: { matches: true },
   selfViewVisible: true,
   pinnedParticipantIDs: [],
   selfViewFloats: false,
@@ -718,17 +766,16 @@ require("node:vm").runInNewContext(`${selfFloatSource}\nthis.updateSelfViewFloat
 if (selfFloatSandbox.updateSelfViewFloat(true) !== true || !selfFloatClasses.has("is-floating-self") ||
     !selfFloatAttributes.has("aria-keyshortcuts") ||
     selfFloatSandbox.meetingLayoutHost.dataset.selfFloat !== "true" || selfFloatMicrotasks.length !== 1) {
-  throw new Error("a phone-size viewport with a remote should float the self tile and queue one layout render");
+  throw new Error("a remote on the stage should float the self tile and queue one layout render");
 }
 selfFloatMicrotasks.shift()();
 if (selfFloatSandbox.renders !== 1 || selfFloatSandbox.updateSelfViewFloat(true) !== true || selfFloatMicrotasks.length !== 0) {
   throw new Error("an unchanged floating state must not queue another layout render");
 }
-selfFloatSandbox.selfFloatQuery.matches = false;
-if (selfFloatSandbox.updateSelfViewFloat(true) !== false || selfFloatClasses.has("is-floating-self") ||
+if (selfFloatSandbox.updateSelfViewFloat(false) !== false || selfFloatClasses.has("is-floating-self") ||
     selfFloatAttributes.has("aria-keyshortcuts") ||
     selfFloatSandbox.meetingLayoutHost.dataset.selfFloat !== "false" || selfFloatMicrotasks.length !== 1) {
-  throw new Error("leaving the phone-size viewport should return the self tile to the layout");
+  throw new Error("the last remote leaving should return the self tile to the layout");
 }
 // A render that already followed the change makes the queued one a no-op.
 selfFloatSandbox.renderMeetingLayout();
@@ -736,7 +783,6 @@ selfFloatMicrotasks.shift()();
 if (selfFloatSandbox.renders !== 2) {
   throw new Error("the queued layout render should be skipped once a render has run");
 }
-selfFloatSandbox.selfFloatQuery.matches = true;
 selfFloatSandbox.participantElements.clear();
 if (selfFloatSandbox.updateSelfViewFloat(true) !== false) {
   throw new Error("without a local tile nothing floats");
@@ -748,6 +794,21 @@ if (selfFloatSelectors.length < 20 ||
 }
 if (!/#meeting-layout-host > #self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \{[^}]*position: absolute;[^}]*z-index: 5;/.test(styleSource) ||
     !styleSource.includes(".self-float-layer { display: contents; list-style: none; }") ||
+    !/#self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \{[^}]*--self-float-base: 84px;\s*--self-float-ratio: 1\.5;\s*--self-float-scale: 1\.4;\s*--self-float-short: calc\(var\(--self-float-base\) \* var\(--self-float-scale\)\);\s*--self-float-long: calc\(var\(--self-float-short\) \* var\(--self-float-ratio\)\);/.test(styleSource) ||
+    !styleSource.includes('#meeting-layout-host > #self-float-layer > .participant-tile[data-self-size="small"]:not(.is-stage-focused) { --self-float-scale: 1; }') ||
+    !styleSource.includes('#meeting-layout-host > #self-float-layer > .participant-tile[data-self-size="large"]:not(.is-stage-focused) { --self-float-scale: 1.8; }') ||
+    !/@media \(min-width: 721px\) and \(min-height: 521px\) \{\s*#meeting-layout-host > #self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \{\s*--self-float-base: clamp\(96px, min\(11cqw, \.27 \* var\(--self-float-cell, 100cqw\), \(100vh - 160px\) \* \.26\), 140px\);\s*--self-float-ratio: calc\(16 \/ 9\);\s*--self-float-inset: 16px;/.test(styleSource) ||
+    // Place: two fractions, turned into offsets inside the margin and the reserved bands. The margin and the bands
+    // must stay plain pixel lengths, because app.js selfViewMargins reads them with parseFloat.
+    !styleSource.includes("left: calc(var(--self-float-inset) + max(0px, 100% - var(--self-float-width) - 2 * var(--self-float-inset)) * var(--self-float-x, 1));") ||
+    !styleSource.includes("top: calc(var(--self-float-inset) + var(--self-float-reserve-top) + max(0px, 100% - var(--self-float-height) - 2 * var(--self-float-inset) - var(--self-float-reserve-top) - var(--self-float-reserve-bottom)) * var(--self-float-y, 1));") ||
+    (styleSource.match(/--self-float-(?:inset|reserve-top|reserve-bottom): [^;]*;/g) || []).some((declaration) => !/: \d+px;$/.test(declaration)) ||
+    (styleSource.match(/--self-float-(?:inset|reserve-top|reserve-bottom): [^;]*;/g) || []).length < 6 ||
+    !styleSource.includes(".meeting-layout-host { container-type: inline-size;") ||
+    !/@media \(min-width: 721px\) and \(min-height: 521px\) and \(hover: hover\) and \(pointer: fine\) \{\s*#meeting-layout-host > #self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \{\s*--self-float-width: var\(--self-float-long\);\s*--self-float-height: var\(--self-float-short\);/.test(styleSource) ||
+    !/\.participant-reaction-bubble \{\s*inset-inline-start: calc\(50% \+ var\(--reaction-bubble-offset-x, 0px\)\);/.test(styleSource) ||
+    !/#meeting-layout-host\[data-stage-focus="true"\] > #self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \{\s*--self-float-reserve-top: 50px;/.test(styleSource) ||
+    styleSource.includes("data-pip-position") ||
     !styleSource.includes('.meeting-layout-host[data-self-float="true"][data-layout-mode="pinned"] > .pinned-layout[data-unpinned-count="0"] > .layout-filmstrip {\n  display: none;') ||
     !styleSource.includes('.meeting-layout-host[data-self-float="true"][data-layout-mode="grid"] > .participant-grid[data-count="1"][data-columns="1"] > .participant-tile {\n  width: 100% !important;\n  height: 100% !important;')) {
   throw new Error("the floating self-view should sit over the stage and leave the whole stage to the other tiles");
@@ -769,7 +830,7 @@ if (selfDragWindowListeners.some(([type, handler]) =>
       selfDragSource.split(`window.addEventListener("${type}", ${handler});`).length !== 2 ||
       selfDragSource.split(`window.removeEventListener("${type}", ${handler});`).length !== 2) ||
     !/selfDragClickGuardUntil = performance\.now\(\) \+ \d+;/.test(selfDragSource) ||
-    !/meetingLayoutHost\.addEventListener\("click", \(event\) => \{\n  if \(event\.detail === 0 \|\| performance\.now\(\) >= selfDragClickGuardUntil\) return;\n[^]*?event\.stopPropagation\(\);\n\}, true\);/.test(selfDragSource) ||
+    !/meetingLayoutHost\.addEventListener\("click", \(event\) => \{\n  if \(event\.detail === 0\) return;\n  const afterDrag = performance\.now\(\) < selfDragClickGuardUntil;\n  selfDragClickGuardUntil = 0;\n[^]*?\n\}, true\);/.test(selfDragSource) ||
     selfDragGuardReset < 0 || selfDragGuardReset > selfDragSource.indexOf('event.target.closest(".participant-flip-camera")') ||
     !selfDragSource.includes('event.pointerType === "mouse" && !(event.buttons & 1)') ||
     /function onSelfDragMove\([^]*?\n\}\n/.exec(selfDragSource)[0].includes("event.preventDefault()") ||
@@ -777,9 +838,403 @@ if (selfDragWindowListeners.some(([type, handler]) =>
     !appSource.includes('if (!floats && typeof endSelfDrag === "function") endSelfDrag(false);') ||
     !selfDragSource.includes('meetingLayoutHost.addEventListener("pointerdown"') ||
     !selfDragSource.includes('event.target.closest(".participant-flip-camera")') ||
-    !selfDragSource.includes("nearestSelfViewCorner({") ||
+    !/selfViewPositionFromRect\(\s*from, meetingLayoutHost\.getBoundingClientRect\(\), drag\.margins, selfViewPositionOf\(item\)\)/.test(selfDragSource) ||
+    !selfDragSource.includes("const travel = selfViewTravel(tile, meetingLayoutHost.getBoundingClientRect(), drag.margins);") ||
     !selfDragSource.includes("reducedMotionQuery?.matches") ||
     !/#meeting-layout-host > #self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \{[^}]*touch-action: none;/.test(styleSource)) {
-  throw new Error("the floating self-view should be draggable to a corner without leaving pointer listeners behind, opening the menu on release, or swallowing the next tap");
+  throw new Error("the floating self-view should be draggable anywhere on the stage without leaving pointer listeners behind, opening the menu on release, or swallowing the next tap");
+}
+// The floating self-view's place, size, drag, taps, menu actions and keys: the
+// real app.js code runs in one sandbox against a fake tile that is laid out
+// the way the stylesheet does it, with a fake clock.
+{
+  const assert = require("node:assert/strict");
+  const sliceApp = (from, to) => {
+    const start = appSource.indexOf(from);
+    const end = appSource.indexOf(to, start);
+    assert.ok(start >= 0 && end > start, `app.js slice not found: ${from}`);
+    return appSource.slice(start, end);
+  };
+  const source = [
+    sliceApp("let selfTap;", "let selfFloatRenderPending"),
+    sliceApp("function markLocalParticipant(", "function closeParticipantMenu("),
+    sliceApp('meetingLayoutHost.addEventListener("keydown", (event) => {', "// Dragging the floating self-view."),
+    sliceApp("const selfDragThreshold = 8;", 'meetingLayoutHost.addEventListener("click", (event) => {\n  const trigger'),
+    sliceApp('participantMenu?.addEventListener("click", (event) => {', 'stageFocusExit?.addEventListener("click"')
+  ].join("\n");
+  const stage = { left: 10, top: 60, width: 1244, height: 640 };
+  const margins = { inset: 16, reserveTop: 50, reserveBottom: 0 };
+  const tileSize = { width: 224, height: 126 };
+  const room = selfViewTravel(tileSize, stage, margins);
+  const classes = new Set(["participant-tile", "is-local", "is-floating-self"]);
+  const styleProps = new Map();
+  const trigger = { isConnected: true, dataset: { participantId: "local" } };
+  const item = {
+    dataset: { participantId: "local" },
+    isConnected: true,
+    tabIndex: -1,
+    classList: { contains: (name) => classes.has(name), add: (name) => classes.add(name), remove: (name) => classes.delete(name), toggle() {} },
+    style: {
+      transform: "",
+      setProperty: (name, value) => styleProps.set(name, value),
+      removeProperty(name) { if (name === "transform") item.style.transform = ""; else styleProps.delete(name); }
+    },
+    querySelector: (selector) => (selector === ".participant-menu-trigger" ? trigger : null),
+    getBoundingClientRect() {
+      const x = Number(styleProps.get("--self-float-x") ?? 1);
+      const y = Number(styleProps.get("--self-float-y") ?? 1);
+      const moved = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(item.style.transform) || [0, 0, 0];
+      return { left: room.left + room.width * x + Number(moved[1]), top: room.top + room.height * y + Number(moved[2]), ...tileSize };
+    }
+  };
+  const store = new Map();
+  const timers = new Map();
+  const hostListeners = {};
+  const documentListeners = {};
+  const windowListeners = new Map();
+  let menuClick;
+  const sandbox = {
+    normalizeSelfViewPosition, formatSelfViewPosition, selfViewTravel, selfViewPositionFromRect, moveSelfViewPosition,
+    normalizeSelfViewSize, nextSelfViewSize, stepSelfViewSize,
+    Math, Number, String, Boolean,
+    now: 1000,
+    nextTimer: 0,
+    opened: 0,
+    closed: 0,
+    selfViewCalls: [],
+    toasts: [],
+    performance: { now: () => sandbox.now },
+    setTimeout(callback, delay) { sandbox.nextTimer += 1; timers.set(sandbox.nextTimer, { callback, at: sandbox.now + delay }); return sandbox.nextTimer; },
+    clearTimeout(id) { timers.delete(id); },
+    participantElements: new Map([["local", { item, youBadge: { hidden: true } }]]),
+    participantFocusStatus: { textContent: "" },
+    participantMenuOwner: undefined,
+    focusedParticipantID: undefined,
+    localParticipantID: "local",
+    stageFocusParticipantID: undefined,
+    pinnedParticipantIDs: [],
+    reducedMotionQuery: { matches: true },
+    readStoredValue: (key) => (store.has(key) ? store.get(key) : null),
+    writeStoredValue: (key, value) => store.set(key, value),
+    updateParticipantCount() {},
+    updateRaisedHandsUI() {},
+    // As in app.js, opening or closing a menu ends a pending tap.
+    closeParticipantMenu() { sandbox.api.cancelSelfTap(); if (sandbox.participantMenuOwner) sandbox.closed += 1; sandbox.participantMenuOwner = undefined; },
+    openParticipantMenu(participantID, menuTrigger) { sandbox.api.cancelSelfTap(); sandbox.opened += 1; sandbox.participantMenuOwner = { participantID, trigger: menuTrigger, item }; },
+    setSelfViewVisibility(visible, notify) { sandbox.selfViewCalls.push(`${visible},${notify}`); },
+    showActionToast(message, label, onAction, returnFocus) { sandbox.toasts.push({ message, label, onAction, returnFocus }); },
+    getComputedStyle: (element) => ({
+      getPropertyValue: (name) => (element === item ? {
+        "--self-float-inset": `${margins.inset}px`,
+        "--self-float-reserve-top": `${margins.reserveTop}px`,
+        "--self-float-reserve-bottom": `${margins.reserveBottom}px`
+      }[name] || "" : "")
+    }),
+    window: {
+      addEventListener: (type, handler) => windowListeners.set(type, handler),
+      removeEventListener: (type) => windowListeners.delete(type)
+    },
+    document: { addEventListener(type, handler, capture) { if (capture === true) documentListeners[type] = handler; } },
+    meetingLayoutHost: {
+      getBoundingClientRect: () => stage,
+      addEventListener(type, handler, capture) { hostListeners[capture === true ? `${type}:capture` : type] = handler; }
+    },
+    participantMenu: { addEventListener(type, handler) { if (type === "click") menuClick = handler; } }
+  };
+  require("node:vm").runInNewContext(
+    `${source}\nthis.api = { markLocalParticipant, setSelfViewPosition, setSelfViewSize, selfViewMargins, cancelSelfTap, pendingTap: () => selfTap };`, sandbox);
+  const { markLocalParticipant, setSelfViewPosition, setSelfViewSize, selfViewMargins } = sandbox.api;
+  const place = () => `${item.dataset.selfPosition} ${styleProps.get("--self-float-x")} ${styleProps.get("--self-float-y")}`;
+  const advance = (ms) => {
+    sandbox.now += ms;
+    for (const [id, timer] of [...timers]) {
+      if (timer.at <= sandbox.now) { timers.delete(id); timer.callback(); }
+    }
+  };
+
+  // Join: the stored place and size come back, and reading them writes nothing.
+  store.set("meeting.selfViewPosition", "0.25,0.8");
+  store.set("meeting.selfViewSize", "large");
+  markLocalParticipant("local");
+  assert.equal(place(), "0.25,0.8 0.25 0.8", "join should restore the stored place");
+  assert.equal(item.dataset.selfSize, "large", "join should restore the stored size");
+  store.clear();
+  store.set("meeting.pipPosition", "top-left");
+  markLocalParticipant("local");
+  assert.equal(place(), "0,0 0 0", "join should still read a corner name stored by an older build");
+  assert.equal(item.dataset.selfSize, "medium", "the self-view is medium until a size is chosen");
+  assert.deepEqual([...store.keys()], ["meeting.pipPosition"], "restoring on join must store nothing");
+
+  // The setters: dataset, custom properties, storage, announcement.
+  setSelfViewPosition(item, { x: 0.5, y: 0.25 });
+  assert.equal(place(), "0.5,0.25 0.5 0.25");
+  assert.equal(store.get("meeting.selfViewPosition"), "0.5,0.25");
+  setSelfViewPosition(item, "1,1", false);
+  assert.equal(store.get("meeting.selfViewPosition"), "0.5,0.25", "persist=false must store no place");
+  setSelfViewPosition(item, "constructor", false);
+  assert.equal(place(), "1,1 1 1", "a stored place that is no place must not reach the stylesheet");
+  setSelfViewSize(item, "small");
+  assert.equal(item.dataset.selfSize, "small");
+  assert.equal(store.get("meeting.selfViewSize"), "small");
+  assert.equal(sandbox.participantFocusStatus.textContent, "Self-view size: small.");
+  sandbox.participantFocusStatus.textContent = "";
+  setSelfViewSize(item, "large", false);
+  assert.equal(store.get("meeting.selfViewSize"), "small", "persist=false must store no size");
+  assert.equal(sandbox.participantFocusStatus.textContent, "");
+  assert.deepEqual({ ...selfViewMargins(item) }, margins, "the drag must read the margin and both bands from the tile's style");
+
+  // Drag: the tile stays where it is released, inside the room, and the place is stored.
+  const onTile = (selector) => (selector.includes("flip-camera") ? null : selector === ".participant-menu-trigger" ? trigger : item);
+  const pointer = (type, x, y, extra = {}) => ({ type, pointerId: 7, isPrimary: true, pointerType: "touch", button: 0, buttons: 1,
+    clientX: x, clientY: y, target: { closest: onTile }, ...extra });
+  const drag = (dx, dy) => {
+    hostListeners.pointerdown(pointer("pointerdown", 600, 400));
+    windowListeners.get("pointermove")(pointer("pointermove", 600 + dx, 400 + dy));
+    const during = item.style.transform;
+    windowListeners.get("pointerup")(pointer("pointerup", 600 + dx, 400 + dy));
+    return during;
+  };
+  setSelfViewPosition(item, "1,1");
+  store.clear();
+  assert.equal(drag(-494, -216), "translate(-494px, -216px)");
+  assert.equal(place(), "0.5,0.5 0.5 0.5", "a tile released mid-stage must stay mid-stage");
+  assert.equal(store.get("meeting.selfViewPosition"), "0.5,0.5", "the released place must be stored");
+  assert.equal(windowListeners.size, 0, "a finished drag must leave no window listener");
+  assert.equal(drag(-5000, -5000), "translate(-494px, -216px)", "a drag stops at the margin and the reserved band");
+  assert.equal(place(), "0,0 0 0");
+  assert.equal(drag(5000, 5000), "translate(988px, 432px)", "a drag stops at the far margin");
+  assert.equal(place(), "1,1 1 1");
+  assert.equal(drag(3, 2), "", "a press that barely moves is no drag");
+  assert.equal(place(), "1,1 1 1");
+  // The click that ends a drag is dropped and starts no tap.
+  drag(-100, -100);
+  advance(20);
+  const click = (options = {}) => {
+    const event = { detail: 1, clientX: 100, clientY: 100, prevented: false, preventDefault() { event.prevented = true; }, stopPropagation() {},
+      target: { closest: onTile }, ...options };
+    hostListeners["click:capture"](event);
+    return event;
+  };
+  assert.equal(click().prevented, true, "the click that ends a drag must be dropped");
+  assert.equal(sandbox.api.pendingTap(), undefined, "the click that ends a drag must not start a tap");
+  advance(1000);
+  assert.equal(sandbox.opened, 0);
+
+  // Taps. A press comes before each click, as on a real device.
+  const tap = (options = {}) => {
+    const x = options.clientX ?? 100;
+    const y = options.clientY ?? 100;
+    documentListeners.pointerdown(pointer("pointerdown", x, y));
+    hostListeners.pointerdown(pointer("pointerdown", x, y));
+    windowListeners.get("pointerup")?.(pointer("pointerup", x, y));
+    return click(options);
+  };
+  setSelfViewSize(item, "small");
+  store.clear();
+  assert.equal(tap().prevented, true);
+  assert.equal(sandbox.opened, 0, "a tap on the floating self-view must not open its menu at once");
+  advance(279);
+  assert.equal(sandbox.opened, 0, "the menu must wait out the whole double-tap window");
+  advance(1);
+  assert.equal(sandbox.opened, 1, "a single tap should open the menu after the double-tap window");
+  assert.equal(item.dataset.selfSize, "small");
+  // Under its own open menu a tap only dismisses the menu; a second tap then steps the size.
+  tap();
+  advance(1000);
+  assert.deepEqual([sandbox.opened, sandbox.closed, timers.size], [1, 1, 0], "a tap on the tile under its own open menu should close it and reopen nothing");
+  sandbox.openParticipantMenu("local", trigger);
+  tap();
+  advance(150);
+  tap();
+  advance(1000);
+  assert.deepEqual([item.dataset.selfSize, sandbox.opened, sandbox.participantMenuOwner], ["medium", 2, undefined],
+    "a double tap with the tile's menu open should close it, step the size and reopen nothing");
+  // A double tap steps the size, stores it, and opens nothing; quick extra taps keep stepping.
+  tap();
+  advance(150);
+  tap();
+  assert.equal(item.dataset.selfSize, "large");
+  assert.equal(store.get("meeting.selfViewSize"), "large", "a double tap must store the size it chose");
+  advance(150);
+  tap();
+  assert.equal(item.dataset.selfSize, "small", "a third quick tap steps the size again");
+  advance(1000);
+  assert.equal(sandbox.opened, 2, "taps that stepped the size must open no menu");
+  // The window ends at the start of the second press: a press that begins in time may be held.
+  tap();
+  advance(250);
+  documentListeners.pointerdown(pointer("pointerdown", 104, 98));
+  hostListeners.pointerdown(pointer("pointerdown", 104, 98));
+  advance(400);
+  assert.equal(sandbox.opened, 2, "the menu must not open under a second press that began inside the window");
+  windowListeners.get("pointerup")(pointer("pointerup", 104, 98));
+  click({ clientX: 104, clientY: 98 });
+  assert.equal(item.dataset.selfSize, "medium", "a second press that began in time is a double tap, however long it is held");
+  advance(1000);
+  // A second press that ends with no click (a long press, a cancelled touch) drops the pending tap.
+  for (const release of ["pointerup", "pointercancel"]) {
+    tap();
+    advance(200);
+    documentListeners.pointerdown(pointer("pointerdown", 100, 100));
+    hostListeners.pointerdown(pointer("pointerdown", 100, 100));
+    windowListeners.get(release)(pointer(release, 100, 100));
+    advance(100);
+    assert.equal(sandbox.api.pendingTap(), undefined, `a second press that ends in ${release} with no click must drop the pending tap`);
+    advance(1000);
+  }
+  assert.deepEqual([item.dataset.selfSize, sandbox.opened], ["medium", 2]);
+  // Two taps far apart are two taps: the second opens the menu.
+  tap();
+  advance(150);
+  tap({ clientX: 180, clientY: 100 });
+  advance(1000);
+  assert.deepEqual([item.dataset.selfSize, sandbox.opened], ["medium", 3], "two taps far apart are not a double tap");
+  sandbox.closeParticipantMenu();
+  // A pending tap ends when the user goes on to something else.
+  const elsewhere = { closest: () => null };
+  for (const [label, interrupt, kept] of [
+    ["a press elsewhere", () => documentListeners.pointerdown({ target: elsewhere }), false],
+    ["a key", () => documentListeners.keydown({ key: "Escape" }), false],
+    ["a bare modifier key", () => documentListeners.keydown({ key: "Shift" }), true],
+    ["another menu opening", () => { sandbox.openParticipantMenu("remote", {}); sandbox.opened -= 1; }, false]
+  ]) {
+    const before = sandbox.opened;
+    tap();
+    advance(100);
+    interrupt();
+    advance(1000);
+    assert.equal(sandbox.opened - before, kept ? 1 : 0, `a pending self-view tap and ${label}`);
+    sandbox.closeParticipantMenu();
+  }
+  // Left alone: keyboard activation, another tile, the camera switch, a self tile that does not float or is expanded.
+  for (const [label, options, setup] of [
+    ["keyboard", { detail: 0 }],
+    ["another tile", { target: { closest: () => null } }],
+    ["camera switch", { target: { closest: (selector) => (selector === ".participant-tile.is-local" ? item : null) } }],
+    ["not floating", {}, () => classes.delete("is-floating-self")],
+    ["expanded", {}, () => { classes.add("is-floating-self"); classes.add("is-stage-focused"); }]
+  ]) {
+    setup?.();
+    assert.equal(click(options).prevented, false, `the self-view tap handler must leave this click alone: ${label}`);
+    assert.equal(timers.size, 0);
+  }
+  classes.delete("is-stage-focused");
+  // A tap whose tile stops floating before the window ends opens nothing.
+  const openedBefore = sandbox.opened;
+  tap();
+  classes.delete("is-floating-self");
+  advance(1000);
+  assert.equal(sandbox.opened, openedBefore, "a pending tap must not open the menu of a tile that stopped floating");
+  classes.add("is-floating-self");
+
+  // Menu: the size choices, and hiding with a way back.
+  const choose = (dataset) => {
+    sandbox.participantMenuOwner = { participantID: "local", item, trigger };
+    menuClick({ target: { closest: () => ({ dataset }) } });
+  };
+  choose({ action: "self-size", size: "large" });
+  assert.equal(item.dataset.selfSize, "large");
+  assert.equal(store.get("meeting.selfViewSize"), "large", "a size picked in the menu must be stored");
+  choose({ action: "self-view" });
+  assert.deepEqual(sandbox.selfViewCalls, ["false,false"], "hiding from the menu shows its own toast, not the plain one");
+  assert.equal(sandbox.toasts.length, 1);
+  assert.equal(sandbox.toasts[0].label, "Show");
+  assert.equal(sandbox.toasts[0].returnFocus, trigger);
+  assert.match(sandbox.toasts[0].message, /Settings > Preferences/);
+  sandbox.toasts[0].onAction();
+  assert.deepEqual(sandbox.selfViewCalls, ["false,false", "true,false"], "the toast's button must show the self-view again");
+  classes.delete("is-floating-self");
+  choose({ action: "self-size", size: "small" });
+  assert.equal(item.dataset.selfSize, "large", "the size action must do nothing to a tile that does not float");
+  classes.add("is-floating-self");
+
+  // Keys: arrows nudge the place, plus and minus step the size, browser shortcuts are left alone.
+  const key = (name, modifiers = {}) => {
+    const event = { key: name, prevented: false, preventDefault() { event.prevented = true; },
+      target: { closest: (selector) => (selector === ".participant-tile" ? item : null) }, ...modifiers };
+    hostListeners.keydown(event);
+    return event.prevented;
+  };
+  setSelfViewPosition(item, "1,1");
+  assert.equal(key("ArrowLeft"), true);
+  assert.equal(place(), "0.9,1 0.9 1");
+  assert.equal(store.get("meeting.selfViewPosition"), "0.9,1");
+  assert.equal(key("-"), true);
+  assert.equal(store.get("meeting.selfViewSize"), "medium", "a size stepped with a key must be stored");
+  assert.equal(key("+", { shiftKey: true }), true);
+  assert.equal(key("+"), true);
+  assert.equal(item.dataset.selfSize, "large", "plus stops at the largest size");
+  assert.deepEqual([key("ArrowLeft", { altKey: true }), key("+", { ctrlKey: true }), key("-", { metaKey: true }), key("ArrowUp", { shiftKey: true }), key("a")],
+    [false, false, false, false, false], "browser and system shortcuts and other keys are not the tile's");
+  assert.deepEqual([place(), item.dataset.selfSize], ["0.9,1 0.9 1", "large"]);
+  classes.delete("is-floating-self");
+  assert.deepEqual([key("ArrowLeft"), key("-")], [false, false], "the keys must do nothing to a tile that does not float");
+}
+if (!/function closeParticipantMenu\(restoreFocus = true\) \{\n  cancelSelfTap\(\);/.test(appSource) ||
+    !/!participantMenuHideTile \|\| !participantMenuSelfView\) return;\n  cancelSelfTap\(\);/.test(appSource) ||
+    !appSource.includes('if (!floats && typeof cancelSelfTap === "function") cancelSelfTap();') ||
+    !/drag\.active = true;\n    cancelSelfTap\(\);/.test(appSource)) {
+  throw new Error("a pending tap must end when a tile menu opens or closes, with the float, and with the start of a drag");
+}
+// The self-view's menu: its own look and wording, two actions, then the three
+// sizes as the last thing in it. No corner step, and no offer to expand.
+const selfMenuSource = indexSource.slice(indexSource.indexOf('<div id="participant-menu"'), indexSource.indexOf('<div id="reaction-overlay"'));
+const sizeRow = selfMenuSource.match(/<div id="participant-menu-sizes"[^>]*role="group"[^>]*hidden>[^]*<\/div>\s*<\/div>\s*<\/div>\s*$/)?.[0] || "";
+if ((sizeRow.match(/role="menuitemradio"[^>]*data-action="self-size" data-size="(small|medium|large)" hidden>/g) || []).length !== 3 ||
+    !sizeRow.includes('<div class="participant-menu__size-track">') ||
+    selfMenuSource.indexOf('data-action="self-view"') > selfMenuSource.indexOf('id="participant-menu-sizes"') ||
+    indexSource.includes("move-self-view") || appSource.includes("move-self-view") || appSource.includes("nextSelfViewCorner") ||
+    appSource.includes("Expand self-view")) {
+  throw new Error("the self-view's menu should end with its three sizes and offer neither a corner step nor expanding");
+}
+// The tile menu holds exactly these items, in this order, and nothing else.
+{
+  const menuActions = [...selfMenuSource.matchAll(/<(?:button|a|div|li|span)\b[^>]*\brole="menuitem(?:radio|checkbox)?"[^>]*>/g)]
+    .map((tag) => tag[0].match(/data-action="([^"]*)"/)?.[1] || "");
+  if (menuActions.join(",") !== "pin,stage-focus,hide-tile,self-view,self-size,self-size,self-size" ||
+      (selfMenuSource.match(/<button\b/g) || []).length !== 7) {
+    throw new Error(`the tile menu should hold pin, expand, hide tile, hide self-view and three sizes, in that order: ${menuActions.join(",")}`);
+  }
+}
+if (!/  if \(isSelf\) \{\n    participantMenuPin\.textContent = pinnedParticipantIDs\.includes\(participantID\)\n      \? "Unpin from stage" : "Pin to stage";\n  \} else \{\n    participantMenuPin\.textContent = pinnedParticipantIDs\.includes\(participantID\)\n      \? "Unpin participant" : "Pin participant";\n  \}/.test(appSource) ||
+    !/participantMenuStageFocus\.textContent = stageFocusParticipantID === participantID\n    \? "Exit expanded view" : "Expand tile";/.test(appSource) ||
+    !appSource.includes('participantMenuHideTile.textContent = hiddenParticipantIDs.has(participantID) ? "Show tile" : "Hide tile";')) {
+  throw new Error("a remote tile's menu keeps its wording (Pin participant, Expand tile, Hide tile) and the self-view's says Pin to stage");
+}
+if (!appSource.includes('participantMenu.dataset.variant = isSelf ? "self-view" : "participant";') ||
+    !appSource.includes("participantMenuStageFocus.hidden = isSelf;") ||
+    !/\(participantID === localParticipantID && !meetingViewState\.showSelfView\)\) return;\n  \/\/[^\n]*\n  if \(participantID === localParticipantID\) return;\n  stageFocusParticipantID = participantID;/.test(appSource) ||
+    !appSource.includes('participantMenu.dataset.selfShape = element.item.clientHeight > element.item.clientWidth ? "portrait" : "landscape";') ||
+    !appSource.includes('if (meetingLayoutHost) setStylePropertyIfChanged(meetingLayoutHost, "--self-float-cell", `${Math.floor(layout.tileWidth)}px`);') ||
+    appSource.split('meetingLayoutHost?.style.removeProperty("--self-float-cell");').length !== 3 ||
+    !appSource.includes('"Unpin from stage" : "Pin to stage"') ||
+    !appSource.includes('button.setAttribute("aria-checked", String(button.dataset.size === element.item.dataset.selfSize));') ||
+    appSource.split("participantMenu.querySelectorAll(participantMenuItemSelector)").length !== 3 ||
+    appSource.includes("participantMenu.querySelectorAll('[role=\"menuitem\"]')") ||
+    !appSource.includes('participantMenu.dataset.placement = "beside";') ||
+    !appSource.includes("items.map((_, index) => items[(currentIndex + 1 + index) % items.length])") ||
+    !appSource.includes("participantMenuSizeGroup?.contains(document.activeElement)")) {
+  throw new Error("the self-view's menu should name the self-view, mark the chosen size, and open beside the tile when there is no room above or below");
+}
+if (!/\.participant-menu > button::before \{\s*content: "";[^}]*-webkit-mask: var\(--menu-icon\)[^}]*\bmask: var\(--menu-icon\)/.test(styleSource) ||
+    ['pin"]', 'pin"][data-state="on"]', 'stage-focus"]', 'stage-focus"][data-state="on"]', 'hide-tile"][data-state="on"]']
+      .some((item) => !styleSource.includes(`.participant-menu > [data-action="${item} { --menu-icon: url(`)) ||
+    !styleSource.includes('.participant-menu > [data-action="hide-tile"],\n.participant-menu > [data-action="self-view"] { --menu-icon: url(') ||
+    !appSource.includes('participantMenuStageFocus.dataset.state = stageFocusParticipantID === participantID ? "on" : "off";') ||
+    !appSource.includes('participantMenuPin.dataset.state = pinnedParticipantIDs.includes(participantID) ? "on" : "off";') ||
+    !appSource.includes('participantMenuHideTile.dataset.state = hiddenParticipantIDs.has(participantID) ? "on" : "off";') ||
+    !/self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \.participant-flip-camera \{\s*z-index: 6;\s*\/\*[^*]*\*\/\s*inset-block-end: 8px;\s*inset-inline-end: 8px;/.test(styleSource) ||
+    /<span[^>]*>Size<\/span>/.test(selfMenuSource) ||
+    !/<div id="participant-menu-sizes"[^>]*aria-label="Self-view size"/.test(selfMenuSource) ||
+    !/\.participant-menu__size-track \{[^}]*grid-template-columns: repeat\(3, minmax\(40px, 1fr\)\);/.test(styleSource) ||
+    !/\.participant-menu\[data-variant="self-view"\] > button \{\s*min-height: 34px;/.test(styleSource) ||
+    !/self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \.participant-meta \{\s*inset-block-end: 8px;\s*inset-inline-start: 8px;/.test(styleSource) ||
+    !/\.participant-menu\[data-self-shape="portrait"\] \.participant-menu__sizes button::before \{[^}]*aspect-ratio: 2 \/ 3;/.test(styleSource) ||
+    !/\.participant-menu \.participant-menu__sizes button \{[^}]*min-height: 34px;/.test(styleSource) ||
+    !/\.participant-menu \.participant-menu__sizes button\[aria-checked="true"\] \{\s*color: var\(--lm-bg\);\s*background: var\(--lm-accent\);/.test(styleSource) ||
+    !/\.participant-menu \.participant-menu__sizes button:focus-visible \{[^}]*outline: 2px solid/.test(styleSource) ||
+    !/@media \(forced-colors: active\) \{[^@]*\.participant-menu \.participant-menu__sizes button\[aria-checked="true"\] \{[^}]*background: Highlight;/.test(styleSource) ||
+    !/max-height: max\(44px, calc\(100% - 2 \* var\(--self-float-inset\) - var\(--self-float-reserve-top\) - var\(--self-float-reserve-bottom\)\)\);/.test(styleSource)) {
+  throw new Error("every tile menu item should lead with an icon for its action, and the self-view's sizes should be a compact segmented control that works in forced colours");
 }
 console.log("Meeting layout tests passed");

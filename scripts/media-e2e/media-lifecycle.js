@@ -208,7 +208,7 @@ const scenarios = [
       await page.waitForFunction(() => {
         // The local preview video never carries data-media-role (that is set
         // when a REMOTE track binds), so match the tile's camera-video class.
-        const localVideo = [...document.querySelectorAll("#participants video.camera-video, #pinned-main video.camera-video, #pinned-filmstrip video.camera-video, #layout-parking video.camera-video")]
+        const localVideo = [...document.querySelectorAll("#participants video.camera-video, #pinned-main video.camera-video, #pinned-filmstrip video.camera-video, #self-float-layer video.camera-video, #layout-parking video.camera-video")]
           .find((video) => video.closest("li")?.classList.contains("is-local"));
         return localVideo && !localVideo.hidden && localVideo.readyState >= 2 && localVideo.currentTime > 0;
       }, null, { timeout: 5000 });
@@ -227,7 +227,7 @@ const scenarios = [
       await page.waitForFunction(() => {
         // The local preview video never carries data-media-role (that is set
         // when a REMOTE track binds), so match the tile's camera-video class.
-        const localVideo = [...document.querySelectorAll("#participants video.camera-video, #pinned-main video.camera-video, #pinned-filmstrip video.camera-video, #layout-parking video.camera-video")]
+        const localVideo = [...document.querySelectorAll("#participants video.camera-video, #pinned-main video.camera-video, #pinned-filmstrip video.camera-video, #self-float-layer video.camera-video, #layout-parking video.camera-video")]
           .find((video) => video.closest("li")?.classList.contains("is-local"));
         return localVideo && !localVideo.hidden && localVideo.readyState >= 2 && localVideo.currentTime > 0;
       }, null, { timeout: 5000 });
@@ -681,7 +681,7 @@ const scenarios = [
         null, { timeout: 5000 });
       await fixture.assertNoLiveCapturedTracks("A", "leave during delayed camera capture");
 
-      const leavingLifecycleSelector = "#participants li[data-participant-id], #pinned-main li[data-participant-id], #pinned-filmstrip li[data-participant-id], #layout-parking li[data-participant-id]";
+      const leavingLifecycleSelector = "#participants li[data-participant-id], #pinned-main li[data-participant-id], #pinned-filmstrip li[data-participant-id], #self-float-layer li[data-participant-id], #layout-parking li[data-participant-id]";
       await fixture.pageB.waitForFunction((selector) =>
         document.querySelectorAll(selector).length === 1,
       leavingLifecycleSelector, { timeout: 10000 });
