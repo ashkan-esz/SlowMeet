@@ -574,6 +574,10 @@ const compactRows = styleSource.lastIndexOf("@media (min-width: 701px) and (max-
 if (dockRows < 0 || compactRows < dockRows) {
   throw new Error("landscape phones must get the compact header and bar rows");
 }
+if (!/@media \(min-width: 701px\) \{[^@]*\.meeting-shell \{ grid-template-rows: 48px minmax\(0, 1fr\) 76px; \}\n\}/.test(styleSource) ||
+    !styleSource.includes("@media (min-width: 901px) {\n  .meeting-header { min-height: 48px; }\n}")) {
+  throw new Error("the desktop header must be as tall as its 48px row");
+}
 if (!styleSource.includes("@media (min-width: 701px) and (max-width: 900px) and (max-height: 520px) and (orientation: landscape) {\n  .chat-rail { inset-block-start: 48px; inset-block-end: 64px; }")) {
   throw new Error("the chat overlay must match the compact landscape rows");
 }
@@ -663,7 +667,8 @@ if (!styleSource.includes("#meeting-layout-host .participant-tile.has-raised-han
 }
 const coarseTileStyles = styleSource.match(/@media \(hover: none\), \(pointer: coarse\) \{\n  \.participant-menu-trigger \{ opacity: \.88; \}[\s\S]*?\n\}/)?.[0] || "";
 if (!/\.participant-menu-trigger:not\(\[aria-expanded="true"\]\):not\(:focus-visible\) \{\s*background: radial-gradient\(/.test(coarseTileStyles) ||
-    !/\.participant-quality \{ inset-block-start: 54px;/.test(coarseTileStyles)) {
+    !/\.participant-menu-trigger \{ inset-block-start: 4px; inset-inline-end: 4px; \}/.test(coarseTileStyles) ||
+    !/\.participant-quality \{ inset-block-start: 50px; inset-inline-end: 22px; \}/.test(coarseTileStyles)) {
   throw new Error("the touch tile menu must not cover the quality dot or most of a small tile");
 }
 

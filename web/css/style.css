@@ -1959,13 +1959,15 @@ button.control-button[aria-disabled="true"] { color: var(--lm-text-subtle); back
 @media (hover: none), (pointer: coarse) {
   .participant-menu-trigger { opacity: .88; }
   /* The always-visible trigger keeps its 44px hit area but draws a smaller
-     disc, and the quality dot moves below it instead of hiding underneath. */
+     disc closer to the tile's corner, and the quality dot moves below it
+     instead of hiding underneath. */
+  .participant-menu-trigger { inset-block-start: 4px; inset-inline-end: 4px; }
   .participant-menu-trigger:not([aria-expanded="true"]):not(:focus-visible) {
     background: radial-gradient(circle, rgba(13, 16, 20, .72) 0 13px, transparent 14px);
     border-color: transparent;
   }
   .participant-menu-trigger svg { width: 15px; height: 15px; }
-  .participant-quality { inset-block-start: 54px; inset-inline-end: 26px; }
+  .participant-quality { inset-block-start: 50px; inset-inline-end: 22px; }
 }
 
 @media (max-width: 900px) {
@@ -4970,6 +4972,11 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 @media (min-width: 701px) and (max-width: 900px) {
   .meeting-shell { grid-template-rows: 52px minmax(0, 1fr) 76px; }
 }
+/* Desktop: the header is as tall as its 48px row. At 56px it hung 8px over
+   the stage. */
+@media (min-width: 901px) {
+  .meeting-header { min-height: 48px; }
+}
 /* Landscape phones keep the compact rows the sidebar insets assume; the
    60px dock still fits the 64px bar row. */
 @media (min-width: 701px) and (max-height: 520px) and (orientation: landscape) {
@@ -5478,8 +5485,8 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   position: absolute;
   inset: 0;
   z-index: 3;
+  border: 3px solid var(--lm-hand);
   border-radius: inherit;
-  box-shadow: inset 0 0 0 3px var(--lm-hand), inset 0 0 24px color-mix(in srgb, var(--lm-hand) 30%, transparent);
   pointer-events: none;
 }
 /* Step inside the 2px speaking or poor-connection frame, and inside both. */
