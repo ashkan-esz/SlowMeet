@@ -23,8 +23,11 @@ import (
 // those are accepted at once. A relay pair waits a little so a direct pair
 // whose check is still in flight wins: the controlling agent nominates the
 // best pair that has succeeded and does not renominate. The waits count from
-// the agent's Restart, that is from the SFU's offer, so after the signaling
-// round trip they have mostly run out already.
+// the start of the agent's controlling selector. On a restart the SFU enters
+// already controlling that is the agent's Restart, the SFU's offer, so after
+// the signaling round trip they have mostly run out already. On the restart
+// that makes the SFU controlling the selector starts again at the role
+// switch, after the round trip, so a relay pair there waits the full 300 ms.
 const (
 	iceDirectAcceptanceMinWait = 0
 	iceRelayAcceptanceMinWait  = 300 * time.Millisecond
