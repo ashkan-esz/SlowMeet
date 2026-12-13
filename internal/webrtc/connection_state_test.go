@@ -199,10 +199,16 @@ func TestPeerReportsDTLSFailureWhileICEConnected(t *testing.T) {
 
 // Closing the peer while its DTLS handshake is still running breaks the
 // handshake: Close stops the DTLS transport and then ICE, and the handshake
-// then fails and sets the transport to failed (pion/webrtc/v4@v4.2.23
-// peerconnection.go:2869-2875, dtlstransport.go:362-364,605-608). That is
-// this server ending the session, not DTLS failing, so it must not be
-// reported (the hub would log and count it as a connection failure).
+// then fails. Up to pion/webrtc v4.2.23 that set the transport to failed
+// (peerconnection.go:2869-2875, dtlstransport.go:362-364,605-608); since
+// v4.2.30 a stopped transport stays closed (dtlstransport.go failStart).
+// Either way it is this server ending the session, not DTLS failing, so it
+// must not be reported (the hub would log and count it as a connection
+// failure).
+func dtlsTransportEnded(state pion.DTLSTransportState) bool {
+	return state == pion.DTLSTransportStateClosed || state == pion.DTLSTransportStateFailed
+}
+
 func TestPeerDoesNotReportDTLSFailureWhenServerClosesMidHandshake(t *testing.T) {
 	t.Parallel()
 	// The server answers as the DTLS server and skips the cookie exchange
@@ -244,13 +250,13 @@ func TestPeerDoesNotReportDTLSFailureWhenServerClosesMidHandshake(t *testing.T) 
 	if !closed.closedByServer {
 		t.Fatal("the server's close was not reported as the server's")
 	}
-	// The broken handshake sets the transport to failed. Its state handler
-	// runs under the lock State takes, so once failed shows, the peer has
-	// seen it.
+	// The transport ends closed, or failed where the library reports the
+	// broken handshake that way. Its state handler runs under the lock State
+	// takes, so once the end state shows, the peer has seen it.
 	deadline = time.Now().Add(10 * time.Second)
-	for transport.State() != pion.DTLSTransportStateFailed {
+	for !dtlsTransportEnded(transport.State()) {
 		if time.Now().After(deadline) {
-			t.Fatalf("server DTLS transport is %s, not failed after the close broke the handshake", transport.State())
+			t.Fatalf("server DTLS transport is %s, neither closed nor failed after the close broke the handshake", transport.State())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

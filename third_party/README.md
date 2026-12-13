@@ -1,9 +1,9 @@
 # Patched third-party code
 
-## `pion-ice/` — github.com/pion/ice/v4 v4.4.7, with one patch
+## `pion-ice/` — github.com/pion/ice/v4 v4.4.10, with one patch
 
 `go.mod` replaces `github.com/pion/ice/v4` with this directory. It is the
-upstream v4.4.7 source (non-test Go files, `go.mod`, `go.sum`, `LICENSE`)
+upstream v4.4.10 source (non-test Go files, `go.mod`, `go.sum`, `LICENSE`)
 plus `pion-ice.patch`, which makes eight changes and adds their guard tests
 (`legacy_pair_test.go`, `nomination_follow_test.go`,
 `nomination_follow_wire_test.go`, `controlling_failover_test.go`,
