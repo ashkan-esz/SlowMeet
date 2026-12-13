@@ -3451,6 +3451,9 @@ function refreshConnectionMethodSelectors({ authoritative = true } = {}) {
   if (joinConnectionMethodHelp) {
     joinConnectionMethodHelp.textContent = reason ||
       "Automatic suits most networks. Choose a relay type if calls keep reconnecting.";
+    // Phones drop the general advice (each choice explains itself in the
+    // list) and keep the line only when it carries a reason.
+    joinConnectionMethodHelp.dataset.reason = String(Boolean(reason));
   }
   // The sidebar line speaks only when the chosen method has something to
   // say (why it is unavailable); the label already names the control.
