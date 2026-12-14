@@ -20,6 +20,7 @@ const pinnedMain = document.querySelector("#pinned-main");
 const pinnedFilmstrip = document.querySelector("#pinned-filmstrip");
 const layoutParking = document.querySelector("#layout-parking");
 const selfFloatLayer = document.querySelector("#self-float-layer");
+const selfViewRestore = document.querySelector("#self-view-restore");
 const mic = document.querySelector("#mic");
 const camera = document.querySelector("#camera");
 const flipCameraButton = document.querySelector("#flip-camera");
@@ -1380,6 +1381,7 @@ function updateParticipantPagination() {
   const visibleRemoteIDs = new Set(visibleEntries.map(([participantID]) => participantID));
   // Decided before the tile pass, which refreshes the aria labels that name it.
   const selfFloats = typeof updateSelfViewFloat === "function" && updateSelfViewFloat(remoteEntries.length > 0);
+  if (typeof updateSelfViewRestore === "function") updateSelfViewRestore();
   participantElements.forEach((element, participantID) => {
     const localVisible = participantID === localParticipantID && selfViewVisible;
     const pinned = pinnedParticipantIDs.includes(participantID);
@@ -1934,7 +1936,7 @@ participantMenu?.addEventListener("click", (event) => {
     // The tile and its menu go with the self-view: the toast is the way back.
     const trigger = owner.item.querySelector(".participant-menu-trigger");
     setSelfViewVisibility(false, false);
-    showActionToast("Self-view hidden; your camera is still on. Show it again in Settings > Preferences.",
+    showActionToast("Self-view hidden; your camera is still on",
       "Show", () => setSelfViewVisibility(true, false), trigger);
   } else if (action === "hide-tile" && owner.participantID !== localParticipantID) {
     setParticipantTileHidden(owner.participantID, true);
@@ -2826,9 +2828,42 @@ function setSelfViewVisibility(visible, notify = true) {
   if (!selfViewVisible && pinnedParticipantIDs.includes(localParticipantID)) setPinnedParticipant(localParticipantID);
   updateParticipantPagination();
   renderMeetingLayout();
-  if (notify) showToast(selfViewVisible ? "Self-view shown" : "Self-view hidden; your camera is still on. Show it again in Settings > Preferences.");
+  if (notify) showToast(selfViewVisible ? "Self-view shown" : "Self-view hidden; your camera is still on");
 }
 selfView?.addEventListener("change", () => setSelfViewVisibility(selfView.checked));
+
+// A hidden self-view leaves a small "Show self-view" button where the tile
+// last floated, so bringing it back is one tap instead of a trip through
+// Settings. Called from updateParticipantPagination, which runs on every
+// roster and self-view change, and from updateMediaState on every camera
+// change; it touches the DOM only when something changed. Only a camera that
+// is sending has a picture to bring back: with it off the button stays away.
+// A camera the congestion control paused (data-camera "paused") still counts,
+// so the button does not blink while sending recovers.
+function updateSelfViewRestore() {
+  if (!selfViewRestore) return;
+  const local = participantElements.get(localParticipantID);
+  const cameraActive = local?.item.dataset.camera === "on" || local?.item.dataset.camera === "paused";
+  const show = !selfViewVisible && Boolean(local) && cameraActive;
+  if (selfViewRestore.hidden === show) selfViewRestore.hidden = !show;
+  if (!show) return;
+  // The same fractions of the stage as the tile (setSelfViewPosition); the
+  // stylesheet places the button with the tile's sums and its own size.
+  const { x, y } = selfViewPositionOf(local.item);
+  if (selfViewRestore.style.getPropertyValue("--self-float-x") !== String(x)) {
+    selfViewRestore.style.setProperty("--self-float-x", String(x));
+  }
+  if (selfViewRestore.style.getPropertyValue("--self-float-y") !== String(y)) {
+    selfViewRestore.style.setProperty("--self-float-y", String(y));
+  }
+}
+selfViewRestore?.addEventListener("click", () => {
+  const hadFocus = document.activeElement === selfViewRestore;
+  setSelfViewVisibility(true);
+  // The button hides itself; keyboard focus moves to the tile it brought back.
+  const local = participantElements.get(localParticipantID);
+  if (hadFocus && local && !local.item.hidden) local.item.focus({ preventScroll: true });
+});
 more?.addEventListener("click", () => setOpenPanel("settings", more));
 function openPeoplePanel(trigger = participantsButton) {
   setOpenPanel("people", trigger);
@@ -4824,6 +4859,7 @@ function setLocalMediaControls() {
     local.item.dataset.mic = audioOn ? "on" : "off";
     local.item.dataset.camera = cameraOn ? "on" :
       (videoSuspendedAutomatically ? "paused" : "off");
+    updateSelfViewRestore();
     updateParticipantVideoVisibility(local);
     local.micIndicator.hidden = audioOn;
     local.micIndicator.classList.toggle("is-on", audioOn);

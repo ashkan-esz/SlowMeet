@@ -1140,7 +1140,7 @@ if (selfDragWindowListeners.some(([type, handler]) =>
   assert.equal(sandbox.toasts.length, 1);
   assert.equal(sandbox.toasts[0].label, "Show");
   assert.equal(sandbox.toasts[0].returnFocus, trigger);
-  assert.match(sandbox.toasts[0].message, /Settings > Preferences/);
+  assert.match(sandbox.toasts[0].message, /camera is still on/);
   sandbox.toasts[0].onAction();
   assert.deepEqual(sandbox.selfViewCalls, ["false,false", "true,false"], "the toast's button must show the self-view again");
   classes.delete("is-floating-self");
@@ -1236,5 +1236,25 @@ if (!/\.participant-menu > button::before \{\s*content: "";[^}]*-webkit-mask: va
     !/@media \(forced-colors: active\) \{[^@]*\.participant-menu \.participant-menu__sizes button\[aria-checked="true"\] \{[^}]*background: Highlight;/.test(styleSource) ||
     !/max-height: max\(44px, calc\(100% - 2 \* var\(--self-float-inset\) - var\(--self-float-reserve-top\) - var\(--self-float-reserve-bottom\)\)\);/.test(styleSource)) {
   throw new Error("every tile menu item should lead with an icon for its action, and the self-view's sizes should be a compact segmented control that works in forced colours");
+}
+
+// A hidden self-view leaves a one-tap restore button on the stage, where the
+// tile last floated, instead of only the Settings switch.
+const selfRestoreSource = /function updateSelfViewRestore\(\) \{[^]*?\n\}\n/.exec(appSource)?.[0] || "";
+if (!/<div id="meeting-layout-host"[^]*?<button id="self-view-restore"[^>]*\bhidden\b[^>]*>[^]*?Show <span class="self-view-restore__word">self-view<\/span><\/span><\/button>[^]*?<\/div>/.test(indexSource) ||
+    !selfRestoreSource.includes("!selfViewVisible") ||
+    // Only while the camera is on (or paused by congestion control), and
+    // resynced on every camera change.
+    !selfRestoreSource.includes('local?.item.dataset.camera === "on"') ||
+    !selfRestoreSource.includes("&& cameraActive;") ||
+    !/local\.item\.dataset\.camera = cameraOn \? "on" :\n\s*\(videoSuspendedAutomatically \? "paused" : "off"\);\n\s*updateSelfViewRestore\(\);/.test(appSource) ||
+    !selfRestoreSource.includes("selfViewPositionOf(local.item)") ||
+    !appSource.includes('if (typeof updateSelfViewRestore === "function") updateSelfViewRestore();') ||
+    !/selfViewRestore\?\.addEventListener\("click", \(\) => \{[^]*?setSelfViewVisibility\(true\);/.test(appSource) ||
+    appSource.includes("Show it again in Settings > Preferences.") ||
+    !styleSource.includes(".self-view-restore[hidden] { display: none; }") ||
+    !/\.self-view-restore \{[^}]*--self-restore-height: 44px;/.test(styleSource) ||
+    !/\.self-view-restore \{[^}]*left: calc\(var\(--self-restore-inset\)[^}]*var\(--self-float-x, 1\)\);/.test(styleSource)) {
+  throw new Error("a hidden self-view should leave a one-tap Show self-view button where the tile last floated");
 }
 console.log("Meeting layout tests passed");

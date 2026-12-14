@@ -5905,6 +5905,75 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 .stage-panel:has(> .participant-pagination:not([hidden])) #meeting-layout-host:not([data-stage-focus="true"]) > #self-float-layer > .participant-tile:not(.is-stage-focused) {
   --self-float-reserve-bottom: 50px;
 }
+
+/* With the self-view hidden, app.js (updateSelfViewRestore) leaves this
+   button where the tile last floated: the tile's --self-float-x and
+   --self-float-y, placed with the tile's sums and the button's own size.
+   One tap brings the tile back. On a phone-size screen it is a collapsed
+   tile, as wide as the smallest floating one; larger, a pill. */
+.self-view-restore {
+  --self-restore-width: 84px;
+  --self-restore-height: 64px;
+  --self-restore-inset: 10px;
+  --self-restore-reserve-top: 0px;
+  --self-restore-reserve-bottom: 0px;
+  position: absolute;
+  inset: auto;
+  left: calc(var(--self-restore-inset) + max(0px, 100% - var(--self-restore-width) - 2 * var(--self-restore-inset)) * var(--self-float-x, 1));
+  top: calc(var(--self-restore-inset) + var(--self-restore-reserve-top) + max(0px, 100% - var(--self-restore-height) - 2 * var(--self-restore-inset) - var(--self-restore-reserve-top) - var(--self-restore-reserve-bottom)) * var(--self-float-y, 1));
+  z-index: 5;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  box-sizing: border-box;
+  width: var(--self-restore-width);
+  height: var(--self-restore-height);
+  padding: 8px 6px;
+  color: var(--lm-text);
+  background: rgba(22, 27, 34, .88);
+  border: 1px dashed rgba(255, 255, 255, .28);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.self-view-restore[hidden] { display: none; }
+.self-view-restore svg { width: 20px; height: 20px; flex: none; }
+.self-view-restore__word { white-space: nowrap; }
+.self-view-restore:hover, .self-view-restore:focus-visible {
+  background: var(--lm-surface-3);
+  border-color: var(--lm-accent);
+}
+.self-view-restore:focus-visible { outline: 2px solid var(--lm-text); outline-offset: 2px; }
+@media (min-width: 721px) and (min-height: 521px) {
+  .self-view-restore {
+    --self-restore-width: 150px;
+    --self-restore-height: 44px;
+    --self-restore-inset: 16px;
+    flex-direction: row;
+    gap: 7px;
+    padding: 0 14px;
+    border-style: solid;
+    border-color: var(--lm-border);
+    border-radius: 999px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .self-view-restore svg { width: 16px; height: 16px; }
+}
+#meeting-layout-host[data-stage-focus="true"] > .self-view-restore { --self-restore-reserve-top: 50px; }
+@media (max-width: 500px) {
+  #meeting-layout-host[data-stage-focus="true"] > .self-view-restore { --self-restore-reserve-top: 110px; }
+}
+.stage-panel:has(> .participant-pagination:not([hidden])) #meeting-layout-host:not([data-stage-focus="true"]) > .self-view-restore {
+  --self-restore-reserve-bottom: 50px;
+}
 /* The speaking frame is the tile's ::after overlay, as on every other tile;
    the outer outline would be a second ring. */
 #meeting-layout-host > #self-float-layer > .participant-tile.is-speaking:not(.is-stage-focused):not(:focus-visible) {
@@ -6085,4 +6154,22 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-layout-host[data-layout-mode="pinned"] > .pinned-layout[data-pinned-count][data-unpinned-count="0"] > .layout-filmstrip {
     display: none;
   }
+}
+/* Phone-size tiles: a slightly smaller name tag, tucked closer to the
+   bottom-left corner. The floating self-view keeps its own corner rules. */
+@media (max-width: 700px), (max-height: 520px) and (orientation: landscape) {
+  #meeting-layout-host:not([data-debug-density="compact"]) .participant-meta {
+    inset-inline-start: 6px;
+    inset-block-end: 6px;
+    gap: 6px;
+    max-width: calc(100% - 12px);
+    padding: 5px 7px;
+  }
+  #meeting-layout-host:not([data-debug-density="compact"]) .participant-tile .participant-name,
+  #meeting-layout-host:not([data-debug-density="compact"]) .participant-grid.has-remote .participant-tile.is-local .participant-name { font-size: 12px; }
+  #meeting-layout-host:not([data-debug-density="compact"]) .participant-tile[data-camera="off"] .participant-name,
+  #meeting-layout-host:not([data-debug-density="compact"]) .participant-tile[data-camera="paused"] .participant-name,
+  #meeting-layout-host:not([data-debug-density="compact"]) .participant-grid.has-remote .participant-tile.is-local[data-camera="off"] .participant-name,
+  #meeting-layout-host:not([data-debug-density="compact"]) .participant-grid.has-remote .participant-tile.is-local[data-camera="paused"] .participant-name { font-size: 13px; }
+  #meeting-layout-host:not([data-debug-density="compact"]) .participant-you { font-size: 10px; }
 }
