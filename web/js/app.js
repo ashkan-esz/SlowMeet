@@ -4618,25 +4618,106 @@ function watchLocalCameraEnded(track) {
       setLocalMediaControls();
       return;
     }
-    // Audio-only keeps the capture with the camera intent parked; a dead
-    // capture must not come back as "camera on" when audio-only ends.
-    const wasWanted = cameraRequested || (audioOnly?.checked && cameraBeforeAudioOnly);
-    if (audioOnly?.checked) cameraBeforeAudioOnly = false;
-    if (wasWanted) showToast("Camera disconnected. Select Camera to turn it on again.", "warning");
-    void requestCameraState(false, { force: true });
+    // A phone took the camera back because the page went to the background:
+    // the camera stays on and is reopened once the page shows again.
+    if (pageInBackgroundRecently()) {
+      setLocalMediaControls();
+      if (!document.hidden) resumeCapturesAfterBackground();
+      return;
+    }
+    turnOffEndedCamera();
   }, { once: true });
+}
+
+function turnOffEndedCamera() {
+  // Audio-only keeps the capture with the camera intent parked; a dead
+  // capture must not come back as "camera on" when audio-only ends.
+  const wasWanted = cameraRequested || (audioOnly?.checked && cameraBeforeAudioOnly);
+  if (audioOnly?.checked) cameraBeforeAudioOnly = false;
+  if (wasWanted) showToast("Camera disconnected. Select Camera to turn it on again.", "warning");
+  void requestCameraState(false, { force: true });
 }
 
 // The microphone in use ending on its own (unplugged, taken by the OS,
 // permission revoked) switches to another microphone; otherwise the mic shows
 // as unavailable, here and to everyone else. Device switches and leaving stop
 // tracks with track.stop(), which fires no "ended", and a track that is no
-// longer the current one is ignored.
+// longer the current one is ignored. One that ends while the page is in the
+// background is reopened when the page shows again (getUserMedia is refused
+// or held while hidden); until then everyone sees the mic as off.
 function watchLocalMicrophoneEnded(track) {
   track?.addEventListener?.("ended", () => {
-    if (track === localStream?.getAudioTracks()[0] && !meeting.hidden) recoverEndedMicrophone(track, true);
+    if (track !== localStream?.getAudioTracks()[0] || meeting.hidden) return;
+    if (document.hidden) {
+      removeSpeakerAnalyzer(localParticipantID);
+      dismissMutedSpeechToast();
+      setLocalMediaControls();
+      sendMediaState();
+      return;
+    }
+    recoverEndedMicrophone(track, !pageInBackgroundRecently());
   }, { once: true });
 }
+
+// Phones take the camera and microphone back while the page is in the
+// background (another app or tab in front, the screen locked): the captures
+// end, or stay muted after the page returns. That is not the user turning
+// them off, so the camera stays on, the microphone keeps its mute state, and
+// both are reopened when the page shows again. Some browsers report the end
+// only as the page comes back, so an end shortly after that counts too.
+const backgroundCaptureEndGraceMs = 3000;
+const backgroundMutedCameraWaitMs = 2000;
+let pageShownAt = -Infinity;
+let mutedCameraResumeTimer;
+
+function pageInBackgroundRecently() {
+  return document.hidden || performance.now() - pageShownAt < backgroundCaptureEndGraceMs;
+}
+
+function resumeCapturesAfterBackground() {
+  if (document.hidden || meeting.hidden || !localStream) return;
+  const audioTrack = localStream.getAudioTracks()[0];
+  if (audioTrack?.readyState === "ended") recoverEndedMicrophone(audioTrack, false);
+  const cameraCapture = localCameraTrack;
+  if (!cameraCapture || cameraFlipOperation) return;
+  if (cameraCapture.readyState === "ended") {
+    reopenCameraAfterBackground(cameraCapture);
+    return;
+  }
+  // A camera muted by the interruption normally unmutes within a moment of
+  // the page returning; one that stays muted is reopened.
+  if (!cameraCapture.muted) return;
+  clearTimeout(mutedCameraResumeTimer);
+  mutedCameraResumeTimer = setTimeout(() => {
+    mutedCameraResumeTimer = undefined;
+    if (cameraCapture === localCameraTrack && cameraCapture.muted && !document.hidden && !cameraFlipOperation) {
+      reopenCameraAfterBackground(cameraCapture);
+    }
+  }, backgroundMutedCameraWaitMs);
+}
+
+function reopenCameraAfterBackground(staleTrack) {
+  queueVideoCapture(async () => {
+    if (staleTrack !== localCameraTrack || meeting.hidden || document.hidden || screenStream) return;
+    const reopened = await replaceLocalDevice("video", selectedDeviceIDs.video, { quietFailure: true });
+    // A muted capture that could not be replaced keeps running; an ended one
+    // turns the camera off, as an unplugged camera does.
+    if (!reopened && staleTrack === localCameraTrack && staleTrack.readyState === "ended" &&
+        !meeting.hidden && !cameraFlipOperation) {
+      turnOffEndedCamera();
+    }
+  });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(mutedCameraResumeTimer);
+    mutedCameraResumeTimer = undefined;
+    return;
+  }
+  pageShownAt = performance.now();
+  resumeCapturesAfterBackground();
+});
 
 let microphoneRecoveryRunning = false;
 function recoverEndedMicrophone(endedTrack, justEnded) {

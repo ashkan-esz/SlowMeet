@@ -876,11 +876,37 @@ assert.doesNotMatch(appSource, /The camera will switch after screen sharing stop
 const watchCameraEnded = slice(appSource, "function watchLocalCameraEnded(", "\n}\n");
 assert.match(watchCameraEnded, /if \(track !== localCameraTrack\) return;/,
   "only the current camera's end matters");
-assert.match(watchCameraEnded, /void requestCameraState\(false, \{ force: true \}\);/,
+assert.match(watchCameraEnded, /turnOffEndedCamera\(\);/,
+  "a camera that ends in the foreground is turned off");
+const turnOffEndedCamera = slice(appSource, "function turnOffEndedCamera(", "\n}\n");
+assert.match(turnOffEndedCamera, /void requestCameraState\(false, \{ force: true \}\);/,
   "an ended camera must be turned off, which also tells the others");
-assert.match(watchCameraEnded, /if \(audioOnly\?\.checked\) cameraBeforeAudioOnly = false;/,
+assert.match(turnOffEndedCamera, /if \(audioOnly\?\.checked\) cameraBeforeAudioOnly = false;/,
   "a dead capture must not come back as camera on when audio-only ends");
-assert.match(watchCameraEnded, /showToast\("Camera disconnected\./);
+assert.match(turnOffEndedCamera, /showToast\("Camera disconnected\./);
+
+// A phone ends (or mutes) the captures when the page goes to the background:
+// the camera stays on and both are reopened when the page shows again.
+const backgroundCheck = watchCameraEnded.indexOf("if (pageInBackgroundRecently()) {");
+assert.ok(backgroundCheck >= 0 && backgroundCheck < watchCameraEnded.indexOf("turnOffEndedCamera();"),
+  "a camera ended by backgrounding must not be turned off");
+const watchMicEnded = slice(appSource, "function watchLocalMicrophoneEnded(", "\n}\n");
+assert.match(watchMicEnded, /if \(document\.hidden\) \{[^}]*sendMediaState\(\);\s*return;\s*\}/,
+  "a microphone ended in the background waits for the page to show before reopening");
+const resumeCaptures = slice(appSource, "function resumeCapturesAfterBackground(", "\n}\n");
+assert.match(resumeCaptures, /if \(audioTrack\?\.readyState === "ended"\) recoverEndedMicrophone\(audioTrack, false\);/,
+  "an ended microphone is reopened on return");
+assert.match(resumeCaptures, /if \(cameraCapture\.readyState === "ended"\) \{\s*reopenCameraAfterBackground\(cameraCapture\);/,
+  "an ended camera is reopened on return");
+assert.match(resumeCaptures, /cameraCapture === localCameraTrack && cameraCapture\.muted/,
+  "a camera still muted after return is reopened");
+const reopenCamera = slice(appSource, "function reopenCameraAfterBackground(", "\n}\n");
+assert.match(reopenCamera, /replaceLocalDevice\("video", selectedDeviceIDs\.video, \{ quietFailure: true \}\)/,
+  "the camera is reopened in place, keeping the sender");
+assert.match(reopenCamera, /staleTrack\.readyState === "ended"[^]*turnOffEndedCamera\(\);/,
+  "a camera that cannot be reopened is turned off as before");
+assert.match(appSource, /pageShownAt = performance\.now\(\);\s*resumeCapturesAfterBackground\(\);/,
+  "showing the page resumes the captures");
 assert.match(replaceLocalDevice, /\} else \{\s*watchLocalCameraEnded\(nextTrack\);/,
   "a camera adopted from Settings is watched too");
 
