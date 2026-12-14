@@ -6173,3 +6173,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   #meeting-layout-host:not([data-debug-density="compact"]) .participant-grid.has-remote .participant-tile.is-local[data-camera="paused"] .participant-name { font-size: 13px; }
   #meeting-layout-host:not([data-debug-density="compact"]) .participant-you { font-size: 10px; }
 }
+/* Phone-size stage: tiles sit closer to the header and the toolbar. */
+@media (max-width: 700px), (max-height: 520px) and (orientation: landscape) {
+  #meeting .stage-panel:not([hidden]) { padding-block: 4px; }
+}

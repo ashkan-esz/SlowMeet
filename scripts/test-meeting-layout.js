@@ -708,7 +708,7 @@ if (!styleSource.includes("#meeting-layout-host .participant-tile.has-raised-han
 }
 const coarseTileStyles = styleSource.match(/@media \(hover: none\), \(pointer: coarse\) \{\n  \.participant-menu-trigger \{ opacity: \.88; \}[\s\S]*?\n\}/)?.[0] || "";
 if (!/\.participant-menu-trigger:not\(\[aria-expanded="true"\]\):not\(:focus-visible\) \{\s*background: radial-gradient\(/.test(coarseTileStyles) ||
-    !/\.participant-menu-trigger \{ inset-block-start: 4px; inset-inline-end: 4px; \}/.test(coarseTileStyles) ||
+    !/\.participant-menu-trigger \{ inset-block-start: 2px; inset-inline-end: 2px; \}/.test(coarseTileStyles) ||
     !/\.participant-quality \{ inset-block-start: 50px; inset-inline-end: 22px; \}/.test(coarseTileStyles)) {
   throw new Error("the touch tile menu must not cover the quality dot or most of a small tile");
 }
