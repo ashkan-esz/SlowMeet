@@ -98,6 +98,11 @@ for (const behavior of [
   "SlowMeetSettingsGroups.parseOpenGroups",
   "SlowMeetSettingsGroups.serializeOpenGroups",
   'details.addEventListener("toggle"',
+  // A phone neither restores nor saves open groups, and Settings opens there
+  // with every group collapsed.
+  "const rememberedSettingsGroups = settingsGroupsForgotten() ? [] :",
+  "if (!settingsGroupsForgotten()) writeStoredValue(",
+  'if (nextPanel === "settings" && settingsGroupsForgotten()) collapseSettingsGroups();',
   // Controls inside a collapsed group keep an offsetParent, so the sidebar
   // focus trap needs its own check or Tab escapes past the last header.
   "element.offsetParent !== null && !hiddenByClosedDetails(element)"

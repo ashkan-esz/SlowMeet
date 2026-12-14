@@ -2587,6 +2587,8 @@ function setOpenPanel(panel, trigger = null) {
     closeOpenPanel();
     return;
   }
+  // A phone opens Settings with every group collapsed each time.
+  if (nextPanel === "settings" && settingsGroupsForgotten()) collapseSettingsGroups();
   setSidebarOpen(true, trigger, true);
   const sidebarTitle = document.querySelector("#sidebar-title");
   if (sidebarTitle) sidebarTitle.textContent = nextPanel === "people" ? "People" : "Settings";
@@ -5320,8 +5322,18 @@ function hiddenByClosedDetails(element) {
 }
 
 // Settings groups start collapsed; the ones the user opened are remembered.
+// On a phone the sidebar covers the call, so it always opens with every group
+// collapsed and nothing is remembered: a phone-width screen, or a touch
+// screen narrow enough for the overlay sidebar (a phone held sideways).
 const settingsGroupsStorageKey = "meeting.settingsGroups";
 const settingsGroupDetails = [...meetingSidebar.querySelectorAll("details[data-settings-group]")];
+function settingsGroupsForgotten() {
+  return Boolean(mobileLayoutQuery?.matches ||
+    (touchPrimaryQuery?.matches && overlayRailQuery?.matches));
+}
+function collapseSettingsGroups() {
+  for (const details of settingsGroupDetails) details.open = false;
+}
 const bandwidthGroupHint = document.querySelector("#bandwidth-group-hint");
 
 // The collapsed Bandwidth header names the upload quality, so reading what
@@ -5409,13 +5421,14 @@ function syncBandwidthRows() {
   syncAutomaticRowValues();
 }
 
-const rememberedSettingsGroups = window.SlowMeetSettingsGroups.parseOpenGroups(
-  readStoredValue(settingsGroupsStorageKey),
-  settingsGroupDetails.map((details) => details.dataset.settingsGroup));
+const rememberedSettingsGroups = settingsGroupsForgotten() ? [] :
+  window.SlowMeetSettingsGroups.parseOpenGroups(
+    readStoredValue(settingsGroupsStorageKey),
+    settingsGroupDetails.map((details) => details.dataset.settingsGroup));
 for (const details of settingsGroupDetails) {
   details.open = rememberedSettingsGroups.includes(details.dataset.settingsGroup);
   details.addEventListener("toggle", () => {
-    writeStoredValue(settingsGroupsStorageKey, window.SlowMeetSettingsGroups.serializeOpenGroups(
+    if (!settingsGroupsForgotten()) writeStoredValue(settingsGroupsStorageKey, window.SlowMeetSettingsGroups.serializeOpenGroups(
       settingsGroupDetails.filter((group) => group.open).map((group) => group.dataset.settingsGroup)));
     syncBandwidthRows();
   });
