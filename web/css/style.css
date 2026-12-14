@@ -1113,7 +1113,13 @@ html:has(.meeting-shell:not([hidden])) #root {
 .participant-tile.is-disconnected { opacity: .62; }
 .participant-video { background: #11151b; }
 .participant-video video { object-fit: cover; }
-.meeting-layout-host video.local-camera-preview { transform: scaleX(-1); }
+/* The mirrored self-view is drawn through a no-op filter. Firefox otherwise
+   hands the flipped video to its compositor directly, and the floating
+   self-view showed nothing but its tile background, with the odd frame when
+   something else repainted (a toast's backdrop-filter forced normal drawing).
+   Without the flip, or with a filter or mask, it drew. The filter is
+   invisible and costs one small offscreen pass for the self-view only. */
+.meeting-layout-host video.local-camera-preview { transform: scaleX(-1); filter: opacity(.999); }
 .meeting-layout-host video.remote-camera-preview { transform: scaleX(-1); }
 .participant-tile[data-sharing="true"] .participant-video,
 .participant-tile[data-sharing="true"] .participant-video video { background: #090c11; }

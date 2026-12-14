@@ -572,6 +572,11 @@ if (!stageBannersRule || !/z-index: calc\(var\(--lm-z-popover, 1100\) - 1\);/.te
 if (!/\.toast-region \{[^}]*grid-template-columns: minmax\(0, max-content\);[^}]*max-width: min\(420px, calc\(100vw - 32px\)\);/.test(styleSource)) {
   throw new Error("the toast track must be capped by the toast region width");
 }
+// Firefox drew the mirrored floating self-view as an empty tile unless the
+// flipped video went through a filter (or a mask, or lost the flip).
+if (!styleSource.includes(".meeting-layout-host video.local-camera-preview { transform: scaleX(-1); filter: opacity(.999); }")) {
+  throw new Error("the mirrored self-view must be drawn through a no-op filter, or Firefox shows it blank");
+}
 // Tile names wrap at spaces and stop at two lines.
 const tileNameRule = styleSource.match(/\n\.participant-name \{\n([^}]*)\}/);
 if (!tileNameRule || !/-webkit-line-clamp: 2;/.test(tileNameRule[1]) || !/overflow-wrap: break-word;/.test(tileNameRule[1]) ||
