@@ -619,6 +619,12 @@ const overlayRailQuery = typeof window.matchMedia === "function"
 function railsAreModal() {
   return !overlayRailQuery || overlayRailQuery.matches;
 }
+// A phone: a phone-width screen, or a touch screen narrow enough for the
+// overlay rails (a phone held sideways, which matches no width breakpoint).
+function isPhoneScreen() {
+  return Boolean(mobileLayoutQuery?.matches ||
+    (touchPrimaryQuery?.matches && overlayRailQuery?.matches));
+}
 function syncRailModality() {
   const modal = railsAreModal();
   for (const rail of [meetingSidebar, chatRail]) {
@@ -5322,14 +5328,12 @@ function hiddenByClosedDetails(element) {
 }
 
 // Settings groups start collapsed; the ones the user opened are remembered.
-// On a phone the sidebar covers the call, so it always opens with every group
-// collapsed and nothing is remembered: a phone-width screen, or a touch
-// screen narrow enough for the overlay sidebar (a phone held sideways).
+// On a phone (isPhoneScreen) the sidebar covers the call, so it always opens
+// with every group collapsed and nothing is remembered.
 const settingsGroupsStorageKey = "meeting.settingsGroups";
 const settingsGroupDetails = [...meetingSidebar.querySelectorAll("details[data-settings-group]")];
 function settingsGroupsForgotten() {
-  return Boolean(mobileLayoutQuery?.matches ||
-    (touchPrimaryQuery?.matches && overlayRailQuery?.matches));
+  return isPhoneScreen();
 }
 function collapseSettingsGroups() {
   for (const details of settingsGroupDetails) details.open = false;
@@ -7347,7 +7351,11 @@ function updateConnectionPopover(level, label) {
   const videoText = receiveVideoEnabled ? "Incoming video is on for this device." : "Incoming video is off for this device.";
   if (connectionPopoverCopy) {
     const failureText = label === "Offline" ? `${connectionMethodFailureMessage()} ` : "";
-    setTextIfChanged(connectionPopoverCopy, `${failureText}${audioText} ${micText} ${videoText}`);
+    // A phone skips the audio, microphone and incoming video sentence so the
+    // popover stays small; only the reason a call is offline is kept.
+    const copy = isPhoneScreen() ? failureText.trim() : `${failureText}${audioText} ${micText} ${videoText}`;
+    setTextIfChanged(connectionPopoverCopy, copy);
+    if (connectionPopoverCopy.hidden !== !copy) connectionPopoverCopy.hidden = !copy;
   }
   const levelValue = level || "connecting";
   if (connectionPopover.dataset.level !== levelValue) connectionPopover.dataset.level = levelValue;
