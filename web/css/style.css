@@ -595,29 +595,72 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-tile[data-quality="degraded"] .participant-quality { background: #facc15; }
 .participant-tile[data-quality="poor"] .participant-quality { background: #ef4444; }
 .toast-region { position: absolute; inset-inline-start: 16px; inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 16px); z-index: 5; display: grid; grid-template-columns: minmax(0, max-content); width: max-content; max-width: min(420px, calc(100vw - 32px)); gap: 8px; pointer-events: none; }
-.toast { box-sizing: border-box; width: max-content; min-width: min(280px, 100%); max-width: 100%; padding: 12px 16px; color: var(--lm-text); background: var(--lm-surface-active); border: 1px solid var(--lm-border); border-inline-start: 3px solid var(--lm-accent); border-radius: var(--lm-r-md); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; box-shadow: 0 12px 32px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.05); }
-.toast--warning { color: var(--lm-warning); border-color: var(--lm-warning); border-inline-start-color: var(--lm-warning); }
-.toast.toast--muted-speech {
+/* Toasts: one family of dark notices over the stage. Each leads with a
+   signal: a status light for a plain line (accent; amber for a warning), or a
+   drawn icon chip where the notice is about a person or the microphone. The
+   surface is near-opaque with a light blur so the text stays readable over
+   moving video. A timed toast fades out just before app.js removes it. */
+.toast {
+  --toast-signal: var(--lm-accent);
   display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: min(320px, 100%);
-  padding: 10px 10px 10px 12px;
+  align-items: flex-start;
+  gap: 10px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 100%;
+  padding: 10px 14px 10px 12px;
   color: var(--lm-text);
-  background: rgba(27, 34, 43, .94);
-  border: 1px solid rgba(255, 255, 255, .08);
-  border-radius: 14px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .05);
-  backdrop-filter: blur(14px) saturate(1.2);
+  background: rgba(19, 24, 31, .94);
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .05);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  backdrop-filter: blur(12px) saturate(1.15);
+  font-size: 13px;
+  line-height: 1.4;
+  /* break-word, not anywhere: a word longer than the line still breaks, but
+     a title like "stummgeschaltet" is not split to make room for a button. */
+  overflow-wrap: break-word;
+  hyphens: auto;
+  animation: toast-rise 260ms cubic-bezier(.16, 1, .3, 1);
+}
+/* The status light: centred on the first line of text (13px at 1.4). */
+.toast:not(.toast--muted-speech)::before {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-block-start: 5px;
+  background: var(--toast-signal);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--toast-signal) 22%, transparent);
+  content: "";
+}
+/* Plain and warning lines are timed (app.js showToast, 4 s): fade out over
+   the last quarter second instead of vanishing mid-read. */
+.toast:not(.toast--action):not(.toast--muted-speech) {
+  animation: toast-rise 260ms cubic-bezier(.16, 1, .3, 1), toast-leave 240ms ease-in 3760ms forwards;
+}
+.toast--warning {
+  --toast-signal: var(--lm-warning);
+  border-color: color-mix(in srgb, var(--lm-warning) 38%, transparent);
+}
+/* A long translation of the title or the button drops the button to its own
+   line instead of overlapping the title. */
+.toast.toast--muted-speech {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: min(320px, 100%);
+  padding: 8px 8px 8px 10px;
+  border-color: color-mix(in srgb, var(--lm-danger) 30%, transparent);
   pointer-events: auto;
-  animation: toast-rise 220ms cubic-bezier(.2, .8, .2, 1);
 }
 .toast--muted-speech .toast__icon {
   position: relative;
   display: grid;
   flex: none;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   place-items: center;
   color: var(--lm-danger);
   background: rgba(239, 101, 109, .14);
@@ -632,11 +675,12 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
   content: "";
 }
 .toast--muted-speech .toast__icon svg { width: 18px; height: 18px; }
-.toast--muted-speech .toast__body { display: grid; flex: 1; min-width: 0; gap: 1px; }
+.toast--muted-speech .toast__body { display: grid; flex: 1 1 auto; min-width: 0; gap: 1px; }
 .toast--muted-speech .toast__title { font-size: 13px; font-weight: 600; line-height: 1.3; }
 .toast--muted-speech .toast__text { color: var(--lm-text-muted); font-size: 12px; line-height: 1.35; }
 .toast--muted-speech .toast__action {
   flex: none;
+  margin-inline-start: auto;
   min-height: 32px;
   padding: 0 14px;
   color: var(--lm-bg);
@@ -652,15 +696,25 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .toast--muted-speech .toast__action:hover { background: #fff; }
 .toast--muted-speech .toast__action:active { transform: scale(.96); }
 .toast--muted-speech .toast__action:focus-visible { outline: 2px solid var(--lm-accent); outline-offset: 2px; }
-.toast.toast--action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; max-width: min(420px, calc(100vw - 32px)); pointer-events: auto; }
-.toast--action .toast__action { flex: none; min-height: 32px; padding: 0 14px; color: var(--lm-bg); background: var(--lm-text); border: 0; border-radius: 999px; cursor: pointer; font: inherit; font-size: 12px; font-weight: 600; }
+/* A line with a button: the light sits beside the text, the button ends the
+   row and drops under the text when the line is long. */
+.toast.toast--action { flex-wrap: wrap; align-items: center; gap: 8px 10px; max-width: 100%; padding-block: 7px; padding-inline-end: 7px; pointer-events: auto; }
+.toast.toast--action::before { margin-block-start: 0; }
+.toast--action > span { flex: 1 1 12em; min-width: 0; }
+.toast--action .toast__action { flex: none; min-height: 32px; margin-inline-start: auto; padding: 0 14px; color: var(--lm-bg); background: var(--lm-text); border: 0; border-radius: 999px; cursor: pointer; font: inherit; font-size: 12px; font-weight: 600; transition: background-color 150ms ease, transform 120ms ease; }
 .toast--action .toast__action:hover { background: #fff; }
+.toast--action .toast__action:active { transform: scale(.96); }
 .toast--action .toast__action:focus-visible { outline: 2px solid var(--lm-accent); outline-offset: 2px; }
-@keyframes toast-rise { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+@keyframes toast-rise { from { opacity: 0; transform: translateY(10px); filter: blur(3px); } }
+@keyframes toast-leave { to { opacity: 0; transform: translateY(4px); } }
 @keyframes toast-ping { 0% { opacity: .9; transform: scale(1); } 75%, 100% { opacity: 0; transform: scale(1.45); } }
 @media (prefers-reduced-motion: reduce) {
-  .toast.toast--muted-speech, .toast--muted-speech .toast__icon::after { animation: none; }
+  /* The timed fade stays (opacity only, no movement): without it a toast
+     still vanishes at four seconds, just less abruptly announced. */
+  .toast, .toast--muted-speech .toast__icon::after { animation: none; }
+  .toast:not(.toast--action):not(.toast--muted-speech) { animation: toast-fade 240ms linear 3760ms forwards; }
 }
+@keyframes toast-fade { to { opacity: 0; } }
 .meeting-sidebar, .chat-rail { grid-area: rail; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; color: var(--lm-text); background: var(--lm-surface); border-inline-start: 1px solid var(--lm-border); }
 .meeting-sidebar { padding: 16px; overflow-y: auto; transform: translateX(0); }
 .meeting-sidebar[aria-hidden="true"] { display: none; }
@@ -5587,6 +5641,10 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .toast--muted-speech .toast__icon svg { width: 16px; height: 16px; }
   .toast--muted-speech .toast__text { display: none; }
   .toast--muted-speech .toast__action { min-height: 30px; padding: 0 12px; }
+  /* The other toasts tighten too: a phone stage has little room to spare. */
+  .toast { gap: 9px; padding: 8px 12px 8px 10px; font-size: 12.5px; }
+  .toast.toast--action { padding-block: 5px; padding-inline-end: 5px; }
+  .toast--action .toast__action { min-height: 30px; padding: 0 12px; }
 
   /* Chat header matches the sidebar sheet: just the title. */
   .chat-rail .rail-header .eyebrow { display: none; }
@@ -5709,24 +5767,6 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 @keyframes hand-badge-pop { from { transform: scale(.5); opacity: 0; } 60% { transform: scale(1.3); opacity: 1; } to { transform: scale(1); } }
 @keyframes hand-wave { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-18deg); } 75% { transform: rotate(16deg); } }
 @keyframes hand-frame-pulse { 50% { opacity: .3; } }
-
-.toast.toast--hand {
-  color: var(--lm-on-hand);
-  background: var(--lm-hand);
-  border-color: rgba(255, 255, 255, .85);
-  font-weight: 700;
-}
-.toast.toast--hand { display: flex; align-items: center; gap: 9px; }
-/* The hand is drawn in the toast's own dark ink: a yellow emoji vanishes on amber. */
-.toast--hand::before {
-  content: "";
-  flex: none;
-  width: 20px;
-  height: 20px;
-  background: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 11V6a1.5 1.5 0 0 1 3 0v4V4.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V11V8a1.5 1.5 0 0 1 3 0v6.5c0 3.6-2.4 6-6 6h-1.5c-2.3 0-4.2-1.1-5.5-3L3.5 14a1.5 1.5 0 0 1 2.5-1.6Z'/%3E%3C/svg%3E") center / contain no-repeat;
-}
 
 .people-list__item.is-hand-raised {
   margin-inline: -8px;
@@ -5987,43 +6027,59 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 /* With the self-view hidden, app.js (updateSelfViewRestore) leaves this
    button where the tile last floated: the tile's --self-float-x and
    --self-float-y, placed with the tile's sums and the button's own size.
-   One tap brings the tile back. On a phone-size screen it is a collapsed
-   tile, as wide as the smallest floating one; larger, a pill. */
+   One tap brings the tile back. On a phone-size screen it is a small
+   collapsed tile; larger, a pill.
+   Its size follows its label, which other languages make longer: the
+   translate subtracts the button's own width and height times x and y, so
+   left and top come to the tile's sum (inset + (stage - size - 2 * inset) *
+   fraction) without the size being known here. */
 .self-view-restore {
-  --self-restore-width: 84px;
-  --self-restore-height: 64px;
   --self-restore-inset: 10px;
   --self-restore-reserve-top: 0px;
   --self-restore-reserve-bottom: 0px;
   position: absolute;
   inset: auto;
-  left: calc(var(--self-restore-inset) + max(0px, 100% - var(--self-restore-width) - 2 * var(--self-restore-inset)) * var(--self-float-x, 1));
-  top: calc(var(--self-restore-inset) + var(--self-restore-reserve-top) + max(0px, 100% - var(--self-restore-height) - 2 * var(--self-restore-inset) - var(--self-restore-reserve-top) - var(--self-restore-reserve-bottom)) * var(--self-float-y, 1));
+  left: calc(var(--self-restore-inset) + (100% - 2 * var(--self-restore-inset)) * var(--self-float-x, 1));
+  top: calc(var(--self-restore-inset) + var(--self-restore-reserve-top) + (100% - 2 * var(--self-restore-inset) - var(--self-restore-reserve-top) - var(--self-restore-reserve-bottom)) * var(--self-float-y, 1));
+  transform: translate(calc(-100% * var(--self-float-x, 1)), calc(-100% * var(--self-float-y, 1)));
   z-index: 5;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   box-sizing: border-box;
-  width: var(--self-restore-width);
-  height: var(--self-restore-height);
-  padding: 8px 6px;
+  /* max-content: an absolute box near the stage's right edge would
+     otherwise shrink to the little room left of its own left offset. */
+  width: max-content;
+  min-width: 60px;
+  /* Room for a long single word ("Selbstansicht"); browsers without a
+     hyphenation dictionary would otherwise break it a letter from the end. */
+  max-width: 92px;
+  min-height: 50px;
+  padding: 7px 8px;
   color: var(--lm-text);
   background: rgba(22, 27, 34, .88);
   border: 1px dashed rgba(255, 255, 255, .28);
   border-radius: 10px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.15;
   text-align: center;
+  hyphens: auto;
+  overflow-wrap: anywhere;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 .self-view-restore[hidden] { display: none; }
-.self-view-restore svg { width: 20px; height: 20px; flex: none; }
-.self-view-restore__word { white-space: nowrap; }
+.self-view-restore svg { width: 17px; height: 17px; flex: none; }
+/* The verb and the noun on lines of their own, so the button is as wide as
+   its longest word, not its whole label. */
+.self-view-restore > span { display: flex; flex-direction: column; align-items: center; }
+/* English breaks "self-view" at its hyphen otherwise; other languages wrap
+   and hyphenate their own words. */
+.self-view-restore__word:lang(en) { white-space: nowrap; }
 .self-view-restore:hover, .self-view-restore:focus-visible {
   background: var(--lm-surface-3);
   border-color: var(--lm-accent);
@@ -6031,19 +6087,30 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 .self-view-restore:focus-visible { outline: 2px solid var(--lm-text); outline-offset: 2px; }
 @media (min-width: 721px) and (min-height: 521px) {
   .self-view-restore {
-    --self-restore-width: 150px;
-    --self-restore-height: 44px;
     --self-restore-inset: 16px;
     flex-direction: row;
     gap: 7px;
+    min-width: 0;
+    max-width: none;
+    min-height: 44px;
     padding: 0 14px;
     border-style: solid;
     border-color: var(--lm-border);
     border-radius: 999px;
     font-size: 12px;
+    line-height: 1.2;
     white-space: nowrap;
   }
   .self-view-restore svg { width: 16px; height: 16px; }
+  .self-view-restore > span { display: inline; }
+}
+/* Phone-size stage: toasts stack up from the bottom left, so with the button
+   in the lower half they stop short of it rather than covering it
+   (data-edge from updateSelfViewRestore). */
+@media not ((min-width: 721px) and (min-height: 521px)) {
+  .stage-panel:has(> #meeting-layout-host > .self-view-restore:not([hidden])[data-edge="bottom"]) > .toast-region {
+    max-width: min(420px, calc(100vw - 32px - 100px));
+  }
 }
 #meeting-layout-host[data-stage-focus="true"] > .self-view-restore { --self-restore-reserve-top: 50px; }
 @media (max-width: 500px) {

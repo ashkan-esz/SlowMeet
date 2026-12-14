@@ -949,9 +949,9 @@ function updateRaisedHandsUI() {
 }
 
 // A hand going up is pointed out once, when it happens: the tile's badge waves
-// for a moment and, for someone else's hand, a toast names them, because their
-// tile may be on another page, in the filmstrip, or behind the chat. Hands
-// already up when the roster arrives are drawn raised without either.
+// for a moment and, for someone else's hand, the screen-reader status line
+// names them. No toast: the header and People counts already show it to the
+// eye. Hands already up when the roster arrives are drawn raised without either.
 const HAND_RAISE_ATTENTION_MS = 2600;
 function noteHandRaised(element, participantID) {
   const item = element.item;
@@ -961,7 +961,8 @@ function noteHandRaised(element, participantID) {
     item.classList.remove("hand-just-raised");
   }, HAND_RAISE_ATTENTION_MS);
   if (participantID === localParticipantID) return;
-  showToast(`${element.name.textContent || "Someone"} raised their hand`, "hand");
+  if (participantFocusStatus) participantFocusStatus.textContent =
+    `${element.name.textContent || "Someone"} raised their hand`;
 }
 
 function acceptHandStateVersion(message) {
@@ -1933,11 +1934,13 @@ participantMenu?.addEventListener("click", (event) => {
   } else if (action === "self-size" && owner.item.classList.contains("is-floating-self")) {
     setSelfViewSize(owner.item, actionButton.dataset.size);
   } else if (action === "self-view" && owner.participantID === localParticipantID) {
-    // The tile and its menu go with the self-view: the toast is the way back.
-    const trigger = owner.item.querySelector(".participant-menu-trigger");
-    setSelfViewVisibility(false, false);
-    showActionToast("Self-view hidden; your camera is still on",
-      "Show", () => setSelfViewVisibility(true, false), trigger);
+    // The tile and its menu go with the self-view; the "Show self-view"
+    // button left in its place is the way back. Hiding the tile closes the
+    // menu without moving focus (updateParticipantPagination), so focus that
+    // was in the menu goes to the button, or to People with the camera off.
+    const hadFocus = participantMenu.contains(document.activeElement);
+    setSelfViewVisibility(false, true);
+    if (hadFocus) (selfViewRestore && !selfViewRestore.hidden ? selfViewRestore : (participantsButton || more))?.focus();
   } else if (action === "hide-tile" && owner.participantID !== localParticipantID) {
     setParticipantTileHidden(owner.participantID, true);
   }
@@ -2009,7 +2012,6 @@ function showToast(message, variant) {
   const toast = document.createElement("div");
   toast.className = "toast";
   if (variant === "warning") toast.classList.add("toast--warning");
-  if (variant === "hand") toast.classList.add("toast--hand");
   toast.textContent = message;
   toastRegion.append(toast);
   setTimeout(() => toast.remove(), 4000);
@@ -2828,7 +2830,10 @@ function setSelfViewVisibility(visible, notify = true) {
   if (!selfViewVisible && pinnedParticipantIDs.includes(localParticipantID)) setPinnedParticipant(localParticipantID);
   updateParticipantPagination();
   renderMeetingLayout();
-  if (notify) showToast(selfViewVisible ? "Self-view shown" : "Self-view hidden; your camera is still on");
+  // Said to screen readers only: the tile, or the button left in its place,
+  // already shows the change.
+  if (notify && participantFocusStatus) participantFocusStatus.textContent =
+    selfViewVisible ? "Self-view shown" : "Self-view hidden; your camera is still on";
 }
 selfView?.addEventListener("change", () => setSelfViewVisibility(selfView.checked));
 
@@ -2856,6 +2861,10 @@ function updateSelfViewRestore() {
   if (selfViewRestore.style.getPropertyValue("--self-float-y") !== String(y)) {
     selfViewRestore.style.setProperty("--self-float-y", String(y));
   }
+  // Which half of the stage it is in: toasts on a phone keep clear of a
+  // button in the lower half (style.css).
+  const edge = y >= 0.5 ? "bottom" : "top";
+  if (selfViewRestore.dataset.edge !== edge) selfViewRestore.dataset.edge = edge;
 }
 selfViewRestore?.addEventListener("click", () => {
   const hadFocus = document.activeElement === selfViewRestore;

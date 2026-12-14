@@ -91,14 +91,17 @@ assert.equal(sandbox.acceptHandStateVersion({ participant_id: "a", hand_version:
   "after a reset an earlier version is accepted again");
 
 // Pointing a raised hand out: the tile waves for a moment, and only someone
-// else's hand raises a toast (your own is already under your finger).
+// else's hand is named on the screen-reader status line (your own is already
+// under your finger). No toast for either.
 const noticeStart = appSource.indexOf("const HAND_RAISE_ATTENTION_MS");
 const noticeEnd = appSource.indexOf("\nfunction acceptHandStateVersion(", noticeStart);
 assert.ok(noticeStart >= 0 && noticeEnd > noticeStart, "the raised-hand notice should be present");
 const noticeToasts = [];
 const noticeTimers = [];
+const noticeStatus = { textContent: "" };
 const noticeSandbox = {
   localParticipantID: "me",
+  participantFocusStatus: noticeStatus,
   showToast: (message, variant) => noticeToasts.push([message, variant]),
   setTimeout: (callback, delay) => { noticeTimers.push({ callback, delay }); return noticeTimers.length; },
   clearTimeout: () => {}
@@ -115,14 +118,17 @@ const makeTile = (name) => {
 };
 const remoteTile = makeTile("Alice");
 noticeSandbox.noteHandRaised(remoteTile, "alice");
-assert.deepEqual(noticeToasts, [["Alice raised their hand", "hand"]],
-  "someone else's raised hand must be named in a toast");
+assert.deepEqual(noticeToasts, [], "a raised hand must not show a toast");
+assert.equal(noticeStatus.textContent, "Alice raised their hand",
+  "someone else's raised hand must be named to screen readers");
+noticeStatus.textContent = "";
 assert.ok(remoteTile.classes.has("hand-just-raised"), "the tile must wave when its hand goes up");
 noticeTimers[0].callback();
 assert.equal(remoteTile.classes.has("hand-just-raised"), false, "the wave must end by itself");
 const localTile = makeTile("Me");
 noticeSandbox.noteHandRaised(localTile, "me");
-assert.equal(noticeToasts.length, 1, "your own raised hand must not raise a toast");
+assert.equal(noticeToasts.length, 0, "your own raised hand must not raise a toast");
+assert.equal(noticeStatus.textContent, "", "your own raised hand is not announced back to you");
 assert.ok(localTile.classes.has("hand-just-raised"), "your own tile still waves");
 assert.match(appSource, /if \(raised && !wasRaised\) noteHandRaised\(element, message\.participant_id\);\n  updateRaisedHandsUI\(\);/,
   "only a live hand_state that turns a hand up may point it out");

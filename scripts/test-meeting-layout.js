@@ -939,7 +939,14 @@ if (selfDragWindowListeners.some(([type, handler]) =>
       getBoundingClientRect: () => stage,
       addEventListener(type, handler, capture) { hostListeners[capture === true ? `${type}:capture` : type] = handler; }
     },
-    participantMenu: { addEventListener(type, handler) { if (type === "click") menuClick = handler; } }
+    participantMenu: {
+      addEventListener(type, handler) { if (type === "click") menuClick = handler; },
+      contains: () => sandbox.menuHasFocus
+    },
+    menuHasFocus: false,
+    focused: [],
+    selfViewRestore: { hidden: false, focus() { sandbox.focused.push("restore"); } },
+    participantsButton: { focus() { sandbox.focused.push("people"); } }
   };
   require("node:vm").runInNewContext(
     `${source}\nthis.api = { markLocalParticipant, setSelfViewPosition, setSelfViewSize, selfViewMargins, cancelSelfTap, pendingTap: () => selfTap };`, sandbox);
@@ -1136,13 +1143,21 @@ if (selfDragWindowListeners.some(([type, handler]) =>
   assert.equal(item.dataset.selfSize, "large");
   assert.equal(store.get("meeting.selfViewSize"), "large", "a size picked in the menu must be stored");
   choose({ action: "self-view" });
-  assert.deepEqual(sandbox.selfViewCalls, ["false,false"], "hiding from the menu shows its own toast, not the plain one");
-  assert.equal(sandbox.toasts.length, 1);
-  assert.equal(sandbox.toasts[0].label, "Show");
-  assert.equal(sandbox.toasts[0].returnFocus, trigger);
-  assert.match(sandbox.toasts[0].message, /camera is still on/);
-  sandbox.toasts[0].onAction();
-  assert.deepEqual(sandbox.selfViewCalls, ["false,false", "true,false"], "the toast's button must show the self-view again");
+  // No toast: the "Show self-view" button left in the tile's place is the way
+  // back, and the change is said to screen readers (setSelfViewVisibility).
+  assert.deepEqual(sandbox.selfViewCalls, ["false,true"], "hiding from the menu must hide the self-view and announce it");
+  assert.equal(sandbox.toasts.length, 0, "hiding the self-view must not show a toast");
+  assert.deepEqual(sandbox.focused, [], "a pointer hide (focus not in the menu) moves no focus");
+  // Keyboard: hiding closes the menu early, so focus goes to the button left
+  // in the tile's place, or to People when the camera is off and there is none.
+  sandbox.menuHasFocus = true;
+  choose({ action: "self-view" });
+  sandbox.selfViewRestore.hidden = true;
+  choose({ action: "self-view" });
+  assert.deepEqual(sandbox.focused, ["restore", "people"], "keyboard focus must land on Show self-view, else People");
+  sandbox.menuHasFocus = false;
+  sandbox.selfViewRestore.hidden = false;
+  sandbox.selfViewCalls.length = 0;
   classes.delete("is-floating-self");
   choose({ action: "self-size", size: "small" });
   assert.equal(item.dataset.selfSize, "large", "the size action must do nothing to a tile that does not float");
@@ -1253,8 +1268,12 @@ if (!/<div id="meeting-layout-host"[^]*?<button id="self-view-restore"[^>]*\bhid
     !/selfViewRestore\?\.addEventListener\("click", \(\) => \{[^]*?setSelfViewVisibility\(true\);/.test(appSource) ||
     appSource.includes("Show it again in Settings > Preferences.") ||
     !styleSource.includes(".self-view-restore[hidden] { display: none; }") ||
-    !/\.self-view-restore \{[^}]*--self-restore-height: 44px;/.test(styleSource) ||
-    !/\.self-view-restore \{[^}]*left: calc\(var\(--self-restore-inset\)[^}]*var\(--self-float-x, 1\)\);/.test(styleSource)) {
+    !/\.self-view-restore \{[^}]*min-height: 44px;/.test(styleSource) ||
+    // Sized by its (translated) label: the translate takes off its own size,
+    // so it lands where the tile's sum puts it without a fixed width.
+    !/\.self-view-restore \{[^}]*left: calc\(var\(--self-restore-inset\)[^}]*var\(--self-float-x, 1\)\);/.test(styleSource) ||
+    !/\.self-view-restore \{[^}]*transform: translate\(calc\(-100% \* var\(--self-float-x, 1\)\), calc\(-100% \* var\(--self-float-y, 1\)\)\);/.test(styleSource) ||
+    !styleSource.includes(".self-view-restore__word:lang(en) { white-space: nowrap; }")) {
   throw new Error("a hidden self-view should leave a one-tap Show self-view button where the tile last floated");
 }
 console.log("Meeting layout tests passed");
