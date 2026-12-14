@@ -1748,6 +1748,11 @@ function onSelfDragMove(event) {
     selfDragSettle?.cancel();
     selfDragSettle = undefined;
     const tile = item.getBoundingClientRect();
+    // Measured before the lift (is-dragging scales the tile up a little), so
+    // the release can place the tile from these numbers and not a scaled box.
+    drag.tile = { left: tile.left, top: tile.top, width: tile.width, height: tile.height };
+    drag.x = 0;
+    drag.y = 0;
     drag.margins = selfViewMargins(item);
     const travel = selfViewTravel(tile, meetingLayoutHost.getBoundingClientRect(), drag.margins);
     drag.minX = travel.left - tile.left;
@@ -1763,6 +1768,9 @@ function onSelfDragMove(event) {
   // tile pushed against it is stored as at the edge and not a hair short.
   const x = Math.min(drag.maxX, Math.max(drag.minX, Math.round(deltaX)));
   const y = Math.min(drag.maxY, Math.max(drag.minY, Math.round(deltaY)));
+  if (x === drag.x && y === drag.y && item.style.transform) return;
+  drag.x = x;
+  drag.y = y;
   item.style.transform = `translate(${x}px, ${y}px)`;
 }
 
@@ -1793,7 +1801,9 @@ function endSelfDrag(commit) {
   window.removeEventListener("resize", onSelfDragResize);
   if (!drag.active) return;
   const { item } = drag;
-  const from = item.getBoundingClientRect();
+  // Where the tile is, without the lift: its rectangle when the drag began
+  // plus the last move.
+  const from = { ...drag.tile, left: drag.tile.left + drag.x, top: drag.tile.top + drag.y };
   item.classList.remove("is-dragging");
   item.style.removeProperty("transform");
   // The release is not a tap on the tile: its click must not open the menu.
@@ -1806,11 +1816,19 @@ function endSelfDrag(commit) {
       from, meetingLayoutHost.getBoundingClientRect(), drag.margins, selfViewPositionOf(item)));
   }
   if (reducedMotionQuery?.matches || typeof item.animate !== "function") return;
-  const to = item.getBoundingClientRect();
-  if (from.left === to.left && from.top === to.top) return;
+  // The lift eases off from the centre, so the unscaled corner is the
+  // centre less half the unscaled size.
+  const box = item.getBoundingClientRect();
+  const to = {
+    left: box.left + box.width / 2 - drag.tile.width / 2,
+    top: box.top + box.height / 2 - drag.tile.height / 2
+  };
+  const offsetX = Math.round(from.left - to.left);
+  const offsetY = Math.round(from.top - to.top);
+  if (offsetX === 0 && offsetY === 0) return;
   selfDragSettle = item.animate(
-    [{ transform: `translate(${Math.round(from.left - to.left)}px, ${Math.round(from.top - to.top)}px)` }, { transform: "none" }],
-    { duration: 180, easing: "ease-out" }
+    [{ transform: `translate(${offsetX}px, ${offsetY}px)` }, { transform: "none" }],
+    { duration: 220, easing: "cubic-bezier(.2, .8, .2, 1)" }
   );
 }
 

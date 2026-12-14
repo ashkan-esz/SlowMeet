@@ -5960,8 +5960,22 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 }
 #meeting-layout-host > #self-float-layer > .participant-tile[data-self-size="small"]:not(.is-stage-focused) { --self-float-scale: 1; }
 #meeting-layout-host > #self-float-layer > .participant-tile[data-self-size="large"]:not(.is-stage-focused) { --self-float-scale: 1.8; }
+/* Picked up, the tile lifts a little (scale and a deeper shadow, eased in and
+   out) and sits on a compositor layer of its own for the drag, so each move
+   shifts that layer instead of repainting the tile with its shadow and video.
+   scale is separate from the translate app.js sets per move, and app.js
+   measures the drop without the lift. */
+#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) {
+  transition: scale 160ms cubic-bezier(.2, .8, .2, 1), box-shadow 160ms ease;
+}
 #meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused) {
+  scale: 1.04;
   box-shadow: 0 12px 28px rgba(0, 0, 0, .55);
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) { transition: none; }
+  #meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused) { scale: none; }
 }
 #meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused),
 #meeting-layout-host > #self-float-layer > .participant-tile.is-dragging:not(.is-stage-focused) .participant-menu-trigger {

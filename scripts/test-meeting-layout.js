@@ -846,6 +846,9 @@ if (selfDragWindowListeners.some(([type, handler]) =>
     !/selfViewPositionFromRect\(\s*from, meetingLayoutHost\.getBoundingClientRect\(\), drag\.margins, selfViewPositionOf\(item\)\)/.test(selfDragSource) ||
     !selfDragSource.includes("const travel = selfViewTravel(tile, meetingLayoutHost.getBoundingClientRect(), drag.margins);") ||
     !selfDragSource.includes("reducedMotionQuery?.matches") ||
+    // The lift (scale) must not shift where the tile is dropped.
+    !selfDragSource.includes("const from = { ...drag.tile, left: drag.tile.left + drag.x, top: drag.tile.top + drag.y };") ||
+    !/#meeting-layout-host > #self-float-layer > \.participant-tile\.is-dragging:not\(\.is-stage-focused\) \{[^}]*scale: 1\.04;[^}]*will-change: transform;/.test(styleSource) ||
     !/#meeting-layout-host > #self-float-layer > \.participant-tile:not\(\.is-stage-focused\) \{[^}]*touch-action: none;/.test(styleSource)) {
   throw new Error("the floating self-view should be draggable anywhere on the stage without leaving pointer listeners behind, opening the menu on release, or swallowing the next tap");
 }
