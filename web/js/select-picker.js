@@ -512,6 +512,7 @@
     const start = () => {
       enhanceAll(root.document.querySelector("#meeting-sidebar"));
       enhanceAll(root.document.querySelector("#join-form"));
+      enhanceAll(root.document.querySelector(".brand-bar"));
     };
     if (root.document.readyState === "loading") root.document.addEventListener("DOMContentLoaded", start);
     else start();
