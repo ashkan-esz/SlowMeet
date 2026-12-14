@@ -33,7 +33,9 @@ EXPOSE 50000-50100/udp
 # Built-in TURN relay (only when TURN_SERVER_ENABLED=true): TURN over UDP and
 # TCP, and TURN over TLS.
 EXPOSE 3478/udp 3478/tcp 5349/tcp
-HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+# Each check starts a process in the container, which costs a small VPS more
+# CPU than an idle server does; see docker-compose.yml.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8080/health || exit 1
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/app/slowmeet"]

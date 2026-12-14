@@ -448,3 +448,21 @@ of each build, alternating, 150 seconds each:
 
 The deployed server, with nobody in its room after the update, used 0.017%
 of the vCPU and woke once a second: a grid lane with no ticker sets no timer.
+
+## December 14, 2026: the container's health check
+
+The same VPS, nobody in the room, 120 seconds: the Docker daemon, containerd
+and the container's shim used 1.70 s of CPU and the container's cgroup 0.98 s,
+of which the server itself 0.01 s. That is 12 health checks (one every 10
+seconds), about 220 ms each: every check starts a process in the container
+(`wget` of `/health`), and starting it is the cost, not the request. At one
+every 10 seconds that was 2.2% of the vCPU at every hour, with or without a
+call, about a fifth of what the server itself took in a three-person call with
+cameras.
+
+The interval is now 30 seconds in the compose files and the image (0.7%).
+Nothing acts on the status: Docker does not restart an unhealthy container,
+and both installers wait for `/ready` with their own requests. What is slower
+is the status `docker ps` shows: "healthy" up to 30 seconds after the start
+instead of 10, and "unhealthy" after three failed checks, 90 seconds instead
+of 30.
