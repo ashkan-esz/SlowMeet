@@ -2075,7 +2075,7 @@ button.control-button[aria-disabled="true"] { color: var(--lm-text-subtle); back
   /* The always-visible trigger keeps its 44px hit area but draws a smaller
      disc closer to the tile's corner, and the quality dot moves below it
      instead of hiding underneath. */
-  .participant-menu-trigger { inset-block-start: 4px; inset-inline-end: 4px; }
+  .participant-menu-trigger { inset-block-start: 2px; inset-inline-end: 2px; }
   .participant-menu-trigger:not([aria-expanded="true"]):not(:focus-visible) {
     background: radial-gradient(circle, rgba(13, 16, 20, .72) 0 13px, transparent 14px);
     border-color: transparent;
