@@ -15,7 +15,14 @@
         <span class="brand-mark__dot" aria-hidden="true"></span>
         <span>{{APP_NAME}}</span>
       </a>
-      <span class="page-context">Private, resilient meetings</span>
+      <div class="brand-bar__end">
+        <span class="page-context">Private, resilient meetings</span>
+        <div class="language-switch" title="Page language">
+          <svg class="language-switch__icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7.25"/><path d="M2.75 10h14.5M10 2.75c2 2 3 4.4 3 7.25s-1 5.25-3 7.25c-2-2-3-4.4-3-7.25s1-5.25 3-7.25Z"/></svg>
+          <label class="sr-only" for="join-language">Language</label>
+          <select id="join-language" class="language-switch__select" autocomplete="off" data-language-select><option value="en" lang="en" translate="no">English</option><option value="fa" lang="fa" translate="no">فارسی</option><option value="de" lang="de" translate="no">Deutsch</option><option value="no" lang="nb" translate="no">Norsk</option><option value="fi" lang="fi" translate="no">Suomi</option><option value="it" lang="it" translate="no">Italiano</option><option value="ko" lang="ko" translate="no">한국어</option></select>
+        </div>
+      </div>
     </header>
 
     <section class="welcome-grid" aria-labelledby="welcome-title">
@@ -229,6 +236,11 @@
             </div></details></section>
           <section class="settings-section settings-group" aria-labelledby="devices-group-title"><details data-settings-group="devices"><summary><div class="settings-group__row"><span class="settings-group__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4.5" height="6.5" rx="1.6"/><rect x="16.5" y="14" width="4.5" height="6.5" rx="1.6"/></svg></span><h3 id="devices-group-title">Devices</h3></div></summary><div class="settings-group__body"><div class="settings-card" role="group" aria-labelledby="devices-group-title"><div class="device-row"><label for="settings-mic">Microphone</label><select id="settings-mic" data-picker="row"><option value="">System default</option></select></div><div class="device-row"><label for="settings-camera">Camera</label><select id="settings-camera" data-picker="row"><option value="">System default</option></select></div><div class="device-row"><label for="settings-speaker">Speaker</label><select id="settings-speaker" data-picker="row"><option value="">System default</option></select></div></div><div id="mic-level-meter" class="level-meter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div><video id="settings-preview" class="settings-preview" autoplay muted playsinline hidden></video></div></details></section>
           <section class="settings-section settings-group" aria-labelledby="preferences-group-title"><details data-settings-group="preferences"><summary><div class="settings-group__row"><span class="settings-group__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9M19 6h1M4 12h3M13 12h7M4 18h10M20 18h0"/><circle cx="16" cy="6" r="2.2"/><circle cx="10" cy="12" r="2.2"/><circle cx="17" cy="18" r="2.2"/></svg></span><h3 id="preferences-group-title">Preferences</h3></div></summary><div class="settings-group__body">
+            <section class="settings-card-group" aria-labelledby="preferences-language-title"><h4 id="preferences-language-title" class="settings-card-group__title">Language</h4>
+            <div class="settings-card" role="group" aria-labelledby="preferences-language-title">
+            <div class="setting-line"><label for="settings-language">Page language</label><select id="settings-language" autocomplete="off" data-language-select data-picker="row"><option value="en" lang="en" translate="no">English</option><option value="fa" lang="fa" translate="no">فارسی</option><option value="de" lang="de" translate="no">Deutsch</option><option value="no" lang="nb" translate="no">Norsk</option><option value="fi" lang="fi" translate="no">Suomi</option><option value="it" lang="it" translate="no">Italiano</option><option value="ko" lang="ko" translate="no">한국어</option></select></div>
+            </div>
+            </section>
             <section class="settings-card-group" aria-labelledby="preferences-audio-title"><h4 id="preferences-audio-title" class="settings-card-group__title">Audio</h4>
             <div class="settings-card" role="group" aria-labelledby="preferences-audio-title">
             <label class="switch-row" for="opus-dtx"><span><strong>Silence suppression</strong><small id="opus-dtx-help">Sends almost nothing while you are quiet. Turn off if others hear your voice cutting in and out.</small></span><input id="opus-dtx" type="checkbox" autocomplete="off" aria-describedby="opus-dtx-help"><span class="switch" aria-hidden="true"></span></label>
@@ -353,6 +365,7 @@
   </main>
   <!-- defer keeps the load order (each module may depend on earlier ones)
        while letting the browser parse the document without blocking. -->
+  <script defer src="/js/i18n.js"></script>
   <script defer src="/js/adaptation-policy.js"></script>
   <script defer src="/js/meeting-layout.js"></script>
   <script defer src="/js/renegotiation-queue.js"></script>

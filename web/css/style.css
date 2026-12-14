@@ -113,6 +113,44 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   color: var(--text-muted);
   font-size: .78rem;
 }
+.brand-bar__end { display: flex; align-items: center; gap: .85rem; min-width: 0; }
+/* The join page's language choice: one small pill beside the brand, so the
+   phone layout keeps its single column of fields. */
+.language-switch { position: relative; display: inline-flex; flex: none; align-items: center; color: var(--text-muted); }
+.language-switch__icon { position: absolute; inset-inline-start: .6rem; width: 1rem; height: 1rem; pointer-events: none; }
+.language-switch__select {
+  width: auto;
+  min-height: 40px;
+  margin: 0;
+  padding-block: .3rem;
+  padding-inline: 1.95rem .55rem;
+  color: var(--text);
+  font-size: .85rem;
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  cursor: pointer;
+}
+/* A chosen language other than English shows once its catalog is in, so the
+   page does not flash English first; if loading is slow, it shows anyway. */
+/* On right-to-left pages the network chip still reads "<1 ms", not "ms 1>". */
+.network-chip [data-network-label] { direction: ltr; unicode-bidi: isolate; }
+/* Metric values take the direction of their first letter, so "<1 ms" and
+   "0 / 0 kB/s" read left to right and Persian values right to left. */
+html[dir="rtl"] :is(.stats-list, .connection-popover__vitals, .connection-popover__stats) dd { unicode-bidi: plaintext; }
+/* Right-to-left pages mirror the text panels (join page, sidebar, chat,
+   connection details). The video stage and toolbar keep their layout: their
+   positions come from tile and pointer coordinates and centring transforms.
+   Text inside them still runs in its own direction. */
+html[dir="rtl"] :is(.stage-panel, .meeting-toolbar) { direction: ltr; }
+html[dir="rtl"] :is(.stage-panel, .meeting-toolbar) :is(p, span, strong, small, button, [role="status"], [role="menuitem"]),
+html[dir="rtl"] .meeting-toolbar .control-button::after { unicode-bidi: plaintext; }
+@media (max-width: 40rem) {
+  /* 16px keeps iOS Safari from zooming the page when the picker is tapped. */
+  .language-switch__select { font-size: 1rem; }
+}
+html.i18n-pending body { visibility: hidden; animation: i18n-reveal 0s 1.2s forwards; }
+@keyframes i18n-reveal { to { visibility: visible; } }
 .eyebrow {
   margin: 0;
   color: var(--primary);
@@ -508,7 +546,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-mic[hidden] { display: none; }
 .participant-mic.is-off { color: #fff; background: var(--lm-danger); }
 .participant-mic svg { width: 16px; height: 16px; }
-.participant-meta { position: absolute; left: 12px; bottom: 12px; z-index: 3; display: inline-flex; align-items: center; gap: 8px; max-width: calc(100% - 24px); min-width: 0; padding: 8px; color: #fff; background: rgba(0,0,0,.6); border-radius: 6px; }
+.participant-meta { position: absolute; inset-inline-start: 12px; bottom: 12px; z-index: 3; display: inline-flex; align-items: center; gap: 8px; max-width: calc(100% - 24px); min-width: 0; padding: 8px; color: #fff; background: rgba(0,0,0,.6); border-radius: 6px; }
 .participant-name { min-width: 0; overflow: hidden; color: #fff; font-size: 14px; font-weight: 500; line-height: 1.2; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0,0,0,.45); white-space: nowrap; }
 .participant-video-paused, .participant-video-stalled { position: absolute; inset-block-start: 8px; inset-inline-start: 50%; z-index: 4; display: inline-flex; align-items: center; gap: 5px; padding: 6px; color: #1c1608; background: rgba(251,191,36,.9); border-radius: 6px; font-size: 11px; font-weight: 750; line-height: 1; transform: translateX(-50%); white-space: nowrap; }
 .participant-video-paused[hidden], .participant-video-stalled[hidden] { display: none; }
@@ -655,7 +693,9 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
    thin and drawn over the field's own border instead of around it. */
 #chat-input:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 .chat-composer__hint { margin: 4px 2px 0; color: var(--lm-text-dim); font-size: 11px; line-height: 1.2; }
-.emoji-trigger { position: absolute; inset-block-end: -16px; inset-inline-end: 1px; display: grid; width: 36px; height: 36px; place-items: normal; padding: 0; color: var(--lm-text-dim); background: transparent; border: 0; border-radius: var(--lm-r-sm); font-size: 18px; }
+/* Physical right, like the textarea padding it sits in: the textarea is
+   dir="auto", so its direction follows what is typed, not the page. */
+.emoji-trigger { position: absolute; inset-block-end: -16px; right: 1px; left: auto; display: grid; width: 36px; height: 36px; place-items: normal; padding: 0; color: var(--lm-text-dim); background: transparent; border: 0; border-radius: var(--lm-r-sm); font-size: 18px; }
 .emoji-trigger:hover, .emoji-trigger:focus-visible { color: var(--lm-text); }
 .emoji-picker { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 8px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: var(--lm-r-sm); box-shadow: 0 12px 28px rgba(0,0,0,.24); }
 .emoji-picker[hidden] { display: none !important; }
@@ -674,7 +714,7 @@ html:has(.meeting-shell:not([hidden])) #root { height: 100%; overflow: hidden; }
 .participant-reaction-bubble--stage { inset-block-end: calc(16px + var(--reaction-stage-offset-y, 0px)); inset-inline-start: auto; inset-inline-end: calc(64px + var(--reaction-stage-offset-x, 0px) - var(--reaction-bubble-offset-x, 0px)); }
 .send-button { display: grid; width: 36px; height: 36px; min-height: 36px; place-items: center; padding: 0; color: var(--lm-bg); background: var(--lm-accent); border: 0; border-radius: var(--lm-r-sm); }
 .send-button svg { width: 16px; height: 16px; }
-.new-messages { position: absolute; inset-block-end: 62px; inset-inline: 50%; z-index: 2; width: max-content; min-height: 28px; padding: 0 10px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: 999px; font-size: 11px; transform: translateX(-50%); }
+.new-messages { position: absolute; inset-block-end: 62px; left: 50%; right: auto; z-index: 2; width: max-content; min-height: 28px; padding: 0 10px; color: var(--lm-text); background: var(--lm-surface-2); border: 1px solid var(--lm-border); border-radius: 999px; font-size: 11px; transform: translateX(-50%); }
 .controls { grid-area: bar; display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; padding: 8px 16px; color: var(--lm-text); background: var(--lm-surface); border-block-start: 1px solid var(--lm-border); }
 .control-group { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; }
 .control-button { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 60px; min-width: 44px; height: 56px; min-height: 44px; padding: 4px; color: var(--lm-text-dim); background: transparent; border: 1px solid transparent; border-radius: var(--lm-r-sm); font-size: 11px; font-weight: 650; line-height: 1; white-space: nowrap; }

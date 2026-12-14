@@ -1014,7 +1014,7 @@ function updateParticipantTileState(element) {
   } else if (cameraState === "unknown") {
     label = "Connecting…";
   }
-  if (element.state.textContent !== label) element.state.textContent = label;
+  if (!pageTextIs(element.state, label)) element.state.textContent = label;
   if (element.state.hidden !== !label) element.state.hidden = !label;
 }
 
@@ -1262,7 +1262,7 @@ function updateParticipantAriaLabel(element) {
     : " Hand not raised.";
   const label = `${element.name.textContent}${localState}: camera ${cameraState}; microphone ${microphoneState}; ` +
     `connection quality ${qualityState}.${handState}${pinnedState}${selfView}`;
-  if (element.item.getAttribute("aria-label") !== label) element.item.setAttribute("aria-label", label);
+  if (!pageAttributeIs(element.item, "aria-label", label)) element.item.setAttribute("aria-label", label);
 }
 
 function updateParticipantVideoVisibility(element) {
@@ -2468,7 +2468,7 @@ function addChatRejoinNotice() {
   // A run of drops on a flaky network leaves one notice, not one per drop.
   const last = chatMessages?.lastElementChild;
   if (last?.classList.contains("chat-message--system") &&
-      last.querySelector(".chat-message__body")?.textContent === chatRejoinNotice) return;
+      pageTextIs(last.querySelector(".chat-message__body"), chatRejoinNotice)) return;
   addChatSystem(chatRejoinNotice);
 }
 
@@ -2770,7 +2770,7 @@ audioOnly?.addEventListener("change", () => {
   // The share control's disabled state depends on audio-only; refresh it so
   // the button reflects the guard instead of silently ignoring clicks.
   updateScreenShareUI();
-  updateConnectionSummary(lastConnectionLevel || "connecting", networkLabel?.textContent || "Connecting");
+  updateConnectionSummary(lastConnectionLevel || "connecting", pageText(networkLabel) || "Connecting");
 });
 
 opusDTXSwitch?.addEventListener("change", () => {
@@ -4495,7 +4495,7 @@ function updateFlipCameraButton() {
   if (busy) flipCameraButton.setAttribute("aria-busy", "true");
   else flipCameraButton.removeAttribute("aria-busy");
   const label = cameraFlip.flipLabel(localCameraFacing());
-  if (flipCameraButton.getAttribute("aria-label") !== label) {
+  if (!pageAttributeIs(flipCameraButton, "aria-label", label)) {
     flipCameraButton.setAttribute("aria-label", label);
     flipCameraButton.title = label;
   }
@@ -8140,8 +8140,26 @@ function kilobytes(kbps, missing) {
   return String(Number(value.toFixed(value < 10 ? 1 : 0)));
 }
 
+// The English a node shows. In another page language (web/js/i18n.js) the
+// page holds a translation; compare and parse its English source instead, so
+// a translated label is not rewritten in English on every update only to be
+// translated again, and logic keyed on English labels keeps working.
+function pageText(node) {
+  if (!node) return "";
+  return window.SlowMeetI18n?.sourceOf?.(node) ?? node.textContent;
+}
+
+function pageTextIs(node, text) {
+  return Boolean(node) && pageText(node) === text;
+}
+
+function pageAttributeIs(element, name, text) {
+  const shown = element.getAttribute(name);
+  return shown === text || (window.SlowMeetI18n?.attributeSourceOf?.(element, name) ?? shown) === text;
+}
+
 function setTextIfChanged(node, text) {
-  if (node && node.textContent !== text) node.textContent = text;
+  if (node && !pageTextIs(node, text)) node.textContent = text;
 }
 
 // displayRttMs, when given, is the round-trip time to show in place of
@@ -8178,7 +8196,7 @@ function updateConnectionMetrics(values, displayRttMs) {
     const node = metricElement(id);
     if (!node) return;
     const rendered = String(value);
-    if (node.textContent !== rendered) node.textContent = rendered;
+    if (!pageTextIs(node, rendered)) node.textContent = rendered;
   };
   text("metric-status", connectionMetrics.status);
   text("metric-ice-state", [connectionMetrics.iceState, connectionMetrics.icePath]
@@ -8200,11 +8218,11 @@ function updateConnectionMetrics(values, displayRttMs) {
   text("connection-metrics-status", connectionMetrics.lastSampleAt ? "Live" : "No sample");
   const chipLabel = lastConnectionLevel === "good" && connectionMetrics.rttMs != null
     ? formatRTT(connectionMetrics.rttMs) : connectionMetrics.status;
-  if (networkLabel && networkLabel.textContent !== chipLabel) networkLabel.textContent = chipLabel;
+  if (networkLabel && !pageTextIs(networkLabel, chipLabel)) networkLabel.textContent = chipLabel;
   const connectionDescription = lastConnectionLevel === "good" && connectionMetrics.rttMs != null
     ? `Connection status: ${connectionMetrics.status}, path round-trip time ${formatRTT(connectionMetrics.rttMs)}`
     : `Connection status: ${connectionMetrics.status}`;
-  if (connection && connection.getAttribute("aria-label") !== connectionDescription) {
+  if (connection && !pageAttributeIs(connection, "aria-label", connectionDescription)) {
     connection.setAttribute("aria-label", connectionDescription);
   }
   syncConnectionPopoverStats();
@@ -9841,6 +9859,7 @@ function addParticipant(participant) {
   name.className = "participant-name";
   name.textContent = participant.name;
   name.title = participant.name;
+  window.SlowMeetI18n?.protect?.(participant.name);
   const youBadge = document.createElement("span");
   youBadge.className = "participant-you";
   youBadge.textContent = "You";
@@ -9974,11 +9993,11 @@ function updateMediaState(message) {
   }
   const cameraStatus = videoPaused ? "paused for low bandwidth" : (videoOn ? "on" : "off");
   const micLabel = `${element.name.textContent}: microphone ${audioOn ? "on" : "off"}; camera ${cameraStatus}`;
-  if (element.micIndicator.getAttribute("aria-label") !== micLabel) {
+  if (!pageAttributeIs(element.micIndicator, "aria-label", micLabel)) {
     element.micIndicator.setAttribute("aria-label", micLabel);
   }
   const micTitle = `Microphone ${audioOn ? "on" : "off"} · Camera ${cameraStatus}`;
-  if (element.micIndicator.title !== micTitle) element.micIndicator.title = micTitle;
+  if (!pageAttributeIs(element.micIndicator, "title", micTitle)) element.micIndicator.title = micTitle;
   updateParticipantTileState(element);
   updateParticipantAriaLabel(element);
   renderPeopleList();
@@ -10234,7 +10253,7 @@ function setReceiveVideo(enabled) {
     if (participantID !== localParticipantID) updateParticipantVideoVisibility(element);
   }
   renderPeopleList();
-  updateConnectionSummary(lastConnectionLevel || "connecting", networkLabel?.textContent || "Connecting");
+  updateConnectionSummary(lastConnectionLevel || "connecting", pageText(networkLabel) || "Connecting");
   showToast(enabled ? "Incoming video is on for this device." : "Incoming video is off for this device.");
 }
 

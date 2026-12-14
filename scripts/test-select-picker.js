@@ -70,7 +70,8 @@ const sidebarSelects = [
   "screen-fps-cap", "screen-bitrate-cap",
   "audio-upload-quality",
   "receive-quality",
-  "settings-mic", "settings-camera", "settings-speaker"
+  "settings-mic", "settings-camera", "settings-speaker",
+  "settings-language"
 ];
 const found = {};
 for (const match of sidebarSource.matchAll(/<select id="([^"]+)"([^>]*)>/g)) {
