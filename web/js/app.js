@@ -10858,8 +10858,54 @@ camera.addEventListener("click", async (event) => {
 screen.addEventListener("click", toggleScreenShare);
 receiveVideo.addEventListener("click", () => setReceiveVideo(!receiveVideoEnabled));
 
+// On a phone the Leave button sits where thumbs rest, so a tap there first
+// asks "Leave meeting?" in a dialog centred over the dimmed call. Only a real tap
+// is held back: the code that ends a meeting itself (returnToJoinForm) calls
+// leave.click(), which is untrusted and goes straight through, as does a tap
+// on a wider screen.
+const leaveConfirm = document.querySelector("#leave-confirm");
+const leaveConfirmCancel = document.querySelector("#leave-confirm-cancel");
+const leaveConfirmLeave = document.querySelector("#leave-confirm-leave");
+function setLeaveConfirmOpen(open) {
+  if (!leaveConfirm || leaveConfirm.hidden === !open) return;
+  leaveConfirm.hidden = !open;
+  if (open) {
+    leave.setAttribute("aria-expanded", "true");
+    leaveConfirmCancel?.focus({preventScroll: true});
+  } else {
+    leave.removeAttribute("aria-expanded");
+  }
+}
+if (leaveConfirm) {
+  leave.parentElement.addEventListener("click", (event) => {
+    if (!event.isTrusted || !leave.contains(event.target) || !isPhoneScreen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setLeaveConfirmOpen(leaveConfirm.hidden);
+  }, true);
+  leaveConfirmCancel?.addEventListener("click", () => {
+    setLeaveConfirmOpen(false);
+    leave.focus({preventScroll: true});
+  });
+  leaveConfirmLeave?.addEventListener("click", () => {
+    setLeaveConfirmOpen(false);
+    leave.click();
+  });
+  leaveConfirm.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    setLeaveConfirmOpen(false);
+    leave.focus({preventScroll: true});
+  });
+  // The dimmed backdrop covers the call and the toolbar: a tap on it cancels.
+  leaveConfirm.addEventListener("click", (event) => {
+    if (event.target === leaveConfirm) setLeaveConfirmOpen(false);
+  });
+}
+
 leave.addEventListener("click", () => {
   connectionHistoryModel?.stop();
+  setLeaveConfirmOpen(false);
   // Full screen is on #meeting, which leave hides; the ended page is outside
   // it, so staying full screen would leave a black view until Esc.
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});

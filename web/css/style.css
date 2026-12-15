@@ -6566,3 +6566,43 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 @media (hover: none) and (pointer: coarse) {
   .meeting-sidebar .switch-row[for="key-shortcuts"] { display: none; }
 }
+/* Phone leave confirmation (app.js setLeaveConfirmOpen): a dialog centred
+   over the dimmed call; the backdrop covers the toolbar too, and a tap on it
+   cancels. */
+.leave-confirm {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--lm-z-rail) + 10);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(8, 10, 13, .66);
+}
+.leave-confirm[hidden] { display: none; }
+.leave-confirm__card {
+  display: grid;
+  gap: 16px;
+  width: min(300px, 100%);
+  padding: 20px 16px 16px;
+  color: var(--lm-text);
+  background: var(--lm-surface, #151b22);
+  border: 1px solid var(--lm-border);
+  border-radius: 16px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .55);
+  text-align: center;
+}
+.leave-confirm__title { margin: 0; font-size: 16px; font-weight: 650; }
+.leave-confirm__actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.leave-confirm__button {
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--lm-text);
+  background: var(--lm-surface-2);
+  border: 1px solid var(--lm-border);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+.leave-confirm__button--danger { color: #fff; background: var(--lm-danger); border-color: transparent; }
+.leave-confirm__button--danger:active { background: var(--lm-danger-hover); }
