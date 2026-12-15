@@ -6524,3 +6524,45 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-shell.chat-open .sidebar-backdrop { inset-block: auto 0; height: 56px; background: rgba(8, 10, 13, .45); }
   .meeting-shell.chat-open .meeting-toolbar { filter: blur(3px); }
 }
+/* Phone settings sheet. With every group collapsed it is a compact menu;
+   while a group is open it takes its full height, so switching between
+   groups no longer makes its top edge jump up and down the screen. The title
+   row stays pinned while the sheet scrolls, so Close is always in reach.
+   app.js (focusPhoneSettingsGroup) keeps one group open at a time and
+   scrolls it under the title. */
+@media (max-width: 700px) {
+  .meeting-sidebar:has(details[data-settings-group][open]):not(:has(#people-section:not([hidden]))) {
+    height: calc(100dvh - 40px - 56px - 16px);
+  }
+  .meeting-sidebar { overscroll-behavior: contain; }
+  .meeting-sidebar .rail-header {
+    position: sticky;
+    inset-block-start: -4px;
+    z-index: 3;
+    align-items: center;
+    margin-block-start: -4px;
+    padding-block-start: 10px;
+    background: var(--lm-surface, #151b22);
+  }
+  /* An open group shows its own values, so the summary's one-line hint
+     would only repeat the first row. */
+  .settings-group > details[open] > summary .settings-group__hint { display: none; }
+  /* Diagnostics actions read as buttons, not loose links, and sit together. */
+  .meeting-sidebar .settings-group__body .text-button {
+    min-height: 40px;
+    padding-inline: 14px;
+    color: var(--lm-text);
+    background: var(--lm-surface-2);
+    border: 1px solid var(--lm-border);
+    border-radius: 10px;
+    font-weight: 600;
+  }
+  .meeting-sidebar .settings-group__body .text-button:active { background: var(--lm-surface-hover, var(--lm-surface-2)); }
+  .meeting-sidebar .stats-list + .text-button { margin-block: 10px 0; }
+  .meeting-sidebar .connection-history__controls { gap: 8px; }
+}
+/* Touch-only devices (phones, in either orientation) have no keyboard for
+   single-key shortcuts, so the option is hidden there. */
+@media (hover: none) and (pointer: coarse) {
+  .meeting-sidebar .switch-row[for="key-shortcuts"] { display: none; }
+}

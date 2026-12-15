@@ -5371,6 +5371,22 @@ function settingsGroupsForgotten() {
 function collapseSettingsGroups() {
   for (const details of settingsGroupDetails) details.open = false;
 }
+// A phone sheet shows one group at a time: opening a group closes the others
+// and scrolls its header to the top of the sheet, under the sticky title, so
+// what was opened is in view instead of below the fold.
+function focusPhoneSettingsGroup(opened) {
+  for (const details of settingsGroupDetails) {
+    if (details !== opened) details.open = false;
+  }
+  const section = opened.closest(".settings-section") || opened;
+  if (meetingSidebar.getAttribute("aria-hidden") === "true") return;
+  const header = meetingSidebar.querySelector(".rail-header");
+  const headerBottom = header ? header.getBoundingClientRect().bottom : meetingSidebar.getBoundingClientRect().top;
+  // The section's own top border tucks under the title's divider.
+  const top = meetingSidebar.scrollTop + section.getBoundingClientRect().top - headerBottom + 1;
+  const smooth = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  meetingSidebar.scrollTo({top: Math.max(0, top), behavior: smooth ? "smooth" : "auto"});
+}
 const bandwidthGroupHint = document.querySelector("#bandwidth-group-hint");
 
 // The collapsed Bandwidth header names the upload quality, so reading what
@@ -5467,6 +5483,7 @@ for (const details of settingsGroupDetails) {
   details.addEventListener("toggle", () => {
     if (!settingsGroupsForgotten()) writeStoredValue(settingsGroupsStorageKey, window.SlowMeetSettingsGroups.serializeOpenGroups(
       settingsGroupDetails.filter((group) => group.open).map((group) => group.dataset.settingsGroup)));
+    if (details.open && isPhoneScreen()) focusPhoneSettingsGroup(details);
     syncBandwidthRows();
   });
 }
