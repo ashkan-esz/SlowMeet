@@ -82,8 +82,8 @@ func TestLoadFromEnvAppliesDefaults(t *testing.T) {
 	if cfg.ReconnectTimeout != 30*time.Second {
 		t.Fatalf("unexpected reconnect timeout: %s", cfg.ReconnectTimeout)
 	}
-	if cfg.RetainChatHistory {
-		t.Fatal("chat history retention must default to disabled")
+	if !cfg.RetainChatHistory {
+		t.Fatal("chat history retention must default to enabled")
 	}
 }
 

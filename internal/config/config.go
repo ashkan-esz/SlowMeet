@@ -329,8 +329,11 @@ func LoadFromEnv() (Config, error) {
 		MaxVideoBitrate:     maxVideoBitrate,
 		MaxAudioBitrate:     maxAudioBitrate,
 		EnableScreenShare:   enableScreenShare,
-		ReconnectTimeout:    secondsDuration(int64(reconnectSeconds)),
-		LogLevel:            envString("LOG_LEVEL", "info"),
+		// Late joiners and reconnecting participants see the recent chat. The
+		// admin page can turn it off; history lives only in server memory.
+		RetainChatHistory: true,
+		ReconnectTimeout:  secondsDuration(int64(reconnectSeconds)),
+		LogLevel:          envString("LOG_LEVEL", "info"),
 
 		MaxCameraQuality:     strings.ToLower(strings.TrimSpace(envString("MAX_CAMERA_QUALITY", "1080p"))),
 		DefaultCameraQuality: strings.ToLower(strings.TrimSpace(envString("DEFAULT_CAMERA_QUALITY", "360p"))),
