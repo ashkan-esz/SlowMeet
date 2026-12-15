@@ -361,6 +361,7 @@
   "Next participant page": "Seuraava osallistujasivu",
   "No live network sample yet.": "Ei vielä reaaliaikaista verkkonäytettä.",
   "No messages yet": "Ei vielä viestejä",
+  "Everyone in the meeting sees the messages sent here.": "Kaikki kokouksessa näkevät täällä lähetetyt viestit.",
   "No microphone found. Connect one, then select Mic to try again.": "Mikrofonia ei löytynyt. Liitä mikrofoni ja yritä uudelleen valitsemalla Mikrofoni.",
   "No one is here yet.": "Täällä ei ole vielä ketään.",
   "No other camera was found.": "Muuta kameraa ei löytynyt.",

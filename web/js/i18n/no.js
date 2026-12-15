@@ -361,6 +361,7 @@
   "Next participant page": "Neste deltakerside",
   "No live network sample yet.": "Ingen fersk nettverksmåling ennå.",
   "No messages yet": "Ingen meldinger ennå",
+  "Everyone in the meeting sees the messages sent here.": "Alle i møtet ser meldingene som sendes her.",
   "No microphone found. Connect one, then select Mic to try again.": "Fant ingen mikrofon. Koble til en, og velg deretter Mik for å prøve igjen.",
   "No one is here yet.": "Ingen er her ennå.",
   "No other camera was found.": "Fant ikke noe annet kamera.",

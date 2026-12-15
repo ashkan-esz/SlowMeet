@@ -361,6 +361,7 @@
   "Next participant page": "Pagina partecipanti successiva",
   "No live network sample yet.": "Ancora nessun campione di rete in tempo reale.",
   "No messages yet": "Ancora nessun messaggio",
+  "Everyone in the meeting sees the messages sent here.": "Tutti i partecipanti alla riunione vedono i messaggi inviati qui.",
   "No microphone found. Connect one, then select Mic to try again.": "Nessun microfono trovato. Collegane uno, poi seleziona Micro per riprovare.",
   "No one is here yet.": "Non c'è ancora nessuno.",
   "No other camera was found.": "Nessun'altra fotocamera trovata.",

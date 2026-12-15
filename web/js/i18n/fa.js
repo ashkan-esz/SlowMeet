@@ -361,6 +361,7 @@
   "Next participant page": "صفحهٔ بعدی شرکت‌کنندگان",
   "No live network sample yet.": "هنوز نمونهٔ زنده‌ای از شبکه نیست.",
   "No messages yet": "هنوز پیامی نیست",
+  "Everyone in the meeting sees the messages sent here.": "همه‌ی حاضران در جلسه پیام‌هایی را که اینجا فرستاده می‌شوند می‌بینند.",
   "No microphone found. Connect one, then select Mic to try again.": "میکروفونی پیدا نشد. یکی وصل کنید، سپس برای تلاش دوباره «میکروفون» را انتخاب کنید.",
   "No one is here yet.": "هنوز کسی اینجا نیست.",
   "No other camera was found.": "دوربین دیگری پیدا نشد.",

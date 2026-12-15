@@ -2441,10 +2441,33 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
   const authorLabel = document.createElement("span");
   authorLabel.textContent = system ? "System" : author;
   const timestamp = document.createElement("time");
-  const timestampDate = timestampValue ? new Date(timestampValue) : new Date();
-  timestamp.dateTime = Number.isNaN(timestampDate.getTime()) ? new Date().toISOString() : timestampDate.toISOString();
-  timestamp.textContent = chatTimeFormat.format(Number.isNaN(timestampDate.getTime()) ? new Date(timestamp.dateTime) : timestampDate);
+  const parsedDate = timestampValue ? new Date(timestampValue) : new Date();
+  const timestampDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+  timestamp.dateTime = timestampDate.toISOString();
+  timestamp.textContent = chatTimeFormat.format(timestampDate);
   meta.append(authorLabel, timestamp);
+  message.dataset.time = String(timestampDate.getTime());
+  // A run of messages from one person within a few minutes reads as one
+  // block: only the first shows the avatar, name and time. The others keep
+  // the name and time for screen readers and show the time on hover.
+  const grouped = !system && previous?.dataset.author === author &&
+    !previous.classList.contains("chat-message--system") &&
+    Math.abs(timestampDate.getTime() - Number(previous.dataset.time)) < 5 * 60 * 1000;
+  if (grouped) {
+    message.classList.add("chat-message--grouped");
+    message.title = timestamp.textContent;
+  }
+  if (!system) {
+    // The same hue for a name every time, so each person is easy to follow.
+    message.style.setProperty("--chat-hue", String(hashName(author) % 360));
+  }
+  if (!system && !own && !grouped) {
+    const avatar = document.createElement("span");
+    avatar.className = "chat-message__avatar";
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.textContent = initialsFor(author);
+    message.append(avatar);
+  }
   const content = document.createElement("div");
   content.className = "chat-message__body";
   // People's messages take their direction from their own text (Persian reads
@@ -2625,7 +2648,11 @@ function autoGrowChat() {
   // the field came out a border short of its text, and the scrollbar that
   // appeared for those two pixels covered the field's right edge.
   const border = chatInput.offsetHeight - chatInput.clientHeight;
-  chatInput.style.height = `${Math.min(chatInput.scrollHeight + border, 96)}px`;
+  const wanted = chatInput.scrollHeight + border;
+  chatInput.style.height = `${Math.min(wanted, 96)}px`;
+  // Below the cap the field shows all its text, so a rounding fraction must
+  // not bring up a scrollbar; at the cap long text scrolls.
+  chatInput.style.overflowY = wanted > 96 ? "auto" : "hidden";
 }
 
 // Phones leave the layout at full height when the on-screen keyboard opens and
