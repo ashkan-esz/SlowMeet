@@ -6517,3 +6517,10 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .chat-rail .rail-header h2,
   .meeting-sidebar .rail-header h2 { font-size: 16px; line-height: 1.2; }
 }
+/* Phones: an open chat puts the toolbar out of play like the settings sheet
+   does. The backdrop (shown by app.js setChatOpen) covers the bar, so a tap
+   there closes the chat, and the bar is blurred into the background. */
+@media (max-width: 700px) {
+  .meeting-shell.chat-open .sidebar-backdrop { inset-block: auto 0; height: 56px; background: rgba(8, 10, 13, .45); }
+  .meeting-shell.chat-open .meeting-toolbar { filter: blur(3px); }
+}

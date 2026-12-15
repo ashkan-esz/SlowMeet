@@ -2565,13 +2565,19 @@ function setChatOpen(open, trigger = null, restoreFocus = true) {
     setSidebarOpen(false);
     chatRail.hidden = false;
     chatRail.setAttribute("aria-hidden", "false");
-    meeting.classList.add("has-rail");
+    meeting.classList.add("has-rail", "chat-open");
+    // As with the settings sheet, the backdrop takes taps outside the chat:
+    // on a phone it covers the blurred toolbar, so a tap there closes the
+    // chat instead of muting or leaving.
+    sidebarBackdrop.hidden = false;
     setTimeout(() => chatRail.classList.add("is-open"), 0);
   } else {
     const hasFocusInside = chatRail.contains(document.activeElement);
     const focusTarget = chatFocusTrigger;
     chatFocusTrigger = undefined;
     chatRail.classList.remove("is-open");
+    meeting.classList.remove("chat-open");
+    if (!meeting.classList.contains("sidebar-open")) sidebarBackdrop.hidden = true;
     chatCloseTimer = setTimeout(() => {
       chatRail.hidden = true;
       chatRail.setAttribute("aria-hidden", "true");
