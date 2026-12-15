@@ -646,6 +646,7 @@
   "View participants": "Vis deltakere",
   "Waiting for a live media sample.": "Venter på en fersk mediemåling.",
   "Waiting for media statistics…": "Venter på mediestatistikk…",
+  "Waiting for network...": "Venter på nettverk...",
   "WebRTC connection replaced": "WebRTC-tilkoblingen ble erstattet",
   "WebRTC negotiation is unavailable": "WebRTC-forhandling er utilgjengelig",
   "You": "Du",

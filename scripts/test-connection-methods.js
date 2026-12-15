@@ -216,8 +216,8 @@ for (const call of peerReconfigurations) {
   assert.match(call, /^\.setConfiguration\(meetingPeerConfiguration\(/,
     `setConfiguration must keep the constructor's bundle policy: ${call}`);
 }
-assert.match(switchSource, /if \(methodSwitchSettled && isPeerConnectionConnected\(targetPeer\)\) return;\s*connectionMethodSwitchRequested = true;[\s\S]*?targetSocket\.close\(\);/,
-  "a switch that has not settled and connected in time falls back to the rejoin path");
+assert.match(switchSource, /if \(methodSwitchSettled && isPeerConnectionConnected\(targetPeer\)\) return;\s*connectionMethodSwitchRequested = true;[\s\S]*?abandonSocket\(targetSocket\);/,
+  "a switch that has not settled and connected in time falls back to the rejoin path without waiting for a dead socket's close event");
 assert.match(switchSource, /appliedConnectionMethod = nextMethod;\s*relayRotation\?\.reset\(\);\s*resetPlainRelayProbe\(\);/,
   "every switch restarts the rotation clock and discards probe state from the old method");
 assert.match(appSource, /function relayRotationWanted\(relayProtocol\) \{[\s\S]*?if \(methods\.isRotatingMethod\(appliedConnectionMethod\)\) return true;\s*if \(appliedConnectionMethod !== "auto"\) return false;/,

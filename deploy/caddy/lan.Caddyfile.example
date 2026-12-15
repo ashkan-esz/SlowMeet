@@ -1,5 +1,8 @@
 # Replace this IP with the SlowMeet host's LAN IPv4 address.
 https://192.168.254.4:8443 {
 	tls internal
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy 127.0.0.1:8080 {
+		# Keeps calls open across a Caddy reload (needs Caddy v2.7.0 or newer).
+		stream_close_delay 4h
+	}
 }

@@ -349,8 +349,8 @@ assert.match(layerDecisionSource,
 // takes over instead of stranding a live socket with no peer.
 const startWebRTCCatch = slice(appSource, 'showStatus(`Media unavailable: ${error.message}`);',
   "\n}\n\nfunction syncConnectionPopoverStats");
-assert.match(startWebRTCCatch, /currentSocket\.close\(\);/,
-  "startWebRTC failure must hand control to the reconnect state machine");
+assert.match(startWebRTCCatch, /abandonSocket\(currentSocket\);/,
+  "startWebRTC failure must hand control to the reconnect state machine at once");
 
 // Sender parameter writes are serialized across competing callers.
 assert.match(appSource, /let senderParameterChain = Promise\.resolve\(\);/,

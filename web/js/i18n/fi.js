@@ -646,6 +646,7 @@
   "View participants": "Näytä osallistujat",
   "Waiting for a live media sample.": "Odotetaan reaaliaikaista medianäytettä.",
   "Waiting for media statistics…": "Odotetaan mediatilastoja…",
+  "Waiting for network...": "Odotetaan verkkoyhteyttä...",
   "WebRTC connection replaced": "WebRTC-yhteys korvattu",
   "WebRTC negotiation is unavailable": "WebRTC-neuvottelu ei ole käytettävissä",
   "You": "Sinä",

@@ -3266,6 +3266,15 @@ let relayConnectedSinceMs = null;
 let exhaustedReconnectTimer;
 const exhaustedReconnectDelayMs = 3000;
 const maxIceRestartAttempts = 3;
+// An ice_restart sent into a signaling socket whose path silently died (an
+// IP change with no FIN or RST) is never answered, and restartRequested then
+// blocks every later restart. 10 s is over 10x the worst measured STUN RTT
+// and well inside the server's ICE-failed window.
+const iceRestartReplyTimeoutMs = 10000;
+let iceRestartReplyTimer;
+// When the current socket last delivered any message: one assignment per
+// message, read only by the restart reply deadline.
+let lastSignalingMessageAtMs = 0;
 // When TURN (relay) candidates were gathered, ICE can nominate the relay pair
 // on its own after a direct path dies; give Chrome that window before
 // resetting the agent with an ice_restart, which re-nominates the (dying)
@@ -3305,6 +3314,9 @@ const directPathStableResetSeconds = 30;
 let directPathStableSamples = 0;
 let directPathWatchdogTimer;
 let reconnectAttempts = 0;
+// Set once a socket closed while the device reported no network; an Offline
+// reached after that gets one more try when the network returns.
+let waitingForNetwork = false;
 let wasReconnectResume = false;
 const maxReconnectAttempts = 5;
 let statsTimer;
@@ -4032,6 +4044,8 @@ function updateConnectionActivePath() {
 function scheduleConnectionMethodReconnect() {
   clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(() => {
+    // The "online" listener treats a set reconnectTimer as a pending reconnect.
+    reconnectTimer = undefined;
     if (!connectionMethodSwitchRequested || intentionalClose || meeting.hidden) return;
     connectionMethodSwitchRequested = false;
     reconnectAttempts = 0;
@@ -4074,8 +4088,10 @@ function reconnectWithConnectionMethod(label) {
   const readyState = socket?.readyState;
   if (readyState === WebSocket.OPEN || readyState === WebSocket.CONNECTING) {
     showStatus(`Switching to ${label}. Reconnecting…`);
-    socket.close();
-  } else if (readyState === WebSocket.CLOSED || !socket) {
+    abandonSocket(socket);
+  } else {
+    // CLOSING too: an abandoned socket stays CLOSING for up to 60 s and its
+    // close event is stale, so nothing else would start this reconnect.
     intentionalClose = false;
     scheduleConnectionMethodReconnect();
   }
@@ -6498,6 +6514,7 @@ function connectSocket(name, password) {
   currentSocket.addEventListener("open", () => {
     if (generation !== socketGeneration) return;
     clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
     // reconnectAttempts is not cleared here: an open socket proves only that
     // signaling is reachable. Every later failure (credentials, media setup,
     // negotiation timeout, exhausted ICE restarts) closes this socket again,
@@ -6518,6 +6535,7 @@ function connectSocket(name, password) {
   });
   currentSocket.addEventListener("message", ({ data }) => {
     if (generation !== socketGeneration) return;
+    lastSignalingMessageAtMs = Date.now();
     const message = parseSignalingMessage(data);
     if (!message) {
       showStatus("Received an invalid server message.");
@@ -6921,39 +6939,89 @@ function connectSocket(name, password) {
   });
   currentSocket.addEventListener("close", () => {
     if (generation !== socketGeneration) return;
-    if (pendingHandState !== undefined) {
-      pendingHandState = undefined;
-      updateRaisedHandsUI();
-    }
-    if (intentionalClose || meeting.hidden) {
-      if (meeting.hidden) joinButton.disabled = false;
-      return;
-    }
-    if (connectionMethodSwitchRequested) {
-      scheduleConnectionMethodReconnect();
-      return;
-    }
-    reconnectAttempts++;
-    // The status banner below says when the reconnect happens.
-    setConnection("fair", "Reconnecting", { announce: false });
-    const reconnectStep = nextReconnectStep(reconnectAttempts, maxReconnectAttempts);
-    if (reconnectStep.offline) {
-      resetMediaConnection();
-      setConnection("poor", "Offline", { announce: false });
-      showStatus("Offline. Select the connection status to retry.");
-      return;
-    }
-    const delay = reconnectStep.delayMs;
-    showStatus(`Reconnecting in ${Math.ceil(delay / 1000)}s...`);
-    reconnectTimer = setTimeout(() => {
-      resetMediaConnection();
-      connectSocket(nameInput.value.trim(), passwordInput.value);
-    }, delay);
+    handleSocketLost();
   });
   currentSocket.addEventListener("error", () => {
     if (generation === socketGeneration) setJoinStatus("Unable to connect.", "error");
   });
 }
+
+// Runs once per lost signaling socket: from its close event, or at once from
+// abandonSocket, which makes that socket's late close event stale.
+function handleSocketLost() {
+  if (pendingHandState !== undefined) {
+    pendingHandState = undefined;
+    updateRaisedHandsUI();
+  }
+  if (intentionalClose || meeting.hidden) {
+    if (meeting.hidden) joinButton.disabled = false;
+    return;
+  }
+  if (connectionMethodSwitchRequested) {
+    scheduleConnectionMethodReconnect();
+    return;
+  }
+  // Without a network every attempt fails at once, so counting those closes
+  // used up the whole budget in about a minute; they wait for the network
+  // (the "online" listener) with a slow fallback try instead.
+  const deviceOnline = navigator.onLine !== false;
+  if (deviceOnline) reconnectAttempts++;
+  else waitingForNetwork = true;
+  // The status banner below says when the reconnect happens.
+  setConnection("fair", "Reconnecting", { announce: false });
+  const reconnectStep = nextReconnectStep(reconnectAttempts, maxReconnectAttempts, { online: deviceOnline });
+  clearTimeout(reconnectTimer);
+  if (reconnectStep.waitForNetwork) {
+    showStatus("Waiting for network...");
+    reconnectTimer = setTimeout(reconnectSocketNow, reconnectStep.delayMs);
+    return;
+  }
+  if (reconnectStep.offline) {
+    reconnectTimer = undefined;
+    resetMediaConnection();
+    setConnection("poor", "Offline", { announce: false });
+    showStatus("Offline. Select the connection status to retry.");
+    return;
+  }
+  const delay = reconnectStep.delayMs;
+  showStatus(`Reconnecting in ${Math.ceil(delay / 1000)}s...`);
+  reconnectTimer = setTimeout(reconnectSocketNow, delay);
+}
+
+function reconnectSocketNow() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
+  resetMediaConnection();
+  connectSocket(nameInput.value.trim(), passwordInput.value);
+}
+
+// Closing a socket whose path silently died fires "close" only after the
+// browser's close handshake times out (60 s in Chrome). The reconnect starts
+// now instead: the generation bump makes the old socket's late message and
+// close events stale.
+function abandonSocket(targetSocket) {
+  if (!targetSocket) return;
+  if (targetSocket !== socket || targetSocket.readyState === WebSocket.CLOSED) {
+    targetSocket.close();
+    return;
+  }
+  socketGeneration++;
+  targetSocket.close();
+  handleSocketLost();
+}
+
+// The device's network came back: a reconnect waiting out its backoff or the
+// offline fallback runs now instead of up to 30 s later, and an Offline
+// reached during a network loss gets one more try. An Offline reached while
+// the device stayed online stays final. navigator.connection "change" is not
+// used: it fires on every RTT or bandwidth estimate change.
+window.addEventListener("online", () => {
+  if (meeting.hidden || intentionalClose || connectionMethodSwitchRequested) return;
+  const readyState = socket?.readyState;
+  if (readyState === WebSocket.OPEN || readyState === WebSocket.CONNECTING) return;
+  if (reconnectTimer === undefined && !waitingForNetwork) return;
+  reconnectSocketNow();
+});
 
 function resetMediaConnection() {
   const preserveVideoSuspension = videoSuspended;
@@ -7044,6 +7112,8 @@ function resetMediaConnection() {
   pendingCandidates.splice(0);
   clearTimeout(iceDisconnectRestartTimer);
   iceDisconnectRestartTimer = undefined;
+  clearTimeout(iceRestartReplyTimer);
+  iceRestartReplyTimer = undefined;
   clearTimeout(directPathWatchdogTimer);
   directPathWatchdogTimer = undefined;
   hidePathFallbackBanner();
@@ -7080,7 +7150,7 @@ async function startWebRTC() {
   }
   if (!currentReconnectToken) {
     showStatus("The meeting session could not be authenticated. Reconnecting...");
-    currentSocket?.close();
+    abandonSocket(currentSocket);
     return;
   }
   const credentialsReady = await refreshICEConfig(currentReconnectToken);
@@ -7088,7 +7158,7 @@ async function startWebRTC() {
       currentSocket?.readyState !== WebSocket.OPEN) return;
   if (!credentialsReady) {
     showStatus("Connection settings could not be refreshed. Reconnecting...");
-    currentSocket?.close();
+    abandonSocket(currentSocket);
     return;
   }
   clearTimeout(iceDisconnectRestartTimer);
@@ -7135,7 +7205,7 @@ async function startWebRTC() {
     onTimeout: () => {
       if (!isCurrentWebRTC(generation, currentPeer, currentSocket)) return;
       showStatus("Media negotiation timed out. Reconnecting...");
-      currentSocket.close();
+      abandonSocket(currentSocket);
     },
     sendOffer: () => enqueuePeerNegotiation(async () => {
       if (!isCurrentWebRTC(generation, currentPeer, currentSocket)) {
@@ -7295,7 +7365,7 @@ async function startWebRTC() {
     // connection and no retry; closing it hands control to the reconnect
     // state machine, which re-enters the meeting with the token.
     if (isCurrentWebRTC(generation, currentPeer, currentSocket) && currentSocket?.readyState === WebSocket.OPEN) {
-      currentSocket.close();
+      abandonSocket(currentSocket);
     }
   }
 }
@@ -7527,6 +7597,7 @@ function updatePeerConnectionUI(targetPeer, targetSocket, generation) {
     restartRequested = false;
     iceRestartAttempts = 0;
     reconnectAttempts = 0;
+    waitingForNetwork = false;
     if (connectedUIChanged) {
       setConnection("good", "Connected");
       setParticipantConnectionState("connected");
@@ -7620,7 +7691,10 @@ function handOffAutomaticToRelay(targetPeer, targetSocket, generation) {
     status.textContent = "Switching to relay...";
     return true;
   }
+  // The exhausted reconnect below owns this hold, not a restart deadline.
   restartRequested = true;
+  clearTimeout(iceRestartReplyTimer);
+  iceRestartReplyTimer = undefined;
   status.textContent = "Reconnecting media...";
   scheduleExhaustedMediaReconnect(targetPeer, targetSocket, generation);
   return true;
@@ -7672,7 +7746,11 @@ function switchConnectionMethodInPlace() {
     }
     // Hold off recovery restarts and rotation until the switch offer lands;
     // this restart is planned, so it does not count as a recovery attempt.
+    // The switch has its own deadline (methodSwitchTimer), so an earlier
+    // recovery restart's reply deadline must not release this hold.
     restartRequested = true;
+    clearTimeout(iceRestartReplyTimer);
+    iceRestartReplyTimer = undefined;
     clearTimeout(iceDisconnectRestartTimer);
     iceDisconnectRestartTimer = undefined;
     clearTimeout(exhaustedReconnectTimer);
@@ -7685,7 +7763,7 @@ function switchConnectionMethodInPlace() {
       if (methodSwitchSettled && isPeerConnectionConnected(targetPeer)) return;
       connectionMethodSwitchRequested = true;
       showStatus("Switching connection method. Reconnecting…");
-      targetSocket.close();
+      abandonSocket(targetSocket);
     }, methodSwitchFallbackMs);
   }
   appliedConnectionMethod = nextMethod;
@@ -8005,10 +8083,34 @@ function requestIceRestart(targetPeer, targetSocket, generation) {
     restartRequested = true;
     iceRestartAttempts += 1;
     status.textContent = "Restarting media...";
+    armIceRestartReplyDeadline(targetPeer, targetSocket, generation);
     return true;
   } catch (_) {
     return false;
   }
+}
+
+// One timer per sent ice_restart (the manual Retry sends through
+// requestIceRestart too). No message at all since the request means the
+// signaling path is dead, so the socket is abandoned and the token resume
+// takes over. Messages but no restart offer means the socket is alive and
+// the server dropped the request: restartRequested clears and the peer's
+// current state is re-applied, which retries the restart (failed) or
+// schedules it (disconnected, via scheduleIceRestartRetry), so the attempts
+// can still reach the exhausted reconnect.
+function armIceRestartReplyDeadline(targetPeer, targetSocket, generation) {
+  const requestedAtMs = Date.now();
+  clearTimeout(iceRestartReplyTimer);
+  iceRestartReplyTimer = setTimeout(() => {
+    iceRestartReplyTimer = undefined;
+    if (!restartRequested || !isCurrentWebRTC(generation, targetPeer, targetSocket)) return;
+    if (lastSignalingMessageAtMs < requestedAtMs) {
+      abandonSocket(targetSocket);
+      return;
+    }
+    restartRequested = false;
+    updatePeerConnectionUI(targetPeer, targetSocket, generation);
+  }, iceRestartReplyTimeoutMs);
 }
 
 function recordDirectUdpFailure() {
@@ -8156,7 +8258,7 @@ function scheduleExhaustedMediaReconnect(targetPeer, targetSocket, generation) {
     exhaustedReconnectTimer = undefined;
     if (!isCurrentWebRTC(generation, targetPeer, targetSocket)) return;
     if (isPeerConnectionConnected(targetPeer)) return;
-    targetSocket?.close();
+    abandonSocket(targetSocket);
   }, exhaustedReconnectDelayMs);
 }
 
@@ -8612,7 +8714,10 @@ async function runDiagnosticsUpdate() {
     participantStats.set(participantID, stats);
   };
   const selectedPair = selectedCandidatePair(report, reportStats);
-  values.rttMs = selectedCandidatePairRTT(report);
+  // Kept in previousStats by pair id: whether this round trip is a new
+  // answer or one already counted (selectedCandidatePairRTTSample).
+  const rttSample = selectedCandidatePairRTTSample(report, previousStats?.rttSample, reportStats);
+  values.rttMs = rttSample.rttMs;
   values.availableOutgoingKbps = Number.isFinite(selectedPair?.availableOutgoingBitrate)
     ? Math.round(selectedPair.availableOutgoingBitrate / 1000)
     : null;
@@ -8870,7 +8975,7 @@ async function runDiagnosticsUpdate() {
   previousStats = {
     timestamp, sentBytes, sentCameraBytes, sentScreenBytes, encodedVideoFrames, receivedBytes, sentAudioBytes, receivedAudioBytes,
     cameraFrameCountsByParticipant,
-    packetCounters, videoPlayoutSamples
+    packetCounters, videoPlayoutSamples, rttSample
   };
   const lossKnown = values.packetLoss != null;
   const connectionHasMetrics = values.rttMs != null || lossKnown;
@@ -8887,7 +8992,8 @@ async function runDiagnosticsUpdate() {
   }
   // The readouts hold the last measured round-trip time across a relay
   // rotation's pair switch; the quality checks above and the adaptation
-  // below judge only the fresh sample in values.rttMs.
+  // below judge only the measured (not held) sample in values.rttMs;
+  // rttSample.fresh says whether it is a new answer.
   const heldRTT = holdPathRTT(pathRTTHold, values.rttMs, Date.now(), isPeerConnectionConnected(currentPeer));
   pathRTTHold = heldRTT.state;
   setStatValue(statRTT, formatRTT(heldRTT.rttMs));
@@ -8986,7 +9092,7 @@ async function runDiagnosticsUpdate() {
     availableOutgoingKbps: sendEstimateKbps
   }) : networkCondition;
   const { critical } = pauseCondition;
-  criticalSamples = critical ? criticalSamples + 1 : 0;
+  criticalSamples = countCriticalSamples(criticalSamples, pauseCondition, rttSample.fresh);
   if (isAdaptiveProfile()) {
     // The sender's own saturated uplink is invisible to inbound-rtp; the
     // camera's outbound loss is the direct evidence, and the ladder is the
@@ -9007,6 +9113,7 @@ async function runDiagnosticsUpdate() {
       { level: adaptationLevel, poorSamples, goodSamples },
       {
         poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
+        rttFresh: rttSample.fresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
         // Upload loss steps the ladder down only on a link that is full
         // (uploadLossShowsAFullLink): the estimate against what is sent.
         estimateKbps: values.availableOutgoingKbps,
@@ -10459,7 +10566,10 @@ async function startScreenShare() {
     screenShareAdaptation = createScreenShareAdaptation(screenSender);
     await applyProfile(profile.value, sharePeer, screenStream);
     await renegotiateLocalMedia();
-    await setVideoSenderActive(!videoSuspended);
+    // A share the user asks for lifts an automatic pause, as turning the
+    // camera on does; left on, it sent nothing until the pause recovered.
+    if (videoSuspendedAutomatically) await setVideoSending(true);
+    else await setVideoSenderActive(!videoSuspended);
     if (localScreenTrack.readyState === "ended") throw new Error("screen capture ended before sharing started");
     const local = participantElements.get(localParticipantID);
     if (local) local.screenVideo.srcObject = screenStream;
@@ -10855,10 +10965,14 @@ leave.addEventListener("click", () => {
   socketGeneration++;
   clearTimeout(iceDisconnectRestartTimer);
   iceDisconnectRestartTimer = undefined;
+  clearTimeout(iceRestartReplyTimer);
+  iceRestartReplyTimer = undefined;
   clearTimeout(exhaustedReconnectTimer);
   exhaustedReconnectTimer = undefined;
   clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
   reconnectAttempts = 0;
+  waitingForNetwork = false;
   connectionMethodSwitchRequested = false;
   clearTimeout(methodSwitchTimer);
   methodSwitchTimer = undefined;

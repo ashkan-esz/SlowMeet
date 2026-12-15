@@ -28,6 +28,8 @@ const {
   isBelowBitrate,
   selectedCandidatePair,
   selectedCandidatePairRTT,
+  selectedCandidatePairRTTSample,
+  countCriticalSamples,
   sampleMinimumJitterBufferTarget,
   setVideoJitterBufferTarget,
   formatRTT,
@@ -674,6 +676,104 @@ for (let sample = 0; sample < 8; sample += 1) {
 }
 if (signalLessWalk.level !== 2 || signalLessWalk.goodSamples !== 0) {
   throw new Error("signal-less samples must neither climb the ladder nor count as recovery");
+}
+// Chrome answers one connectivity check about every 2.5 s and 1 s ticks read
+// each answer 2 or 3 times; the streaks count answers, not readings.
+{
+  const { deepStrictEqual, strictEqual } = require("node:assert");
+  const pairStat = (id, responsesReceived, currentRoundTripTime) => ({
+    id, type: "candidate-pair", state: "succeeded", selected: true,
+    responsesReceived, currentRoundTripTime
+  });
+  const read = (stat, previous) => selectedCandidatePairRTTSample([stat], previous);
+  // (c) Fresh only when responsesReceived went up.
+  const first = read(pairStat("pair-a", 4, 0.1));
+  strictEqual(first.fresh, true, "the first reading on a pair with an answer is fresh");
+  strictEqual(first.rttMs, 100);
+  const held = read(pairStat("pair-a", 4, 0.1), first);
+  strictEqual(held.fresh, false, "the same answer read again is stale");
+  strictEqual(held.rttMs, 100, "a stale reading still reports the round trip for display");
+  const next = read(pairStat("pair-a", 6, 0.3), held);
+  strictEqual(next.fresh, true, "a new answer is fresh");
+  const unanswered = read(pairStat("pair-b", 0, undefined), next);
+  strictEqual(unanswered.fresh, false, "a new pair with no answer yet is not fresh");
+  strictEqual(unanswered.rttMs, null);
+  const newPair = read(pairStat("pair-b", 1, 0.2), next);
+  strictEqual(newPair.fresh, true, "the first answer on a new pair (relay rotation, ICE restart) is fresh");
+  const restarted = read(pairStat("pair-a", 2, 0.2), next);
+  strictEqual(restarted.fresh, true, "counters that went back on the same id start over and count as fresh");
+  const noCounters = { id: "pair-c", type: "candidate-pair", state: "succeeded", selected: true, currentRoundTripTime: 0.3 };
+  const noCountersFirst = read(noCounters);
+  strictEqual(read(noCounters, noCountersFirst).fresh, true, "a browser without the counters reads every tick as fresh, as before");
+
+  const lateRTT = 300;
+  const poorRTT = classifyNetworkSample({ rttMs: lateRTT, packetLoss: 0, jitterMs: 8, availableOutgoingKbps: 1200, rttBaselineMs: 90 });
+  strictEqual(poorRTT.poor && poorRTT.poorOnRTTAlone, true, `300 ms against a 90 ms baseline is poor on the round trip alone (${JSON.stringify(poorRTT)})`);
+  const poorLoss = classifyNetworkSample({ rttMs: lateRTT, packetLoss: 8, jitterMs: 8, availableOutgoingKbps: 1200, rttBaselineMs: 90 });
+  strictEqual(poorLoss.poorOnRTTAlone, false, "loss is a reason of its own");
+  const ladderSample = (condition, rttFresh) => ({
+    poor: condition.poor, transportHealthy: condition.transportHealthy, sendPathPoor: condition.sendPathPoor,
+    uplinkLossPct: 0, rttFresh, poorOnRTTAlone: condition.poorOnRTTAlone
+  });
+  // (a) One poor answer read three times is one poor sample: no step-down.
+  {
+    const backoff = createClimbBackoff();
+    // Just climbed: a step-down now would be charged as a failed climb and
+    // double the threshold, so the threshold shows whether a tick charged one.
+    backoff.noteClimb();
+    const step = ladderFor(backoff);
+    let state = { level: 3, poorSamples: 0, goodSamples: 0 };
+    state = step(state, ladderSample(poorRTT, true));
+    state = step(state, ladderSample(poorRTT, false));
+    state = step(state, ladderSample(poorRTT, false));
+    deepStrictEqual(state, { level: 3, poorSamples: 1, goodSamples: 0, reset: null },
+      "one late answer read three times must not step the ladder down");
+    strictEqual(backoff.threshold(), 5, "a skipped reading must not charge a failed climb");
+    state = step(state, ladderSample(poorRTT, true));
+    strictEqual(state.level, 2, "a second late answer is a second poor sample and steps down");
+    strictEqual(backoff.threshold(), 10, "a step-down on a second late answer is charged as a failed climb");
+    // Loss, jitter and the estimate count on every tick, stale round trip or not.
+    let lossy = { level: 3, poorSamples: 0, goodSamples: 0 };
+    const stepLossy = ladderFor(createClimbBackoff());
+    lossy = stepLossy(lossy, ladderSample(poorLoss, true));
+    lossy = stepLossy(lossy, ladderSample(poorLoss, false));
+    strictEqual(lossy.level, 2, "loss steps the ladder down on a stale round trip");
+  }
+  // The back-off still ticks on a skipped reading: it counts ticks since a climb.
+  {
+    let ticks = 0;
+    const counting = { ...createClimbBackoff(), tick() { ticks += 1; } };
+    stepAdaptationLadder({ level: 3, poorSamples: 0, goodSamples: 0 }, ladderSample(poorRTT, false),
+      { profileCount: 4, climbBackoff: counting });
+    strictEqual(ticks, 1, "a skipped reading still ticks the climb back-off");
+  }
+  // (d) Stale healthy readings still count toward the climb.
+  {
+    const healthy = classifyNetworkSample({ rttMs: 100, packetLoss: 0, jitterMs: 8, availableOutgoingKbps: 1200, rttBaselineMs: 90 });
+    const step = ladderFor(createClimbBackoff());
+    let state = { level: 0, poorSamples: 0, goodSamples: 0 };
+    for (let tick = 0; tick < 5; tick += 1) state = step(state, ladderSample(healthy, tick % 3 === 0));
+    strictEqual(state.level, 1, "five healthy ticks, most of them stale, still climb one level");
+  }
+  // (b) At level 0, one critical answer read three times does not pause the
+  // camera; three critical answers still do.
+  {
+    const criticalRTT = classifyNetworkSample({ rttMs: 700, packetLoss: 0, jitterMs: 8, availableOutgoingKbps: 1200, rttBaselineMs: 90 });
+    strictEqual(criticalRTT.critical && criticalRTT.criticalOnRTTAlone, true, "700 ms is critical on the round trip alone");
+    let streak = 0;
+    for (const fresh of [true, false, false]) streak = countCriticalSamples(streak, criticalRTT, fresh);
+    strictEqual(streak, 1, "one critical answer read three times is one critical sample");
+    strictEqual(shouldPauseVideo(true, 0, streak), false, "one late answer must not pause the camera");
+    streak = 0;
+    for (const fresh of [true, true, true]) streak = countCriticalSamples(streak, criticalRTT, fresh);
+    strictEqual(shouldPauseVideo(true, 0, streak), true, "three critical answers still pause the camera at level 0");
+    const criticalLoss = classifyNetworkSample({ rttMs: 700, packetLoss: 12, jitterMs: 8, availableOutgoingKbps: 1200, rttBaselineMs: 90 });
+    streak = 0;
+    for (const fresh of [true, false, false]) streak = countCriticalSamples(streak, criticalLoss, fresh);
+    strictEqual(streak, 3, "critical loss counts on every tick, stale round trip or not");
+    const healthy = classifyNetworkSample({ rttMs: 100, packetLoss: 0, jitterMs: 8, availableOutgoingKbps: 1200, rttBaselineMs: 90 });
+    strictEqual(countCriticalSamples(2, healthy, false), 0, "a healthy tick ends the critical streak");
+  }
 }
 const profile = { name: "slow", fps: 10, audioBitrate: 32000 };
 const configured = applyServerDefaults(profile, { videoFPS: 15, audioBitrate: 48000 }, true);
@@ -1337,7 +1437,9 @@ if (videoDirectionStart < 0 || videoDirectionEnd < 0 ||
   throw new Error("incoming-video and offer-collision direction updates must preserve a shared camera sender");
 }
 if (!appSource.includes("const selectedPair = selectedCandidatePair(report, reportStats);") ||
-    !appSource.includes("values.rttMs = selectedCandidatePairRTT(report);") ||
+    !appSource.includes("const rttSample = selectedCandidatePairRTTSample(report, previousStats?.rttSample, reportStats);") ||
+    !appSource.includes("values.rttMs = rttSample.rttMs;") ||
+    !appSource.includes("packetCounters, videoPlayoutSamples, rttSample") ||
     appSource.includes("!selectedCandidatePair")) {
   throw new Error("connection metrics must derive RTT and capacity from selected ICE pair stats only");
 }
@@ -2598,6 +2700,20 @@ const functionBody = (source, header) => {
   const nextWrite = appSource.indexOf("audioUplinkJitterMs = audioUplinkJitterFromReport(reportStats);", uplinkAwait);
   if (diagnosticsStart < 0 || uplinkAwait < 0 || peerGuard < 0 || peerGuard > nextWrite) {
     throw new Error("runDiagnosticsUpdate must re-check the peer after awaiting the uplink sample");
+  }
+}
+
+// Starting a share lifts an automatic pause the way turning the camera on
+// does; otherwise the share's encodings stayed off until the pause recovered.
+{
+  const cameraOnLift = "await enableCamera();\n          if (videoSuspendedAutomatically) await setVideoSending(true);";
+  const shareStart = appSource.indexOf("async function startScreenShare() {");
+  const shareEnd = appSource.indexOf("} catch (error) {", shareStart);
+  const shareBody = appSource.slice(shareStart, shareEnd);
+  const lift = shareBody.indexOf("if (videoSuspendedAutomatically) await setVideoSending(true);\n    else await setVideoSenderActive(!videoSuspended);");
+  if (!appSource.includes(cameraOnLift) || shareStart < 0 || lift < 0 ||
+      lift < shareBody.indexOf("await applyProfile(profile.value, sharePeer, screenStream);")) {
+    throw new Error("startScreenShare must lift an automatic pause after applyProfile, as requestCameraState does");
   }
 }
 

@@ -646,6 +646,7 @@
   "View participants": "Teilnehmer anzeigen",
   "Waiting for a live media sample.": "Warten auf einen Live-Medienmesswert.",
   "Waiting for media statistics…": "Warten auf Medienstatistiken…",
+  "Waiting for network...": "Warten auf Netzwerk...",
   "WebRTC connection replaced": "WebRTC-Verbindung ersetzt",
   "WebRTC negotiation is unavailable": "WebRTC-Aushandlung ist nicht verfügbar",
   "You": "Sie",

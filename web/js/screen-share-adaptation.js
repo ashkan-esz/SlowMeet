@@ -25,6 +25,31 @@
   // Samples (of 5 s) a starved resolution stays ruled out before recovery may
   // try it again.
   const starvationHoldSamples = 36;
+  // Under the lowest camera rung's budget a full-size screen cannot be
+  // carried at all. Measured at 90 kbps on a 400 kbit link with 1% loss: a
+  // 1080p AV1 share decoded 0 frames in 12 s (each keyframe is seconds of
+  // budget, lost and asked for again before it lands), 720p 1, and the same
+  // screen at 640x360 120 of 120. Below this budget the share starts at
+  // about 360 lines and recovery does not grow it past that.
+  const lowBudgetBitrate = 150000;
+  const lowBudgetLines = 360;
+  // Beyond the 3x the bitrate rule may reach, so a 1600- or 2160-line
+  // screen still comes down to about 360 lines.
+  const maximumLowBudgetScale = 6;
+
+  // The scale that brings a capture of this size to about lowBudgetLines.
+  // The shorter side counts, so a portrait screen is not cut below it.
+  function lowBudgetScale(track) {
+    let settings;
+    try {
+      settings = track?.getSettings?.() || {};
+    } catch (_) {
+      return 1;
+    }
+    const sides = [settings.width, settings.height].filter((side) => Number.isFinite(side) && side > 0);
+    if (!sides.length) return 1;
+    return Math.min(maximumLowBudgetScale, Math.max(1, Math.min(...sides) / lowBudgetLines));
+  }
 
   // Whether the encoder is starving. Where the browser reports the frames its
   // video source delivers, it is what the screen offers against what the
@@ -60,6 +85,13 @@
     // that starved the encoder is ruled out (holdSamples counts that down).
     let minimumScale = 1;
     let holdSamples = 0;
+    // The smallest scale the budget allows (lowBudgetBitrate); kept apart from
+    // the starvation floor because it lasts as long as the budget, not a hold,
+    // and is no lesson about the codec.
+    let budgetScale = 1;
+    // The scale in force when budgetScale first rose above 1, restored when
+    // the budget lifts the floor again.
+    let preFloorScale = 1;
     // The codec the sender was last seen sending, and for each codec the size
     // that starved it. A size that starves VP9 is fine for AV1: without this a
     // share that shrank in one codec stayed small for minutes after the room
@@ -70,6 +102,10 @@
     let fastPending = false;
     let fastUntil = 0;
     let settleWindows = 0;
+
+    function lowestScale() {
+      return Math.max(minimumScale, budgetScale);
+    }
 
     // Moves what starvation taught to the codec now in use. Returns whether
     // the sender's parameters changed.
@@ -84,7 +120,7 @@
       const previousScale = resolutionScale;
       // Without the size starvation forced for the previous codec, the scale
       // the bitrate rule reached on its own stays.
-      resolutionScale = Math.max(learned, minimumScale > 1 ? 1 : resolutionScale);
+      resolutionScale = Math.max(learned, budgetScale, minimumScale > 1 ? 1 : resolutionScale);
       minimumScale = learned;
       holdSamples = learned > 1 ? starvationHoldSamples : 0;
       starvedSamples = 0;
@@ -249,7 +285,7 @@
           } else {
             overLimitSamples = 0;
             // Full quality already: nothing to step up into.
-            if (frameRate < maxFrameRate || resolutionScale > minimumScale) underLimitSamples++;
+            if (frameRate < maxFrameRate || resolutionScale > lowestScale()) underLimitSamples++;
             else underLimitSamples = 0;
           }
           if (starved) {
@@ -282,8 +318,8 @@
             // of moving content), then resolution.
             if (frameRate < maxFrameRate) {
               frameRate = Math.min(maxFrameRate, Math.ceil(frameRate * 1.25));
-            } else if (resolutionScale > minimumScale) {
-              resolutionScale = Math.max(minimumScale, resolutionScale - 0.25);
+            } else if (resolutionScale > lowestScale()) {
+              resolutionScale = Math.max(lowestScale(), resolutionScale - 0.25);
             }
             await applyParameters();
           }
@@ -324,6 +360,22 @@
           starvedScales.clear();
         }
         starvedSamples = 0;
+        // Read on a budget change only, not per sample: the capture size of
+        // a screen rarely changes, and the next budget change reads it again.
+        // The floor also applies to a budget that is low on purpose (the
+        // very-slow profile, or a server cap under lowBudgetBitrate).
+        const previousBudgetScale = budgetScale;
+        budgetScale = nextBitrate < lowBudgetBitrate ? lowBudgetScale(sender?.track) : 1;
+        if (budgetScale > 1 && previousBudgetScale <= 1) {
+          preFloorScale = resolutionScale;
+        } else if (budgetScale <= 1 && previousBudgetScale > 1) {
+          // The floor came from the budget, not from what the encoder showed,
+          // so a brief dip to the lowest rung must not leave a text share small
+          // for the minutes the 0.25 recovery steps take. The starvation rule
+          // still shrinks a codec that cannot carry this size.
+          resolutionScale = Math.max(minimumScale, preFloorScale);
+          preFloorScale = 1;
+        }
         // A changed budget used to reset the learned stepping to full quality,
         // which overspends for two sampling windows right after a camera
         // up-step and can re-trigger congestion. Keep the learned adaptation
@@ -344,9 +396,10 @@
         }
         if (reset) {
           frameRate = maxFrameRate;
-          resolutionScale = minimumScale;
+          resolutionScale = lowestScale();
         }
-        resolutionScale = Math.min(maximumResolutionScale, Math.max(1, resolutionScale));
+        resolutionScale = Math.min(Math.max(maximumResolutionScale, budgetScale),
+          Math.max(lowestScale(), resolutionScale));
         previousBytes = undefined;
         previousTimestamp = undefined;
         overLimitSamples = 0;

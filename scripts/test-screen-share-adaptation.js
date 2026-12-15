@@ -446,6 +446,32 @@ async function main() {
       switching.adaptation.stop();
     }
 
+    // A codec change must not drop the low-budget floor when another codec's
+    // starvation is still on record: VP9 starved 1080p at 180 kbps (1.5), the
+    // budget fell to 90 kbps (floor 3), then the room moved to AV1. Without
+    // the floor in noteSentCodec the encoder went back to 1080p at 90 kbps.
+    const learned = makeFedSender();
+    learned.sender.track = { enabled: true, getSettings: () => ({ width: 1920, height: 1080 }) };
+    try {
+      learned.codec = "video/VP9";
+      await learned.adaptation.update(180_000, 15);
+      await learned.adaptation.sample();
+      await learned.window(1);
+      await learned.window(1);
+      assert.equal(learned.adaptation.state().resolutionScale, 1.5, "VP9 starved at 1080p");
+      await learned.adaptation.update(90_000, 10);
+      assert.equal(learned.adaptation.state().resolutionScale, 3);
+      learned.codec = "video/AV1";
+      await learned.window(1);
+      assert.equal(learned.adaptation.state().resolutionScale, 3, "a codec change keeps the budget floor");
+      assert.equal(learned.parameters.encodings[0].scaleResolutionDownBy, 3);
+      // Lifting the floor restores the size that was in force before it.
+      await learned.adaptation.update(400_000, 15);
+      assert.equal(learned.adaptation.state().resolutionScale, 1.5, "the floor clears back to the pre-floor size");
+    } finally {
+      learned.adaptation.stop();
+    }
+
     // After a codec change the sampler runs every 2 s for 20 s: a share that
     // starves in the new codec shrinks two short windows after the change was
     // seen, not two 5 s windows after it.
@@ -859,6 +885,126 @@ async function main() {
       assert.equal(capped.adaptation.state().frameRate, 30, "a same-budget reset still applies");
     } finally {
       capped.adaptation.stop();
+    }
+  }
+
+  // Under the lowest rung's budget a full-size screen is never carried (a
+  // 1080p AV1 share decoded nothing at 90 kbps): the share starts at about
+  // 360 lines and stays at least that small for as long as the budget does.
+  {
+    const withScreen = (width, height) => {
+      const harness = makeSenderHarness();
+      harness.sender.track = { enabled: true, getSettings: () => ({ width, height }) };
+      return harness;
+    };
+    // Within-budget 5 s windows: 10 kB is 16 kbps.
+    const quietWindows = async (harness, count) => {
+      for (let index = 0; index < count; index += 1) {
+        harness.report = {
+          bytesSent: harness.report.bytesSent + 10_000,
+          timestamp: harness.report.timestamp + 5_000
+        };
+        await harness.adaptation.sample();
+      }
+    };
+
+    const fullHD = withScreen(1920, 1080);
+    try {
+      await fullHD.adaptation.update(90_000, 10);
+      assert.equal(fullHD.adaptation.state().resolutionScale, 3, "1080p starts at 640x360 on the 90 kbps floor");
+      assert.equal(fullHD.parameters.encodings[0].scaleResolutionDownBy, 3);
+      assert.equal(fullHD.parameters.degradationPreference, "maintain-resolution");
+      await fullHD.adaptation.sample();
+      await quietWindows(fullHD, 12);
+      assert.equal(fullHD.adaptation.state().resolutionScale, 3, "recovery does not grow the picture past the floor");
+      await fullHD.adaptation.update(120_000, 10);
+      assert.equal(fullHD.adaptation.state().resolutionScale, 3, "a budget still under the threshold keeps the floor");
+
+      // A budget above the threshold lifts the floor and brings back the size
+      // from before it: a brief dip to the lowest rung must not leave a text
+      // share at 640x360 for the minutes the 0.25 recovery steps take.
+      await fullHD.adaptation.update(400_000, 10);
+      assert.equal(fullHD.adaptation.state().resolutionScale, 1, "the floor clears back to the size before it");
+      assert.equal(fullHD.parameters.encodings[0].scaleResolutionDownBy, 1);
+    } finally {
+      fullHD.adaptation.stop();
+    }
+
+    const fedBudget = withScreen(1920, 1080);
+    try {
+      await fedBudget.adaptation.update(180_000, 15);
+      assert.equal(fedBudget.adaptation.state().resolutionScale, 1,
+        "180 kbps is left to the per-codec starvation rule (AV1 carries 1080p there)");
+    } finally {
+      fedBudget.adaptation.stop();
+    }
+
+    const large = withScreen(2560, 1600);
+    try {
+      await large.adaptation.update(90_000, 10);
+      assert.ok(Math.abs(large.adaptation.state().resolutionScale - 1600 / 360) < 1e-9,
+        "a screen above 1080p also comes down to about 360 lines, past the 3x bitrate cap");
+      assert.ok(Math.abs(large.parameters.encodings[0].scaleResolutionDownBy - 1600 / 360) < 1e-9);
+      await large.adaptation.update(400_000, 10);
+      assert.equal(large.adaptation.state().resolutionScale, 1, "without the floor the size before it comes back");
+    } finally {
+      large.adaptation.stop();
+    }
+
+    const huge = withScreen(7680, 4320);
+    try {
+      await huge.adaptation.update(90_000, 10);
+      assert.equal(huge.adaptation.state().resolutionScale, 6, "the floor scale is capped");
+    } finally {
+      huge.adaptation.stop();
+    }
+
+    const portrait = withScreen(1080, 2400);
+    try {
+      await portrait.adaptation.update(90_000, 10);
+      assert.equal(portrait.adaptation.state().resolutionScale, 3, "a portrait screen counts its shorter side");
+    } finally {
+      portrait.adaptation.stop();
+    }
+
+    const small = withScreen(640, 360);
+    try {
+      await small.adaptation.update(90_000, 10);
+      assert.equal(small.adaptation.state().resolutionScale, 1, "a screen already that small is not shrunk");
+    } finally {
+      small.adaptation.stop();
+    }
+
+    const unknown = makeSenderHarness();
+    try {
+      unknown.sender.track = { enabled: true, getSettings: () => { throw new Error("ended"); } };
+      await unknown.adaptation.update(90_000, 10);
+      assert.equal(unknown.adaptation.state().resolutionScale, 1, "a capture of unknown size keeps its scale");
+    } finally {
+      unknown.adaptation.stop();
+    }
+
+    // A codec change at the floor keeps it, and the floor is no lesson about
+    // the codec: it does not follow the share into a larger budget.
+    const switching = withScreen(1920, 1080);
+    let codec = "video/VP9";
+    const plainStats = switching.sender.getStats;
+    switching.sender.getStats = async () => {
+      const stats = await plainStats();
+      stats.get("outbound").codecId = "codec";
+      stats.set("codec", { type: "codec", mimeType: codec });
+      return stats;
+    };
+    try {
+      await switching.adaptation.update(90_000, 10);
+      await switching.adaptation.sample();
+      codec = "video/AV1";
+      await quietWindows(switching, 1);
+      assert.equal(switching.adaptation.state().resolutionScale, 3, "a codec change keeps the budget floor");
+      await quietWindows(switching, 12);
+      assert.equal(switching.adaptation.state().resolutionScale, 3);
+    } finally {
+      switching.adaptation.stop();
     }
   }
 

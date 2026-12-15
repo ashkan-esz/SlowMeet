@@ -646,6 +646,7 @@
   "View participants": "دیدن شرکت‌کنندگان",
   "Waiting for a live media sample.": "در انتظار نمونهٔ زندهٔ رسانه.",
   "Waiting for media statistics…": "در انتظار آمار رسانه…",
+  "Waiting for network...": "در انتظار شبکه...",
   "WebRTC connection replaced": "اتصال WebRTC جایگزین شد",
   "WebRTC negotiation is unavailable": "مذاکرهٔ WebRTC در دسترس نیست",
   "You": "شما",

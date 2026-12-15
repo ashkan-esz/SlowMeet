@@ -299,7 +299,8 @@ function countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor 
 // has: tick, then noteStepDown or noteClimb on a level change.
 //   state:   { level, poorSamples, goodSamples } before this sample.
 //   sample:  { poor, transportHealthy, sendPathPoor, uplinkLossPct } from the
-//            classified network sample and the camera's outbound loss.
+//            classified network sample and the camera's outbound loss, and
+//            optionally { rttFresh, poorOnRTTAlone } (absent: fresh).
 //   options: { profileCount, climbBackoff }.
 // Returns { level, poorSamples, goodSamples, reset } where reset is "poor"
 // (stepped down), "good" (climbed) or null (no change). A caller that sees a
@@ -327,6 +328,15 @@ function uploadLossShowsAFullLink({ uplinkLossPct, estimateKbps, sentKbps } = {}
 
 function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
   const uplinkPoor = uploadLossShowsAFullLink(sample);
+  // A tick poor only on a round trip already counted (sample.rttFresh false,
+  // see selectedCandidatePairRTTSample) is one answer read again: the level
+  // and both streaks stay, and no step-down is charged to the climb. The
+  // back-off still ticks, as it counts ticks since a climb. Healthy stale
+  // ticks still count toward the climb below.
+  if (sample.rttFresh === false && sample.poorOnRTTAlone && !uplinkPoor) {
+    climbBackoff.tick();
+    return { level: state.level, poorSamples: state.poorSamples, goodSamples: state.goodSamples, reset: null };
+  }
   const poorSamples = sample.poor || uplinkPoor ? state.poorSamples + 1 : 0;
   const goodSamples = countLadderRecoverySamples(state.goodSamples, {
     transportHealthy: sample.transportHealthy,
@@ -734,6 +744,32 @@ function selectedCandidatePairRTT(report) {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
 }
 
+// currentRoundTripTime is the answer to one connectivity check, held until
+// the next: on a stable link Chrome sends one about every 2.5 s, so 1 s
+// stats ticks read each answer 2 or 3 times (responsesReceived went
+// 5,6,6,6,7,7,7,8,8,9,... in a loopback probe). The streaks that step the
+// ladder down (2 poor) and pause the camera (3 critical) assume one sample
+// a tick, so one late answer counted twice or three times did both.
+// `fresh` says whether this reading is a new answer: responsesReceived went
+// up since `previous` (this function's last result). The first reading on a
+// pair (a relay rotation or an ICE restart starts a new one with its
+// counters at 0) is fresh once it has an answer, and a browser without the
+// counters reads every tick as fresh, as before.
+function selectedCandidatePairRTTSample(report, previous = null, entries) {
+  const pair = selectedCandidatePair(report, entries);
+  const seconds = pair?.currentRoundTripTime;
+  const rttMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
+  const id = pair?.id ?? null;
+  const responses = Number.isFinite(pair?.responsesReceived) ? pair.responsesReceived : null;
+  let fresh = true;
+  if (responses !== null) {
+    const samePair = previous && previous.id === id && previous.responses !== null &&
+      previous.responses !== undefined && responses >= previous.responses;
+    fresh = samePair ? responses > previous.responses : responses > 0;
+  }
+  return { rttMs, fresh, id, responses };
+}
+
 // A relay rotation (an ICE restart every few seconds on TURN/TCP or TURN/TLS)
 // moves media onto a fresh candidate pair whose currentRoundTripTime stays
 // unset until that pair's first connectivity-check response, about a second
@@ -939,7 +975,21 @@ function classifyNetworkSample({ rttMs, packetLoss, jitterMs, availableOutgoingK
   // queue building on its path (round trip) or a starved send estimate. Loss
   // and jitter here are inbound, measured on what the others send.
   const sendPathPoor = (rttKnown && rttMs > poorAboveMs) || (capacityKnown && isBelowBitrate(availableOutgoingKbps, 220));
-  return { poor, critical, good, transportHealthy, sendPathPoor };
+  // Whether the round trip is the only reason for poor or critical: a stale
+  // round trip (selectedCandidatePairRTTSample) then must not move a streak.
+  const poorOnRTTAlone = poor && !((lossKnown && packetLoss > 5) || (jitterKnown && jitterMs > 50) ||
+    (capacityKnown && isBelowBitrate(availableOutgoingKbps, 220)));
+  const criticalOnRTTAlone = critical && !((lossKnown && packetLoss > 10) || (jitterKnown && jitterMs > 120));
+  return { poor, critical, good, transportHealthy, sendPathPoor, poorOnRTTAlone, criticalOnRTTAlone };
+}
+
+// The critical streak that pauses the camera (shouldPauseVideo). A tick
+// whose only critical reason is a round trip already counted
+// (rttFresh false) leaves the streak as it was: it is the same answer read
+// again, neither new evidence nor a recovery.
+function countCriticalSamples(criticalSamples, { critical, criticalOnRTTAlone } = {}, rttFresh = true) {
+  if (critical && criticalOnRTTAlone && rttFresh === false) return criticalSamples;
+  return critical ? criticalSamples + 1 : 0;
 }
 
 function shouldPauseVideo(isAutomaticProfile, adaptationLevel, criticalSamples, threshold = 3) {
@@ -1310,6 +1360,7 @@ if (typeof module !== "undefined") {
     isBelowBitrate,
     selectedCandidatePair,
     selectedCandidatePairRTT,
+    selectedCandidatePairRTTSample,
     holdPathRTT,
     sampleMinimumJitterBufferTarget,
     setVideoJitterBufferTarget,
@@ -1325,6 +1376,7 @@ if (typeof module !== "undefined") {
     stepAdaptationLadder,
     uploadLossShowsAFullLink,
     shouldPauseVideo,
+    countCriticalSamples,
     chooseParticipantLayout
   };
 }

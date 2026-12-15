@@ -646,6 +646,7 @@
   "View participants": "참가자 보기",
   "Waiting for a live media sample.": "실시간 미디어 샘플을 기다리는 중입니다.",
   "Waiting for media statistics…": "미디어 통계를 기다리는 중…",
+  "Waiting for network...": "네트워크를 기다리는 중...",
   "WebRTC connection replaced": "WebRTC 연결이 교체되었습니다",
   "WebRTC negotiation is unavailable": "WebRTC 협상을 사용할 수 없습니다",
   "You": "나",

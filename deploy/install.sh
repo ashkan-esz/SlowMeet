@@ -1477,6 +1477,7 @@ http://$domain {
                 transport http {
                     keepalive 2m
                 }
+                stream_close_delay 4h
             }
         }
     }
@@ -1502,6 +1503,7 @@ http://$domain:$CADDY_XRAY_BACKEND_PORT {
         transport http {
             keepalive 2m
         }
+        stream_close_delay 4h
         header_up X-Forwarded-Proto https
     }
 }
@@ -1531,6 +1533,7 @@ https://$domain {
                 transport http {
                     keepalive 2m
                 }
+                stream_close_delay 4h
             }
         }
     }
@@ -1538,9 +1541,60 @@ https://$domain {
 EOF
 }
 
+# stream_close_delay keeps WebSockets open on the old config across a reload
+# (a certificate renewal), so calls are not torn down. Caddy added it in
+# v2.7.0. Installs written before it was added are still recognized, so an
+# update can replace their block, and Caddy older than v2.7.0 still gets the
+# previous revision. Any later template change needs its own revision here.
+write_caddy_template_revision() {
+    local revision=$1
+    shift
+    if [[ "$revision" == previous ]]; then
+        "$@" | grep -Ev '^[[:space:]]*stream_close_delay 4h$'
+    else
+        "$@"
+    fi
+}
+
+# Prints the installed Caddy's version as major.minor.patch, or nothing when
+# it cannot be read. `caddy version` prints "v2.11.9 h1:..."; distribution
+# builds may print a bare "2.6.2".
+installed_caddy_version() {
+    local output version
+    output=$(caddy version 2>/dev/null) || return 0
+    read -r version _ <<< "$output" || true
+    version=${version#v}
+    if [[ "$version" =~ ^([0-9]+)\.([0-9]+)(\.([0-9]+))? ]]; then
+        printf '%s.%s.%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[4]:-0}"
+    fi
+}
+
+# An unknown version keeps the directive: fresh installs get the latest release.
+caddy_version_supports_stream_close_delay() {
+    local version=$1 major minor
+    [[ "$version" =~ ^([0-9]+)\.([0-9]+) ]] || return 0
+    major=$((10#${BASH_REMATCH[1]}))
+    minor=$((10#${BASH_REMATCH[2]}))
+    (( major > 2 || (major == 2 && minor >= 7) ))
+}
+
+# The template revision the installed Caddy can load. Updates never upgrade
+# Caddy, so an older one keeps the previous revision instead of failing
+# validation and leaving the update stuck.
+caddy_template_revision_for_installed_caddy() {
+    local version
+    version=$(installed_caddy_version)
+    if caddy_version_supports_stream_close_delay "$version"; then
+        printf 'current\n'
+        return 0
+    fi
+    log "WARNING: Caddy $version is older than v2.7.0, so a Caddy reload (a certificate renewal) will drop live calls; upgrade Caddy to keep them open." >&2
+    printf 'previous\n'
+}
+
 # Optional path supports testing isolated Caddyfiles; the installer uses the system default.
 caddy_config_matches_install() {
-    local caddyfile=${1:-/etc/caddy/Caddyfile} expected phase marker mode saved_mode=${caddy_tls_mode:-direct}
+    local caddyfile=${1:-/etc/caddy/Caddyfile} expected phase marker mode revision saved_mode=${caddy_tls_mode:-direct}
     [[ -f "$caddyfile" ]] || return 0
     [[ ! -L "$caddyfile" ]] || return 1
 
@@ -1555,12 +1609,15 @@ caddy_config_matches_install() {
         caddy_tls_mode=$mode
         for phase in bootstrap final; do
             for marker in yes no; do
-                write_expected_caddyfile "$phase" "$marker" > "$expected"
-                if cmp -s "$expected" "$caddyfile"; then
-                    caddy_tls_mode=$saved_mode
-                    rm -f "$expected"
-                    return 0
-                fi
+                for revision in current previous; do
+                    write_caddy_template_revision "$revision" \
+                        write_expected_caddyfile "$phase" "$marker" > "$expected"
+                    if cmp -s "$expected" "$caddyfile"; then
+                        caddy_tls_mode=$saved_mode
+                        rm -f "$expected"
+                        return 0
+                    fi
+                done
             done
         done
     done
@@ -1617,7 +1674,7 @@ strip_caddy_managed_block() {
 }
 
 caddy_managed_block_matches_install() {
-    local caddyfile=$1 extracted expected phase mode matches=no saved_mode=${caddy_tls_mode:-direct}
+    local caddyfile=$1 extracted expected phase mode revision matches=no saved_mode=${caddy_tls_mode:-direct}
     extracted=$(mktemp)
     expected=$(mktemp)
     if ! extract_caddy_managed_block "$caddyfile" "$extracted"; then
@@ -1627,11 +1684,14 @@ caddy_managed_block_matches_install() {
     for mode in "$saved_mode" direct xray http-only; do
         caddy_tls_mode=$mode
         for phase in bootstrap final; do
-            write_caddy_managed_block "$phase" > "$expected"
-            if cmp -s "$extracted" "$expected"; then
-                matches=yes
-                break 2
-            fi
+            for revision in current previous; do
+                write_caddy_template_revision "$revision" \
+                    write_caddy_managed_block "$phase" > "$expected"
+                if cmp -s "$extracted" "$expected"; then
+                    matches=yes
+                    break 3
+                fi
+            done
         done
     done
     caddy_tls_mode=$saved_mode
@@ -1640,17 +1700,20 @@ caddy_managed_block_matches_install() {
 }
 
 legacy_caddy_config_matches_install() {
-    local caddyfile=$1 expected phase marker mode matches=no saved_mode=${caddy_tls_mode:-direct}
+    local caddyfile=$1 expected phase marker mode revision matches=no saved_mode=${caddy_tls_mode:-direct}
     expected=$(mktemp)
     for mode in "$saved_mode" direct xray http-only; do
         caddy_tls_mode=$mode
         for phase in bootstrap final; do
             for marker in yes no; do
-                write_expected_caddyfile "$phase" "$marker" > "$expected"
-                if cmp -s "$expected" "$caddyfile"; then
-                    matches=yes
-                    break 3
-                fi
+                for revision in current previous; do
+                    write_caddy_template_revision "$revision" \
+                        write_expected_caddyfile "$phase" "$marker" > "$expected"
+                    if cmp -s "$expected" "$caddyfile"; then
+                        matches=yes
+                        break 4
+                    fi
+                done
             done
         done
     done
@@ -1660,7 +1723,7 @@ legacy_caddy_config_matches_install() {
 }
 
 write_caddy_site() (
-    local phase=$1 caddyfile=${2:-/etc/caddy/Caddyfile} dir temp base block
+    local phase=$1 caddyfile=${2:-/etc/caddy/Caddyfile} dir temp base block revision
     temp='' base='' block=''
     # cleanup_status is set when this EXIT trap runs.
     # shellcheck disable=SC2154
@@ -1672,7 +1735,8 @@ write_caddy_site() (
     temp=$(mktemp "$dir/.Caddyfile.slowmeet.XXXXXX")
     base=$(mktemp "$dir/.Caddyfile.slowmeet.base.XXXXXX")
     block=$(mktemp "$dir/.Caddyfile.slowmeet.block.XXXXXX")
-    write_caddy_managed_block "$phase" > "$block"
+    revision=$(caddy_template_revision_for_installed_caddy)
+    write_caddy_template_revision "$revision" write_caddy_managed_block "$phase" > "$block"
 
     if [[ -f "$caddyfile" ]]; then
         if grep -Fxq "$CADDY_BEGIN_MARKER" "$caddyfile" \
