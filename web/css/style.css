@@ -6804,3 +6804,16 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   #people-section > .section-title-row { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #people-section { padding-block-start: 4px; }
 }
+/* A settings row the browser cannot use (app.js hides the Speaker row where
+   the output cannot be chosen) leaves the card; the row flex rules would
+   otherwise keep it shown. */
+.meeting-sidebar .settings-card > [hidden] { display: none; }
+/* The Connection header's status reads at a glance: a dot and text in the
+   level's colour, matching the network chip (app.js setConnection sets
+   data-level: good, fair, poor or connecting). */
+#connection-summary-title { display: inline-flex; align-items: center; gap: 6px; }
+#connection-summary-title::before { content: ""; flex: 0 0 auto; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
+#connection-summary[data-level="good"] #connection-summary-title { color: var(--lm-success); }
+#connection-summary[data-level="fair"] #connection-summary-title { color: var(--lm-warning); }
+#connection-summary[data-level="poor"] #connection-summary-title { color: var(--lm-danger); }
+#connection-summary[data-level="connecting"] #connection-summary-title { color: var(--lm-text-muted); }

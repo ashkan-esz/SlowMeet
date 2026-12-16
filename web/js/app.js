@@ -3207,6 +3207,12 @@ let screenShareEnabled = true;
 // Phones and tablets have no getDisplayMedia; offering Share there only
 // surfaced a raw "is not a function" error.
 const screenCaptureSupported = typeof navigator.mediaDevices?.getDisplayMedia === "function";
+// Without screen sharing, the Bandwidth group's Screen share limits would
+// only set the quality of something this browser can never send.
+{
+  const screenBandwidthGroup = document.querySelector('[aria-labelledby="bandwidth-screen-title"]');
+  if (screenBandwidthGroup && !screenCaptureSupported) screenBandwidthGroup.hidden = true;
+}
 let serverDefaultProfile = false;
 // The server's default video quality from /config; it sets where Automatic
 // starts for a browser with no saved profile (initialProfileSelection).
@@ -4324,6 +4330,15 @@ async function refreshDeviceSelectors() {
   setDeviceOptions(settingsMic, devices.filter((device) => device.kind === "audioinput"), "Microphone", "microphone", shownDeviceID("audio"));
   setDeviceOptions(settingsCamera, videoInputs, "Camera", "camera", shownDeviceID("video"));
   setDeviceOptions(settingsSpeaker, devices.filter((device) => device.kind === "audiooutput"), "Speaker", "microphone", selectedDeviceIDs.speaker);
+  // Most phone browsers cannot route audio to a chosen output (no setSinkId)
+  // or list no output but the default, so the Speaker row offered a choice
+  // that only ended in "This browser cannot change the speaker output".
+  const speakerRow = settingsSpeaker?.closest(".device-row");
+  if (speakerRow) {
+    const speakerChoosable = typeof HTMLMediaElement !== "undefined" &&
+      typeof HTMLMediaElement.prototype.setSinkId === "function" && settingsSpeaker.options.length > 1;
+    if (speakerRow.hidden === speakerChoosable) speakerRow.hidden = !speakerChoosable;
+  }
   // Before camera permission a browser lists at most one placeholder camera,
   // so the count is re-read once the camera starts (enableCameraOnce).
   videoInputCount = videoInputs.length;
