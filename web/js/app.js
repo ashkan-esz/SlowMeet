@@ -1186,7 +1186,13 @@ function renderPeopleList() {
       ? `${baseState}, Hand raised${raisedCount > 1 && handOrder > 0 ? ` #${handOrder}` : ""}`
       : baseState;
     row.classList.toggle("is-hand-raised", handRaised);
-    row.append(name, state);
+    // The same initials the tile shows, so a name in the list is easy to
+    // match with its tile.
+    const avatar = document.createElement("span");
+    avatar.className = "people-list__avatar";
+    avatar.textContent = initialsFor(element.name.textContent);
+    avatar.setAttribute("aria-hidden", "true");
+    row.append(avatar, name, state);
     if (hiddenParticipantIDs.has(participantID)) {
       const showTile = document.createElement("button");
       showTile.type = "button";
@@ -5345,6 +5351,53 @@ closeSidebar.addEventListener("click", () => {
 sidebarBackdrop.addEventListener("click", () => {
   closeOpenPanel();
 });
+
+// On a phone the sidebar is a bottom sheet: dragging its title row down
+// moves the sheet with the finger, and letting go far enough (or with a
+// quick flick) closes it; otherwise it springs back. Only touch and pen
+// drags count, and a press on a button in the row (Close) stays a tap.
+(function enableSheetSwipeToClose() {
+  const handle = meetingSidebar.querySelector(".rail-header");
+  if (!handle) return;
+  let drag;
+  const reset = (animate) => {
+    meetingSidebar.style.transition = animate ? "transform .2s ease" : "";
+    meetingSidebar.style.transform = "";
+    if (animate) {
+      meetingSidebar.addEventListener("transitionend", () => { meetingSidebar.style.transition = ""; }, {once: true});
+    }
+  };
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" || !isPhoneScreen() || event.target.closest("button")) return;
+    drag = {id: event.pointerId, startY: event.clientY, lastY: event.clientY, lastAt: event.timeStamp, velocity: 0};
+    handle.setPointerCapture?.(event.pointerId);
+    meetingSidebar.style.transition = "none";
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const elapsed = Math.max(1, event.timeStamp - drag.lastAt);
+    drag.velocity = (event.clientY - drag.lastY) / elapsed;
+    drag.lastY = event.clientY;
+    drag.lastAt = event.timeStamp;
+    const offset = Math.max(0, event.clientY - drag.startY);
+    meetingSidebar.style.transform = offset ? `translateY(${offset}px)` : "";
+  });
+  const finish = (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const offset = Math.max(0, event.clientY - drag.startY);
+    const closing = event.type === "pointerup" &&
+      (offset > Math.min(120, meetingSidebar.offsetHeight / 4) || (offset > 24 && drag.velocity > .6));
+    drag = undefined;
+    if (closing) {
+      reset(false);
+      closeOpenPanel();
+    } else {
+      reset(offset > 0);
+    }
+  };
+  handle.addEventListener("pointerup", finish);
+  handle.addEventListener("pointercancel", finish);
+})();
 
 // A closed <details> keeps its content in the layout tree, so offsetParent is
 // still set on controls the user cannot reach. The sidebar focus trap must

@@ -6727,3 +6727,70 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   [data-settings-group="diagnostics"] > .settings-group__body > .status-message:not(:empty),
   [data-settings-group="diagnostics"] > .settings-group__body > #history-recording-status:not(:empty) { margin-block: 10px 0; font-size: 13px; }
 }
+/* People list: an initials avatar (the tile's colour) starts each row, so a
+   name is easy to match with its tile. */
+.people-list__avatar {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: #fff;
+  background: var(--lm-avatar, var(--lm-surface-active));
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+/* The per-stream details sit under the name, not under the avatar. */
+.people-list__media { flex-basis: calc(100% - 40px); margin-inline-start: 40px; }
+
+/* Phone settings sheet: the People view and Preferences. */
+@media (max-width: 700px) {
+  #people-section .section-title-row { align-items: center; min-height: 44px; }
+  #people-section .section-title-row h3 { margin: 0; }
+  .people-list__item { min-height: 52px; padding-block: 8px; }
+  .people-list__item:last-child { border-block-end: 0; }
+  .people-list__avatar { width: 34px; height: 34px; font-size: 12.5px; }
+  .people-list__media { flex-basis: calc(100% - 46px); margin-inline-start: 46px; }
+  .meeting-sidebar .people-list__name { font-size: 15px; }
+  .meeting-sidebar .people-list__name small { font-size: 13px; }
+  .meeting-sidebar .people-list__state { font-size: 13px; }
+  /* Preferences: switch descriptions are quieter, so each switch's name
+     carries the row. */
+  .meeting-sidebar .settings-card > .switch-row small { margin-block-start: 2px; color: var(--lm-text-muted); font-size: 12.5px; line-height: 1.4; }
+  .meeting-sidebar .settings-card-group__note { color: var(--lm-text-muted); font-size: 12.5px; }
+}
+/* Phone bottom sheet (settings / people): it slides up when it opens, and a
+   grab handle on its title row says it can be dragged down to close (app.js
+   enableSheetSwipeToClose). The title row takes the drag instead of the page
+   scrolling or refreshing. */
+@keyframes slowmeet-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@keyframes slowmeet-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (max-width: 700px) {
+  .meeting-shell.sidebar-open .meeting-sidebar { animation: slowmeet-sheet-in .26s cubic-bezier(.2, .8, .2, 1); }
+  .meeting-shell.sidebar-open .sidebar-backdrop { animation: slowmeet-backdrop-in .2s ease-out; }
+  .meeting-sidebar .rail-header { touch-action: none; }
+  .meeting-sidebar .rail-header::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 6px;
+    inset-inline-start: 50%;
+    width: 36px;
+    height: 4px;
+    background: var(--lm-border-strong, rgba(255, 255, 255, .22));
+    border-radius: 999px;
+    transform: translateX(-50%);
+  }
+  [dir="rtl"] .meeting-sidebar .rail-header::before { transform: translateX(50%); }
+}
+@media (max-width: 700px) and (prefers-reduced-motion: reduce) {
+  .meeting-shell.sidebar-open .meeting-sidebar,
+  .meeting-shell.sidebar-open .sidebar-backdrop { animation: none; }
+}
