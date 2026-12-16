@@ -254,6 +254,8 @@
   "In the room": "Huoneessa",
   "In this meeting": "Tässä kokouksessa",
   "In use": "Käytössä",
+  "Incoming camera": "Saapuva kamera",
+  "Incoming screen": "Saapuva näyttö",
   "Incoming video": "Saapuva video",
   "Incoming video capped at {0}": "Saapuvan videon yläraja: {0}",
   "Incoming video is off for this device.": "Saapuva video on pois päältä tällä laitteella.",

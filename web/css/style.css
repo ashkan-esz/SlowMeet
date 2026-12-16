@@ -6671,3 +6671,59 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .mobile-more-actions .more-action { transition: none; }
   .mobile-more-actions .more-action:active:not(:disabled) { transform: none; }
 }
+/* Phone settings sheet, inside the groups.
+   Connection metrics: a two-column grid of small stat cards (label over
+   value) instead of ten full-width label/value lines. */
+@media (max-width: 700px) {
+  .meeting-sidebar .connection-metrics-heading { margin-block-start: 12px; padding-block-start: 10px; }
+  /* Read-only figures, so no fill or frame: the filled, framed rows above
+     are the ones you tap. Thin lines separate the rows instead. */
+  .meeting-sidebar .connection-metrics-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+    margin-block: 4px 0;
+  }
+  .meeting-sidebar .connection-metrics-list > div {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 2px;
+    min-width: 0;
+    margin: 0;
+    padding: 8px 0;
+  }
+  /* Status and ICE, the first row, are always shown. */
+  .meeting-sidebar .connection-metrics-list > div:nth-child(n + 3) { border-block-start: 1px solid var(--lm-border); }
+  .meeting-sidebar .connection-metrics-list > div[hidden] { display: none; }
+  .meeting-sidebar .connection-metrics-list dt { font-size: 11px; line-height: 1.2; }
+  .meeting-sidebar .connection-metrics-list dd { max-width: 100%; font-size: 13px; font-weight: 500; line-height: 1.25; overflow-wrap: anywhere; text-align: start; }
+
+  /* Devices: the microphone level bar sits just under the device rows,
+     inset to their text, instead of floating in a wide gap. */
+  .meeting-sidebar #mic-level-meter { height: 4px; margin: 8px 14px 0; }
+
+  /* Diagnostics: the summary lines and stats first, then the two actions
+     side by side, then whatever status text they report. */
+  [data-settings-group="diagnostics"] > .settings-group__body { display: flex; flex-wrap: wrap; gap: 0 8px; }
+  [data-settings-group="diagnostics"] > .settings-group__body > * { flex: 1 0 100%; order: 0; min-width: 0; }
+  /* The recording buttons join Copy diagnostics in one two-column grid, so
+     Stop / Show history / Export JSON line up with it while recording. */
+  [data-settings-group="diagnostics"] > .settings-group__body > .connection-history__controls { display: contents; }
+  [data-settings-group="diagnostics"] > .settings-group__body > #copy-diagnostics,
+  [data-settings-group="diagnostics"] > .settings-group__body > .connection-history__controls > .text-button {
+    flex: 1 1 calc(50% - 4px);
+    order: 1;
+    margin-block: 8px 0;
+  }
+  [data-settings-group="diagnostics"] > .settings-group__body > .connection-history__controls > [hidden] { display: none; }
+  [data-settings-group="diagnostics"] > .settings-group__body > #diagnostics,
+  [data-settings-group="diagnostics"] > .settings-group__body > .status-message { order: 2; }
+  [data-settings-group="diagnostics"] > .settings-group__body > [hidden] { display: none; }
+  /* Flex items keep their margins apart, so the stacked lines set their own. */
+  [data-settings-group="diagnostics"] > .settings-group__body > .setting-note { margin-block: 0 8px; }
+  [data-settings-group="diagnostics"] > .settings-group__body > .stats-list { margin-block: 0; }
+  [data-settings-group="diagnostics"] > .settings-group__body > .status-message:not(:empty),
+  [data-settings-group="diagnostics"] > .settings-group__body > #history-recording-status:not(:empty) { margin-block: 10px 0; font-size: 13px; }
+}

@@ -254,6 +254,8 @@
   "In the room": "Im Raum",
   "In this meeting": "In diesem Meeting",
   "In use": "Belegt",
+  "Incoming camera": "Eingehende Kamera",
+  "Incoming screen": "Eingehender Bildschirm",
   "Incoming video": "Eingehendes Video",
   "Incoming video capped at {0}": "Eingehendes Video begrenzt auf {0}",
   "Incoming video is off for this device.": "Eingehendes Video ist auf diesem Gerät aus.",

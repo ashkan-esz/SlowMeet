@@ -254,6 +254,8 @@
   "In the room": "I rommet",
   "In this meeting": "I dette møtet",
   "In use": "I bruk",
+  "Incoming camera": "Innkommende kamera",
+  "Incoming screen": "Innkommende skjerm",
   "Incoming video": "Innkommende video",
   "Incoming video capped at {0}": "Innkommende video begrenset til {0}",
   "Incoming video is off for this device.": "Innkommende video er av for denne enheten.",

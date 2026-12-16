@@ -8312,6 +8312,14 @@ function updateConnectionMetrics(values, displayRttMs) {
     ? `${connectionMetrics.incomingCameraResolution} / ${connectionMetrics.incomingCameraFps ?? "Unavailable"} FPS` : "Not active");
   text("metric-screen-format", connectionMetrics.incomingScreenResolution
     ? `${connectionMetrics.incomingScreenResolution} / ${connectionMetrics.incomingScreenFps ?? "Unavailable"} FPS` : "Not active");
+  // The incoming camera and screen rows show only while that video arrives;
+  // "Not active" told nothing. The row is touched only when that flips.
+  const showMetricRow = (id, shown) => {
+    const row = metricElement(id)?.parentElement;
+    if (row && row.hidden === shown) row.hidden = !shown;
+  };
+  showMetricRow("metric-camera-format", Boolean(connectionMetrics.incomingCameraResolution));
+  showMetricRow("metric-screen-format", Boolean(connectionMetrics.incomingScreenResolution));
   text("metric-reconnects", connectionMetrics.reconnects);
   text("connection-metrics-status", connectionMetrics.lastSampleAt ? "Live" : "No sample");
   const chipLabel = lastConnectionLevel === "good" && connectionMetrics.rttMs != null

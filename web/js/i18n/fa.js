@@ -254,6 +254,8 @@
   "In the room": "در اتاق",
   "In this meeting": "در این جلسه",
   "In use": "مشغول",
+  "Incoming camera": "دوربین دریافتی",
+  "Incoming screen": "صفحهٔ دریافتی",
   "Incoming video": "ویدیوی ورودی",
   "Incoming video capped at {0}": "ویدیوی ورودی به {0} محدود شد",
   "Incoming video is off for this device.": "ویدیوی ورودی برای این دستگاه خاموش است.",

@@ -254,6 +254,8 @@
   "In the room": "회의실 참가자",
   "In this meeting": "이 회의의 참가자",
   "In use": "사용 중",
+  "Incoming camera": "수신 카메라",
+  "Incoming screen": "수신 화면",
   "Incoming video": "수신 비디오",
   "Incoming video capped at {0}": "수신 비디오를 {0}(으)로 제한했습니다",
   "Incoming video is off for this device.": "이 기기에서 수신 비디오가 꺼져 있습니다.",
