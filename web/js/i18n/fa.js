@@ -432,6 +432,7 @@
   "Reconnects": "اتصال‌های مجدد",
   "Recorded connection metrics shown as separate normalized lines. The table below contains the exact values.": "معیارهای ثبت‌شدهٔ اتصال به‌صورت خطوط نرمال‌شدهٔ جداگانه نمایش داده می‌شوند. جدول زیر مقادیر دقیق را دارد.",
   "Recorded quality samples": "نمونه‌های کیفیت ثبت‌شده",
+  "Recording": "در حال ضبط",
   "Recording connection states and quality samples in this browser.": "در حال ثبت وضعیت‌های اتصال و نمونه‌های کیفیت در این مرورگر.",
   "Rejoin meeting": "ورود دوباره به جلسه",
   "relay": "رله",

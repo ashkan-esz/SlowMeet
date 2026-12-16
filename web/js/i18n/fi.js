@@ -432,6 +432,7 @@
   "Reconnects": "Uudelleenyhdistykset",
   "Recorded connection metrics shown as separate normalized lines. The table below contains the exact values.": "Tallennetut yhteysmittarit näytetään erillisinä normalisoituina viivoina. Alla olevassa taulukossa ovat tarkat arvot.",
   "Recorded quality samples": "Tallennetut laatunäytteet",
+  "Recording": "Tallennetaan",
   "Recording connection states and quality samples in this browser.": "Tallennetaan yhteyden tiloja ja laatunäytteitä tähän selaimeen.",
   "Rejoin meeting": "Liity uudelleen",
   "relay": "välityspalvelin",

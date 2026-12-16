@@ -175,6 +175,11 @@ function updateConnectionHistoryControls() {
   if (exportConnectionHistory) exportConnectionHistory.hidden = !hasHistory;
   if (endedShowConnectionHistory) endedShowConnectionHistory.hidden = !hasHistory;
   if (endedExportConnectionHistory) endedExportConnectionHistory.hidden = !hasHistory;
+  // The collapsed Diagnostics header says when a recording is running.
+  const diagnosticsGroupHint = document.getElementById("diagnostics-group-hint");
+  if (diagnosticsGroupHint && diagnosticsGroupHint.textContent !== (active ? "Recording" : "")) {
+    diagnosticsGroupHint.textContent = active ? "Recording" : "";
+  }
   if (historyRecordingStatus) {
     historyRecordingStatus.textContent = active ? "Recording connection states and quality samples in this browser." :
       hasHistory ? `Stopped. Saved ${counts.samples} quality samples and ${counts.transitions} state events in this browser.` : "";
@@ -5524,7 +5529,16 @@ function syncAutomaticRowValues() {
 
 function syncBandwidthRows() {
   syncBandwidthGroupHint();
+  syncDevicesGroupHint();
   syncAutomaticRowValues();
+}
+
+// The collapsed Devices header names the microphone in use, so which mic
+// the call hears is readable without expanding.
+const devicesGroupHint = document.querySelector("#devices-group-hint");
+function syncDevicesGroupHint() {
+  if (!devicesGroupHint || !settingsMic) return;
+  setTextIfChanged(devicesGroupHint, settingsMic.selectedOptions[0]?.textContent.trim() || "");
 }
 
 const rememberedSettingsGroups = settingsGroupsForgotten() ? [] :

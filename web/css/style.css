@@ -6794,3 +6794,13 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-shell.sidebar-open .meeting-sidebar,
   .meeting-shell.sidebar-open .sidebar-backdrop { animation: none; }
 }
+/* A running connection-history recording shows in the Diagnostics header as
+   a red dot and "Recording" (app.js updateConnectionHistoryControls). */
+#diagnostics-group-hint:not(:empty) { display: inline-flex; align-items: center; gap: 6px; color: var(--lm-danger); font-weight: 600; }
+#diagnostics-group-hint:not(:empty)::before { content: ""; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
+@media (max-width: 700px) {
+  /* The sheet is titled People and the header already counts participants,
+     so the "In this meeting" heading and its count only pushed the list down. */
+  #people-section > .section-title-row { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #people-section { padding-block-start: 4px; }
+}

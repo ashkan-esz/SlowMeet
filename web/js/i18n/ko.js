@@ -432,6 +432,7 @@
   "Reconnects": "재연결 횟수",
   "Recorded connection metrics shown as separate normalized lines. The table below contains the exact values.": "기록된 연결 지표를 각각 정규화된 선으로 표시합니다. 정확한 값은 아래 표에 있습니다.",
   "Recorded quality samples": "기록된 품질 샘플",
+  "Recording": "기록 중",
   "Recording connection states and quality samples in this browser.": "이 브라우저에서 연결 상태와 품질 샘플을 기록하고 있습니다.",
   "Rejoin meeting": "회의 다시 참가",
   "relay": "릴레이",

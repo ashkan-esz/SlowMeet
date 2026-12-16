@@ -432,6 +432,7 @@
   "Reconnects": "Gjentilkoblinger",
   "Recorded connection metrics shown as separate normalized lines. The table below contains the exact values.": "Registrerte tilkoblingsmålinger vist som separate normaliserte linjer. Tabellen nedenfor inneholder de nøyaktige verdiene.",
   "Recorded quality samples": "Registrerte kvalitetsmålinger",
+  "Recording": "Tar opp",
   "Recording connection states and quality samples in this browser.": "Registrerer tilkoblingstilstander og kvalitetsmålinger i denne nettleseren.",
   "Rejoin meeting": "Bli med igjen",
   "relay": "relé",

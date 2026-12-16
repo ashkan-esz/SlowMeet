@@ -432,6 +432,7 @@
   "Reconnects": "Neuverbindungen",
   "Recorded connection metrics shown as separate normalized lines. The table below contains the exact values.": "Aufgezeichnete Verbindungsmetriken als separate, normalisierte Linien. Die Tabelle unten enthält die genauen Werte.",
   "Recorded quality samples": "Aufgezeichnete Qualitätsmesswerte",
+  "Recording": "Aufzeichnung läuft",
   "Recording connection states and quality samples in this browser.": "Verbindungsstatus und Qualitätsmesswerte werden in diesem Browser aufgezeichnet.",
   "Rejoin meeting": "Erneut beitreten",
   "relay": "Relay",
