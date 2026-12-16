@@ -10383,7 +10383,9 @@ function updateScreenShareUI() {
     mobileScreen.hidden = screen.hidden;
     mobileScreen.disabled = screen.disabled;
     mobileScreen.setAttribute("aria-pressed", screen.getAttribute("aria-pressed"));
-    mobileScreen.textContent = ownedByOther ? "Screen share in use" : screenLabel;
+    // The tile keeps its icon; only its label changes.
+    const mobileScreenLabel = mobileScreen.querySelector("[data-control-label]") || mobileScreen;
+    mobileScreenLabel.textContent = ownedByOther ? "Screen share in use" : screenLabel;
   }
 }
 

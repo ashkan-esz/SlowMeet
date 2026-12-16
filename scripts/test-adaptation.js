@@ -1443,7 +1443,7 @@ if (!appSource.includes('const screenCaptureSupported = typeof navigator.mediaDe
   const screenUIBody = appSource.match(/function updateScreenShareUI\(\) \{([\s\S]*?)\n\}/)?.[1] || "";
   if (!screenUIBody.includes("mobileScreen.disabled = screen.disabled;") ||
       !screenUIBody.includes('mobileScreen.setAttribute("aria-pressed", screen.getAttribute("aria-pressed"));') ||
-      !/mobileScreen\.textContent = /.test(screenUIBody)) {
+      !/mobileScreen(Label)?\.textContent = /.test(screenUIBody)) {
     throw new Error("the phone Share screen quick action must mirror the toolbar share state");
   }
   const receiveVideoBody = appSource.match(/function setReceiveVideo\(enabled\) \{([\s\S]*?)\n\}/)?.[1] || "";

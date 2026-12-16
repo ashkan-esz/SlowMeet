@@ -6606,3 +6606,68 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 }
 .leave-confirm__button--danger { color: #fff; background: var(--lm-danger); border-color: transparent; }
 .leave-confirm__button--danger:active { background: var(--lm-danger-hover); }
+/* Phone settings sheet: an opened choice list scrolls into view (select-picker
+   setOpen) clear of the pinned title row, and Close gets a full-size target. */
+@media (max-width: 700px) {
+  .meeting-sidebar .picker__list { scroll-margin-block-end: 12px; }
+  .meeting-sidebar .picker__button { scroll-margin-block-start: 56px; }
+  .meeting-sidebar .rail-header .icon-button { width: 40px; height: 40px; min-height: 40px; margin-inline-end: -6px; font-size: 20px; }
+}
+/* Phone quick actions: a row of icon tiles (as many as are shown, usually
+   three or four) instead of a 2x2 grid of text buttons. The tile states read
+   at a glance: sharing and full screen light up in the accent colour, and
+   incoming video turned off shows a slashed icon in the warning colour. The
+   heading stays for screen readers only. */
+@media (max-width: 700px) {
+  .mobile-more-actions { padding-block: 10px; }
+  .mobile-more-actions .more-action-list {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .mobile-more-actions .more-action {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 60px;
+    height: auto;
+    padding: 8px 4px 6px;
+    color: var(--lm-text);
+    background: var(--lm-surface-2);
+    border: 1px solid var(--lm-border);
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
+    text-align: center;
+    white-space: normal;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .1s ease;
+  }
+  .mobile-more-actions .more-action[hidden] { display: none; }
+  .mobile-more-actions .more-action:active:not(:disabled) { transform: scale(.96); }
+  .mobile-more-actions .more-action:disabled { opacity: .45; }
+  .more-action__icon { display: grid; place-items: center; width: 20px; height: 20px; }
+  .more-action__icon svg { display: block; width: 100%; height: 100%; }
+  .more-action__label { overflow-wrap: anywhere; }
+  .more-action__slash { display: none; }
+  /* On: screen sharing, full screen. */
+  .mobile-more-actions .more-action[aria-pressed="true"]:not(#mobile-receive-video) {
+    color: var(--lm-focus, var(--lm-accent));
+    background: var(--lm-accent-soft);
+    border-color: var(--lm-accent);
+  }
+  /* Incoming video off: a warning, since the call goes quiet visually. */
+  .mobile-more-actions #mobile-receive-video[data-receive-video="off"] {
+    color: var(--lm-warning);
+    border-color: color-mix(in srgb, var(--lm-warning) 45%, transparent);
+  }
+  .mobile-more-actions #mobile-receive-video[data-receive-video="off"] .more-action__slash { display: inline; }
+}
+@media (max-width: 700px) and (prefers-reduced-motion: reduce) {
+  .mobile-more-actions .more-action { transition: none; }
+  .mobile-more-actions .more-action:active:not(:disabled) { transform: none; }
+}

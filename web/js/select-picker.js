@@ -319,6 +319,12 @@
       if (open) {
         const checked = options.findIndex((option) => option.checked);
         active = options[checked] && !options[checked].disabled ? checked : nextEnabledIndex(options, -1, 1);
+        // A row near the bottom of a scrolling panel (the phone settings
+        // sheet) opened its list below the fold, showing one choice at most.
+        // The whole list scrolls into view, as far as it fits; a list taller
+        // than the panel keeps the row's own button in view above it.
+        list.scrollIntoView?.({block: "nearest"});
+        button.scrollIntoView?.({block: "nearest"});
       }
       showActive();
     }
