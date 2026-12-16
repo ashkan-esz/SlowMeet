@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
-  codecNameFromMime, deviceCodecs, fallbackOrder, effectiveChoice, chooseSendCodec, preferVideoCodec,
+  codecNameFromMime, deviceCodecs, decodeClaimCodecs, decodesInHardware, claimCodecs, fallbackOrder, effectiveChoice, chooseSendCodec, preferVideoCodec,
   cpuFallbackDue, isNewerCodec, codecLabel, planCodecChange, codecNote, cpuFallbackWatched, addCpuSample,
   simulcastCapableCodecs, needsLayerMode, simulcastEncodings, simulcastCollapsed
 } = require("../web/js/video-codec.js");
@@ -107,6 +107,55 @@ assert.deepEqual(deviceCodecs({codecs: [{mimeType: "video/VP9", sdpFmtpLine: "pr
   ["vp8"], "VP9 without profile 0 is not VP9 support");
 assert.equal(deviceCodecs(undefined, sender), null);
 assert.equal(deviceCodecs({codecs: []}, sender), null);
+
+// --- Join claim -------------------------------------------------------------
+
+assert.deepEqual(decodeClaimCodecs, ["av1", "vp9"]);
+assert.equal(decodesInHardware({supported: true, smooth: true, powerEfficient: true}), true);
+assert.equal(decodesInHardware({supported: true, smooth: true, powerEfficient: false}), false,
+  "a software decoder (Chrome's dav1d for AV1 on most phones) does not count");
+assert.equal(decodesInHardware({supported: true, smooth: false, powerEfficient: true}), false);
+assert.equal(decodesInHardware({supported: false, smooth: true, powerEfficient: true}), false);
+assert.equal(decodesInHardware({supported: true, smooth: true}), false, "a missing field is not a yes");
+assert.equal(decodesInHardware(null), false);
+assert.equal(decodesInHardware(undefined), false);
+
+// A phone that plays AV1 but cannot encode it.
+const senderWithoutAV1 = {codecs: sender.codecs.filter((codec) => codec.mimeType !== "video/AV1")};
+const decodeOnlyAV1Device = deviceCodecs(senderWithoutAV1, sender);
+assert.deepEqual(decodeOnlyAV1Device, ["vp9", "vp8", "h264"], "the send list leaves out a codec it cannot encode");
+assert.deepEqual(claimCodecs(decodeOnlyAV1Device, sender, new Set(["av1"])), ["av1", "vp9", "vp8", "h264"],
+  "a codec played in hardware is claimed though the device cannot send it");
+assert.deepEqual(claimCodecs(decodeOnlyAV1Device, sender, ["av1"]), ["av1", "vp9", "vp8", "h264"],
+  "the hardware-decoded codecs may be an array");
+assert.deepEqual(claimCodecs(decodeOnlyAV1Device, sender, new Set()), ["vp9", "vp8", "h264"],
+  "without a hardware decoder the claim is what the device sends");
+assert.deepEqual(claimCodecs(decodeOnlyAV1Device, sender, null), ["vp9", "vp8", "h264"]);
+assert.deepEqual(claimCodecs(decodeOnlyAV1Device, receiverWithoutAV1, new Set(["av1"])), ["vp9", "vp8", "h264"],
+  "a codec the receiver does not list is never claimed");
+// The encode path is unchanged: a device that sends AV1 claims it whatever
+// its decoder.
+assert.deepEqual(claimCodecs(deviceCodecs(sender, sender), sender, new Set()), ["av1", "vp9", "vp8", "h264"]);
+// VP9 decoded in hardware on a device that encodes neither newer codec.
+const oldPhoneSender = {codecs: [{mimeType: "video/VP8"}, {mimeType: "video/H264"}]};
+assert.deepEqual(claimCodecs(deviceCodecs(oldPhoneSender, sender), sender, new Set(["vp9"])), ["vp9", "vp8", "h264"]);
+assert.deepEqual(claimCodecs(deviceCodecs(oldPhoneSender, sender), sender, new Set(["vp9", "av1"])),
+  ["av1", "vp9", "vp8", "h264"]);
+// H.264 is older than VP8, so decoding alone never claims it.
+const vp8OnlySender = {codecs: [{mimeType: "video/VP8"}]};
+assert.deepEqual(claimCodecs(deviceCodecs(vp8OnlySender, sender), sender, new Set(["h264"])), ["vp8"]);
+// VP8 is in every claim, even where the device lists no VP8.
+assert.deepEqual(claimCodecs([], {codecs: []}, new Set()), ["vp8"]);
+assert.deepEqual(claimCodecs(["vp9"], sender, new Set()), ["vp9", "vp8"]);
+// A browser that reports no capabilities sends no claim.
+assert.equal(claimCodecs(null, sender, new Set(["av1"])), null);
+// Sending keeps using the send list: the decode-only device does not send AV1,
+// and the note says why.
+assert.equal(chooseSendCodec({stored: "auto", serverDefault: "av1", roomCodecs: ["av1", "vp9", "vp8", "h264"],
+  device: decodeOnlyAV1Device}), "vp9");
+assert.equal(codecNote({applied: "vp9", stored: "auto", serverDefault: "av1",
+  roomCodecs: ["av1", "vp9", "vp8", "h264"], device: decodeOnlyAV1Device}),
+"Sending VP9. This device cannot send AV1.");
 
 // --- Choice ----------------------------------------------------------------
 
@@ -375,8 +424,18 @@ assert.match(appSource, /stat\.rid, stat\.scalabilityMode\);/);
 assert.match(appSource, /if \(window\.SlowMeetVideoCodec\.simulcastCollapsed\(videoSimulcastModeSamples\)\) \{[\s\S]{0,200}videoCodecsNotSimulcast\.add\(codec\);/);
 assert.match(appSource, /let videoCodecStored = readStoredValue\("meeting\.videoCodec"\)/);
 assert.match(appSource, /writeStoredValue\("meeting\.videoCodec", videoCodecStored\)/);
-assert.match(appSource, /type: "join", name, password, reconnect_token: reconnectToken,\s*video_codecs: videoCodecsDevice \|\| undefined/,
-  "join tells the server which codecs this device supports");
+assert.match(appSource, /type: "join", name, password, reconnect_token: reconnectToken,\s*video_codecs: videoCodecsClaim\(\) \|\| undefined/,
+  "join tells the server which codecs this device plays");
+assert.match(appSource, /videoCodecClaimReady\.then\(\(\) => \{\s*if \(generation !== socketGeneration \|\| currentSocket\.readyState !== WebSocket\.OPEN\) return;/,
+  "join waits for the decode probe and is dropped for a replaced or closed socket");
+assert.match(appSource, /const videoCodecClaimReady = Promise\.race\(\[\s*videoCodecDecodeProbe, new Promise\(\(resolve\) => setTimeout\(resolve, 1000\)\)/,
+  "the join never waits more than a second after page load for the decode probe");
+assert.match(appSource, /navigator\.mediaCapabilities\.decodingInfo\(\{\s*type: "webrtc",\s*video: \{ contentType: contentTypes\[codec\], width: 640, height: 360, bitrate: 400000, framerate: 15 \}/,
+  "the decode probe asks about a WebRTC stream like the camera's");
+assert.match(appSource, /if \(window\.SlowMeetVideoCodec\.decodesInHardware\(info\)\) videoCodecsHardwareDecoded\.add\(codec\);/);
+assert.match(appSource, /\.filter\(\(codec\) => !videoCodecsDevice\.includes\(codec\)\)/,
+  "only codecs the device cannot send are probed for decoding");
+assert.doesNotMatch(appSource, /chooseSendCodec\(\{[^}]*videoCodecsClaim/, "sending keeps using the send list");
 assert.match(appSource, /message\.type === "video_codec_state"[\s\S]{0,120}noteRoomVideoCodecs\(message\.room_video_codecs, false\)/);
 assert.match(appSource, /noteServerVideoCodecs\(config\.video_codecs, config\.default_video_codec\)/);
 assert.match(appSource, /noteServerVideoCodecs\(message\.video_codecs, message\.default_video_codec\)/);

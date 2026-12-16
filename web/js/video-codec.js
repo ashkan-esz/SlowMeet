@@ -63,15 +63,48 @@
     return names;
   }
 
-  // The codecs this device both sends and receives, newest first: what it
-  // tells the server at join and what it may be asked to encode. null when the
-  // browser does not report capabilities; the server then assumes an older
-  // client and this module leaves the browser's own codec order alone.
+  // The codecs this device both sends and receives, newest first: what it may
+  // be asked to encode, and the base of its join claim (claimCodecs). null
+  // when the browser does not report capabilities; the server then assumes an
+  // older client and this module leaves the browser's own codec order alone.
   function deviceCodecs(senderCapabilities, receiverCapabilities) {
     const send = capabilityNames(senderCapabilities);
     const receive = capabilityNames(receiverCapabilities);
     if (send.size === 0 || receive.size === 0) return null;
     return codecs.filter((name) => send.has(name) && receive.has(name));
+  }
+
+  // The newer codecs a device may claim on the strength of decoding alone.
+  // H.264 is older than VP8, which every claim has, so it gains a room
+  // nothing; it is claimed only where the device also sends it.
+  const decodeClaimCodecs = Object.freeze(["av1", "vp9"]);
+
+  // Whether a Media Capabilities decodingInfo() result for a WebRTC stream
+  // shows a decoder that plays the codec without loading the CPU. Supported
+  // and smooth alone are not enough: Chrome lists AV1 for receiving on almost
+  // every device through its software decoder and calls a supported WebRTC
+  // configuration smooth until its own history says otherwise, so a low-end
+  // phone would pass and then decode every tile in software. powerEfficient
+  // is true only where a hardware decoder plays it.
+  function decodesInHardware(info) {
+    return Boolean(info && info.supported === true && info.smooth === true && info.powerEfficient === true);
+  }
+
+  // What this device tells the server at join: the codecs it can play in
+  // every tile, newest first. The server makes the room's codecs the ones
+  // every claim has, so a claim decides what every publisher may send. It
+  // lists the codecs the device both sends and receives (device, from
+  // deviceCodecs), and also AV1 or VP9 when the device receives it and
+  // `hardwareDecoded` (decodesInHardware results) has it: a phone that plays
+  // AV1 in hardware but cannot encode it keeps AV1 for everyone else and sends
+  // an older codec itself. VP8 is in every claim. null, as device is, when the
+  // browser does not report capabilities; the server then treats it as an
+  // older client.
+  function claimCodecs(device, receiverCapabilities, hardwareDecoded) {
+    if (!Array.isArray(device)) return null;
+    const receive = capabilityNames(receiverCapabilities);
+    return codecs.filter((name) => name === "vp8" || device.includes(name) ||
+      (decodeClaimCodecs.includes(name) && receive.has(name) && contains(hardwareDecoded, name)));
   }
 
   function fallbackOrder(preferred) {
@@ -288,7 +321,7 @@
 
   const utilities = Object.freeze({
     codecs, isCodec, codecLabel, isNewerCodec, codecNameFromMime, deviceCodecs,
-    fallbackOrder, effectiveChoice, chooseSendCodec, preferVideoCodec, cpuFallbackDue,
+    decodeClaimCodecs, decodesInHardware, claimCodecs, fallbackOrder, effectiveChoice, chooseSendCodec, preferVideoCodec, cpuFallbackDue,
     planCodecChange, codecNote, cpuFallbackWatched, addCpuSample,
     simulcastCapableCodecs, needsLayerMode, simulcastEncodings, simulcastCollapsed, stalledFallbackDue,
     encoderSilenceCounts

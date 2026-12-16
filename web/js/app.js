@@ -3544,14 +3544,54 @@ const videoSenderCapabilities = (() => {
     return null;
   }
 })();
-const videoCodecsDevice = (() => {
+const videoReceiverCapabilities = (() => {
   try {
-    return window.SlowMeetVideoCodec.deviceCodecs(
-      videoSenderCapabilities, RTCRtpReceiver.getCapabilities("video"));
+    return RTCRtpReceiver.getCapabilities("video");
   } catch (_) {
     return null;
   }
 })();
+// The codecs this device sends: what sending, the codec note and the Settings
+// picker work with.
+const videoCodecsDevice = (() => {
+  try {
+    return window.SlowMeetVideoCodec.deviceCodecs(videoSenderCapabilities, videoReceiverCapabilities);
+  } catch (_) {
+    return null;
+  }
+})();
+// Newer codecs this device cannot send but plays in hardware. The join claim
+// lists them too (videoCodecsClaim), so a phone that only decodes AV1 does
+// not take AV1 away from the room. Filled once by the probe below.
+const videoCodecsHardwareDecoded = new Set();
+const videoCodecDecodeProbe = (() => {
+  if (!videoCodecsDevice || !navigator.mediaCapabilities?.decodingInfo) return Promise.resolve();
+  const contentTypes = { av1: "video/AV1", vp9: "video/VP9" };
+  return Promise.all(window.SlowMeetVideoCodec.decodeClaimCodecs
+    .filter((codec) => !videoCodecsDevice.includes(codec))
+    .map((codec) => {
+      try {
+        return navigator.mediaCapabilities.decodingInfo({
+          type: "webrtc",
+          video: { contentType: contentTypes[codec], width: 640, height: 360, bitrate: 400000, framerate: 15 }
+        }).then((info) => {
+          if (window.SlowMeetVideoCodec.decodesInHardware(info)) videoCodecsHardwareDecoded.add(codec);
+        }, () => {});
+      } catch (_) {
+        // Browsers without the "webrtc" configuration type reject it here.
+        return undefined;
+      }
+    }));
+})();
+// The join waits for the probe, but never longer than this after page load:
+// a claim without the decode-only codecs is the safe side.
+const videoCodecClaimReady = Promise.race([
+  videoCodecDecodeProbe, new Promise((resolve) => setTimeout(resolve, 1000))
+]);
+function videoCodecsClaim() {
+  return window.SlowMeetVideoCodec.claimCodecs(
+    videoCodecsDevice, videoReceiverCapabilities, videoCodecsHardwareDecoded);
+}
 // With simulcast on, the camera can only use a codec this browser sends as
 // separate layers. A codec that turned out to be packed into one stream after
 // all is left out for the rest of the session (noteSimulcastLayerMode).
@@ -6523,15 +6563,20 @@ function connectSocket(name, password) {
     // A non-empty reconnect token means this connection resumes a dropped
     // session; the participant response then counts a successful reconnect.
     wasReconnectResume = Boolean(reconnectToken);
-    try {
-      currentSocket.send(JSON.stringify({
-        version: 1, type: "join", name, password, reconnect_token: reconnectToken,
-        video_codecs: videoCodecsDevice || undefined
-      }));
-    } catch (_) {
-      // The socket can close between open and the join send; the close
-      // handler drives the reconnect path.
-    }
+    // Settled within a second of page load, so only a join in that first
+    // second waits for it.
+    videoCodecClaimReady.then(() => {
+      if (generation !== socketGeneration || currentSocket.readyState !== WebSocket.OPEN) return;
+      try {
+        currentSocket.send(JSON.stringify({
+          version: 1, type: "join", name, password, reconnect_token: reconnectToken,
+          video_codecs: videoCodecsClaim() || undefined
+        }));
+      } catch (_) {
+        // The socket can close between open and the join send; the close
+        // handler drives the reconnect path.
+      }
+    });
   });
   currentSocket.addEventListener("message", ({ data }) => {
     if (generation !== socketGeneration) return;

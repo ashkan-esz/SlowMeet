@@ -541,10 +541,17 @@ The server forwards video without transcoding, so the codec a sender uses is
 decided in this order:
 
 1. The participant's own choice under Settings, otherwise the default.
-2. Only codecs that every device in the room both sends and receives. One
-   device without the default takes it away from the whole room while it is
-   there; everyone falls back to the newest codec they share (AV1, then VP9,
-   then VP8, then H.264).
+2. Only codecs that every device in the room can play. One device without the
+   default takes it away from the whole room while it is there; everyone falls
+   back to the newest codec they share (AV1, then VP9, then VP8, then H.264).
+   A device counts as playing a codec it both sends and receives, and also AV1
+   or VP9 when it cannot encode it but the browser's Media Capabilities API
+   reports a smooth, power-efficient decoder for it: in practice a hardware
+   decoder, as on a phone with an AV1 decoding block but no AV1 encoder. Such
+   a device keeps the codec for everyone else and sends the newest codec it
+   can encode itself; Settings says "This device cannot send AV1." A codec the
+   browser can only decode in software does not count, so a low-end phone
+   never ends up decoding every tile on its CPU. VP8 is always counted.
 3. In Automatic, a device that lists a codec but cannot encode it in real time
    steps down to an older one by itself and stays there for the session. A
    codec the participant picked explicitly is not overridden this way.
