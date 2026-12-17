@@ -1237,6 +1237,9 @@ func (h *Hub) refreshSourceQuality() {
 		h.relaySourceQuality(participantID, now)
 	}
 	h.relayDownlinkQuality(now)
+	if h.router != nil {
+		h.router.RefreshAudioLossHints(now)
+	}
 	h.mu.Lock()
 	h.armSourceQualityRefreshLocked()
 	h.mu.Unlock()

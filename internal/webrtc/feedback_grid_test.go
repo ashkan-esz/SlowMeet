@@ -16,7 +16,7 @@ import (
 // at which the chain wrote transport-cc feedback.
 func feedbackTimes(t *testing.T, ssrc uint32) <-chan time.Time {
 	t.Helper()
-	_, registry, _, _, err := newMediaEngineAndRegistry(&pion.SettingEngine{})
+	_, registry, _, _, _, err := newMediaEngineAndRegistry(&pion.SettingEngine{})
 	if err != nil {
 		t.Fatal(err)
 	}
