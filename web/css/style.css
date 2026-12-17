@@ -6830,3 +6830,13 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   }
   .meeting-sidebar .settings-preview[hidden] { display: none; }
 }
+/* Phone settings sheet: every tap target is at least 44px, the size a
+   fingertip needs (choice rows were 42px, their options and the Diagnostics
+   buttons 40px, Close 40px). */
+@media (max-width: 700px) {
+  .meeting-sidebar .picker__button,
+  .meeting-sidebar .settings-card .setting-line--row > label { min-height: 44px; }
+  .meeting-sidebar .picker__option { min-height: 44px; }
+  .meeting-sidebar .settings-group__body .text-button { min-height: 44px; }
+  .meeting-sidebar .rail-header .icon-button { width: 44px; height: 44px; min-height: 44px; margin-inline-end: -8px; }
+}
