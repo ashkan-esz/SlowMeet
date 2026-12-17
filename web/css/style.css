@@ -6817,3 +6817,16 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 #connection-summary[data-level="fair"] #connection-summary-title { color: var(--lm-warning); }
 #connection-summary[data-level="poor"] #connection-summary-title { color: var(--lm-danger); }
 #connection-summary[data-level="connecting"] #connection-summary-title { color: var(--lm-text-muted); }
+/* Phone settings sheet: the camera preview in Devices is a thumbnail, not a
+   full-width 16:9 block that pushed the rest of the sheet off screen; it
+   only needs to show which camera is picked and how it frames you. */
+@media (max-width: 700px) {
+  .meeting-sidebar .settings-preview {
+    display: block;
+    width: min(200px, 60%);
+    margin: 12px auto 0;
+    border: 1px solid var(--lm-border);
+    border-radius: 12px;
+  }
+  .meeting-sidebar .settings-preview[hidden] { display: none; }
+}
