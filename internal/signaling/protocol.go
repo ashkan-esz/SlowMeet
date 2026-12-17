@@ -43,6 +43,15 @@ const (
 	// packets the SFU sends it, from its transport-cc feedback. It replaces the participant's estimate from its inbound
 	// streams, which every sender's uplink trouble leaks into.
 	TypeDownlinkQuality = "downlink_quality"
+	// TypeViewersOverloaded is sent by the server only, to one participant:
+	// whether every receiver of that participant's video (a camera without
+	// simulcast, or a screen share) takes it on an overloaded download
+	// (media.Router.SourcesWithViewersOverloaded). Lowering what it sends
+	// then costs no viewer anything, and in a two-person call it keeps the
+	// camera the one viewer would otherwise drop. Sent every second while
+	// true and once when it ends; it does not ride on downlink_quality,
+	// which a publisher receiving nothing never gets.
+	TypeViewersOverloaded = "viewers_overloaded"
 	// TypePublishStats is sent by the server only: what another participant
 	// uploads (camera, screen share and microphone), each stream's profile
 	// and measured rate, from that participant's own network_state report.
@@ -184,8 +193,10 @@ type Message struct {
 	// QueueDelayMs is, in downlink_quality, how long the receiver's download
 	// holds the SFU's packets in a queue that does not empty.
 	QueueDelayMs int `json:"queue_delay_ms,omitempty"`
-	VideoKbps    int `json:"video_kbps,omitempty"`
-	AudioKbps    int `json:"audio_kbps,omitempty"`
+	// ViewersOverloaded is the state viewers_overloaded reports.
+	ViewersOverloaded bool `json:"viewers_overloaded,omitempty"`
+	VideoKbps         int  `json:"video_kbps,omitempty"`
+	AudioKbps         int  `json:"audio_kbps,omitempty"`
 	// UplinkLoss10 and UplinkJitterMs are the sender's own uplink loss (tenths
 	// of a percent) and jitter as the SFU's receiver reports describe them;
 	// -1 when unknown. Reported in network_state. In source_quality,

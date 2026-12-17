@@ -954,6 +954,9 @@ type Router struct {
 	// download measurement in tests.
 	audioLossHintAt atomic.Int64
 	downlinkLoss    func(*webrtc.Peer) (loss10 int, ok bool)
+	// downlinkOverloaded replaces the receivers' overload verdict in tests
+	// (viewer_overload.go).
+	downlinkOverloaded func(*webrtc.Peer) (overloaded, ok bool)
 }
 
 func NewRouter(config ...Limits) *Router {

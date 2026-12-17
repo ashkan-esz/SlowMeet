@@ -4251,6 +4251,12 @@ let publishAdmittedSocket = null;
 // transport-cc feedback (downlink_quality): { lossPct, jitterMs, at }, or
 // null before the first one.
 let serverDownlink = null;
+// When the server last said every receiver of this participant's video is on
+// an overloaded download (viewers_overloaded), or null once it said that
+// ended. It repeats the word every second while it holds, so one older than
+// viewersOverloadedMaxAgeMs is stale (a lost connection, an older server).
+let viewersOverloadedAt = null;
+const viewersOverloadedMaxAgeMs = 3000;
 // The camera uplink's jitter from the latest SFU receiver report, reported in
 // network_state alongside the uplink loss.
 let cameraUplinkJitterMs = null;
@@ -7153,6 +7159,11 @@ function connectSocket(name, password) {
         ? { lossPct: tenths / 10, jitterMs: jitter, queueMs: Number.isFinite(queue) && queue >= 0 ? queue : 0, at: Date.now() }
         : null;
     }
+    if (message.type === "viewers_overloaded") {
+      // Every receiver of this participant's video is on an overloaded
+      // download; the server repeats it every second while it holds.
+      viewersOverloadedAt = message.viewers_overloaded === true ? Date.now() : null;
+    }
     if (message.type === "participant_left" && message.participant?.id) {
       const leftParticipant = message.participant;
       const leftName = leftParticipant.name || "A participant";
@@ -7351,6 +7362,7 @@ function resetMediaConnection() {
   publishStatsRetryTimer = undefined;
   localPublishStats = null;
   serverDownlink = null;
+  viewersOverloadedAt = null;
   participantOrder.splice(0);
   pendingHandState = undefined;
   updateRaisedHandsUI();
@@ -7437,6 +7449,7 @@ function resetMediaConnection() {
   recoverySamples = 0;
   // The server measured the old peer connection's download.
   serverDownlink = null;
+  viewersOverloadedAt = null;
   videoSuspended = preserveVideoSuspension || Boolean(audioOnly?.checked);
   videoSuspendedAutomatically = preserveAutomaticSuspension && !audioOnly?.checked;
 }
@@ -9211,6 +9224,7 @@ async function runDiagnosticsUpdate() {
     senderUplink
   });
   const ownLink = chooseOwnLinkQuality(serverDownlink, ownLinkEstimate, Date.now());
+  const viewersOverloaded = viewersOverloadedAt !== null && Date.now() - viewersOverloadedAt <= viewersOverloadedMaxAgeMs;
   // The video pause is judged on the estimate even while the server's
   // measurement drives the ladder (see pauseCondition below).
   const estimatedJitterMs = ownLinkEstimate.unmeasurable ? null : ownLinkEstimate.jitterMs ?? values.jitterMs;
@@ -9423,6 +9437,8 @@ async function runDiagnosticsUpdate() {
       {
         poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
         rttFresh: rttSample.fresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
+        // The SFU's word that every viewer of this video is overloaded.
+        viewersOverloaded,
         // Upload loss steps the ladder down only on a link that is full
         // (uploadLossShowsAFullLink): the estimate against what is sent.
         estimateKbps: values.availableOutgoingKbps,
@@ -9518,6 +9534,7 @@ async function runDiagnosticsUpdate() {
       senderReports: Object.fromEntries(remoteSourceQuality),
       serverDownlink,
       ownLinkSource: ownLink.source,
+      viewersOverloaded,
       incomingShedCameraIDs: [...incomingShedCameraIDs]
     };
     window.__slowMeetTest.adaptationState = {

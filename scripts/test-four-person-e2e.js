@@ -6578,6 +6578,123 @@ async function scenarioDownlinkOverloadShed() {
   await assertMedia();
 }
 
+// Sets an aria-pressed toolbar toggle and waits until it reads that way.
+async function setPressed(page, selector, on) {
+  if ((await page.getAttribute(selector, "aria-pressed")) !== String(on)) await page.locator(selector).click();
+  await page.waitForFunction(([target, pressed]) =>
+    document.querySelector(target)?.getAttribute("aria-pressed") === pressed, [selector, String(on)], { timeout: 15000 });
+}
+
+// A two-person call inside the four-person room: P3 and P4 turn camera,
+// microphone and incoming video off, so P2's camera has one viewer, P1, and
+// P1 receives no other camera. P1's download is capped. The SFU tells P2
+// that every viewer of its camera is overloaded (viewers_overloaded), P2's
+// ladder steps down, and it does so before P1 sheds the camera, which waits
+// longer for the last camera it receives. Once the cap lifts, P2 climbs back.
+async function scenarioLoneViewerOverloadLowersSender() {
+  const viewerRole = "P1";
+  const senderRole = "P2";
+  await setupRoom();
+  await clearStaleVideoSuspensions();
+  const viewer = pages.get(viewerRole);
+  const sender = pages.get(senderRole);
+  assert.equal(await viewer.evaluate(() => simulcastEnabled), false, "this scenario needs the server's simulcast off");
+  for (const role of ["P3", "P4"]) {
+    const page = pages.get(role);
+    await setPressed(page, "#camera", false);
+    await setPressed(page, "#mic", false);
+    await setPressed(page, "#receive-video", false);
+  }
+  await setPressed(viewer, "#mic", false);
+  const senderID = await participantIDFor(viewer, names[roles.indexOf(senderRole)]);
+  let lastIn = null;
+  const read = async () => {
+    const inbound = await viewer.evaluate(async () => {
+      const pc = [...(window.__slowMeetTest?.peerConnections || [])].at(-1);
+      if (!pc) return null;
+      const report = await pc.getStats();
+      let rtpBytes = 0; let rtxBytes = 0; let videoBytes = 0; let audioBytes = 0;
+      report.forEach((s) => {
+        if (s.type === "inbound-rtp") {
+          const bytes = (s.bytesReceived || 0) + (s.headerBytesReceived || 0);
+          rtpBytes += bytes;
+          if (s.kind === "video") videoBytes += bytes; else audioBytes += bytes;
+          rtxBytes += s.retransmittedBytesReceived || 0;
+        }
+      });
+      return { at: performance.now(), rtpBytes, rtxBytes, videoBytes, audioBytes };
+    });
+    let inKbps = null;
+    if (inbound && lastIn) {
+      const seconds = (inbound.at - lastIn.at) / 1000;
+      const kbps = (key) => Math.round((inbound[key] - lastIn[key]) * 8 / seconds / 1000);
+      // What reaches P1, by kind; rtx is the share that is resends.
+      inKbps = { rtp: kbps("rtpBytes"), video: kbps("videoBytes"), audio: kbps("audioBytes"), rtx: kbps("rtxBytes") };
+    }
+    lastIn = inbound;
+    const view = await viewer.evaluate(() => {
+      const quality = window.__slowMeetTest?.networkQuality || {};
+      return {
+        shed: quality.incomingShedCameraIDs || [], queueMs: quality.serverDownlink?.queueMs ?? null,
+        lossPct: quality.serverDownlink?.lossPct ?? null,
+        source: quality.ownLinkSource || null, streams: (quality.ownLinkStreams || []).length
+      };
+    });
+    const send = await sender.evaluate(() => {
+      const state = window.__slowMeetTest?.adaptationState || {};
+      const quality = window.__slowMeetTest?.networkQuality || {};
+      return {
+        level: state.profileLevel ?? null, profile: state.effectiveProfile ?? null, viewersOverloaded: quality.viewersOverloaded === true,
+        senderMic: document.querySelector("#mic")?.getAttribute("aria-pressed"),
+        sentVideoKbps: quality.outgoingVideoKbps ?? null
+      };
+    });
+    return { ...view, ...send, inKbps };
+  };
+  // Let the sender settle on the clean link first.
+  await delay(8000);
+  const startLevel = (await read()).level;
+  const evidence = { startLevel, capped: [], recovery: [] };
+  let armer;
+  installRoomQdisc();
+  try {
+    armer = armParticipantTiers({ [viewerRole]: "capped" });
+    for (let second = 0; second < 40; second += 1) {
+      await delay(1000);
+      evidence.capped.push(await read());
+    }
+  } finally {
+    if (armer) armer.stopped = true;
+    clearRoomProfiles();
+  }
+  const told = evidence.capped.findIndex((state) => state.viewersOverloaded);
+  assert.ok(told >= 0, `${senderRole} was never told its only viewer is overloaded: ${JSON.stringify(evidence)}`);
+  const lowered = evidence.capped.findIndex((state) => state.level !== null && state.level < startLevel);
+  assert.ok(lowered >= 0, `${senderRole}'s ladder never stepped down from level ${startLevel}: ${JSON.stringify(evidence)}`);
+  const shed = evidence.capped.findIndex((state) => state.shed.includes(senderID));
+  assert.ok(shed < 0 || shed > lowered,
+    `${viewerRole} shed the camera before ${senderRole} lowered it (shed at ${shed} s, lowered at ${lowered} s): ${JSON.stringify(evidence)}`);
+  await waitForAudioFlow(sender, `${senderRole} receiving audio while ${viewerRole}'s download is capped`);
+
+  const lowest = Math.min(...evidence.capped.map((state) => state.level ?? startLevel));
+  const deadline = Date.now() + 120000;
+  for (;;) {
+    await delay(1000);
+    const state = await read();
+    evidence.recovery.push(state);
+    if (state.level > lowest && !state.shed.length) break;
+    if (Date.now() > deadline) {
+      assert.fail(`${senderRole} did not climb back, or ${viewerRole} kept the camera shed, 2 minutes after the cap lifted: ${JSON.stringify(evidence.recovery.slice(-5))}`);
+    }
+  }
+  recordEvidence("lone-viewer-overload-evidence", evidence);
+  console.log(`[lone-viewer-overload] ${senderRole} told after ${told + 1} s, stepped down after ${lowered + 1} s ` +
+    `(level ${startLevel} to ${lowest}); ${viewerRole} ${shed < 0 ? "kept the camera" : `shed it after ${shed + 1} s`}; ` +
+    `max queue ${Math.max(...evidence.capped.map((state) => state.queueMs ?? 0))} ms; ` +
+    `climbing again ${evidence.recovery.length} s after the cap lifted`);
+  for (const role of ["P3", "P4"]) await setPressed(pages.get(role), "#receive-video", true);
+}
+
 const scenarios = [
   { name: "staggered-and-simultaneous-joins", description: "All four named participants appear in each roster and connect to the room.", run: scenarioStaggeredJoins },
   { name: "enable-generated-cameras", description: "All participants enable generated cameras and receive advancing decoded video frames.", run: scenarioEnableCameras },
@@ -6651,6 +6768,7 @@ const scenarios = [
   { name: "all-four-impaired", description: "All four participants on a moderate link of their own at once: audio keeps flowing everywhere, the impairment does not turn into a peer-rebuild storm, and every camera and Automatic ladder recovers when the links lift.", run: scenarioAllFourImpaired, netns: true },
   // Opt-in mixed-engine netns scenarios: MEDIA_E2E_FOUR_GROUP=firefox, or by
   // exact name, with MEDIA_E2E_FOUR_ENGINES=mixed. Never in CI.
+  { name: "lone-viewer-overload-lowers-sender", description: "Without simulcast, when the only viewer of a camera is on a capped download the SFU tells the camera's publisher, whose ladder steps down before the viewer sheds that camera, and climbs back once the cap lifts.", run: scenarioLoneViewerOverloadLowersSender, netns: true },
   { name: "lossy-downlink-opus-fec", description: "One participant's download loses 12 % while every upload is clean: the SFU reports that loss for the publishers' microphones, so the audio the lossy participant hears carries Opus in-band FEC, a clean listener's stream from the lossy participant does not, and the hinted publisher's send-side bandwidth estimate does not fall.", run: scenarioLossyDownlinkOpusFec, netns: true },
   { name: "lossy-downlink-clean-senders-firefox", group: "firefox", description: "A Firefox participant's download loses 12 % and carries only video, from three senders on clean links: the SFU measures it from Firefox's transport-cc feedback although every lost packet is resent, Firefox's adaptation uses that measurement, and the room recovers.", run: scenarioLossyDownlinkCleanSendersFirefox, netns: true },
   // Opt-in resilience scenarios: MEDIA_E2E_FOUR_GROUP=resilience (or

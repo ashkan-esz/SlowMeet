@@ -451,6 +451,32 @@ function ladderFor(climbBackoff) {
   return (state, sample) => stepAdaptationLadder(state, sample, { profileCount: 4, climbBackoff });
 }
 
+// viewers_overloaded: every viewer of this participant's video is on an
+// overloaded download. On an otherwise healthy link it steps the ladder down
+// two samples a level, holds the climb while it lasts, and climbs again once
+// it ends; a stale round trip does not hide it.
+{
+  const assert = require("node:assert/strict");
+  const step = ladderFor(createClimbBackoff());
+  const healthy = { poor: false, transportHealthy: true, sendPathPoor: false, uplinkLossPct: 0 };
+  let state = { level: 3, poorSamples: 0, goodSamples: 0 };
+  const levels = [];
+  for (let tick = 0; tick < 6; tick += 1) {
+    state = step(state, { ...healthy, viewersOverloaded: true });
+    levels.push(state.level);
+  }
+  assert.deepEqual(levels, [3, 2, 2, 1, 1, 0], "viewers_overloaded steps the ladder down two samples a level");
+  for (let tick = 0; tick < 10; tick += 1) state = step(state, { ...healthy, viewersOverloaded: true });
+  assert.equal(state.level, 0, "no climb while the viewers stay overloaded");
+  assert.equal(state.goodSamples, 0);
+  const stale = step({ level: 2, poorSamples: 1, goodSamples: 0 },
+    { ...healthy, poor: true, poorOnRTTAlone: true, rttFresh: false, viewersOverloaded: true });
+  assert.equal(stale.level, 1, "a stale round trip does not hide viewers_overloaded");
+  let climbed = state;
+  for (let tick = 0; tick < 5; tick += 1) climbed = step(climbed, healthy);
+  assert.ok(climbed.level >= 1, "the ladder climbs again once the viewers recover");
+}
+
 // Climb backoff: the threshold doubles after each climb that is stepped back
 // down within the failure window, is capped, and returns to the base once a
 // climb holds.
@@ -2772,6 +2798,32 @@ const functionBody = (source, header) => {
     assert.deepEqual(history[8], ["dan", "cat", "bob"]);
   }
 
+  // The last camera still received waits eight overloaded samples, not
+  // three: in a two-person call it is the only one, and its publisher's
+  // ladder steps down on viewers_overloaded meanwhile. A queue that drains
+  // before then keeps it.
+  {
+    const one = run(repeat(8, { lossPct: 0, queueMs: 450 }), { cameraIDs: ["ann"] }).history;
+    assert.deepEqual(one[6], [], "seven overloaded samples keep the only camera");
+    assert.deepEqual(one[7], ["ann"], "the eighth sheds it");
+    const drained = run([...repeat(6, { lossPct: 0, queueMs: 450 }), { lossPct: 0, queueMs: 40 }, ...repeat(6, { lossPct: 0, queueMs: 450 })],
+      { cameraIDs: ["ann"] }).history;
+    assert.ok(drained.every((shed) => shed.length === 0), "a queue that drains in time starts the count over");
+    // A backlog that is going down holds the count: the publisher already
+    // sends what fits. Six samples growing, then a 900 ms queue shrinking by
+    // 60 ms a sample keeps the camera; a queue that stops shrinking sheds it
+    // as soon as the held count reaches eight.
+    const shrinking = Array.from({ length: 9 }, (_, index) => ({ lossPct: 0, queueMs: 900 - index * 60 }));
+    const backlog = run([...Array.from({ length: 6 }, (_, index) => ({ lossPct: 0, queueMs: 400 + index * 100 })), ...shrinking],
+      { cameraIDs: ["ann"] });
+    assert.ok(backlog.history.every((shed) => shed.length === 0), "a draining backlog keeps the last camera");
+    const stuck = run(repeat(2, { lossPct: 0, queueMs: 420 }), { cameraIDs: ["ann"], state: backlog.state, backoff: backlog.backoff, startAt: 20000 });
+    assert.deepEqual(stuck.history.at(-1), ["ann"], "a backlog that stops draining sheds once the count is reached");
+    // With more cameras a shrinking queue still sheds at three samples.
+    const many = run([...repeat(2, { lossPct: 0, queueMs: 900 }), { lossPct: 0, queueMs: 800 }]);
+    assert.deepEqual(many.history.at(-1), ["dan"]);
+  }
+
   // Loss with a shallower full queue is overload too; the same queue
   // without loss is not.
   {
@@ -2784,7 +2836,9 @@ const functionBody = (source, header) => {
     const spoke = new Map([["bob", 5000], ["dan", 9000]]);
     const ordered = orderCamerasForShed(cameras, { pinnedIDs: ["cat"], lastSpokeAt: spoke });
     assert.deepEqual(ordered, ["cat", "dan", "bob", "ann"]);
-    const { history } = run(repeat(12, { lossPct: 0, queueMs: 600 }), { cameraIDs: ordered, pinnedIDs: ["cat"] });
+    // Three cameras at three samples each, then the last one at eight.
+    const { history } = run(repeat(17, { lossPct: 0, queueMs: 600 }), { cameraIDs: ordered, pinnedIDs: ["cat"] });
+    assert.deepEqual(history.at(-2), ["ann", "bob", "dan"], "the last camera waits longer");
     assert.deepEqual(history.at(-1), ["ann", "bob", "dan", "cat"], "the pinned camera goes last");
     // Pinning a shed camera trades it for the least important one received.
     const shedThree = run(repeat(9, { lossPct: 0, queueMs: 600 }));
@@ -2836,6 +2890,33 @@ const functionBody = (source, header) => {
     assert.equal(cleared.changed, true);
   }
 
+  // Nothing measurable arriving (the only camera shed and its publisher
+  // muted) is an empty download, not an overloaded one: the camera comes
+  // back. Streams too damaged to judge keep it shed.
+  {
+    const shedOnly = () => run(repeat(8, { lossPct: 0, queueMs: 900 }), { cameraIDs: ["ann"] });
+    const before = shedOnly();
+    assert.deepEqual(before.history.at(-1), ["ann"]);
+    let state = before.state;
+    const quiet = { source: "estimate", lossPct: null, jitterMs: null, unmeasurable: false, poolTooSmall: true };
+    const shedSeen = [];
+    for (let tick = 0; tick < 5; tick += 1) {
+      const decision = chooseIncomingCameraShed(state, { simulcastEnabled: false, ownLink: quiet },
+        { cameras: ["ann"], backoff: before.backoff });
+      state = decision.state;
+      shedSeen.push(decision.shed);
+    }
+    assert.deepEqual(shedSeen.at(-1), [], "a shed camera comes back when nothing measurable arrives");
+    const damaged = shedOnly();
+    state = damaged.state;
+    for (let tick = 0; tick < 10; tick += 1) {
+      state = chooseIncomingCameraShed(state, {
+        simulcastEnabled: false, ownLink: { source: "estimate", lossPct: null, jitterMs: null, unmeasurable: true }
+      }, { cameras: ["ann"], backoff: damaged.backoff }).state;
+    }
+    assert.deepEqual(state.shed, ["ann"], "unmeasurable streams do not bring a camera back");
+  }
+
   // A camera that left or stopped sending leaves the shed list.
   {
     const { state } = run(repeat(3, { lossPct: 0, queueMs: 900 }));
@@ -2858,6 +2939,10 @@ const functionBody = (source, header) => {
   assert.ok(appSource.includes('label = "Video paused: your connection"'), "a shed tile must say why it has no video");
   assert.ok(appSource.includes("applyIncomingCameraShed(ownLink);"),
     "the diagnostics tick must run the shedding decision");
+  assert.ok(/message\.type === "viewers_overloaded"\) \{[\s\S]{0,300}viewersOverloadedAt = message\.viewers_overloaded === true/.test(appSource),
+    "the viewers_overloaded message must reach the ladder's flag");
+  assert.ok(/stepAdaptationLadder\([\s\S]{0,1200}viewersOverloaded,/.test(appSource),
+    "the ladder must be given viewersOverloaded");
 }
 
 console.log("Adaptation tests passed");

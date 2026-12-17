@@ -300,7 +300,12 @@ function countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor 
 //   state:   { level, poorSamples, goodSamples } before this sample.
 //   sample:  { poor, transportHealthy, sendPathPoor, uplinkLossPct } from the
 //            classified network sample and the camera's outbound loss, and
-//            optionally { rttFresh, poorOnRTTAlone } (absent: fresh).
+//            optionally { rttFresh, poorOnRTTAlone } (absent: fresh) and
+//            viewersOverloaded: the SFU says every receiver of this
+//            participant's video is on an overloaded download (the
+//            viewers_overloaded message). Sending less is the
+//            cure, as for a full uplink: it counts as poor, stops the climb,
+//            and a step-down on it counts as on the send path.
 //   options: { profileCount, climbBackoff }.
 // Returns { level, poorSamples, goodSamples, reset } where reset is "poor"
 // (stepped down), "good" (climbed) or null (no change). A caller that sees a
@@ -327,7 +332,7 @@ function uploadLossShowsAFullLink({ uplinkLossPct, estimateKbps, sentKbps } = {}
 }
 
 function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
-  const uplinkPoor = uploadLossShowsAFullLink(sample);
+  const uplinkPoor = uploadLossShowsAFullLink(sample) || sample.viewersOverloaded === true;
   // A tick poor only on a round trip already counted (sample.rttFresh false,
   // see selectedCandidatePairRTTSample) is one answer read again: the level
   // and both streaks stay, and no step-down is charged to the climb. The
@@ -1204,6 +1209,19 @@ const incomingShedLossPct = 5;
 // incomingShedQueueMs.
 const incomingShedLossQueueMs = 150;
 const incomingShedSamples = 3;
+// The last camera still received waits longer. In a two-person call it is
+// the only one, and the SFU tells its publisher when every viewer of it is
+// overloaded (the viewers_overloaded message), so the publisher's ladder
+// steps down: two
+// poor samples a level, from "high" to the floor in about six. Shedding it
+// at three blacked out a camera that a lower rate would have kept.
+const incomingShedLastCameraSamples = 8;
+// A queue that shrank this much since the SFU's last measurement is
+// draining: what arrives is already below what the download carries. For
+// the last camera such a sample neither counts toward shedding nor starts
+// the count over; the publisher reached a rate that fits only as the count
+// ran out, and the camera was shed with the backlog already going down.
+const incomingDrainStepMs = 50;
 // A queue this short says the download has room: a camera may come back.
 const incomingCleanQueueMs = 100;
 // Without the SFU's measurement, the inbound streams' loss under this says
@@ -1211,7 +1229,7 @@ const incomingCleanQueueMs = 100;
 const incomingCleanLossPct = 2;
 
 function createIncomingShedState() {
-  return { shed: [], overloadSamples: 0, goodSamples: 0, lastAt: null };
+  return { shed: [], overloadSamples: 0, goodSamples: 0, lastAt: null, lastQueueMs: null };
 }
 
 // orderCamerasForShed returns cameraIDs most important first: pinned tiles,
@@ -1271,8 +1289,17 @@ function chooseIncomingCameraShed(state, sample, { cameras = [], pinnedIDs = [],
     // Without the SFU's measurement (an older server, or so little arriving
     // that a window holds too few packets: audio alone under DTX), nothing
     // is shed; a camera is added back on the inbound streams' own clean
-    // read, so a silent room with every camera shed does not stay so.
-    if (next.shed.length && Number.isFinite(ownLink?.lossPct) && ownLink.lossPct < incomingCleanLossPct) {
+    // read, so a silent room with every camera shed does not stay so. With
+    // nothing measurable arriving at all (the only camera shed and its
+    // publisher muted: a two-person call with the other side quiet) there
+    // is no read, and the camera stayed shed for good although the download
+    // carried nothing. An empty download is not an overloaded one, so that
+    // counts as clean too; streams too damaged to judge (unmeasurable) do
+    // not.
+    const clean = Number.isFinite(ownLink?.lossPct)
+      ? ownLink.lossPct < incomingCleanLossPct
+      : Boolean(ownLink) && !ownLink.unmeasurable;
+    if (next.shed.length && clean) {
       backoff?.tick();
       next.overloadSamples = 0;
       next.goodSamples += 1;
@@ -1289,13 +1316,19 @@ function chooseIncomingCameraShed(state, sample, { cameras = [], pinnedIDs = [],
   backoff?.tick();
 
   const verdict = incomingOverload({ lossPct: ownLink.lossPct, queueMs: ownLink.queueMs });
+  const queueMs = Number.isFinite(ownLink.queueMs) ? ownLink.queueMs : 0;
+  const draining = Number.isFinite(previous.lastQueueMs) && queueMs <= previous.lastQueueMs - incomingDrainStepMs;
+  next.lastQueueMs = queueMs;
 
   if (verdict.overloaded) {
     next.goodSamples = 0;
+    const received = cameras.filter((id) => !next.shed.includes(id));
+    const last = received.length <= 1;
+    if (last && draining) return result(next);
     next.overloadSamples += 1;
-    if (next.overloadSamples >= incomingShedSamples) {
+    const needed = last ? incomingShedLastCameraSamples : incomingShedSamples;
+    if (next.overloadSamples >= needed) {
       next.overloadSamples = 0;
-      const received = cameras.filter((id) => !next.shed.includes(id));
       // Least important first; a pinned camera only once nothing else is left.
       const unpinned = received.filter((id) => !pinned.has(id));
       const victim = unpinned.length ? unpinned[unpinned.length - 1] : received[received.length - 1];
