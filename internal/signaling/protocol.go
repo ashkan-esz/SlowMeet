@@ -39,8 +39,8 @@ const (
 	TypeSourceQuality = "source_quality"
 	// TypeDownlinkQuality is sent by the server only, to one participant:
 	// what that participant's own download loses (packet_loss10) and queues
-	// (jitter_ms) of the packets the SFU sends it, from its transport-cc
-	// feedback. It replaces the participant's estimate from its inbound
+	// (jitter_ms, and queue_delay_ms for a queue that does not empty) of the
+	// packets the SFU sends it, from its transport-cc feedback. It replaces the participant's estimate from its inbound
 	// streams, which every sender's uplink trouble leaks into.
 	TypeDownlinkQuality = "downlink_quality"
 	// TypePublishStats is sent by the server only: what another participant
@@ -181,8 +181,11 @@ type Message struct {
 	RTTMs             int      `json:"rtt_ms,omitempty"`
 	PacketLoss10      int      `json:"packet_loss10,omitempty"`
 	JitterMs          int      `json:"jitter_ms,omitempty"`
-	VideoKbps         int      `json:"video_kbps,omitempty"`
-	AudioKbps         int      `json:"audio_kbps,omitempty"`
+	// QueueDelayMs is, in downlink_quality, how long the receiver's download
+	// holds the SFU's packets in a queue that does not empty.
+	QueueDelayMs int `json:"queue_delay_ms,omitempty"`
+	VideoKbps    int `json:"video_kbps,omitempty"`
+	AudioKbps    int `json:"audio_kbps,omitempty"`
 	// UplinkLoss10 and UplinkJitterMs are the sender's own uplink loss (tenths
 	// of a percent) and jitter as the SFU's receiver reports describe them;
 	// -1 when unknown. Reported in network_state. In source_quality,
@@ -230,11 +233,12 @@ func (m *Message) prepare() {
 
 // appendDownlinkQuality appends the downlink_quality message for participantID
 // to dst. The bytes are exactly what json.Marshal produces for
-// Message{Version, Type, ParticipantID, PacketLoss10, JitterMs}: version and
-// type are always present, participant_id, packet_loss10 and jitter_ms are
-// omitted when empty or zero, and fields appear in struct order. The tests
-// compare against json.Marshal so the two cannot drift apart.
-func appendDownlinkQuality(dst []byte, participantID string, packetLoss10, jitterMs int) []byte {
+// Message{Version, Type, ParticipantID, PacketLoss10, JitterMs, QueueDelayMs}:
+// version and type are always present, participant_id, packet_loss10,
+// jitter_ms and queue_delay_ms are omitted when empty or zero, and fields
+// appear in struct order. The tests compare against json.Marshal so the two
+// cannot drift apart.
+func appendDownlinkQuality(dst []byte, participantID string, packetLoss10, jitterMs, queueDelayMs int) []byte {
 	dst = append(dst, `{"version":`...)
 	dst = strconv.AppendInt(dst, ProtocolVersion, 10)
 	dst = append(dst, `,"type":`...)
@@ -250,6 +254,10 @@ func appendDownlinkQuality(dst []byte, participantID string, packetLoss10, jitte
 	if jitterMs != 0 {
 		dst = append(dst, `,"jitter_ms":`...)
 		dst = strconv.AppendInt(dst, int64(jitterMs), 10)
+	}
+	if queueDelayMs != 0 {
+		dst = append(dst, `,"queue_delay_ms":`...)
+		dst = strconv.AppendInt(dst, int64(queueDelayMs), 10)
 	}
 	return append(dst, '}')
 }

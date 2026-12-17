@@ -261,7 +261,8 @@ async function createParticipant(role, name, expectRejected = false, skipJoin = 
               screen_share_enabled: parsed.screen_share_enabled, max_video_bitrate: parsed.max_video_bitrate,
               reconnect_token: parsed.reconnect_token, participant: parsed.participant?.id,
               hand_raised: parsed.hand_raised, audio_enabled: parsed.audio_enabled,
-              video_enabled: parsed.video_enabled, error: parsed.error };
+              video_enabled: parsed.video_enabled, error: parsed.error,
+              chat_history: Array.isArray(parsed.chat_history) ? parsed.chat_history.map((entry) => entry?.text) : undefined };
           } catch (_) { message = value.slice(0, 200); }
         }
         window.__slowMeetTest.socketEvents.push({ direction, message,
@@ -1305,11 +1306,13 @@ async function scenarioRejoinViaButton() {
   await page.locator("#leave").click();
   await page.locator("#meeting").waitFor({ state: "hidden", timeout: 10000 });
   await page.locator("#meeting-ended").waitFor({ state: "visible", timeout: 10000 });
+  // The form still holds the name (and password) of the meeting just left,
+  // so Rejoin submits it straight away instead of stopping at the join form.
+  assert.equal(await page.locator("#rejoin").textContent(), "Rejoin meeting",
+    "Rejoin should offer to rejoin directly while the form holds the name");
   await page.locator("#rejoin").click();
-  await page.locator("#join-form").waitFor({ state: "visible", timeout: 10000 });
-  assert.equal(await page.locator("#name").inputValue(), names[3], "rejoin should preserve the participant name");
-  await page.locator("#join").click();
   await page.locator("#meeting").waitFor({ state: "visible", timeout: 20000 });
+  assert.equal(await page.locator("#name").inputValue(), names[3], "rejoin should preserve the participant name");
   for (const peer of pages.values()) await roster(peer, names);
   await assertMedia();
 }
@@ -1866,6 +1869,10 @@ async function scenarioAdminShareEviction() {
 // history retention off empties what a reconnect replays.
 async function scenarioAdminCapsAndChatReset() {
   await setupRoom();
+  // The room starts with retain_chat_history=true, so this one is recorded.
+  const retained = `retained-probe-${Date.now()}`;
+  await sendChat(pages.get("P2"), retained);
+  for (const page of pages.values()) await waitText(page, "#chat-messages", retained);
   const baselines = new Map();
   for (const [role, page] of pages) baselines.set(role, await page.evaluate(() => (window.__slowMeetTest?.socketEvents || []).length));
   const adminHeaders = { "Content-Type": "application/json", "X-Admin-Password": adminPassword };
@@ -1884,18 +1891,36 @@ async function scenarioAdminCapsAndChatReset() {
   await sendChat(pages.get("P1"), marker);
   for (const page of pages.values()) await waitText(page, "#chat-messages", marker);
   const reconnecting = pages.get("P1");
-  const socketCount = await reconnecting.evaluate(() => window.__slowMeetTest.sockets.length);
-  await reconnecting.evaluate(() => window.__slowMeetTest.sockets.at(-1).close(4001, "chat reset check"));
-  await reconnecting.waitForFunction((count) => window.__slowMeetTest.sockets.length > count &&
-    window.__slowMeetTest.sockets.at(-1).readyState === WebSocket.OPEN, socketCount, { timeout: 20000 });
-  await delay(1000);
-  const stillThere = await reconnecting.evaluate((text) =>
-    (document.querySelector("#chat-messages")?.textContent || "").includes(text), marker);
-  assert.ok(!stillThere, "chat history survived the retain_chat_history=false reset");
+  // Drops P1's signaling socket and returns the chat_history texts the server
+  // replayed in the participant message that readmitted it (absent: none).
+  const reconnectReplay = async (reason) => {
+    const socketCount = await reconnecting.evaluate(() => window.__slowMeetTest.sockets.length);
+    const eventBaseline = await reconnecting.evaluate(() => window.__slowMeetTest.socketEvents.length);
+    await reconnecting.evaluate((closeReason) => window.__slowMeetTest.sockets.at(-1).close(4001, closeReason), reason);
+    await reconnecting.waitForFunction((count) => window.__slowMeetTest.sockets.length > count &&
+      window.__slowMeetTest.sockets.at(-1).readyState === WebSocket.OPEN, socketCount, { timeout: 20000 });
+    const admitted = await reconnecting.waitForFunction((baseline) =>
+      window.__slowMeetTest.socketEvents.slice(baseline).find((event) =>
+        event.direction === "receive" && event.message?.type === "participant")?.message || false,
+    eventBaseline, { timeout: 20000 });
+    return (await admitted.jsonValue()).chat_history || [];
+  };
+  // The reset must leave nothing to replay: neither what was recorded before
+  // it nor what was said while retention was off.
+  const replayedWhileOff = await reconnectReplay("chat reset check");
+  assert.ok(!replayedWhileOff.includes(retained) && !replayedWhileOff.includes(marker),
+    `the server replayed chat after the retain_chat_history=false reset: ${JSON.stringify(replayedWhileOff)}`);
+  // With nothing replayed the client keeps its own rail and says that
+  // messages sent while it was away may be missing (it does not wipe it).
+  await waitText(reconnecting, "#chat-messages", "Reconnected. Messages sent while you were away may be missing.");
   const restore = await fetch(`${server.url}/admin/config`, {
     method: "POST", headers: adminHeaders, body: JSON.stringify({ retain_chat_history: true })
   });
   assert.equal(restore.status, 200, "restoring retain_chat_history was rejected");
+  // Turning retention back on must not bring the cleared history back.
+  const replayedAfterRestore = await reconnectReplay("chat restore check");
+  assert.ok(!replayedAfterRestore.includes(retained),
+    `the history cleared by the reset came back once retention was restored: ${JSON.stringify(replayedAfterRestore)}`);
   for (const page of pages.values()) await roster(page, names);
 }
 
@@ -1996,22 +2021,22 @@ async function scenarioCongestionAdaptation() {
     if (!peer || typeof peer.getStats !== "function") return false;
     const native = peer.getStats.bind(peer);
     peer.__injectPoor = true;
-    // Loss percentages come from deltas between cumulative counters, so the
-    // injected counters must keep growing with 60% of samples lost.
-    peer.__poorSampleIndex = 0;
+    // A congested upload: the round trip of the selected pair climbs past the
+    // critical bar and the send-side estimate starves. Pausing the own camera
+    // is the remedy for the upload only; inbound loss no longer drives it,
+    // because the SFU measures this download itself (ownLinkSource "server")
+    // and the ladder follows that clean measurement, so the camera stayed at
+    // "high" and never reached the floor the pause needs. The candidate
+    // pair's responsesReceived stays native, so the round trip is only fresh
+    // when a real consent check answered (selectedCandidatePairRTTSample).
     peer.getStats = async () => {
       const report = await native();
       if (!peer.__injectPoor) return report;
-      peer.__poorSampleIndex += 1;
-      const total = peer.__poorSampleIndex * 100;
       const entries = [...report.values()].map((entry) => ({ ...entry }));
       for (const entry of entries) {
-        // Audio AND video must both carry the injected loss: the client's
-        // own-link loss attribution takes the minimum across streams, so a
-        // clean audio stream would mask the impaired video path entirely.
-        if (entry.type === "inbound-rtp" && (entry.kind === "video" || entry.kind === "audio")) {
-          entry.packetsReceived = Math.round(total * 0.4);
-          entry.packetsLost = Math.round(total * 0.6);
+        if (entry.type === "candidate-pair") {
+          entry.currentRoundTripTime = 0.9;
+          entry.availableOutgoingBitrate = 60000;
         }
       }
       return { forEach: (cb) => entries.forEach(cb), values: () => entries, get: (id) => entries.find((item) => item.id === id) };
@@ -2054,7 +2079,9 @@ async function scenarioAxeAccessibility() {
   const results = await page.evaluate(async () => window.axe.run(document.querySelector("#meeting")));
   const blocking = results.violations.filter((violation) =>
     violation.impact === "critical" || violation.impact === "serious");
-  assert.deepEqual(blocking.map(({ id, impact, nodes }) => ({ id, impact, nodes: nodes.map((node) => node.target) })), [],
+  // The markup and axe's own summary name what to fix without a rerun.
+  assert.deepEqual(blocking.map(({ id, impact, nodes }) => ({ id, impact, nodes: nodes.map((node) => ({
+    target: node.target, html: node.html, summary: node.failureSummary })) })), [],
     "the meeting surface has axe critical/serious violations");
 }
 
@@ -5103,6 +5130,141 @@ async function scenarioLossyDownlinkCleanSendersFirefox() {
   await lossyDownlinkCleanSenders("P2", "lossy-downlink-clean-senders-firefox");
 }
 
+// What a page's browser counted so far: per inbound audio stream, the packets
+// received and the ones that carried Opus in-band FEC (NetEq counts a packet
+// with an LBRR frame as an FEC packet received), and the send-side bandwidth
+// estimate of the selected candidate pair. Firefox has no FEC counter: null.
+async function audioFecCounters(page) {
+  return page.evaluate(async () => {
+    const peer = [...(window.__slowMeetTest?.peerConnections || [])].at(-1);
+    if (!peer) return null;
+    const report = await peer.getStats();
+    const byID = new Map();
+    report.forEach((stat) => byID.set(stat.id, stat));
+    const audio = {};
+    let availableOutgoingBitrate = null;
+    report.forEach((stat) => {
+      if (stat.type === "inbound-rtp" && stat.kind === "audio") {
+        audio[stat.ssrc] = { received: stat.packetsReceived ?? 0, fec: stat.fecPacketsReceived ?? null };
+      }
+      if (stat.type === "transport" && stat.selectedCandidatePairId) {
+        availableOutgoingBitrate = byID.get(stat.selectedCandidatePairId)?.availableOutgoingBitrate ?? null;
+      }
+    });
+    return { audio, availableOutgoingBitrate };
+  });
+}
+
+// Each inbound audio stream's share of packets with FEC between two counter
+// reads, highest first.
+function fecShares(before, after) {
+  const shares = [];
+  for (const [ssrc, now] of Object.entries(after?.audio || {})) {
+    const then = before?.audio?.[ssrc];
+    if (!then || now.fec === null || then.fec === null) continue;
+    const received = now.received - then.received;
+    if (received < 100) continue;
+    shares.push({ ssrc: Number(ssrc), received, sharePct: Math.round(1000 * (now.fec - then.fec) / received) / 10 });
+  }
+  return shares.sort((a, b) => b.sharePct - a.sharePct);
+}
+
+// Samples a page's send-side bandwidth estimate once a second for durationMs.
+async function sampleOutgoingEstimate(page, durationMs) {
+  const values = [];
+  const end = Date.now() + durationMs;
+  while (Date.now() < end) {
+    const counters = await audioFecCounters(page).catch(() => null);
+    if (Number.isFinite(counters?.availableOutgoingBitrate)) values.push(counters.availableOutgoingBitrate);
+    await delay(1000);
+  }
+  return values;
+}
+
+// One participant's download loses 12 % (lossy-downlink) while every upload
+// is clean. The publishers it hears lose nothing on their own uploads, so
+// their browsers' Opus encoders used to add no in-band FEC, the only repair
+// audio has. The SFU now reports the listener's download loss in the
+// fraction lost of each publisher's microphone report (capped near 10 %),
+// which libwebrtc's Opus encoder reads as its packet loss rate: the lossy
+// listener's inbound audio must start carrying FEC. Only that 8-bit field
+// changes, never the cumulative loss the bandwidth estimate reads, so a
+// hinted publisher's send-side estimate must not drop. A clean listener's
+// stream from the lossy participant, whose own listeners are all clean, must
+// stay without FEC.
+async function scenarioLossyDownlinkOpusFec() {
+  const tag = "lossy-downlink-opus-fec";
+  const lossy = "P1";
+  // P1 and P3 are Chromium in every engine mode; Firefox has no FEC counter.
+  const cleanListener = "P3";
+  const hintedPublisher = "P3";
+  const counters = async () => ({
+    lossy: await audioFecCounters(pages.get(lossy)),
+    clean: await audioFecCounters(pages.get(cleanListener))
+  });
+  await setupRoom();
+  await unmuteAllForAudioGuarantee();
+  await clearStaleVideoSuspensions();
+  let armer;
+  let evidence = null;
+  installRoomQdisc({ include: ["lossy-downlink"] });
+  try {
+    await Promise.all(roles.map((role) =>
+      waitForTopAutomaticLevel(role, 60000, `on a clean link before ${lossy}'s download turned lossy`)));
+    const baselineStart = await counters();
+    const baselineEstimate = await sampleOutgoingEstimate(pages.get(hintedPublisher), 15000);
+    const baselineEnd = await counters();
+    armer = armParticipantTiers({ [lossy]: "lossy-downlink" });
+    // libwebrtc smooths the loss it is given over about 10 s.
+    await delay(20000);
+    const impairedStart = await counters();
+    const impairedEstimate = await sampleOutgoingEstimate(pages.get(hintedPublisher), 20000);
+    const impairedEnd = await counters();
+    evidence = {
+      engines: Object.fromEntries(browserNames),
+      baseline: { lossy: fecShares(baselineStart.lossy, baselineEnd.lossy), clean: fecShares(baselineStart.clean, baselineEnd.clean) },
+      impaired: { lossy: fecShares(impairedStart.lossy, impairedEnd.lossy), clean: fecShares(impairedStart.clean, impairedEnd.clean) },
+      estimateKbps: {
+        baseline: Math.round(median(baselineEstimate) / 1000),
+        impaired: Math.round(median(impairedEstimate) / 1000),
+        baselineSamples: baselineEstimate.length,
+        impairedSamples: impairedEstimate.length
+      }
+    };
+  } finally {
+    if (armer) armer.stopped = true;
+    clearRoomProfiles();
+  }
+  recordEvidence(`${tag}-evidence`, evidence);
+  console.log(`[${tag}] inbound audio FEC share (% of packets) at ${lossy} (lossy download) and ${cleanListener} (clean), before and while ${lossy}'s download lost 12 %: ${JSON.stringify({ baseline: evidence.baseline, impaired: evidence.impaired })}; ${hintedPublisher}'s send-side estimate ${JSON.stringify(evidence.estimateKbps)}`);
+
+  // Before: nobody loses anything, so no publisher adds FEC.
+  for (const [listener, shares] of Object.entries(evidence.baseline)) {
+    assert.ok(shares.length >= 1 && shares.every((stream) => stream.sharePct < 5),
+      `${listener}'s inbound audio carried FEC on clean links: ${JSON.stringify(shares)}`);
+  }
+  // While P1's download loses 12 % the audio it hears carries FEC: from each
+  // of its three publishers in the all-Chromium room, and at least from P3
+  // when Firefox publishes too (its encoder is not checked here).
+  const lossyShares = evidence.impaired.lossy;
+  const needed = engineMode === "chromium" ? 3 : 1;
+  assert.ok(lossyShares.filter((stream) => stream.sharePct >= 20).length >= needed,
+    `${lossy}'s inbound audio carried too little FEC while its download lost 12 %: ${JSON.stringify(lossyShares)}`);
+  // P3 hears P1, whose listeners are all clean: that stream stays without FEC.
+  const cleanShares = evidence.impaired.clean;
+  assert.ok(cleanShares.length >= 2 && cleanShares.at(-1).sharePct < 5,
+    `${cleanListener}'s stream from ${lossy}, whose listeners are clean, carried FEC: ${JSON.stringify(cleanShares)}`);
+  // The hint changes only the fraction lost, which the bandwidth estimate
+  // does not read: the hinted publisher's estimate must not fall.
+  assert.ok(evidence.estimateKbps.baselineSamples >= 10 && evidence.estimateKbps.impairedSamples >= 10 &&
+    evidence.estimateKbps.impaired >= 0.8 * evidence.estimateKbps.baseline,
+    `${hintedPublisher}'s send-side estimate fell while only its audio's fraction lost was raised: ${JSON.stringify(evidence.estimateKbps)}`);
+
+  await Promise.all(roles.map((role) =>
+    waitForTopAutomaticLevel(role, 90000, `after ${lossy}'s download recovered`)));
+  await assertMedia();
+}
+
 async function scenarioAllFourImpaired() {
   const tag = "all-impaired";
   // A rebuild or two per participant is the recovery machinery working on a
@@ -5903,9 +6065,8 @@ async function scenarioLongBlackoutRetryBudget() {
   await p2.locator("#leave").click();
   await p2.locator("#meeting").waitFor({ state: "hidden", timeout: 10000 });
   await p2.locator("#meeting-ended").waitFor({ state: "visible", timeout: 10000 });
+  // Rejoin submits the remembered name straight away.
   await p2.locator("#rejoin").click();
-  await p2.locator("#join-form").waitFor({ state: "visible", timeout: 10000 });
-  await p2.locator("#join").click();
   await p2.locator("#meeting").waitFor({ state: "visible", timeout: 20000 });
   await enableCamera(p2);
   await unmuteAllForAudioGuarantee();
@@ -6288,6 +6449,119 @@ async function scenarioSeatHandoverChurn() {
   await assertFullMeshMedia({ label: "after the seat handover" });
 }
 
+// Downlink-overload protection without simulcast (chooseIncomingCameraShed in
+// adaptation-policy.js). A receiver whose download only loses 12 % at random
+// keeps every camera: NACK repairs that loss, and the SFU's queueing delay
+// stays flat. A receiver whose download is capped below the room's forwarded
+// mix (the capped tier: 150 kbit, a 20-packet queue) sheds remote cameras on
+// the SFU's queueing delay, labels the shed tiles, keeps hearing everyone
+// while the other participants keep seeing the shed cameras, and receives
+// every camera again once the cap lifts.
+async function scenarioDownlinkOverloadShed() {
+  const receiver = "P3";
+  await setupRoom();
+  await unmuteAllForAudioGuarantee();
+  await clearStaleVideoSuspensions();
+  const page = pages.get(receiver);
+  assert.equal(await page.evaluate(() => simulcastEnabled), false, "this scenario needs the server's simulcast off");
+  const read = () => page.evaluate(() => {
+    const quality = window.__slowMeetTest?.networkQuality || {};
+    return {
+      shed: quality.incomingShedCameraIDs || [],
+      source: quality.ownLinkSource || null,
+      lossPct: quality.serverDownlink?.lossPct ?? null,
+      queueMs: quality.serverDownlink?.queueMs ?? null
+    };
+  });
+  const evidence = { lossy: [], capped: [], recovery: [] };
+  let armer;
+
+  installRoomQdisc({ include: ["lossy-downlink"] });
+  try {
+    armer = armParticipantTiers({ [receiver]: "lossy-downlink" });
+    for (let second = 0; second < 30; second += 1) {
+      await delay(1000);
+      const state = await read();
+      evidence.lossy.push(state);
+      assert.deepEqual(state.shed, [],
+        `${receiver} shed cameras on a download that only loses 12 % at random: ${JSON.stringify(evidence.lossy)}`);
+    }
+  } finally {
+    if (armer) armer.stopped = true;
+    clearRoomProfiles();
+  }
+  const lossySamples = evidence.lossy.filter((state) => state.source === "server");
+  assert.ok(lossySamples.length >= 20,
+    `${receiver}'s own link came from the SFU in only ${lossySamples.length} of 30 lossy samples`);
+  assert.ok(lossySamples.some((state) => state.lossPct >= 5),
+    `the SFU never measured ${receiver}'s lossy download as lossy: ${JSON.stringify(lossySamples)}`);
+
+  installRoomQdisc();
+  let shedID;
+  try {
+    armer = armParticipantTiers({ [receiver]: "capped" });
+    const deadline = Date.now() + 60000;
+    for (;;) {
+      await delay(1000);
+      const state = await read();
+      evidence.capped.push(state);
+      if (state.shed.length) {
+        shedID = state.shed[0];
+        break;
+      }
+      if (Date.now() > deadline) {
+        assert.fail(`${receiver} on a capped download never shed a camera: ${JSON.stringify(evidence.capped)}`);
+      }
+    }
+    assert.ok(evidence.capped.some((state) => state.queueMs > 300),
+      `${receiver} shed without the SFU measuring a queue: ${JSON.stringify(evidence.capped)}`);
+    const label = await page.evaluate((id) =>
+      document.querySelector(`li[data-participant-id='${id}'] .participant-state`)?.textContent?.trim() || "", shedID);
+    assert.equal(label, "Video paused: your connection", `${receiver}'s shed tile does not say why it has no video`);
+    await waitForAudioFlow(page, `${receiver} receiving audio with a camera shed`);
+    // Shedding is this receiver's own: the others keep decoding that camera.
+    // Participant IDs are the room's, the same on every page.
+    let observerRole;
+    for (const role of roles) {
+      if (role === receiver) continue;
+      if (await participantIDFor(page, names[roles.indexOf(role)]) !== shedID) {
+        observerRole = role;
+        break;
+      }
+    }
+    const observer = pages.get(observerRole);
+    const before = await tileVideoFrames(observer, shedID);
+    await delay(3000);
+    const after = await tileVideoFrames(observer, shedID);
+    assert.ok(before >= 0 && after > before,
+      `${observerRole} stopped decoding the camera ${receiver} shed (${before} -> ${after})`);
+  } finally {
+    if (armer) armer.stopped = true;
+    clearRoomProfiles();
+  }
+
+  // Added back one at a time once the download has room again: 5 healthy
+  // samples each, doubled after an add-back that overloaded it again.
+  const deadline = Date.now() + 180000;
+  for (;;) {
+    await delay(1000);
+    const state = await read();
+    evidence.recovery.push(state);
+    if (!state.shed.length) break;
+    if (Date.now() > deadline) {
+      assert.fail(`${receiver} still sheds ${JSON.stringify(state.shed)} 3 minutes after its cap lifted`);
+    }
+  }
+  recordEvidence("downlink-overload-shed-evidence", evidence);
+  console.log(`[downlink-overload-shed] lossy: max queue ${Math.max(...evidence.lossy.map((s) => s.queueMs ?? 0))} ms, no shed; ` +
+    `capped: shed after ${evidence.capped.length} s (max queue ${Math.max(...evidence.capped.map((s) => s.queueMs ?? 0))} ms); ` +
+    `every camera back ${evidence.recovery.length} s after the cap lifted`);
+  const frames = await tileVideoFrames(page, shedID);
+  await delay(3000);
+  assert.ok(await tileVideoFrames(page, shedID) > frames, `${receiver} does not decode the camera it added back`);
+  await assertMedia();
+}
+
 const scenarios = [
   { name: "staggered-and-simultaneous-joins", description: "All four named participants appear in each roster and connect to the room.", run: scenarioStaggeredJoins },
   { name: "enable-generated-cameras", description: "All participants enable generated cameras and receive advancing decoded video frames.", run: scenarioEnableCameras },
@@ -6335,7 +6609,7 @@ const scenarios = [
   { name: "connection-method-switch", description: "Switching the connection method mid-meeting restarts that participant's ICE in place, on the same signaling socket and peer, while the others keep flowing.", run: scenarioConnectionMethodSwitch },
   { name: "metrics-endpoint", description: "The metrics endpoint reports four active participants and live network samples.", run: scenarioMetricsEndpoint },
   { name: "chat-dom-cap", description: "A four-sender flood cannot grow the chat rail past its 300-node cap.", run: scenarioChatDomCap },
-  { name: "congestion-adaptation", description: "Injected packet loss drives automatic video pause room-wide and recovery restores it.", run: scenarioCongestionAdaptation },
+  { name: "congestion-adaptation", description: "An injected congested upload (900 ms round trip, 60 kbps send estimate) drives the automatic video pause seen room-wide, and recovery restores it.", run: scenarioCongestionAdaptation },
   { name: "axe-accessibility", description: "The meeting surface has no axe critical or serious accessibility violations.", run: scenarioAxeAccessibility },
   { name: "fifth-participant-capacity", description: "The room rejects a fifth browser with a clear full-room message and every present participant sees the room-full notice.", run: scenarioFifthParticipantCapacity },
   { name: "mixed-quality-room", description: "Four participants on three different link qualities: audio survives everywhere, degradation stays per-participant, and recovery is prompt.", run: scenarioMixedQualityRoom, netns: true },
@@ -6356,10 +6630,12 @@ const scenarios = [
   { name: "two-fast-two-bad", group: "resilience", description: "Two fast links and two bad uplinks (P2 moderate, P3 severe, both directions): P1 and P4 keep the top Automatic level, never pause their cameras, keep decoding each other's cameras at 0.8x their baseline rate and keep their peer connections, P1 and P4 hear each other and both bad participants, and the bad cameras and ladders recover on lift.", run: scenarioTwoFastTwoBad, netns: true },
   { name: "two-fast-two-bad-simulcast", group: "resilience", server: "simulcast", description: "The two-fast-two-bad room (P2 moderate, P3 severe, both directions) with simulcast on: the same good-pair checks apply, and across the impaired window P1 and P4 never cap the other fast participant's camera below the global layer (senderLayers or camera_layers); how often P2 and P3 are capped is logged.", run: () => runTwoFastTwoBad({ tag: "two-fast-two-bad-simulcast", badTiers: { P2: "moderate", P3: "severe" }, include: ["fast-4"], simulcast: true }), netns: true },
   { name: "bad-downlink-among-bad-senders", description: "One participant's own download loses 12 % (no rate cap, clean uplink) while the other three send over uploads losing 10 %: the discount for the senders' own loss must not hide the receiver's, so its link still reads poor and its ladder steps down, and the room recovers.", run: scenarioBadDownlinkAmongBadSenders, netns: true },
+  { name: "downlink-overload-shed", description: "Without simulcast, a receiver whose download only loses 12 % at random keeps every camera, while one whose download is capped below the room's forwarded mix sheds remote cameras on the SFU's queueing delay, labels them, keeps audio, and gets every camera back once the cap lifts.", run: scenarioDownlinkOverloadShed, netns: true },
   { name: "lossy-downlink-clean-senders", description: "One participant's download loses 12 % and carries only video, from three senders on clean links: the SFU measures the loss although every lost packet is resent, and the room recovers.", run: scenarioLossyDownlinkCleanSenders, netns: true },
   { name: "all-four-impaired", description: "All four participants on a moderate link of their own at once: audio keeps flowing everywhere, the impairment does not turn into a peer-rebuild storm, and every camera and Automatic ladder recovers when the links lift.", run: scenarioAllFourImpaired, netns: true },
   // Opt-in mixed-engine netns scenarios: MEDIA_E2E_FOUR_GROUP=firefox, or by
   // exact name, with MEDIA_E2E_FOUR_ENGINES=mixed. Never in CI.
+  { name: "lossy-downlink-opus-fec", description: "One participant's download loses 12 % while every upload is clean: the SFU reports that loss for the publishers' microphones, so the audio the lossy participant hears carries Opus in-band FEC, a clean listener's stream from the lossy participant does not, and the hinted publisher's send-side bandwidth estimate does not fall.", run: scenarioLossyDownlinkOpusFec, netns: true },
   { name: "lossy-downlink-clean-senders-firefox", group: "firefox", description: "A Firefox participant's download loses 12 % and carries only video, from three senders on clean links: the SFU measures it from Firefox's transport-cc feedback although every lost packet is resent, Firefox's adaptation uses that measurement, and the room recovers.", run: scenarioLossyDownlinkCleanSendersFirefox, netns: true },
   // Opt-in resilience scenarios: MEDIA_E2E_FOUR_GROUP=resilience (or
   // resilience-slow), or each by its exact name. Never in CI.

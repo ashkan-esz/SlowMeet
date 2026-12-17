@@ -31,7 +31,18 @@ for command_name in caddy chown chmod nginx systemctl; do
     cat > "$TEMP_DIR/bin/$command_name" <<'STUB'
 #!/usr/bin/env bash
 case "${0##*/}" in
-    caddy) [[ "${FAIL_CADDY_VALIDATE:-no}" != yes ]] || exit 1 ;;
+    caddy)
+        if [[ "${1:-}" == version ]]; then
+            [[ -z "${CADDY_VERSION_OUTPUT:-}" ]] || printf '%s\n' "$CADDY_VERSION_OUTPUT"
+            exit 0
+        fi
+        [[ "${FAIL_CADDY_VALIDATE:-no}" != yes ]] || exit 1
+        # Caddy older than v2.7.0 rejects the directive it does not know.
+        if [[ "${1:-}" == validate && "${CADDY_REJECTS_STREAM_CLOSE_DELAY:-no}" == yes ]] \
+            && grep -q stream_close_delay "$3"; then
+            exit 1
+        fi
+        ;;
     chown)
         [[ "${FAIL_CHOWN:-no}" != yes ]] || exit 1
         [[ -z "${CHOWN_LOG:-}" ]] || printf '%s\n' "$*" >> "$CHOWN_LOG"
@@ -90,6 +101,24 @@ source <(awk '/^write_nginx_site\(\) \{/ { copying=1 } copying { if (/^\[\[ -r \
 log() { :; }
 caddy_https_port_conflicts() { printf '%s\n' "${HTTPS_CONFLICTS:-}"; }
 
+# Every reverse_proxy block must keep WebSockets open across a Caddy reload
+# (certificate renewal), or every call is torn down and rebuilt.
+assert_reverse_proxy_stream_close_delay() {
+    local file=$1
+    awk '
+        /^[[:space:]]*reverse_proxy[[:space:]]/ { blocks++; inside = 1; depth = 0; found = 0 }
+        inside {
+            if ($0 ~ /^[[:space:]]*stream_close_delay 4h$/ && depth == 1) found = 1
+            depth += gsub(/\{/, "{") - gsub(/\}/, "}")
+            if (depth == 0) { inside = 0; if (found) ok++ }
+        }
+        END { exit !(blocks > 0 && ok == blocks) }
+    ' "$file" || fail "expected stream_close_delay 4h in every reverse_proxy block of $file"
+}
+
+assert_reverse_proxy_stream_close_delay deploy/caddy/Caddyfile
+assert_reverse_proxy_stream_close_delay deploy/caddy/lan.Caddyfile.example
+
 caddyfile="$TEMP_DIR/caddy/Caddyfile"
 cat > "$caddyfile" <<'CADDY'
 {
@@ -109,6 +138,7 @@ assert_contains "$caddyfile" 'respond "existing site"'
 write_caddy_site final "$caddyfile"
 [[ $(grep -Fc "$CADDY_BEGIN_MARKER" "$caddyfile") -eq 1 ]] || fail 'expected one managed Caddy block'
 caddy_config_matches_install "$caddyfile" || fail 'expected managed Caddy block to be recognized'
+assert_reverse_proxy_stream_close_delay "$caddyfile"
 
 cat >> "$caddyfile" <<'CADDY'
 
@@ -193,6 +223,159 @@ write_expected_caddyfile final yes > "$TEMP_DIR/caddy/legacy"
 caddy_config_matches_install "$TEMP_DIR/caddy/legacy" || fail 'legacy Caddy configuration was not recognized'
 remove_caddy_site "$TEMP_DIR/caddy/legacy"
 assert_contains "$TEMP_DIR/caddy/legacy" 'respond 404'
+
+# Installs written before stream_close_delay existed must still be recognized,
+# so an update replaces their block instead of refusing it as hand-edited.
+for previous_mode in direct xray http-only; do
+    caddy_tls_mode=$previous_mode
+    previous_caddyfile="$TEMP_DIR/caddy/previous-$previous_mode"
+    {
+        cat <<'CADDY'
+https://other.example.com {
+    respond "existing site"
+}
+
+CADDY
+        write_caddy_managed_block final | grep -v 'stream_close_delay'
+    } > "$previous_caddyfile"
+    assert_not_contains "$previous_caddyfile" 'stream_close_delay'
+    caddy_config_matches_install "$previous_caddyfile" \
+        || fail "previous $previous_mode managed Caddy block was not recognized"
+    write_caddy_site final "$previous_caddyfile"
+    [[ $(grep -Fc "$CADDY_BEGIN_MARKER" "$previous_caddyfile") -eq 1 ]] \
+        || fail "expected one managed Caddy block after upgrading previous $previous_mode block"
+    assert_contains "$previous_caddyfile" 'respond "existing site"'
+    assert_reverse_proxy_stream_close_delay "$previous_caddyfile"
+
+    # Uninstall must also remove a previous block and keep the operator's site.
+    {
+        cat <<'CADDY'
+https://other.example.com {
+    respond "existing site"
+}
+
+CADDY
+        write_caddy_managed_block final | grep -v 'stream_close_delay'
+    } > "$previous_caddyfile"
+    remove_caddy_site "$previous_caddyfile"
+    assert_contains "$previous_caddyfile" 'respond "existing site"'
+    assert_not_contains "$previous_caddyfile" "$CADDY_BEGIN_MARKER"
+    assert_not_contains "$previous_caddyfile" 'reverse_proxy'
+
+    write_expected_caddyfile final yes | grep -v 'stream_close_delay' > "$previous_caddyfile"
+    caddy_config_matches_install "$previous_caddyfile" \
+        || fail "previous $previous_mode legacy Caddyfile was not recognized"
+    write_caddy_site final "$previous_caddyfile"
+    assert_reverse_proxy_stream_close_delay "$previous_caddyfile"
+done
+caddy_tls_mode=direct
+
+write_caddy_site final "$TEMP_DIR/caddy/hand-edited"
+sed 's/stream_close_delay 4h/stream_close_delay 1m/' "$TEMP_DIR/caddy/hand-edited" > "$TEMP_DIR/caddy/hand-edited.tmp"
+mv "$TEMP_DIR/caddy/hand-edited.tmp" "$TEMP_DIR/caddy/hand-edited"
+if caddy_config_matches_install "$TEMP_DIR/caddy/hand-edited"; then
+    fail 'a hand-edited stream_close_delay was accepted as installer-managed'
+fi
+
+# A managed block exactly as the installer wrote it before stream_close_delay
+# was added (git show a49681d:deploy/install.sh, direct TLS, final phase). It
+# is frozen here, not derived from the current template, so a later template
+# edit that breaks recognition of real older installs fails this test.
+write_frozen_pre_stream_close_delay_caddyfile() {
+    cat <<'CADDY'
+https://other.example.com {
+    respond "existing site"
+}
+
+# BEGIN SlowMeet installer managed site
+http://meet.example.com {
+    root * /var/www/letsencrypt
+    route {
+        handle /.well-known/acme-challenge/* {
+            file_server
+        }
+        redir https://{host}{uri} permanent
+    }
+}
+
+https://meet.example.com {
+    tls /etc/slowmeet/certs/fullchain.pem /etc/slowmeet/certs/privkey.pem
+    route {
+        handle /.well-known/acme-challenge/* {
+            root * /var/www/letsencrypt
+            file_server
+        }
+        handle {
+            reverse_proxy 127.0.0.1:8080 {
+                transport http {
+                    keepalive 2m
+                }
+            }
+        }
+    }
+}
+# END SlowMeet installer managed site
+CADDY
+}
+
+frozen_caddyfile="$TEMP_DIR/caddy/frozen-a49681d"
+write_frozen_pre_stream_close_delay_caddyfile > "$frozen_caddyfile"
+caddy_config_matches_install "$frozen_caddyfile" \
+    || fail 'the frozen pre-stream_close_delay managed Caddy block was not recognized'
+write_caddy_site final "$frozen_caddyfile"
+[[ $(grep -Fc "$CADDY_BEGIN_MARKER" "$frozen_caddyfile") -eq 1 ]] \
+    || fail 'expected one managed Caddy block after upgrading the frozen block'
+assert_contains "$frozen_caddyfile" 'respond "existing site"'
+assert_reverse_proxy_stream_close_delay "$frozen_caddyfile"
+
+write_frozen_pre_stream_close_delay_caddyfile > "$frozen_caddyfile"
+remove_caddy_site "$frozen_caddyfile"
+assert_contains "$frozen_caddyfile" 'respond "existing site"'
+assert_not_contains "$frozen_caddyfile" "$CADDY_BEGIN_MARKER"
+assert_not_contains "$frozen_caddyfile" 'https://meet.example.com'
+
+# Updates never upgrade Caddy. One older than v2.7.0 rejects stream_close_delay,
+# so it gets the previous template revision and one warning line instead of a
+# stuck update.
+[[ $(CADDY_VERSION_OUTPUT='v2.11.9 h1:abcdef=' installed_caddy_version) == 2.11.9 ]] \
+    || fail 'expected the release build version to parse as 2.11.9'
+[[ $(CADDY_VERSION_OUTPUT='2.6.2' installed_caddy_version) == 2.6.2 ]] \
+    || fail 'expected the distribution build version to parse as 2.6.2'
+[[ -z $(CADDY_VERSION_OUTPUT='unknown' installed_caddy_version) ]] \
+    || fail 'expected an unparseable Caddy version to print nothing'
+for supported_version in 2.7.0 2.11.9 3.0.0 ''; do
+    caddy_version_supports_stream_close_delay "$supported_version" \
+        || fail "expected Caddy '$supported_version' to keep stream_close_delay"
+done
+for old_version in 2.6.2 2.0.0 1.0.4; do
+    if caddy_version_supports_stream_close_delay "$old_version"; then
+        fail "expected Caddy $old_version to get the previous template revision"
+    fi
+done
+
+old_caddy_caddyfile="$TEMP_DIR/caddy/old-caddy"
+old_caddy_warnings="$TEMP_DIR/caddy/old-caddy-warnings"
+for old_caddy_mode in direct xray http-only; do
+    caddy_tls_mode=$old_caddy_mode
+    write_caddy_site final "$old_caddy_caddyfile"
+    assert_reverse_proxy_stream_close_delay "$old_caddy_caddyfile"
+    (
+        log() { printf '[slowmeet] %s\n' "$*"; }
+        CADDY_VERSION_OUTPUT=2.6.2 CADDY_REJECTS_STREAM_CLOSE_DELAY=yes \
+            write_caddy_site final "$old_caddy_caddyfile"
+    ) 2> "$old_caddy_warnings" \
+        || fail "the $old_caddy_mode Caddy block was not written for Caddy 2.6.2"
+    assert_not_contains "$old_caddy_caddyfile" 'stream_close_delay'
+    [[ $(grep -c 'WARNING: Caddy 2.6.2 is older than v2.7.0' "$old_caddy_warnings") -eq 1 ]] \
+        || fail "expected one Caddy upgrade warning for the $old_caddy_mode block"
+    caddy_config_matches_install "$old_caddy_caddyfile" \
+        || fail "the $old_caddy_mode block written for Caddy 2.6.2 was not recognized"
+    CADDY_VERSION_OUTPUT='v2.11.9 h1:abcdef=' write_caddy_site final "$old_caddy_caddyfile" 2> "$old_caddy_warnings"
+    assert_reverse_proxy_stream_close_delay "$old_caddy_caddyfile"
+    [[ ! -s "$old_caddy_warnings" ]] || fail 'Caddy v2.11.9 should not print an upgrade warning'
+    rm -f "$old_caddy_caddyfile"
+done
+caddy_tls_mode=direct
 
 NGINX_SITE="$TEMP_DIR/nginx/slowmeet.conf"
 mkdir -p "$(dirname "$NGINX_SITE")"
@@ -302,12 +485,14 @@ assert_contains "$caddyfile" 'http://meet.example.com:9080'
 assert_contains "$caddyfile" 'bind 127.0.0.1'
 assert_contains "$caddyfile" 'header_up X-Forwarded-Proto https'
 assert_not_contains "$caddyfile" 'https://meet.example.com {'
+assert_reverse_proxy_stream_close_delay "$caddyfile"
 
 caddy_tls_mode=direct
 write_caddy_site final "$caddyfile"
 caddy_config_matches_install "$caddyfile" || fail 'expected Xray-to-direct Caddy config migration to be recognized'
 assert_contains "$caddyfile" 'https://meet.example.com {'
 assert_not_contains "$caddyfile" 'http://meet.example.com:9080'
+assert_reverse_proxy_stream_close_delay "$caddyfile"
 
 caddy_tls_mode=http-only
 write_caddy_site final "$caddyfile"
@@ -316,6 +501,7 @@ assert_contains "$caddyfile" 'reverse_proxy 127.0.0.1:8080'
 assert_not_contains "$caddyfile" 'https://meet.example.com {'
 assert_not_contains "$caddyfile" 'redir https://'
 caddy_config_matches_install "$caddyfile" || fail 'expected HTTP-only Caddy config to be recognized'
+assert_reverse_proxy_stream_close_delay "$caddyfile"
 
 caddy_tls_mode=direct
 https_reason=

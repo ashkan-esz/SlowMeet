@@ -2079,3 +2079,28 @@ true !== false
 - Failure type: application-or-assertion
 - Participant roles: P1=Avery, P2=Blake, P3=Casey, P4=Drew
 - Artifacts: `/tmp/claude-1000/-home-ashkan-Codes-golang-SlowMeet/c724f3ad-4e01-4874-83e1-f3ae011bf9b6/scratchpad/diag17/simulcast-mixed-room`
+
+## 2026-12-17T06:34:17.416Z — downlink-overload-shed
+
+- Reproduction: `MEDIA_E2E_FOUR_SCENARIO=downlink-overload-shed make test-media-e2e-four-netns`
+- Expected: Without simulcast, a receiver whose download only loses 12 % at random keeps every camera, while one whose download is capped below the room's forwarded mix sheds remote cameras on the SFU's queueing delay, labels them, keeps audio, and gets every camera back once the cap lifts.
+- Actual: Cannot read properties of undefined (reading 'evaluate')
+- Failure type: application-or-assertion
+- Participant roles: P1=Avery, P2=Blake, P3=Casey, P4=Drew
+- Artifacts: `/tmp/slowmeet-four-person-e2e-failure-ruMPru`
+
+## 2026-12-17T06:34:59.836Z — downlink-overload-shed
+
+- Reproduction: `MEDIA_E2E_FOUR_SCENARIO=downlink-overload-shed make test-media-e2e-four-netns`
+- Expected: Without simulcast, a receiver whose download only loses 12 % at random keeps every camera, while one whose download is capped below the room's forwarded mix sheds remote cameras on the SFU's queueing delay, labels them, keeps audio, and gets every camera back once the cap lifts.
+- Actual: P3 shed cameras on a download that only loses 12 % at random: [{"shed":[],"source":"server","lossPct":9.3,"queueMs":0},{"shed":[],"source":"server","lossPct":12.9,"queueMs":10},{"shed":[],"source":"server","lossPct":13.9,"queueMs":10},{"shed":[],"source":"server","lossPct":14.3,"queueMs":10},{"shed":[],"source":"server","lossPct":11.5,"queueMs":10},{"shed":[],"source":"server","lossPct":11.1,"queueMs":10},{"shed":[],"source":"server","lossPct":19.8,"queueMs":10},{"shed":[],"source":"server","lossPct":13.4,"queueMs":10},{"shed":[],"source":"server","lossPct":19.8,"queueMs":10},{"shed":[],"source":"server","lossPct":15.3,"queueMs":10},{"shed":[],"source":"server","lossPct":10.9,"queueMs":10},{"shed":[],"source":"server","lossPct":12.6,"queueMs":0},{"shed":[],"source":"server","lossPct":12.7,"queueMs":0},{"shed":[],"source":"server","lossPct":11.1,"queueMs":0},{"shed":[],"source":"server","lossPct":10.7,"queueMs":0},{"shed":[],"source":"server","lossPct":18.2,"queueMs":0},{"shed":[],"source":"server","lossPct":17.5,"queueMs":0},{"shed":[],"source":"server","lossPct":10.4,"queueMs":0},{"shed":[],"source":"server","lossPct":18.2,"queueMs":0},{"shed":[],"source":"server","lossPct":18.1,"queueMs":0},{"shed":["864aac8a-ea0d-4b71-ae1e-c499c2aa50f6"],"source":"server","lossPct":14.3,"queueMs":0}]
++ actual - expected
+
++ [
++   '864aac8a-ea0d-4b71-ae1e-c499c2aa50f6'
++ ]
+- []
+
+- Failure type: application-or-assertion
+- Participant roles: P1=Avery, P2=Blake, P3=Casey, P4=Drew
+- Artifacts: `/tmp/slowmeet-four-person-e2e-failure-h7lH1w`

@@ -299,7 +299,8 @@ function countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor 
 // has: tick, then noteStepDown or noteClimb on a level change.
 //   state:   { level, poorSamples, goodSamples } before this sample.
 //   sample:  { poor, transportHealthy, sendPathPoor, uplinkLossPct } from the
-//            classified network sample and the camera's outbound loss.
+//            classified network sample and the camera's outbound loss, and
+//            optionally { rttFresh, poorOnRTTAlone } (absent: fresh).
 //   options: { profileCount, climbBackoff }.
 // Returns { level, poorSamples, goodSamples, reset } where reset is "poor"
 // (stepped down), "good" (climbed) or null (no change). A caller that sees a
@@ -327,6 +328,15 @@ function uploadLossShowsAFullLink({ uplinkLossPct, estimateKbps, sentKbps } = {}
 
 function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
   const uplinkPoor = uploadLossShowsAFullLink(sample);
+  // A tick poor only on a round trip already counted (sample.rttFresh false,
+  // see selectedCandidatePairRTTSample) is one answer read again: the level
+  // and both streaks stay, and no step-down is charged to the climb. The
+  // back-off still ticks, as it counts ticks since a climb. Healthy stale
+  // ticks still count toward the climb below.
+  if (sample.rttFresh === false && sample.poorOnRTTAlone && !uplinkPoor) {
+    climbBackoff.tick();
+    return { level: state.level, poorSamples: state.poorSamples, goodSamples: state.goodSamples, reset: null };
+  }
   const poorSamples = sample.poor || uplinkPoor ? state.poorSamples + 1 : 0;
   const goodSamples = countLadderRecoverySamples(state.goodSamples, {
     transportHealthy: sample.transportHealthy,
@@ -734,6 +744,32 @@ function selectedCandidatePairRTT(report) {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
 }
 
+// currentRoundTripTime is the answer to one connectivity check, held until
+// the next: on a stable link Chrome sends one about every 2.5 s, so 1 s
+// stats ticks read each answer 2 or 3 times (responsesReceived went
+// 5,6,6,6,7,7,7,8,8,9,... in a loopback probe). The streaks that step the
+// ladder down (2 poor) and pause the camera (3 critical) assume one sample
+// a tick, so one late answer counted twice or three times did both.
+// `fresh` says whether this reading is a new answer: responsesReceived went
+// up since `previous` (this function's last result). The first reading on a
+// pair (a relay rotation or an ICE restart starts a new one with its
+// counters at 0) is fresh once it has an answer, and a browser without the
+// counters reads every tick as fresh, as before.
+function selectedCandidatePairRTTSample(report, previous = null, entries) {
+  const pair = selectedCandidatePair(report, entries);
+  const seconds = pair?.currentRoundTripTime;
+  const rttMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
+  const id = pair?.id ?? null;
+  const responses = Number.isFinite(pair?.responsesReceived) ? pair.responsesReceived : null;
+  let fresh = true;
+  if (responses !== null) {
+    const samePair = previous && previous.id === id && previous.responses !== null &&
+      previous.responses !== undefined && responses >= previous.responses;
+    fresh = samePair ? responses > previous.responses : responses > 0;
+  }
+  return { rttMs, fresh, id, responses };
+}
+
 // A relay rotation (an ICE restart every few seconds on TURN/TCP or TURN/TLS)
 // moves media onto a fresh candidate pair whose currentRoundTripTime stays
 // unset until that pair's first connectivity-check response, about a second
@@ -939,7 +975,21 @@ function classifyNetworkSample({ rttMs, packetLoss, jitterMs, availableOutgoingK
   // queue building on its path (round trip) or a starved send estimate. Loss
   // and jitter here are inbound, measured on what the others send.
   const sendPathPoor = (rttKnown && rttMs > poorAboveMs) || (capacityKnown && isBelowBitrate(availableOutgoingKbps, 220));
-  return { poor, critical, good, transportHealthy, sendPathPoor };
+  // Whether the round trip is the only reason for poor or critical: a stale
+  // round trip (selectedCandidatePairRTTSample) then must not move a streak.
+  const poorOnRTTAlone = poor && !((lossKnown && packetLoss > 5) || (jitterKnown && jitterMs > 50) ||
+    (capacityKnown && isBelowBitrate(availableOutgoingKbps, 220)));
+  const criticalOnRTTAlone = critical && !((lossKnown && packetLoss > 10) || (jitterKnown && jitterMs > 120));
+  return { poor, critical, good, transportHealthy, sendPathPoor, poorOnRTTAlone, criticalOnRTTAlone };
+}
+
+// The critical streak that pauses the camera (shouldPauseVideo). A tick
+// whose only critical reason is a round trip already counted
+// (rttFresh false) leaves the streak as it was: it is the same answer read
+// again, neither new evidence nor a recovery.
+function countCriticalSamples(criticalSamples, { critical, criticalOnRTTAlone } = {}, rttFresh = true) {
+  if (critical && criticalOnRTTAlone && rttFresh === false) return criticalSamples;
+  return critical ? criticalSamples + 1 : 0;
 }
 
 function shouldPauseVideo(isAutomaticProfile, adaptationLevel, criticalSamples, threshold = 3) {
@@ -1102,7 +1152,8 @@ function chooseOwnLinkQuality(server, estimate, nowMs, { maxAgeMs = 3000 } = {})
     Number.isFinite(server.lossPct) && server.lossPct >= 0 &&
     Number.isFinite(server.jitterMs) && server.jitterMs >= 0;
   if (fresh) {
-    return { lossPct: server.lossPct, jitterMs: server.jitterMs, unmeasurable: false, source: "server" };
+    const queueMs = Number.isFinite(server.queueMs) && server.queueMs >= 0 ? server.queueMs : 0;
+    return { lossPct: server.lossPct, jitterMs: server.jitterMs, queueMs, at: server.at, unmeasurable: false, source: "server" };
   }
   return { ...estimate, unmeasurable: Boolean(estimate?.unmeasurable), source: "estimate" };
 }
@@ -1123,6 +1174,155 @@ function senderUplinkForStream(source, stream) {
     lossPct: audio ? source.audioLossPct : source.videoLossPct,
     jitterMs: audio && Number.isFinite(source.audioJitterMs) ? source.audioJitterMs : source.jitterMs
   };
+}
+
+// Downlink-overload protection without simulcast. With simulcast the SFU
+// forwards each remote camera on a layer the receiver picks
+// (chooseCameraLayer); without it every remote camera arrives at the rate
+// its publisher sends, and the ladder and the video pause only act on this
+// participant's own senders, so a phone with a thin download kept receiving
+// every camera at full rate. What it can lower is what it subscribes to:
+// remote cameras are shed, least important first, and added back one at a
+// time once the download has room again.
+//
+// The trigger is the SFU's own measurement of this download
+// (downlink_quality), never this browser's inbound streams, and loss alone
+// is not enough: a cellular link loses packets that NACK repairs without
+// being full, and shedding on that would black out video that plays. A full
+// download shows a queue that does not empty (queue_delay_ms, the SFU's
+// smallest transit of a window above the smallest of the last ten seconds).
+// Loss counts as overload only alongside a queue. Judging loss against the
+// rate instead (what arrived, grossed up by the loss, above what the link
+// once carried cleanly) shed a camera on a download that only lost 12 % at
+// random in the netns scenario: the resends that repair the loss arrive as
+// bytes too, so the grossed-up rate read 20 % over what was sent. A
+// policer that drops without queueing is left to the publishers' own
+// adaptation.
+const incomingShedQueueMs = 300;
+const incomingShedLossPct = 5;
+// A tail-drop queue that is full shows loss and a queue shallower than
+// incomingShedQueueMs.
+const incomingShedLossQueueMs = 150;
+const incomingShedSamples = 3;
+// A queue this short says the download has room: a camera may come back.
+const incomingCleanQueueMs = 100;
+// Without the SFU's measurement, the inbound streams' loss under this says
+// the same.
+const incomingCleanLossPct = 2;
+
+function createIncomingShedState() {
+  return { shed: [], overloadSamples: 0, goodSamples: 0, lastAt: null };
+}
+
+// orderCamerasForShed returns cameraIDs most important first: pinned tiles,
+// then the most recent speakers (lastSpokeAt: id -> ms), then the rest in
+// the order given. The last ones are shed first.
+function orderCamerasForShed(cameraIDs, { pinnedIDs = [], lastSpokeAt = null } = {}) {
+  const pinned = new Set(pinnedIDs);
+  const spoke = (id) => (lastSpokeAt && typeof lastSpokeAt.get === "function" ? lastSpokeAt.get(id) : undefined) || 0;
+  return cameraIDs
+    .map((id, index) => ({ id, index, pinned: pinned.has(id), spoke: spoke(id) }))
+    .sort((a, b) => (b.pinned - a.pinned) || (b.spoke - a.spoke) || (a.index - b.index))
+    .map(({ id }) => id);
+}
+
+// incomingOverload classifies one fresh downlink sample: overloaded, healthy
+// (room to add a camera back), or neither.
+function incomingOverload({ lossPct, queueMs }) {
+  const loss = Number.isFinite(lossPct) ? lossPct : 0;
+  const queue = Number.isFinite(queueMs) ? queueMs : 0;
+  const overloaded = queue > incomingShedQueueMs || (loss > incomingShedLossPct && queue > incomingShedLossQueueMs);
+  return { overloaded, healthy: queue <= incomingCleanQueueMs };
+}
+
+// chooseIncomingCameraShed is one diagnostics tick of the shedding, as a
+// decision. Pure apart from `backoff`, a createClimbBackoff() kept for this
+// alone (base 5 samples, doubling to 60 for an add-back that was shed again
+// within its window).
+//   state:  createIncomingShedState() or the previous result's state.
+//   sample: { simulcastEnabled, ownLink (chooseOwnLinkQuality's result) }
+//   cameras: the remote cameras subscribed or shed, most important first
+//            (orderCamerasForShed); only cameras that send video.
+//   pinnedIDs: tiles the viewer pinned, never shed while another can be.
+// Returns { state, shed, changed }: shed is the cameras not to subscribe.
+// A sample is the SFU's measurement once: the server re-sends it about once
+// a second, and a tick that sees the same one again counts nothing.
+function chooseIncomingCameraShed(state, sample, { cameras = [], pinnedIDs = [], backoff = null } = {}) {
+  const previous = state || createIncomingShedState();
+  const known = new Set(cameras);
+  const result = (next) => ({ state: next, shed: next.shed, changed: !sameIDs(previous.shed, next.shed) });
+  if (sample?.simulcastEnabled) {
+    backoff?.reset();
+    return result(createIncomingShedState());
+  }
+  const next = { ...previous, shed: previous.shed.filter((id) => known.has(id)) };
+  // A pinned camera that is shed changes places with the least important
+  // camera still received, when there is one that is not pinned.
+  const pinned = new Set(pinnedIDs);
+  for (const id of next.shed) {
+    if (!pinned.has(id)) continue;
+    const kept = cameras.filter((camera) => !next.shed.includes(camera) && !pinned.has(camera));
+    if (!kept.length) continue;
+    next.shed = next.shed.map((shedID) => (shedID === id ? kept[kept.length - 1] : shedID));
+  }
+
+  const ownLink = sample?.ownLink;
+  if (ownLink?.source !== "server") {
+    // Without the SFU's measurement (an older server, or so little arriving
+    // that a window holds too few packets: audio alone under DTX), nothing
+    // is shed; a camera is added back on the inbound streams' own clean
+    // read, so a silent room with every camera shed does not stay so.
+    if (next.shed.length && Number.isFinite(ownLink?.lossPct) && ownLink.lossPct < incomingCleanLossPct) {
+      backoff?.tick();
+      next.overloadSamples = 0;
+      next.goodSamples += 1;
+      if (next.goodSamples >= (backoff ? backoff.threshold() : incomingShedSamples)) {
+        next.shed = next.shed.slice(0, -1);
+        next.goodSamples = 0;
+        backoff?.noteClimb();
+      }
+    }
+    return result(next);
+  }
+  if (ownLink.at !== undefined && ownLink.at === previous.lastAt) return result(next);
+  next.lastAt = ownLink.at;
+  backoff?.tick();
+
+  const verdict = incomingOverload({ lossPct: ownLink.lossPct, queueMs: ownLink.queueMs });
+
+  if (verdict.overloaded) {
+    next.goodSamples = 0;
+    next.overloadSamples += 1;
+    if (next.overloadSamples >= incomingShedSamples) {
+      next.overloadSamples = 0;
+      const received = cameras.filter((id) => !next.shed.includes(id));
+      // Least important first; a pinned camera only once nothing else is left.
+      const unpinned = received.filter((id) => !pinned.has(id));
+      const victim = unpinned.length ? unpinned[unpinned.length - 1] : received[received.length - 1];
+      if (victim !== undefined) {
+        next.shed = [...next.shed, victim];
+        backoff?.noteStepDown(true);
+      }
+    }
+    return result(next);
+  }
+  next.overloadSamples = 0;
+  if (!verdict.healthy || !next.shed.length) {
+    next.goodSamples = 0;
+    return result(next);
+  }
+  next.goodSamples += 1;
+  if (next.goodSamples >= (backoff ? backoff.threshold() : climbBaseSamples)) {
+    // The last shed is the most important of those shed.
+    next.shed = next.shed.slice(0, -1);
+    next.goodSamples = 0;
+    backoff?.noteClimb();
+  }
+  return result(next);
+}
+
+function sameIDs(a, b) {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 function chooseParticipantLayout({
@@ -1310,6 +1510,7 @@ if (typeof module !== "undefined") {
     isBelowBitrate,
     selectedCandidatePair,
     selectedCandidatePairRTT,
+    selectedCandidatePairRTTSample,
     holdPathRTT,
     sampleMinimumJitterBufferTarget,
     setVideoJitterBufferTarget,
@@ -1325,6 +1526,11 @@ if (typeof module !== "undefined") {
     stepAdaptationLadder,
     uploadLossShowsAFullLink,
     shouldPauseVideo,
+    countCriticalSamples,
+    createIncomingShedState,
+    orderCamerasForShed,
+    incomingOverload,
+    chooseIncomingCameraShed,
     chooseParticipantLayout
   };
 }

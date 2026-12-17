@@ -949,6 +949,11 @@ type Router struct {
 	// changed codec (VideoCodecs).
 	videoCodecSwitches atomic.Uint64
 	videoDrops         metrics.VideoDrops
+	// audioLossHintAt is when (Unix nanoseconds) RefreshAudioLossHints last
+	// ran (audio_loss_hint.go); downlinkLoss replaces the receivers'
+	// download measurement in tests.
+	audioLossHintAt atomic.Int64
+	downlinkLoss    func(*webrtc.Peer) (loss10 int, ok bool)
 }
 
 func NewRouter(config ...Limits) *Router {

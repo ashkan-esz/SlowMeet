@@ -78,12 +78,12 @@ func TestRouterMeasuresEachReceiversDownlink(t *testing.T) {
 	waitIntegrationPeerConnected(t, targetClient, "target client")
 
 	deadline := time.Now().Add(5 * time.Second)
-	loss10, jitterMs := -1, -1
+	loss10, jitterMs, queueMs := -1, -1, -1
 	for index := 1; time.Now().Before(deadline); index++ {
 		send(index)
 		time.Sleep(20 * time.Millisecond)
 		if index > 75 {
-			if loss10, jitterMs = router.DownlinkQuality("target"); loss10 >= 0 {
+			if loss10, jitterMs, queueMs = router.DownlinkQuality("target"); loss10 >= 0 {
 				break
 			}
 		}
@@ -97,10 +97,13 @@ func TestRouterMeasuresEachReceiversDownlink(t *testing.T) {
 	if jitterMs > 20 {
 		t.Fatalf("a loopback receiver measured %d ms of jitter", jitterMs)
 	}
-	if loss10, _ := router.DownlinkQuality("source"); loss10 >= 0 {
+	if queueMs < 0 || queueMs > 50 {
+		t.Fatalf("a loopback receiver measured %d ms of queueing", queueMs)
+	}
+	if loss10, _, _ := router.DownlinkQuality("source"); loss10 >= 0 {
 		t.Fatalf("the publisher, sent nothing, has a downlink measurement: %d", loss10)
 	}
-	if loss10, _ := router.DownlinkQuality("nobody"); loss10 >= 0 {
+	if loss10, _, _ := router.DownlinkQuality("nobody"); loss10 >= 0 {
 		t.Fatal("an unknown participant has a downlink measurement")
 	}
 }

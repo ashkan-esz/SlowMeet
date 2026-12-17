@@ -26,7 +26,8 @@ const {
   nextSilentRemoteBadge,
   classifyNetworkSample,
   createRTTBaseline,
-  shouldPauseVideo
+  shouldPauseVideo,
+  countCriticalSamples
 } = require("../web/js/adaptation-policy.js");
 
 // Auto walks very-slow, slow, normal, high: four levels, top level 3.
@@ -69,7 +70,8 @@ const localBadge = "local";
     "const packetLoss = values.packetLoss ?? 0;",
     "rttBaselineMs: rttBaseline.observe(values.rttMs),",
     "packetLoss: lossKnown ? packetLoss : undefined,",
-    "criticalSamples = critical ? criticalSamples + 1 : 0;",
+    "criticalSamples = countCriticalSamples(criticalSamples, pauseCondition, rttSample.fresh);",
+    "rttFresh: rttSample.fresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,",
     "const ladder = stepAdaptationLadder(",
     "poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,",
     "estimateKbps: values.availableOutgoingKbps,",
@@ -119,8 +121,8 @@ function inboundWindows(sample) {
 // web/js/app.js does (the block from the own-link estimate to the video
 // pause/resume gates), calling the real policy exports. `sampleAt(tick, view)`
 // returns that tick's measurements: rttMs, jitterMs, availableOutgoingKbps,
-// packetLoss or streams, and optionally uplinkLossPct, cameraPacketLossPct and
-// cameraDroppedFramesPct. Ticks are numbered from 1.
+// packetLoss or streams, and optionally uplinkLossPct, cameraPacketLossPct,
+// cameraDroppedFramesPct and rttFresh (false: rttMs is an answer already read). Ticks are numbered from 1.
 function runLadder(ticks, sampleAt, {
   startLevel = initialAdaptationLevel,
   uplinkLossPct: defaultUplinkLossPct = null,
@@ -153,6 +155,9 @@ function runLadder(ticks, sampleAt, {
   for (let tick = 1; tick <= ticks; tick += 1) {
     const sample = sampleAt(tick, { level: adaptationLevel, videoSuspended }) || {};
     const uplinkLossPct = sample.uplinkLossPct !== undefined ? sample.uplinkLossPct : defaultUplinkLossPct;
+    // Whether rttMs is a new connectivity-check answer (selectedCandidatePairRTTSample);
+    // a sample that does not say is fresh, as a browser without the counters.
+    const rttFresh = sample.rttFresh !== false;
     const values = {
       rttMs: sample.rttMs ?? null,
       jitterMs: null,
@@ -293,12 +298,13 @@ function runLadder(ticks, sampleAt, {
       availableOutgoingKbps: values.availableOutgoingKbps
     }) : networkCondition;
     const { critical } = pauseCondition;
-    criticalSamples = critical ? criticalSamples + 1 : 0;
+    criticalSamples = countCriticalSamples(criticalSamples, pauseCondition, rttFresh);
 
     const ladder = stepAdaptationLadder(
       { level: adaptationLevel, poorSamples, goodSamples },
       {
         poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
+        rttFresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
         estimateKbps: values.availableOutgoingKbps,
         sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)
       },
@@ -487,6 +493,28 @@ const poorLink = { rttMs: 400, packetLoss: 8, jitterMs: 20, availableOutgoingKbp
   assert.deepEqual(blips.climbs, [], "the ladder must have nothing to climb back from");
   assert.ok(blips.levels.every((level) => level === topLevel), "isolated blips must leave the top level untouched");
   assert.deepEqual(blips.pauses, [], "isolated blips must never pause video");
+
+  // Chrome answers one connectivity check about every 2.5 s and the 1 s
+  // ticks read that answer 2 or 3 times: one late answer, held for three
+  // ticks, is one poor (and critical) sample, not three. Every stale reading
+  // follows the fresh one it repeats.
+  const lateAnswer = (tick) => (tick % 20 >= 10 && tick % 20 < 13
+    ? { ...fastLink, rttMs: 700, rttFresh: tick % 20 === 10 }
+    : fastLink);
+  const heldTop = runLadder(300, lateAnswer, { startLevel: topLevel, uplinkLossPct: 0 });
+  assert.deepEqual(heldTop.stepDowns, [], "one late answer read three times must not step the top level down");
+  // Video pauses only at the floor, so the held answer comes before the
+  // first climb: a fast tick sets the round-trip baseline, then one 700 ms
+  // answer is read three times.
+  const heldFloor = runLadder(4, (tick) => (tick === 1 ? fastLink : { ...fastLink, rttMs: 700, rttFresh: tick === 2 }),
+    { startLevel: 0, uplinkLossPct: 0 });
+  assert.equal(heldFloor.levels[3], 0, "the held answer must be read at the floor");
+  assert.deepEqual(heldFloor.pauses, [], "one late answer read three times must not pause video at the floor");
+  // Three late answers in a row are three samples and still pause at the
+  // floor (after a fast start, so the round-trip baseline is the fast link's).
+  const lateAnswers = runLadder(10, (tick) => (tick <= 5 ? fastLink : { ...fastLink, rttMs: 700 }),
+    { startLevel: 0, uplinkLossPct: 0 });
+  assert.ok(lateAnswers.pauses.length > 0, "three fresh critical answers must still pause video at the floor");
 
   // The same blip on the sender's own uplink behaves the same way.
   const uplinkBlips = runLadder(300, (tick) => ({ ...fastLink, uplinkLossPct: tick % 20 === 0 ? 6 : 0 }),
@@ -1306,8 +1334,11 @@ for (const [name, uplinkLossPcts] of [
   assert.ok(lossyAmongOutages.samples.every((sample) => sample.packetLoss === 12 && sample.poor),
     "among near-outage senders the server's measurement shows the receiver's own 12 % loss");
 
+  // The server's queueing delay and the message's time travel with it, for
+  // the downlink-overload shedding (chooseIncomingCameraShed); a message
+  // without queue_delay_ms reads as no queue.
   assert.deepEqual(chooseOwnLinkQuality({ lossPct: 3, jitterMs: 4, at: 1000 }, { lossPct: 0, jitterMs: 0 }, 4000),
-    { lossPct: 3, jitterMs: 4, unmeasurable: false, source: "server" });
+    { lossPct: 3, jitterMs: 4, queueMs: 0, at: 1000, unmeasurable: false, source: "server" });
   assert.deepEqual(chooseOwnLinkQuality({ lossPct: 3, jitterMs: 4, at: 1000 }, { lossPct: 0, jitterMs: 0 }, 4001),
     { lossPct: 0, jitterMs: 0, unmeasurable: false, source: "estimate" });
   assert.deepEqual(chooseOwnLinkQuality(null, { lossPct: null, jitterMs: null, unmeasurable: true }, 0),

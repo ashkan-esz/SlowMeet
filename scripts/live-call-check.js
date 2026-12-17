@@ -36,21 +36,31 @@ const videoStats = (page) => page.evaluate(async () => {
   const report = await peer.getStats();
   const codecs = new Map();
   report.forEach((stat) => { if (stat.type === "codec") codecs.set(stat.id, stat.mimeType); });
-  const result = { encoded: 0, decoded: 0, lost: 0, sent: [], received: [] };
+  // Counters per stream (SSRC): a codec change replaces the viewer's inbound
+  // stream, and the new one counts from zero.
+  const result = { encoded: {}, decoded: {}, lost: {}, sent: [], received: [] };
   report.forEach((stat) => {
     if (stat.kind !== "video") return;
     if (stat.type === "outbound-rtp" && stat.framesEncoded) {
-      result.encoded += stat.framesEncoded;
+      result.encoded[stat.ssrc] = stat.framesEncoded;
       result.sent.push(`${codecs.get(stat.codecId)} ${stat.frameWidth}x${stat.frameHeight}`);
     }
     if (stat.type === "inbound-rtp" && stat.framesDecoded) {
-      result.decoded += stat.framesDecoded;
-      result.lost += stat.packetsLost || 0;
+      result.decoded[stat.ssrc] = stat.framesDecoded;
+      result.lost[stat.ssrc] = stat.packetsLost || 0;
       result.received.push(`${codecs.get(stat.codecId)} ${stat.frameWidth}x${stat.frameHeight}`);
     }
   });
   return result;
 });
+
+// What the streams present at the end of the window added during it; a
+// stream that appeared in the window counts from zero. Subtracting totals
+// instead took a replaced stream's whole count off the new one's, so the
+// first window after a codec change read 0 decoded frames however many the
+// new stream had decoded.
+const grown = (before, after) => Object.entries(after)
+  .reduce((sum, [ssrc, count]) => sum + Math.max(0, count - (before[ssrc] ?? 0)), 0);
 
 async function measure(label, sender, viewer, seconds) {
   const sentBefore = await videoStats(sender);
@@ -58,12 +68,10 @@ async function measure(label, sender, viewer, seconds) {
   await sleep(seconds * 1000);
   const sentAfter = await videoStats(sender);
   const gotAfter = await videoStats(viewer);
-  // A stream that ended during the window (a codec change replaces it) takes
-  // its count with it, so the difference can fall below zero.
-  const decoded = Math.max(0, gotAfter.decoded - gotBefore.decoded);
-  const encoded = Math.max(0, sentAfter.encoded - sentBefore.encoded);
+  const decoded = grown(gotBefore.decoded, gotAfter.decoded);
+  const encoded = grown(sentBefore.encoded, sentAfter.encoded);
   console.log(`${label}: decoded ${decoded} of ${encoded} encoded frames in ${seconds} s, ` +
-    `${gotAfter.lost - gotBefore.lost} packets lost | sends ${JSON.stringify(sentAfter.sent)} | receives ${JSON.stringify(gotAfter.received)}`);
+    `${grown(gotBefore.lost, gotAfter.lost)} packets lost | sends ${JSON.stringify(sentAfter.sent)} | receives ${JSON.stringify(gotAfter.received)}`);
   return { decoded, encoded };
 }
 

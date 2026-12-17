@@ -25,20 +25,27 @@ func (p *testParticipant) downlinkQuality() []Message {
 func TestHubTellsEachMemberItsOwnDownlink(t *testing.T) {
 	t.Parallel()
 	var measured sync.Mutex
-	downlinks := map[string][2]int{}
+	downlinks := map[string][3]int{}
 	set := func(participantID string, loss10, jitterMs int) {
 		measured.Lock()
-		downlinks[participantID] = [2]int{loss10, jitterMs}
+		downlinks[participantID] = [3]int{loss10, jitterMs, 0}
+		measured.Unlock()
+	}
+	setQueue := func(participantID string, queueMs int) {
+		measured.Lock()
+		value := downlinks[participantID]
+		value[2] = queueMs
+		downlinks[participantID] = value
 		measured.Unlock()
 	}
 	_, socketURL := newFourSeatHub(t, 5*time.Second, func(h *Hub) {
-		h.downlinkQualityForTest = func(participantID string) (int, int) {
+		h.downlinkQualityForTest = func(participantID string) (int, int, int) {
 			measured.Lock()
 			defer measured.Unlock()
 			if value, ok := downlinks[participantID]; ok {
-				return value[0], value[1]
+				return value[0], value[1], value[2]
 			}
-			return -1, -1
+			return -1, -1, -1
 		}
 	})
 	avery := joinTestParticipant(t, socketURL, "Avery", "")
@@ -70,6 +77,13 @@ func TestHubTellsEachMemberItsOwnDownlink(t *testing.T) {
 	waitWithin(t, 1600*time.Millisecond, "an easing reaches Avery", func() bool {
 		messages := avery.downlinkQuality()
 		return messages[len(messages)-1].PacketLoss10 == 0
+	})
+	// A queue that builds goes out at once too, with the loss and jitter.
+	setQueue(avery.id, 450)
+	waitWithin(t, 600*time.Millisecond, "a growing queue reaches Avery at once", func() bool {
+		messages := avery.downlinkQuality()
+		last := messages[len(messages)-1]
+		return last.QueueDelayMs == 450 && last.JitterMs == 2
 	})
 
 	// Blake has no measurement, so it is told nothing, and never Avery's.

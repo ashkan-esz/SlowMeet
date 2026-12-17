@@ -243,6 +243,27 @@ async function reportNoAV1(page) {
   });
 }
 
+// Makes the page a device that plays AV1 in hardware but cannot encode it:
+// the sender lists no AV1, the receiver still does, and Media Capabilities
+// reports a smooth, power-efficient AV1 decoder (headless Chromium decodes
+// AV1 in software and would say otherwise). Takes effect on the next page
+// load.
+async function reportDecodeOnlyAV1(page) {
+  await page.addInitScript(() => {
+    const original = RTCRtpSender.getCapabilities.bind(RTCRtpSender);
+    RTCRtpSender.getCapabilities = (kind) => {
+      const capabilities = original(kind);
+      if (!capabilities || kind !== "video") return capabilities;
+      return { ...capabilities, codecs: capabilities.codecs.filter((codec) => !/av1/i.test(codec.mimeType)) };
+    };
+    const decodingInfo = navigator.mediaCapabilities.decodingInfo.bind(navigator.mediaCapabilities);
+    navigator.mediaCapabilities.decodingInfo = (configuration) =>
+      /av1/i.test(configuration?.video?.contentType || "")
+        ? Promise.resolve({ supported: true, smooth: true, powerEfficient: true })
+        : decodingInfo(configuration);
+  });
+}
+
 async function updateAdminConfig(fixture, body) {
   const response = await fetch(`${fixture.baseURL}/admin/config`, {
     method: "POST",
@@ -494,6 +515,54 @@ const scenarios = [
       assert.equal(await pageA.locator("#metric-video-codec").textContent(), "VP9",
         "the sender moved back to AV1 before the hold time passed");
       await waitForSentCodec(pageA, "AV1", 30000);
+    }
+  },
+  {
+    // The room only needs every viewer to play a codec. A phone with an AV1
+    // decoding block but no AV1 encoder keeps AV1 for everyone else and sends
+    // an older codec itself.
+    name: "a device that plays AV1 in hardware but cannot send it keeps AV1 for the room",
+    async run(fixture) {
+      const pageA = pageFor(fixture, "A");
+      const pageB = pageFor(fixture, "B");
+      await reportDecodeOnlyAV1(pageB);
+      await pageB.goto(fixture.baseURL);
+
+      await fixture.join("A", "Alice");
+      await fixture.waitForConnected("A");
+      await setCamera(pageA, true);
+      await waitForSentCodec(pageA, "AV1");
+      const switchesBefore = await codecSwitches(fixture);
+
+      await fixture.join("B", "Bob");
+      await fixture.waitForConnected();
+      assert.deepEqual(await pageB.evaluate(() => ({ device: videoCodecsDevice, claim: videoCodecsClaim() })),
+        { device: ["vp9", "vp8", "h264"], claim: ["av1", "vp9", "vp8", "h264"] },
+        "the decode-only page sends without AV1 but claims it");
+      for (const [role, page] of [["A", pageA], ["B", pageB]]) {
+        assert.ok((await page.evaluate(() => videoCodecsRoom))?.includes("av1"),
+          `page ${role} was told the room has no AV1`);
+      }
+
+      await setCamera(pageB, true);
+      await waitForSentCodec(pageB, "VP9");
+      await waitForReceivedCodec(pageA, "video/VP9");
+      assert.equal(await pageB.locator("#video-codec-note").textContent(),
+        "Sending VP9. This device cannot send AV1.");
+      const av1Option = await pageB.evaluate(() => {
+        const option = document.querySelector('#video-codec option[value="av1"]');
+        return option ? { disabled: option.disabled, text: option.textContent } : null;
+      });
+      assert.deepEqual(av1Option, { disabled: true, text: "AV1 (not supported on this device)" });
+
+      // The other participant keeps AV1 throughout, and the decode-only page
+      // plays it.
+      await waitForReceivedCodec(pageB, "video/AV1");
+      assert.equal(await pageA.locator("#metric-video-codec").textContent(), "AV1");
+      assert.equal(await pageA.locator("#video-codec-note").textContent(), "Sending AV1.");
+      assert.equal(await codecSwitches(fixture), switchesBefore,
+        "no camera switched codec when the decode-only page joined");
+      await fixture.assertPeersConnected("with a decode-only AV1 participant");
     }
   },
   {

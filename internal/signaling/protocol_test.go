@@ -461,19 +461,19 @@ func TestReadMessageRejectsUnknownAndTrailingJSON(t *testing.T) {
 func TestAppendDownlinkQualityMatchesJSONMarshal(t *testing.T) {
 	t.Parallel()
 	ids := []string{"", "p1", "participant-with-dashes_1", `quote"and\slash`, "<b>&amp;</b>", "tab\there", "naïve", "line sep", "\xff\xfe"}
-	values := []struct{ loss, jitter int }{{0, 0}, {1, 0}, {0, 1}, {10, 25}, {1000, 0}, {0, 123456}, {-3, -4}}
+	values := []struct{ loss, jitter, queue int }{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {10, 25, 340}, {1000, 0, 0}, {0, 123456, 0}, {0, 0, 4_000_000}, {-3, -4, -5}}
 	for _, id := range ids {
 		for _, v := range values {
 			want, err := json.Marshal(Message{
 				Version: ProtocolVersion, Type: TypeDownlinkQuality, ParticipantID: id,
-				PacketLoss10: v.loss, JitterMs: v.jitter,
+				PacketLoss10: v.loss, JitterMs: v.jitter, QueueDelayMs: v.queue,
 			})
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
-			got := appendDownlinkQuality(nil, id, v.loss, v.jitter)
+			got := appendDownlinkQuality(nil, id, v.loss, v.jitter, v.queue)
 			if string(got) != string(want) {
-				t.Errorf("appendDownlinkQuality(%q, %d, %d) = %s, json.Marshal = %s", id, v.loss, v.jitter, got, want)
+				t.Errorf("appendDownlinkQuality(%q, %d, %d, %d) = %s, json.Marshal = %s", id, v.loss, v.jitter, v.queue, got, want)
 			}
 		}
 	}

@@ -3,5 +3,6 @@ meet.example.com {
         transport http {
             keepalive 2m
         }
+        stream_close_delay 4h
     }
 }

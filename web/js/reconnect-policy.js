@@ -4,7 +4,15 @@
 // it only once media connects). Past maxAttempts the client gives up and goes
 // Offline until the user leaves and rejoins; before that it retries with an
 // exponential backoff of 2, 4, 8, 16 and then 30 seconds.
-function nextReconnectStep(attempts, maxAttempts = 5) {
+//
+// online: false means the device reported no network when the socket closed.
+// Such a close fails for a reason no retry can fix, so app.js does not count
+// it and the client waits for the browser's "online" event, with one slow
+// fallback try in case that event never comes (onLine can be wrong).
+const waitForNetworkFallbackMs = 30000;
+
+function nextReconnectStep(attempts, maxAttempts = 5, { online = true } = {}) {
+  if (!online) return { offline: false, waitForNetwork: true, delayMs: waitForNetworkFallbackMs };
   if (attempts > maxAttempts) return { offline: true };
   return { offline: false, delayMs: Math.min(30000, 2000 * 2 ** Math.min(attempts - 1, 4)) };
 }
