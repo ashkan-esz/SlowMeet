@@ -4287,8 +4287,13 @@ function setDeviceOptions(select, devices, noun, access, preferredDeviceID = "")
   // Before permission a browser lists a placeholder with an empty id and no
   // label; it stands for the default, not for a device to pick.
   const listed = devices.filter((device) => device.deviceId);
+  // Android names its cameras "camera2 1, facing front"; they read as
+  // "Front camera" and "Back camera" instead.
+  const labels = listed.map((device) => device.label);
+  const displayNames = globalThis.SlowMeetCameraFlip?.cameraDisplayNames;
+  const names = noun === "Camera" && displayNames ? displayNames(labels) : labels;
   listed.forEach((device, index) => {
-    const option = new Option(device.label || `${noun} ${index + 1}`, device.deviceId);
+    const option = new Option(names[index] || `${noun} ${index + 1}`, device.deviceId);
     select.append(option);
   });
   if (!listed.length && devices.length) {

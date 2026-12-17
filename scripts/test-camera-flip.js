@@ -136,4 +136,9 @@ assert.doesNotMatch(styleSource, /\.flip-camera\b/, "the header button styles ar
 assert.match(appSource, /watchLocalCameraEnded\(track\);\s*\/\/ Camera permission is now granted/,
   "a camera ended by the OS refreshes the controls");
 
+// Android's camera labels read as plain front and back names.
+assert.deepEqual(cameraFlip.cameraDisplayNames([
+  "camera2 1, facing front", "camera2 0, facing back", "camera2 2, facing back", "Integrated Webcam", "Back Camera", "",
+]), ["Front camera", "Back camera", "Back camera 2", "Integrated Webcam", "Back Camera", ""]);
+
 console.log("camera flip checks passed");

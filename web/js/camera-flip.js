@@ -88,5 +88,25 @@
   // can fail; about three seconds in all covers a slow close.
   const BUSY_RETRY_DELAYS_MS = Object.freeze([250, 500, 1000, 1500]);
 
-  return { cameraFacing, shouldMirror, flipCandidates, flipLabel, isCameraBusyError, BUSY_RETRY_DELAYS_MS, USER, ENVIRONMENT };
+  /**
+   * Plain names for the cameras a phone lists. Android reports labels such
+   * as "camera2 1, facing front"; those become "Front camera" and "Back
+   * camera", the second and later on one side numbered from 2. Any other
+   * label (a desktop webcam, iOS's "Back Camera") is kept as it is.
+   * @param {string[]} labels
+   * @returns {string[]}
+   */
+  function cameraDisplayNames(labels) {
+    const facingOf = (label) => /\bfacing\s+(front|back)\b/i.exec(String(label || ""))?.[1].toLowerCase() || "";
+    const seen = { front: 0, back: 0 };
+    return labels.map((label) => {
+      const facing = facingOf(label);
+      if (!facing) return label;
+      seen[facing] += 1;
+      const base = facing === "front" ? "Front camera" : "Back camera";
+      return seen[facing] > 1 ? `${base} ${seen[facing]}` : base;
+    });
+  }
+
+  return { cameraFacing, shouldMirror, flipCandidates, flipLabel, cameraDisplayNames, isCameraBusyError, BUSY_RETRY_DELAYS_MS, USER, ENVIRONMENT };
 });
