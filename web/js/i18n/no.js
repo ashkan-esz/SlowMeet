@@ -94,6 +94,7 @@
   "a relay": "et relé",
   "about {0}% less data than H.264 for the same picture": "omtrent {0} % mindre data enn H.264 for samme bilde",
   "about the same data as H.264": "omtrent samme datamengde som H.264",
+  "Advanced": "Avansert",
   "Adapts to your connection once it has been measured.": "Tilpasser seg tilkoblingen din når den er målt.",
   "Adapts, but never above your resolution, frame rate and max bitrate.": "Tilpasser seg, men aldri over din oppløsning, bildefrekvens og maks bithastighet.",
   "adapts, up to {0}": "tilpasser seg, opptil {0}",

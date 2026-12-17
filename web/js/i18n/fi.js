@@ -94,6 +94,7 @@
   "a relay": "välityspalvelin",
   "about {0}% less data than H.264 for the same picture": "noin {0} % vähemmän dataa kuin H.264 samanlaatuisella kuvalla",
   "about the same data as H.264": "suunnilleen saman verran dataa kuin H.264",
+  "Advanced": "Lisäasetukset",
   "Adapts to your connection once it has been measured.": "Mukautuu yhteyteesi, kun se on mitattu.",
   "Adapts, but never above your resolution, frame rate and max bitrate.": "Mukautuu, mutta ei koskaan yli asettamasi resoluution, kuvataajuuden ja enimmäisbittinopeuden.",
   "adapts, up to {0}": "mukautuu, enintään {0}",

@@ -94,6 +94,7 @@
   "a relay": "릴레이",
   "about {0}% less data than H.264 for the same picture": "같은 화질에서 H.264보다 데이터 약 {0}% 절약",
   "about the same data as H.264": "H.264와 비슷한 데이터량",
+  "Advanced": "고급",
   "Adapts to your connection once it has been measured.": "연결 상태를 측정한 뒤 그에 맞게 조정합니다.",
   "Adapts, but never above your resolution, frame rate and max bitrate.": "조정하되, 설정한 해상도, 프레임 속도, 최대 비트레이트를 넘지 않습니다.",
   "adapts, up to {0}": "자동 조정, 최대 {0}",

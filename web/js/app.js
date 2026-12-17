@@ -5652,6 +5652,23 @@ for (const details of settingsGroupDetails) {
 meetingSidebar.addEventListener("change", syncBandwidthRows);
 syncBandwidthGroupHint();
 
+// Phone Bandwidth group (style.css .settings-advanced-toggle): the rows past
+// Upload quality open behind Advanced. They start open under a Custom
+// quality, whose limits live in those rows, and closed otherwise, each time
+// the group is opened.
+const bandwidthGroupDetails = settingsGroupDetails.find((details) => details.dataset.settingsGroup === "bandwidth");
+const bandwidthAdvancedToggle = document.querySelector("#bandwidth-advanced");
+function setBandwidthAdvanced(open) {
+  bandwidthGroupDetails?.classList.toggle("is-advanced", open);
+  bandwidthAdvancedToggle?.setAttribute("aria-expanded", String(open));
+}
+bandwidthAdvancedToggle?.addEventListener("click", () => {
+  setBandwidthAdvanced(bandwidthAdvancedToggle.getAttribute("aria-expanded") !== "true");
+});
+bandwidthGroupDetails?.addEventListener("toggle", () => {
+  if (bandwidthGroupDetails.open) setBandwidthAdvanced(profile.value.startsWith("custom"));
+});
+
 // Assigning srcObject reloads the video even when the stream is the same one,
 // so the Settings preview only takes a stream that changed. It follows the
 // camera's facing like the self-view: a back camera is not mirrored.

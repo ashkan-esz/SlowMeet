@@ -6840,3 +6840,57 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-sidebar .settings-group__body .text-button { min-height: 44px; }
   .meeting-sidebar .rail-header .icon-button { width: 44px; height: 44px; min-height: 44px; margin-inline-end: -8px; }
 }
+/* Phone settings sheet: Bandwidth shows the two Upload quality rows, the
+   ones most people change. Resolution, frame rate, max bitrate, codec and the
+   screen-share limits wait behind an Advanced row (app.js
+   syncBandwidthAdvanced), which opens by itself under a Custom quality,
+   since those rows then hold the user's own limits. Wider screens show every
+   row and no Advanced row. */
+.settings-advanced-toggle { display: none; }
+@media (max-width: 700px) {
+  .meeting-sidebar .settings-card > .settings-advanced-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    color: var(--lm-text-muted);
+    background: transparent;
+    border: 0;
+    border-block-start: 1px solid var(--lm-border);
+    border-radius: 0;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    text-align: start;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .meeting-sidebar .settings-card > .settings-advanced-toggle::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    margin-inline-end: 3px;
+    border: solid currentColor;
+    border-width: 0 1.6px 1.6px 0;
+    transform: translateY(-2px) rotate(45deg);
+    transition: transform .15s ease;
+  }
+  .meeting-sidebar .settings-card > .settings-advanced-toggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(-135deg); }
+  .meeting-sidebar .settings-card > .settings-advanced-toggle:active { background: var(--lm-surface-hover, var(--lm-surface-2)); }
+  [data-settings-group="bandwidth"]:not(.is-advanced) #bandwidth-camera-title + .settings-card > :not(.setting-line--primary, .settings-advanced-toggle),
+  [data-settings-group="bandwidth"]:not(.is-advanced) .settings-card-group:has(> #bandwidth-screen-title) { display: none; }
+
+  /* Connection metrics: the group header already shows the status in
+     colour, so the Status figure goes; ICE and Path RTT lead the grid. */
+  .meeting-sidebar .connection-metrics-list > div:has(> #metric-status) { display: none; }
+  .meeting-sidebar .connection-metrics-list > div:nth-child(n + 3) { border-block-start: 0; }
+  .meeting-sidebar .connection-metrics-list > div:nth-child(n + 4) { border-block-start: 1px solid var(--lm-border); }
+  /* Diagnostics: round-trip time, jitter, loss and video rates are already
+     in the Connection metrics, so they are not listed a second time. */
+  .meeting-sidebar .stats-list > div:has(> :is(#stat-rtt, #stat-jitter, #stat-loss, #stat-bitrate)) { display: none; }
+}
+@media (max-width: 700px) and (prefers-reduced-motion: reduce) {
+  .meeting-sidebar .settings-card > .settings-advanced-toggle::after { transition: none; }
+}

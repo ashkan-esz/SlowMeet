@@ -94,6 +94,7 @@
   "a relay": "یک رله",
   "about {0}% less data than H.264 for the same picture": "برای همان تصویر حدود {0}٪ دادهٔ کمتر از H.264",
   "about the same data as H.264": "تقریباً همان مقدار داده‌ای که H.264 مصرف می‌کند",
+  "Advanced": "پیشرفته",
   "Adapts to your connection once it has been measured.": "پس از اندازه‌گیری اتصال، با آن سازگار می‌شود.",
   "Adapts, but never above your resolution, frame rate and max bitrate.": "سازگار می‌شود، اما هرگز بالاتر از وضوح، نرخ فریم و حداکثر نرخ بیت شما نمی‌رود.",
   "adapts, up to {0}": "تطبیقی، تا {0}",

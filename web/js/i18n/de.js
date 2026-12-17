@@ -94,6 +94,7 @@
   "a relay": "ein Relay",
   "about {0}% less data than H.264 for the same picture": "ca. {0} % weniger Daten als H.264 bei gleichem Bild",
   "about the same data as H.264": "etwa gleich viele Daten wie H.264",
+  "Advanced": "Erweitert",
   "Adapts to your connection once it has been measured.": "Passt sich an Ihre Verbindung an, sobald sie gemessen wurde.",
   "Adapts, but never above your resolution, frame rate and max bitrate.": "Passt sich an, aber nie über Ihre Auflösung, Bildrate und max. Bitrate hinaus.",
   "adapts, up to {0}": "adaptiv, bis zu {0}",
