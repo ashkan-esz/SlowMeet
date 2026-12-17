@@ -6423,6 +6423,119 @@ async function scenarioSeatHandoverChurn() {
   await assertFullMeshMedia({ label: "after the seat handover" });
 }
 
+// Downlink-overload protection without simulcast (chooseIncomingCameraShed in
+// adaptation-policy.js). A receiver whose download only loses 12 % at random
+// keeps every camera: NACK repairs that loss, and the SFU's queueing delay
+// stays flat. A receiver whose download is capped below the room's forwarded
+// mix (the capped tier: 150 kbit, a 20-packet queue) sheds remote cameras on
+// the SFU's queueing delay, labels the shed tiles, keeps hearing everyone
+// while the other participants keep seeing the shed cameras, and receives
+// every camera again once the cap lifts.
+async function scenarioDownlinkOverloadShed() {
+  const receiver = "P3";
+  await setupRoom();
+  await unmuteAllForAudioGuarantee();
+  await clearStaleVideoSuspensions();
+  const page = pages.get(receiver);
+  assert.equal(await page.evaluate(() => simulcastEnabled), false, "this scenario needs the server's simulcast off");
+  const read = () => page.evaluate(() => {
+    const quality = window.__slowMeetTest?.networkQuality || {};
+    return {
+      shed: quality.incomingShedCameraIDs || [],
+      source: quality.ownLinkSource || null,
+      lossPct: quality.serverDownlink?.lossPct ?? null,
+      queueMs: quality.serverDownlink?.queueMs ?? null
+    };
+  });
+  const evidence = { lossy: [], capped: [], recovery: [] };
+  let armer;
+
+  installRoomQdisc({ include: ["lossy-downlink"] });
+  try {
+    armer = armParticipantTiers({ [receiver]: "lossy-downlink" });
+    for (let second = 0; second < 30; second += 1) {
+      await delay(1000);
+      const state = await read();
+      evidence.lossy.push(state);
+      assert.deepEqual(state.shed, [],
+        `${receiver} shed cameras on a download that only loses 12 % at random: ${JSON.stringify(evidence.lossy)}`);
+    }
+  } finally {
+    if (armer) armer.stopped = true;
+    clearRoomProfiles();
+  }
+  const lossySamples = evidence.lossy.filter((state) => state.source === "server");
+  assert.ok(lossySamples.length >= 20,
+    `${receiver}'s own link came from the SFU in only ${lossySamples.length} of 30 lossy samples`);
+  assert.ok(lossySamples.some((state) => state.lossPct >= 5),
+    `the SFU never measured ${receiver}'s lossy download as lossy: ${JSON.stringify(lossySamples)}`);
+
+  installRoomQdisc();
+  let shedID;
+  try {
+    armer = armParticipantTiers({ [receiver]: "capped" });
+    const deadline = Date.now() + 60000;
+    for (;;) {
+      await delay(1000);
+      const state = await read();
+      evidence.capped.push(state);
+      if (state.shed.length) {
+        shedID = state.shed[0];
+        break;
+      }
+      if (Date.now() > deadline) {
+        assert.fail(`${receiver} on a capped download never shed a camera: ${JSON.stringify(evidence.capped)}`);
+      }
+    }
+    assert.ok(evidence.capped.some((state) => state.queueMs > 300),
+      `${receiver} shed without the SFU measuring a queue: ${JSON.stringify(evidence.capped)}`);
+    const label = await page.evaluate((id) =>
+      document.querySelector(`li[data-participant-id='${id}'] .participant-state`)?.textContent?.trim() || "", shedID);
+    assert.equal(label, "Video paused: your connection", `${receiver}'s shed tile does not say why it has no video`);
+    await waitForAudioFlow(page, `${receiver} receiving audio with a camera shed`);
+    // Shedding is this receiver's own: the others keep decoding that camera.
+    // Participant IDs are the room's, the same on every page.
+    let observerRole;
+    for (const role of roles) {
+      if (role === receiver) continue;
+      if (await participantIDFor(page, names[roles.indexOf(role)]) !== shedID) {
+        observerRole = role;
+        break;
+      }
+    }
+    const observer = pages.get(observerRole);
+    const before = await tileVideoFrames(observer, shedID);
+    await delay(3000);
+    const after = await tileVideoFrames(observer, shedID);
+    assert.ok(before >= 0 && after > before,
+      `${observerRole} stopped decoding the camera ${receiver} shed (${before} -> ${after})`);
+  } finally {
+    if (armer) armer.stopped = true;
+    clearRoomProfiles();
+  }
+
+  // Added back one at a time once the download has room again: 5 healthy
+  // samples each, doubled after an add-back that overloaded it again.
+  const deadline = Date.now() + 180000;
+  for (;;) {
+    await delay(1000);
+    const state = await read();
+    evidence.recovery.push(state);
+    if (!state.shed.length) break;
+    if (Date.now() > deadline) {
+      assert.fail(`${receiver} still sheds ${JSON.stringify(state.shed)} 3 minutes after its cap lifted`);
+    }
+  }
+  recordEvidence("downlink-overload-shed-evidence", evidence);
+  console.log(`[downlink-overload-shed] lossy: max queue ${Math.max(...evidence.lossy.map((s) => s.queueMs ?? 0))} ms, no shed; ` +
+    `capped: shed after ${evidence.capped.length} s (max queue ${Math.max(...evidence.capped.map((s) => s.queueMs ?? 0))} ms); ` +
+    `every camera back ${evidence.recovery.length} s after the cap lifted`);
+  const frames = await tileVideoFrames(page, shedID);
+  await delay(3000);
+  assert.ok(await tileVideoFrames(page, shedID) > frames, `${receiver} does not decode the camera it added back`);
+  await assertMedia();
+}
+
 const scenarios = [
   { name: "staggered-and-simultaneous-joins", description: "All four named participants appear in each roster and connect to the room.", run: scenarioStaggeredJoins },
   { name: "enable-generated-cameras", description: "All participants enable generated cameras and receive advancing decoded video frames.", run: scenarioEnableCameras },
@@ -6491,6 +6604,7 @@ const scenarios = [
   { name: "two-fast-two-bad", group: "resilience", description: "Two fast links and two bad uplinks (P2 moderate, P3 severe, both directions): P1 and P4 keep the top Automatic level, never pause their cameras, keep decoding each other's cameras at 0.8x their baseline rate and keep their peer connections, P1 and P4 hear each other and both bad participants, and the bad cameras and ladders recover on lift.", run: scenarioTwoFastTwoBad, netns: true },
   { name: "two-fast-two-bad-simulcast", group: "resilience", server: "simulcast", description: "The two-fast-two-bad room (P2 moderate, P3 severe, both directions) with simulcast on: the same good-pair checks apply, and across the impaired window P1 and P4 never cap the other fast participant's camera below the global layer (senderLayers or camera_layers); how often P2 and P3 are capped is logged.", run: () => runTwoFastTwoBad({ tag: "two-fast-two-bad-simulcast", badTiers: { P2: "moderate", P3: "severe" }, include: ["fast-4"], simulcast: true }), netns: true },
   { name: "bad-downlink-among-bad-senders", description: "One participant's own download loses 12 % (no rate cap, clean uplink) while the other three send over uploads losing 10 %: the discount for the senders' own loss must not hide the receiver's, so its link still reads poor and its ladder steps down, and the room recovers.", run: scenarioBadDownlinkAmongBadSenders, netns: true },
+  { name: "downlink-overload-shed", description: "Without simulcast, a receiver whose download only loses 12 % at random keeps every camera, while one whose download is capped below the room's forwarded mix sheds remote cameras on the SFU's queueing delay, labels them, keeps audio, and gets every camera back once the cap lifts.", run: scenarioDownlinkOverloadShed, netns: true },
   { name: "lossy-downlink-clean-senders", description: "One participant's download loses 12 % and carries only video, from three senders on clean links: the SFU measures the loss although every lost packet is resent, and the room recovers.", run: scenarioLossyDownlinkCleanSenders, netns: true },
   { name: "all-four-impaired", description: "All four participants on a moderate link of their own at once: audio keeps flowing everywhere, the impairment does not turn into a peer-rebuild storm, and every camera and Automatic ladder recovers when the links lift.", run: scenarioAllFourImpaired, netns: true },
   // Opt-in mixed-engine netns scenarios: MEDIA_E2E_FOUR_GROUP=firefox, or by

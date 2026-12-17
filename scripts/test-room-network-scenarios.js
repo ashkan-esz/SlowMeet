@@ -1334,8 +1334,11 @@ for (const [name, uplinkLossPcts] of [
   assert.ok(lossyAmongOutages.samples.every((sample) => sample.packetLoss === 12 && sample.poor),
     "among near-outage senders the server's measurement shows the receiver's own 12 % loss");
 
+  // The server's queueing delay and the message's time travel with it, for
+  // the downlink-overload shedding (chooseIncomingCameraShed); a message
+  // without queue_delay_ms reads as no queue.
   assert.deepEqual(chooseOwnLinkQuality({ lossPct: 3, jitterMs: 4, at: 1000 }, { lossPct: 0, jitterMs: 0 }, 4000),
-    { lossPct: 3, jitterMs: 4, unmeasurable: false, source: "server" });
+    { lossPct: 3, jitterMs: 4, queueMs: 0, at: 1000, unmeasurable: false, source: "server" });
   assert.deepEqual(chooseOwnLinkQuality({ lossPct: 3, jitterMs: 4, at: 1000 }, { lossPct: 0, jitterMs: 0 }, 4001),
     { lossPct: 0, jitterMs: 0, unmeasurable: false, source: "estimate" });
   assert.deepEqual(chooseOwnLinkQuality(null, { lossPct: null, jitterMs: null, unmeasurable: true }, 0),

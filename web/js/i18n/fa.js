@@ -639,6 +639,7 @@
   "video paused": "ویدیو متوقف",
   "Video paused": "ویدیو متوقف",
   "Video paused to protect audio": "ویدیو برای محافظت از صدا متوقف شد",
+  "Video paused: your connection": "ویدیو متوقف شد: اتصال شما",
   "Video stalled": "ویدیو گیر کرده",
   "video_codecs entry is too long": "یکی از ورودی‌های video_codecs بیش از حد طولانی است",
   "video_codecs has too many entries": "video_codecs ورودی‌های بیش از حد دارد",

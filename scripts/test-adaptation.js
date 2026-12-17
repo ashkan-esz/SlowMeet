@@ -2717,4 +2717,147 @@ const functionBody = (source, header) => {
   }
 }
 
+// Downlink-overload protection without simulcast: remote cameras are shed on
+// the SFU's measurement of this download, never on loss alone.
+{
+  const assert = require("node:assert/strict");
+  const {
+    createIncomingShedState,
+    orderCamerasForShed,
+    chooseIncomingCameraShed,
+    chooseOwnLinkQuality: chooseOwnLink
+  } = require("../web/js/adaptation-policy.js");
+  const cameras = ["ann", "bob", "cat", "dan"];
+  // run feeds one downlink_quality a second; returns each sample's shed list.
+  const run = (samples, { state = createIncomingShedState(), backoff = createClimbBackoff(), cameraIDs = cameras, pinnedIDs = [], simulcastEnabled = false, startAt = 1000 } = {}) => {
+    const history = [];
+    samples.forEach((sample, index) => {
+      const at = startAt + index * 1000;
+      const ownLink = sample.source === "estimate"
+        ? { lossPct: sample.lossPct, jitterMs: 5, source: "estimate", unmeasurable: false }
+        : chooseOwnLink({ lossPct: sample.lossPct, jitterMs: 10, queueMs: sample.queueMs, at }, null, at);
+      const decision = chooseIncomingCameraShed(state, { simulcastEnabled, ownLink },
+        { cameras: cameraIDs, pinnedIDs, backoff });
+      state = decision.state;
+      history.push(decision.shed);
+    });
+    return { history, state, backoff };
+  };
+  const repeat = (count, sample) => Array.from({ length: count }, () => ({ ...sample }));
+
+  // 12 % random loss with no queueing: NACK repairs it, nothing is shed,
+  // whether the link is never clean or clean now and then at the same rate.
+  {
+    const { history } = run(repeat(60, { lossPct: 12, queueMs: 0 }));
+    assert.deepEqual(history.at(-1), [], "12 % random loss without a queue must not shed");
+    assert.ok(history.every((shed) => shed.length === 0));
+    // Loss spiking to 20 % after a clean minute, the way the netns
+    // lossy-downlink tier reads, sheds nothing either: the resends that
+    // repair it arrive as bytes, so no rate test can tell it from a full link.
+    const mixed = [...repeat(10, { lossPct: 0, queueMs: 10 }),
+      ...Array.from({ length: 50 }, (_, index) => ({ lossPct: [9, 13, 20, 18, 11][index % 5], queueMs: index % 3 ? 10 : 0 }))];
+    assert.ok(run(mixed).history.every((shed) => shed.length === 0),
+      "random loss after a clean stretch must not shed");
+    // Radio jitter queues under the threshold do not shed either.
+    assert.ok(run(repeat(60, { lossPct: 3, queueMs: 250 })).history.every((shed) => shed.length === 0));
+  }
+
+  // A queue that does not empty sheds after 3 samples, least important
+  // first, one camera per 3 overloaded samples.
+  {
+    const { history } = run(repeat(9, { lossPct: 0, queueMs: 450 }));
+    assert.deepEqual(history[1], []);
+    assert.deepEqual(history[2], ["dan"], "3 overloaded samples shed the least important camera");
+    assert.deepEqual(history[5], ["dan", "cat"]);
+    assert.deepEqual(history[8], ["dan", "cat", "bob"]);
+  }
+
+  // Loss with a shallower full queue is overload too; the same queue
+  // without loss is not.
+  {
+    assert.deepEqual(run(repeat(3, { lossPct: 9, queueMs: 200 })).history.at(-1), ["dan"]);
+    assert.deepEqual(run(repeat(6, { lossPct: 1, queueMs: 200 })).history.at(-1), []);
+  }
+
+  // The pinned camera and then the most recent speaker are kept until last.
+  {
+    const spoke = new Map([["bob", 5000], ["dan", 9000]]);
+    const ordered = orderCamerasForShed(cameras, { pinnedIDs: ["cat"], lastSpokeAt: spoke });
+    assert.deepEqual(ordered, ["cat", "dan", "bob", "ann"]);
+    const { history } = run(repeat(12, { lossPct: 0, queueMs: 600 }), { cameraIDs: ordered, pinnedIDs: ["cat"] });
+    assert.deepEqual(history.at(-1), ["ann", "bob", "dan", "cat"], "the pinned camera goes last");
+    // Pinning a shed camera trades it for the least important one received.
+    const shedThree = run(repeat(9, { lossPct: 0, queueMs: 600 }));
+    const swapped = chooseIncomingCameraShed(shedThree.state, {
+      simulcastEnabled: false, ownLink: { source: "estimate", lossPct: 10 }
+    }, { cameras, pinnedIDs: ["cat"], backoff: shedThree.backoff });
+    assert.deepEqual(swapped.shed, ["dan", "ann", "bob"]);
+    assert.equal(swapped.changed, true);
+  }
+
+  // Added back one at a time after 5 healthy samples; an add-back shed again
+  // within its window doubles the wait.
+  {
+    const backoff = createClimbBackoff();
+    let { state, history } = run(repeat(6, { lossPct: 0, queueMs: 500 }), { backoff });
+    assert.deepEqual(history.at(-1), ["dan", "cat"]);
+    ({ state, history } = run(repeat(5, { lossPct: 12, queueMs: 30 }), { state, backoff, startAt: 10000 }));
+    assert.deepEqual(history[3], ["dan", "cat"]);
+    assert.deepEqual(history[4], ["dan"], "5 healthy samples add the most important shed camera back");
+    ({ state, history } = run(repeat(3, { lossPct: 0, queueMs: 500 }), { state, backoff, startAt: 20000 }));
+    assert.deepEqual(history.at(-1), ["dan", "cat"]);
+    assert.equal(backoff.threshold(), 10, "a failed add-back doubles the back-off");
+    ({ history } = run(repeat(10, { lossPct: 0, queueMs: 20 }), { state, backoff, startAt: 30000 }));
+    assert.deepEqual(history[8], ["dan", "cat"]);
+    assert.deepEqual(history[9], ["dan"]);
+  }
+
+  // One downlink_quality counts once, however many ticks see it.
+  {
+    let state = createIncomingShedState();
+    const ownLink = chooseOwnLink({ lossPct: 0, jitterMs: 10, queueMs: 900, at: 5000 }, null, 5000);
+    for (let tick = 0; tick < 6; tick += 1) {
+      state = chooseIncomingCameraShed(state, { simulcastEnabled: false, ownLink }, { cameras }).state;
+    }
+    assert.deepEqual(state.shed, []);
+    assert.equal(state.overloadSamples, 1);
+  }
+
+  // Simulcast forwards layers instead; without the SFU's measurement nothing
+  // is shed, and a shed camera comes back on the streams' own clean read.
+  {
+    assert.ok(run(repeat(10, { lossPct: 0, queueMs: 900 }), { simulcastEnabled: true }).history.every((shed) => shed.length === 0));
+    assert.ok(run(repeat(10, { lossPct: 30, source: "estimate" })).history.every((shed) => shed.length === 0));
+    const { state, backoff } = run(repeat(3, { lossPct: 0, queueMs: 900 }));
+    const back = run(repeat(5, { lossPct: 0, source: "estimate" }), { state, backoff, startAt: 9000 });
+    assert.deepEqual(back.history.at(-1), []);
+    const cleared = chooseIncomingCameraShed(state, { simulcastEnabled: true }, { cameras, backoff });
+    assert.deepEqual(cleared.shed, []);
+    assert.equal(cleared.changed, true);
+  }
+
+  // A camera that left or stopped sending leaves the shed list.
+  {
+    const { state } = run(repeat(3, { lossPct: 0, queueMs: 900 }));
+    const left = chooseIncomingCameraShed(state, { simulcastEnabled: false, ownLink: { source: "estimate", lossPct: 50 } },
+      { cameras: ["ann", "bob", "cat"] });
+    assert.deepEqual(left.shed, []);
+  }
+
+  // The server's queueing delay reaches the policy; an older server's
+  // message without it reads as no queue.
+  assert.equal(chooseOwnLink({ lossPct: 1, jitterMs: 4, queueMs: 320, at: 100 }, null, 200).queueMs, 320);
+  assert.equal(chooseOwnLink({ lossPct: 1, jitterMs: 4, at: 100 }, null, 200).queueMs, 0);
+
+  // Wiring: the shed cameras are left out of the subscription, labelled on
+  // their tiles, and the decision runs on the diagnostics tick.
+  assert.ok(appSource.includes("queueMs: Number.isFinite(queue) && queue >= 0 ? queue : 0"),
+    "downlink_quality's queue_delay_ms must reach serverDownlink");
+  assert.ok(/function sendVideoSubscriptions\(cameraParticipantIDs\) \{[\s\S]{0,400}incomingShedCameraIDs\.has\(id\)/.test(appSource),
+    "sendVideoSubscriptions must leave the shed cameras out");
+  assert.ok(appSource.includes('label = "Video paused: your connection"'), "a shed tile must say why it has no video");
+  assert.ok(appSource.includes("applyIncomingCameraShed(ownLink);"),
+    "the diagnostics tick must run the shedding decision");
+}
+
 console.log("Adaptation tests passed");

@@ -639,6 +639,7 @@
   "video paused": "video keskeytetty",
   "Video paused": "Video keskeytetty",
   "Video paused to protect audio": "Video keskeytetty äänen suojaamiseksi",
+  "Video paused: your connection": "Video keskeytetty: yhteytesi",
   "Video stalled": "Video pysähtynyt",
   "video_codecs entry is too long": "video_codecs-merkintä on liian pitkä",
   "video_codecs has too many entries": "video_codecs sisältää liian monta merkintää",

@@ -639,6 +639,7 @@
   "video paused": "video in pausa",
   "Video paused": "Video in pausa",
   "Video paused to protect audio": "Video in pausa per proteggere l'audio",
+  "Video paused: your connection": "Video in pausa: la tua connessione",
   "Video stalled": "Video bloccato",
   "video_codecs entry is too long": "una voce di video_codecs è troppo lunga",
   "video_codecs has too many entries": "video_codecs ha troppe voci",

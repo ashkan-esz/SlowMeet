@@ -639,6 +639,7 @@
   "video paused": "video på pause",
   "Video paused": "Video på pause",
   "Video paused to protect audio": "Video satt på pause for å beskytte lyden",
+  "Video paused: your connection": "Video satt på pause: tilkoblingen din",
   "Video stalled": "Video henger",
   "video_codecs entry is too long": "en oppføring i video_codecs er for lang",
   "video_codecs has too many entries": "video_codecs har for mange oppføringer",

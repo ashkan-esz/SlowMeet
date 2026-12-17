@@ -1152,7 +1152,8 @@ function chooseOwnLinkQuality(server, estimate, nowMs, { maxAgeMs = 3000 } = {})
     Number.isFinite(server.lossPct) && server.lossPct >= 0 &&
     Number.isFinite(server.jitterMs) && server.jitterMs >= 0;
   if (fresh) {
-    return { lossPct: server.lossPct, jitterMs: server.jitterMs, unmeasurable: false, source: "server" };
+    const queueMs = Number.isFinite(server.queueMs) && server.queueMs >= 0 ? server.queueMs : 0;
+    return { lossPct: server.lossPct, jitterMs: server.jitterMs, queueMs, at: server.at, unmeasurable: false, source: "server" };
   }
   return { ...estimate, unmeasurable: Boolean(estimate?.unmeasurable), source: "estimate" };
 }
@@ -1173,6 +1174,155 @@ function senderUplinkForStream(source, stream) {
     lossPct: audio ? source.audioLossPct : source.videoLossPct,
     jitterMs: audio && Number.isFinite(source.audioJitterMs) ? source.audioJitterMs : source.jitterMs
   };
+}
+
+// Downlink-overload protection without simulcast. With simulcast the SFU
+// forwards each remote camera on a layer the receiver picks
+// (chooseCameraLayer); without it every remote camera arrives at the rate
+// its publisher sends, and the ladder and the video pause only act on this
+// participant's own senders, so a phone with a thin download kept receiving
+// every camera at full rate. What it can lower is what it subscribes to:
+// remote cameras are shed, least important first, and added back one at a
+// time once the download has room again.
+//
+// The trigger is the SFU's own measurement of this download
+// (downlink_quality), never this browser's inbound streams, and loss alone
+// is not enough: a cellular link loses packets that NACK repairs without
+// being full, and shedding on that would black out video that plays. A full
+// download shows a queue that does not empty (queue_delay_ms, the SFU's
+// smallest transit of a window above the smallest of the last ten seconds).
+// Loss counts as overload only alongside a queue. Judging loss against the
+// rate instead (what arrived, grossed up by the loss, above what the link
+// once carried cleanly) shed a camera on a download that only lost 12 % at
+// random in the netns scenario: the resends that repair the loss arrive as
+// bytes too, so the grossed-up rate read 20 % over what was sent. A
+// policer that drops without queueing is left to the publishers' own
+// adaptation.
+const incomingShedQueueMs = 300;
+const incomingShedLossPct = 5;
+// A tail-drop queue that is full shows loss and a queue shallower than
+// incomingShedQueueMs.
+const incomingShedLossQueueMs = 150;
+const incomingShedSamples = 3;
+// A queue this short says the download has room: a camera may come back.
+const incomingCleanQueueMs = 100;
+// Without the SFU's measurement, the inbound streams' loss under this says
+// the same.
+const incomingCleanLossPct = 2;
+
+function createIncomingShedState() {
+  return { shed: [], overloadSamples: 0, goodSamples: 0, lastAt: null };
+}
+
+// orderCamerasForShed returns cameraIDs most important first: pinned tiles,
+// then the most recent speakers (lastSpokeAt: id -> ms), then the rest in
+// the order given. The last ones are shed first.
+function orderCamerasForShed(cameraIDs, { pinnedIDs = [], lastSpokeAt = null } = {}) {
+  const pinned = new Set(pinnedIDs);
+  const spoke = (id) => (lastSpokeAt && typeof lastSpokeAt.get === "function" ? lastSpokeAt.get(id) : undefined) || 0;
+  return cameraIDs
+    .map((id, index) => ({ id, index, pinned: pinned.has(id), spoke: spoke(id) }))
+    .sort((a, b) => (b.pinned - a.pinned) || (b.spoke - a.spoke) || (a.index - b.index))
+    .map(({ id }) => id);
+}
+
+// incomingOverload classifies one fresh downlink sample: overloaded, healthy
+// (room to add a camera back), or neither.
+function incomingOverload({ lossPct, queueMs }) {
+  const loss = Number.isFinite(lossPct) ? lossPct : 0;
+  const queue = Number.isFinite(queueMs) ? queueMs : 0;
+  const overloaded = queue > incomingShedQueueMs || (loss > incomingShedLossPct && queue > incomingShedLossQueueMs);
+  return { overloaded, healthy: queue <= incomingCleanQueueMs };
+}
+
+// chooseIncomingCameraShed is one diagnostics tick of the shedding, as a
+// decision. Pure apart from `backoff`, a createClimbBackoff() kept for this
+// alone (base 5 samples, doubling to 60 for an add-back that was shed again
+// within its window).
+//   state:  createIncomingShedState() or the previous result's state.
+//   sample: { simulcastEnabled, ownLink (chooseOwnLinkQuality's result) }
+//   cameras: the remote cameras subscribed or shed, most important first
+//            (orderCamerasForShed); only cameras that send video.
+//   pinnedIDs: tiles the viewer pinned, never shed while another can be.
+// Returns { state, shed, changed }: shed is the cameras not to subscribe.
+// A sample is the SFU's measurement once: the server re-sends it about once
+// a second, and a tick that sees the same one again counts nothing.
+function chooseIncomingCameraShed(state, sample, { cameras = [], pinnedIDs = [], backoff = null } = {}) {
+  const previous = state || createIncomingShedState();
+  const known = new Set(cameras);
+  const result = (next) => ({ state: next, shed: next.shed, changed: !sameIDs(previous.shed, next.shed) });
+  if (sample?.simulcastEnabled) {
+    backoff?.reset();
+    return result(createIncomingShedState());
+  }
+  const next = { ...previous, shed: previous.shed.filter((id) => known.has(id)) };
+  // A pinned camera that is shed changes places with the least important
+  // camera still received, when there is one that is not pinned.
+  const pinned = new Set(pinnedIDs);
+  for (const id of next.shed) {
+    if (!pinned.has(id)) continue;
+    const kept = cameras.filter((camera) => !next.shed.includes(camera) && !pinned.has(camera));
+    if (!kept.length) continue;
+    next.shed = next.shed.map((shedID) => (shedID === id ? kept[kept.length - 1] : shedID));
+  }
+
+  const ownLink = sample?.ownLink;
+  if (ownLink?.source !== "server") {
+    // Without the SFU's measurement (an older server, or so little arriving
+    // that a window holds too few packets: audio alone under DTX), nothing
+    // is shed; a camera is added back on the inbound streams' own clean
+    // read, so a silent room with every camera shed does not stay so.
+    if (next.shed.length && Number.isFinite(ownLink?.lossPct) && ownLink.lossPct < incomingCleanLossPct) {
+      backoff?.tick();
+      next.overloadSamples = 0;
+      next.goodSamples += 1;
+      if (next.goodSamples >= (backoff ? backoff.threshold() : incomingShedSamples)) {
+        next.shed = next.shed.slice(0, -1);
+        next.goodSamples = 0;
+        backoff?.noteClimb();
+      }
+    }
+    return result(next);
+  }
+  if (ownLink.at !== undefined && ownLink.at === previous.lastAt) return result(next);
+  next.lastAt = ownLink.at;
+  backoff?.tick();
+
+  const verdict = incomingOverload({ lossPct: ownLink.lossPct, queueMs: ownLink.queueMs });
+
+  if (verdict.overloaded) {
+    next.goodSamples = 0;
+    next.overloadSamples += 1;
+    if (next.overloadSamples >= incomingShedSamples) {
+      next.overloadSamples = 0;
+      const received = cameras.filter((id) => !next.shed.includes(id));
+      // Least important first; a pinned camera only once nothing else is left.
+      const unpinned = received.filter((id) => !pinned.has(id));
+      const victim = unpinned.length ? unpinned[unpinned.length - 1] : received[received.length - 1];
+      if (victim !== undefined) {
+        next.shed = [...next.shed, victim];
+        backoff?.noteStepDown(true);
+      }
+    }
+    return result(next);
+  }
+  next.overloadSamples = 0;
+  if (!verdict.healthy || !next.shed.length) {
+    next.goodSamples = 0;
+    return result(next);
+  }
+  next.goodSamples += 1;
+  if (next.goodSamples >= (backoff ? backoff.threshold() : climbBaseSamples)) {
+    // The last shed is the most important of those shed.
+    next.shed = next.shed.slice(0, -1);
+    next.goodSamples = 0;
+    backoff?.noteClimb();
+  }
+  return result(next);
+}
+
+function sameIDs(a, b) {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 function chooseParticipantLayout({
@@ -1377,6 +1527,10 @@ if (typeof module !== "undefined") {
     uploadLossShowsAFullLink,
     shouldPauseVideo,
     countCriticalSamples,
+    createIncomingShedState,
+    orderCamerasForShed,
+    incomingOverload,
+    chooseIncomingCameraShed,
     chooseParticipantLayout
   };
 }

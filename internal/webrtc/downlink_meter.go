@@ -78,10 +78,31 @@ type downlinkMeter struct {
 	// feedbacks counts the feedback packets accounted (duplicates skipped).
 	feedbacks uint64
 
+	// Queueing delay (see queueDelay): the window's smallest transit
+	// (arrival on the participant's clock minus the SFU's send time) and
+	// the smallest transit of each recent closed window, the baseline the
+	// window is measured against.
+	windowHasTransit bool
+	windowMinTransit int64
+	baseline         [downlinkBaselineWindows]downlinkBaselineWindow
+	baselineNext     int
+
 	// result and partial are the last complete window and the window in
-	// progress, packed by packDownlink; 0 when there is none.
-	result  atomic.Uint64
-	partial atomic.Uint64
+	// progress, packed by packDownlink; 0 when there is none. resultQueue
+	// and partialQueue are the same windows' queueing delay, packed by
+	// packDownlinkQueue.
+	result       atomic.Uint64
+	partial      atomic.Uint64
+	resultQueue  atomic.Uint64
+	partialQueue atomic.Uint64
+}
+
+// downlinkBaselineWindow is one closed window's smallest transit, kept for
+// the queueing delay's baseline.
+type downlinkBaselineWindow struct {
+	minTransit int64
+	at         time.Time
+	ok         bool
 }
 
 const (
@@ -104,6 +125,19 @@ const (
 	// downlinkMaxTransitStepUs ends the jitter chain on a jump no queue
 	// explains (a reference-time wrap, a gap of seconds): it restarts.
 	downlinkMaxTransitStepUs = 2_000_000
+	// downlinkBaselineSpan is how far back the queueing delay's baseline
+	// reaches: the smallest transit of the windows closed within it is the
+	// transit of an empty queue. Long enough to see the queue drain between
+	// bursts and to hold through a few seconds of overload, short enough
+	// that a route change to a longer path stops reading as queueing soon.
+	// Clock drift between the SFU and the browser is a few microseconds
+	// over it.
+	downlinkBaselineSpan    = 10 * time.Second
+	downlinkBaselineWindows = 12
+	// downlinkMaxQueueStepUs ends the baseline on a transit jump no queue
+	// explains: the participant's 24-bit reference time wrapped (every 12.4
+	// days), or its clock was set.
+	downlinkMaxQueueStepUs = 30_000_000
 )
 
 func newDownlinkMeter() *downlinkMeter {
@@ -345,6 +379,12 @@ func (m *downlinkMeter) noteReceivedLocked(sequence uint16, arrivalUs int64) {
 	m.windowReceived++
 
 	transitUs := arrivalUs - sentUs
+	if m.jitterStarted && absInt64(transitUs-m.lastTransitUs) > downlinkMaxQueueStepUs {
+		m.resetBaselineLocked()
+	}
+	if !m.windowHasTransit || transitUs < m.windowMinTransit {
+		m.windowHasTransit, m.windowMinTransit = true, transitUs
+	}
 	if m.jitterStarted {
 		difference := math.Abs(float64(transitUs - m.lastTransitUs))
 		if difference > downlinkMaxTransitStepUs {
@@ -361,7 +401,39 @@ func (m *downlinkMeter) noteReceivedLocked(sequence uint16, arrivalUs int64) {
 
 func (m *downlinkMeter) closeWindowLocked(now time.Time) {
 	m.result.Store(packDownlink(m.windowLost, m.windowReceived, m.windowJitterUs))
+	m.resultQueue.Store(m.packQueueLocked(now))
+	if m.windowHasTransit {
+		m.baseline[m.baselineNext] = downlinkBaselineWindow{minTransit: m.windowMinTransit, at: now, ok: true}
+		m.baselineNext = (m.baselineNext + 1) % downlinkBaselineWindows
+	}
 	m.startWindowLocked(now)
+}
+
+// packQueueLocked packs the open window's queueing delay: its smallest
+// transit above the smallest of it and the baseline windows closed within
+// downlinkBaselineSpan of now. The smallest transit, not a mean or the
+// largest, so that a burst the queue absorbs and drains within the window
+// (a keyframe, a few late packets on a radio link) is not counted: only a
+// queue that never emptied in the whole window is. 0 when the window
+// measured no transit.
+func (m *downlinkMeter) packQueueLocked(now time.Time) uint64 {
+	if !m.windowHasTransit {
+		return 0
+	}
+	floor := m.windowMinTransit
+	for _, window := range m.baseline {
+		if window.ok && now.Sub(window.at) < downlinkBaselineSpan && window.minTransit < floor {
+			floor = window.minTransit
+		}
+	}
+	return packDownlinkQueue(m.windowLost+m.windowReceived, m.windowMinTransit-floor)
+}
+
+// resetBaselineLocked forgets every transit measured so far, for a jump in
+// the participant's clock that no queue explains.
+func (m *downlinkMeter) resetBaselineLocked() {
+	m.baseline = [downlinkBaselineWindows]downlinkBaselineWindow{}
+	m.windowHasTransit = false
 }
 
 // dropWindowLocked opens a window at now and publishes nothing of the one
@@ -374,12 +446,15 @@ func (m *downlinkMeter) closeWindowLocked(now time.Time) {
 // with.
 func (m *downlinkMeter) dropWindowLocked(now time.Time) {
 	m.result.Store(0)
+	m.resultQueue.Store(0)
 	m.jitterStarted, m.jitterUs = false, 0
 	m.startWindowLocked(now)
 }
 
 func (m *downlinkMeter) startWindowLocked(now time.Time) {
 	m.partial.Store(0)
+	m.partialQueue.Store(0)
+	m.windowHasTransit = false
 	m.window++
 	m.windowStart, m.partialAt = now, now
 	m.windowLost, m.windowReceived = 0, 0
@@ -392,6 +467,29 @@ func (m *downlinkMeter) publishPartialLocked(now time.Time) {
 	}
 	m.partialAt = now
 	m.partial.Store(packDownlink(m.windowLost, m.windowReceived, m.windowJitterUs))
+	m.partialQueue.Store(m.packQueueLocked(now))
+}
+
+// packDownlinkQueue packs a window's queueing delay in milliseconds (32
+// bits) and packet count (31 bits) under a set top bit, so a stored window
+// is never 0.
+func packDownlinkQueue(packets int, queueUs int64) uint64 {
+	if packets <= 0 {
+		return 0
+	}
+	queueMs := uint64(min(max(queueUs+500, 0)/1000, 1<<32-1))
+	return 1<<63 | queueMs<<31 | uint64(min(packets, 1<<31-1))
+}
+
+func unpackDownlinkQueue(value uint64) (queueMs, packets int) {
+	return int(value >> 31 & (1<<32 - 1)), int(value & (1<<31 - 1))
+}
+
+func absInt64(value int64) int64 {
+	if value < 0 {
+		return -value
+	}
+	return value
 }
 
 // packDownlink packs a window's loss tenths (11 bits), jitter in
@@ -437,4 +535,33 @@ func (m *downlinkMeter) quality(now time.Time) (loss10, jitterMs, packets int, o
 		ok = true
 	}
 	return loss10, jitterMs, packets, ok
+}
+
+// queueDelay reports how long the participant's download holds the SFU's
+// packets in a queue, in milliseconds: the smallest transit of the window in
+// progress and of the last complete window, whichever is larger, above the
+// smallest transit of the last downlinkBaselineSpan. Transit is the
+// participant's arrival time from its transport-cc feedback minus the SFU's
+// send time; the two clocks' offset cancels in the difference. Unlike loss,
+// which a lossy radio link shows without being full and NACK repairs, a
+// queue that never empties for a whole window means more is sent than the
+// download carries. ok is false under the same conditions as quality.
+func (m *downlinkMeter) queueDelay(now time.Time) (queueMs int, ok bool) {
+	m.mu.Lock()
+	stale := m.lastFeedback.IsZero() || now.Sub(m.lastFeedback) >= downlinkStaleAfter
+	m.mu.Unlock()
+	if stale {
+		return 0, false
+	}
+	for _, value := range []uint64{m.resultQueue.Load(), m.partialQueue.Load()} {
+		if value == 0 {
+			continue
+		}
+		windowQueue, windowPackets := unpackDownlinkQueue(value)
+		if windowPackets < downlinkMinPackets {
+			continue
+		}
+		queueMs, ok = max(queueMs, windowQueue), true
+	}
+	return queueMs, ok
 }

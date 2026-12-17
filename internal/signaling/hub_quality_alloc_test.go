@@ -20,7 +20,7 @@ import (
 func TestRelayDownlinkQualityNoMeasurementAllocatesNothing(t *testing.T) {
 	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
 	defer h.Close()
-	h.downlinkQualityForTest = func(string) (int, int) { return -1, -1 }
+	h.downlinkQualityForTest = func(string) (int, int, int) { return -1, -1, -1 }
 	h.mu.Lock()
 	for i := 0; i < 4; i++ {
 		h.roomMembers[&client{participant: meeting.Participant{ID: fmt.Sprintf("p%d", i)}}] = struct{}{}
@@ -39,7 +39,7 @@ func TestRelayDownlinkQualityNoMeasurementAllocatesNothing(t *testing.T) {
 func TestRelayDownlinkQualityMeasuredAllocs(t *testing.T) {
 	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
 	defer h.Close()
-	h.downlinkQualityForTest = func(string) (int, int) { return 30, 20 }
+	h.downlinkQualityForTest = func(string) (int, int, int) { return 30, 20, 0 }
 	c := &client{
 		conn:        &websocket.Conn{},
 		outbound:    make(chan outFrame, 4),
@@ -107,7 +107,7 @@ func TestApplyMediaStateFanOutAllocatesNothing(t *testing.T) {
 func TestRelayDownlinkQualityNotDueAllocatesNothing(t *testing.T) {
 	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
 	defer h.Close()
-	h.downlinkQualityForTest = func(string) (int, int) { return 30, 20 }
+	h.downlinkQualityForTest = func(string) (int, int, int) { return 30, 20, 0 }
 	c := &client{
 		conn:        &websocket.Conn{},
 		outbound:    make(chan outFrame, 4),
@@ -144,7 +144,7 @@ func TestRefreshSourceQualityTickAllocatesNothing(t *testing.T) {
 	defer h.Close()
 	h.refreshSourceQualityFn = func() {}
 	h.forwardQualityForTest = func(string) (int, int, int, int) { return 0, 0, 0, 0 }
-	h.downlinkQualityForTest = func(string) (int, int) { return -1, -1 }
+	h.downlinkQualityForTest = func(string) (int, int, int) { return -1, -1, -1 }
 	h.mu.Lock()
 	h.sourceQuality["p0"] = &sourceQualityState{}
 	h.mu.Unlock()
@@ -216,7 +216,7 @@ func TestRefreshSourceQualityConcurrentTicksAreRaceFree(t *testing.T) {
 func TestRelayDownlinkQualityParticipantWriteRaceFree(t *testing.T) {
 	h := NewHub(meeting.New(4), config.NewStore(config.Config{}), slog.Default())
 	defer h.Close()
-	h.downlinkQualityForTest = func(string) (int, int) { return 30, 20 }
+	h.downlinkQualityForTest = func(string) (int, int, int) { return 30, 20, 0 }
 	c := &client{
 		conn:        &websocket.Conn{},
 		outbound:    make(chan outFrame, 1024),

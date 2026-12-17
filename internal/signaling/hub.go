@@ -185,12 +185,14 @@ type client struct {
 	// so forcing keyframes for it would only cost bitrate. Guarded by
 	// negotiationMu.
 	restartKeyFrameWanted bool
-	// downlinkSentAt, downlinkSentLoss10 and downlinkSentJitterMs are the
-	// last downlink_quality sent to this connection (guarded by Hub.mu). They
-	// live on the connection, so a resumed participant starts fresh.
+	// downlinkSentAt, downlinkSentLoss10, downlinkSentJitterMs and
+	// downlinkSentQueueMs are the last downlink_quality sent to this
+	// connection (guarded by Hub.mu). They live on the connection, so a
+	// resumed participant starts fresh.
 	downlinkSentAt       time.Time
 	downlinkSentLoss10   int
 	downlinkSentJitterMs int
+	downlinkSentQueueMs  int
 	// opusDTX marks the SDP sent to this client so its browser sends
 	// discontinuous Opus; set once at join, before any description is sent.
 	opusDTX bool
@@ -323,7 +325,7 @@ type Hub struct {
 	forwardQualityForTest func(participantID string) (audioLoss10, videoLoss10, audioJitterMs, videoJitterMs int)
 	// downlinkQualityForTest replaces the router's downlink measurement in
 	// tests.
-	downlinkQualityForTest func(participantID string) (loss10, jitterMs int)
+	downlinkQualityForTest func(participantID string) (loss10, jitterMs, queueMs int)
 	// setVideoSubscriptionsForTest replaces the router call for a
 	// subscription update, so tests can see which update was applied.
 	setVideoSubscriptionsForTest func(receiverID string, cameraParticipantIDs []string, cameraLayer string, cameraLayers map[string]string)
@@ -1033,6 +1035,9 @@ const (
 	sourceQualityMinInterval  = time.Second
 	sourceQualityLossStep     = 10
 	sourceQualityJitterStepMs = 10
+	// downlinkQueueStepMs is the rise in a receiver's queueing delay that
+	// goes out at once instead of with the next once-a-second refresh.
+	downlinkQueueStepMs = 50
 	// sourceQualityRefreshInterval is how often the hub re-reads the SFU's
 	// own measurements between the senders' reports.
 	sourceQualityRefreshInterval = 250 * time.Millisecond
@@ -1246,13 +1251,13 @@ func (h *Hub) refreshSourceQuality() {
 }
 
 // measuredDownlink is the SFU's measurement of participantID's download
-// (media.Router.DownlinkQuality), or -1 for both without one.
-func (h *Hub) measuredDownlink(participantID string) (loss10, jitterMs int) {
+// (media.Router.DownlinkQuality), or -1 for all three without one.
+func (h *Hub) measuredDownlink(participantID string) (loss10, jitterMs, queueMs int) {
 	if h.downlinkQualityForTest != nil {
 		return h.downlinkQualityForTest(participantID)
 	}
 	if h.router == nil {
-		return -1, -1
+		return -1, -1, -1
 	}
 	return h.router.DownlinkQuality(participantID)
 }
@@ -1287,14 +1292,14 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 	}
 	h.mu.RUnlock()
 	type reading struct {
-		c                *client
-		loss10, jitterMs int
+		c                         *client
+		loss10, jitterMs, queueMs int
 	}
 	var readBuf [16]reading
 	readings := readBuf[:0]
 	for _, m := range members {
-		if loss10, jitterMs := h.measuredDownlink(m.id); loss10 >= 0 && jitterMs >= 0 {
-			readings = append(readings, reading{m.c, loss10, jitterMs})
+		if loss10, jitterMs, queueMs := h.measuredDownlink(m.id); loss10 >= 0 && jitterMs >= 0 {
+			readings = append(readings, reading{m.c, loss10, jitterMs, max(queueMs, 0)})
 		}
 	}
 	h.mu.Lock()
@@ -1309,18 +1314,20 @@ func (h *Hub) relayDownlinkQuality(now time.Time) {
 			continue
 		}
 		worse := read.loss10-c.downlinkSentLoss10 >= sourceQualityLossStep ||
-			read.jitterMs-c.downlinkSentJitterMs >= sourceQualityJitterStepMs
+			read.jitterMs-c.downlinkSentJitterMs >= sourceQualityJitterStepMs ||
+			read.queueMs-c.downlinkSentQueueMs >= downlinkQueueStepMs
 		if !c.downlinkSentAt.IsZero() && !worse && now.Sub(c.downlinkSentAt) < sourceQualityMinInterval {
 			continue
 		}
 		c.downlinkSentAt, c.downlinkSentLoss10, c.downlinkSentJitterMs = now, read.loss10, read.jitterMs
+		c.downlinkSentQueueMs = read.queueMs
 		// Encoded directly, byte-for-byte as json.Marshal would encode the
 		// Message (see appendDownlinkQuality); no Message is built or escapes.
 		if buf == nil {
 			buf = make([]byte, 0, 128*len(readings))
 		}
 		start := len(buf)
-		buf = appendDownlinkQuality(buf, c.participant.ID, read.loss10, read.jitterMs)
+		buf = appendDownlinkQuality(buf, c.participant.ID, read.loss10, read.jitterMs, read.queueMs)
 		frame := buf[start:len(buf):len(buf)]
 		_ = c.writeRaw(frame)
 	}

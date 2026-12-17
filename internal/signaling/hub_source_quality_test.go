@@ -542,7 +542,7 @@ func TestRefreshTickRelaysReachHealthyReceiversBehindStalledOne(t *testing.T) {
 	t.Parallel()
 	measure := [4]int{0, 80, 2, 2} // audio loss, video loss, audio jitter, video jitter
 	h, _, healthy := newKeepaliveHub(t, &measure)
-	h.downlinkQualityForTest = func(string) (int, int) { return 30, 20 }
+	h.downlinkQualityForTest = func(string) (int, int, int) { return 30, 20, 0 }
 	h.refreshSourceQualityFn = func() {} // no refresh timer: the test drives the tick
 	stalled := newSocketBackedClient(t, "p2")
 	h.mu.Lock()

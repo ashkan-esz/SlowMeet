@@ -419,6 +419,17 @@ let revealedScreenShareOwner;
 let revealedPinnedKey = "";
 let focusedParticipantID;
 let pinnedParticipantIDs = [];
+// Remote cameras this participant stopped receiving because its own download
+// is overloaded (chooseIncomingCameraShed in adaptation-policy.js): left out
+// of the subscription, their tiles say why. Only without simulcast.
+let incomingShedCameraIDs = new Set();
+let incomingShedState = typeof createIncomingShedState === "function" ? createIncomingShedState() : null;
+// Its own back-off: an add-back that overloads the download again waits
+// twice as long next time (5 to 60 samples), apart from the ladder's.
+const incomingShedBackoff = typeof createClimbBackoff === "function" ? createClimbBackoff() : null;
+// When each remote participant last started speaking, so the most recent
+// speaker's camera is shed last. Written on speaking changes only.
+const lastSpokeAt = new Map();
 // Participants whose pin was dropped by participant_left while their tile still
 // waits out the removal timer. A rejoin inside that window restores the pin;
 // any user pin or unpin meanwhile clears the entry (see setPinnedParticipant).
@@ -1002,6 +1013,7 @@ function participantCameraLabel(element) {
   if (cameraState === "on" && !element.item.classList.contains("is-local") && !receiveVideoEnabled) {
     return "incoming video off";
   }
+  if (cameraState === "on" && incomingShedCameraIDs.has(element.item.dataset.participantId)) return "video paused";
   if (cameraState === "paused") return "video paused";
   return cameraState;
 }
@@ -1016,6 +1028,8 @@ function updateParticipantTileState(element) {
   else if (cameraState === "paused") label = "Video paused to protect audio";
   else if (cameraState === "on" && !element.item.classList.contains("is-local") && !receiveVideoEnabled) {
     label = "Incoming video off for you";
+  } else if (cameraState === "on" && incomingShedCameraIDs.has(element.item.dataset.participantId)) {
+    label = "Video paused: your connection";
   } else if (cameraState === "off" && element.item.dataset.participantId !== screenShareOwner) {
     label = "Camera off";
   } else if (cameraState === "unknown") {
@@ -1276,10 +1290,12 @@ function updateParticipantVideoVisibility(element) {
   if (!element?.item) return;
   const videoOn = element.item.dataset.camera === "on";
   const isLocal = element.item.classList.contains("is-local");
-  const hasCameraTrack = videoOn && (isLocal || receiveVideoEnabled) &&
+  // A camera shed for this participant's own download is not received.
+  const receiving = isLocal || (receiveVideoEnabled && !incomingShedCameraIDs.has(element.item.dataset.participantId));
+  const hasCameraTrack = videoOn && receiving &&
     Boolean(element.cameraVideo?.srcObject?.getVideoTracks?.()
       .some((track) => track.readyState !== "ended"));
-  const visible = videoOn && hasCameraTrack && (isLocal || receiveVideoEnabled);
+  const visible = videoOn && hasCameraTrack && receiving;
   // A stalled remote camera keeps playing (pausing it could stop decoding, and
   // the stall would never clear). It is only hidden visually via CSS, with the
   // avatar shown over it, so the avatar's hidden state ignores the video.
@@ -5656,6 +5672,44 @@ function cameraLayerForParticipant(participantID) {
   return clampCameraLayer(cameraSenderLayers[participantID] ?? cameraLayer, receiveQualityCap);
 }
 
+// applyIncomingCameraShed runs one diagnostics tick of the downlink-overload
+// shedding (chooseIncomingCameraShed) and, only when the shed set changes,
+// re-sends the subscription and relabels the tiles it touches.
+function applyIncomingCameraShed(ownLink) {
+  if (!incomingShedState || typeof chooseIncomingCameraShed !== "function") return;
+  const cameras = subscribedRemoteCameraIDs().filter((id) => participantElements.get(id)?.item.dataset.camera === "on");
+  const decision = chooseIncomingCameraShed(incomingShedState, {
+    simulcastEnabled,
+    ownLink
+  }, {
+    cameras: orderCamerasForShed(cameras, { pinnedIDs: pinnedParticipantIDs, lastSpokeAt }),
+    pinnedIDs: pinnedParticipantIDs,
+    backoff: incomingShedBackoff
+  });
+  incomingShedState = decision.state;
+  if (!decision.changed) return;
+  setIncomingShedCameras(decision.shed);
+}
+
+function setIncomingShedCameras(shedIDs) {
+  const previous = incomingShedCameraIDs;
+  incomingShedCameraIDs = new Set(shedIDs);
+  for (const id of new Set([...previous, ...incomingShedCameraIDs])) {
+    if (previous.has(id) === incomingShedCameraIDs.has(id)) continue;
+    const element = participantElements.get(id);
+    if (element) updateParticipantVideoVisibility(element);
+  }
+  renderPeopleList();
+  sendVideoSubscriptions(receiveVideoEnabled ? subscribedRemoteCameraIDs() : []);
+}
+
+// resetIncomingCameraShed starts a new connection receiving every camera.
+function resetIncomingCameraShed() {
+  incomingShedState = typeof createIncomingShedState === "function" ? createIncomingShedState() : null;
+  incomingShedBackoff?.reset();
+  incomingShedCameraIDs = new Set();
+}
+
 function sameCameraLayers(a, b) {
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((id) => a[id] === b[id]);
@@ -5897,8 +5951,10 @@ function applySpeakerState(participantID, speaking) {
   if (!element) return;
   element.item.classList.toggle("is-speaking", speaking);
   element.item.dataset.speaking = String(speaking);
-  if (speaking) activeSpeakers.add(participantID);
-  else activeSpeakers.delete(participantID);
+  if (speaking) {
+    activeSpeakers.add(participantID);
+    lastSpokeAt.set(participantID, Date.now());
+  } else activeSpeakers.delete(participantID);
 }
 
 // refreshPrimarySpeaker recomputes the primary speaker from the active set and
@@ -6894,8 +6950,11 @@ function connectSocket(name, password) {
     if (message.type === "downlink_quality") {
       const tenths = Number(message.packet_loss10 ?? 0);
       const jitter = Number(message.jitter_ms ?? 0);
+      // How long the download holds the SFU's packets in a queue that does
+      // not empty; an older server sends none, which reads as no queue.
+      const queue = Number(message.queue_delay_ms ?? 0);
       serverDownlink = Number.isFinite(tenths) && tenths >= 0 && Number.isFinite(jitter) && jitter >= 0
-        ? { lossPct: tenths / 10, jitterMs: jitter, at: Date.now() }
+        ? { lossPct: tenths / 10, jitterMs: jitter, queueMs: Number.isFinite(queue) && queue >= 0 ? queue : 0, at: Date.now() }
         : null;
     }
     if (message.type === "participant_left" && message.participant?.id) {
@@ -6951,6 +7010,7 @@ function connectSocket(name, password) {
         // The uplink loss the SFU reported for the old session must not discount
         // a peer that rejoins under the same ID (c).
         remoteSourceQuality.delete(leftParticipant.id);
+        lastSpokeAt.delete(leftParticipant.id);
         remotePublishStats.delete(leftParticipant.id);
         // The per-sender camera cap of the old session must not carry over to
         // a quick rejoin under the same ID.
@@ -9215,6 +9275,7 @@ async function runDiagnosticsUpdate() {
     cameraLayerGoodSamples = layerDecision.goodSamples;
     setCameraLayer(layerDecision.layer);
   }
+  applyIncomingCameraShed(ownLink);
   if (shouldPauseVideo(isAdaptiveProfile(), adaptationLevel, criticalSamples)) {
     lastPauseCriticalSamples = criticalSamples;
     criticalSamples = 0;
@@ -9252,7 +9313,8 @@ async function runDiagnosticsUpdate() {
         ({ participantID, kind, lossPct, jitterMs, receivedDelta })),
       senderReports: Object.fromEntries(remoteSourceQuality),
       serverDownlink,
-      ownLinkSource: ownLink.source
+      ownLinkSource: ownLink.source,
+      incomingShedCameraIDs: [...incomingShedCameraIDs]
     };
     window.__slowMeetTest.adaptationState = {
       selectedProfile: profile.value,
@@ -10283,7 +10345,9 @@ let lastVideoSubscriptionPayload;
 let lastVideoSubscriptionSentAt = 0;
 function sendVideoSubscriptions(cameraParticipantIDs) {
   if (socket?.readyState !== WebSocket.OPEN || !localParticipantID) return;
-  const participantIDs = [...new Set(cameraParticipantIDs)].sort();
+  // Cameras shed for this download stay out of every subscription update,
+  // pagination's included.
+  const participantIDs = [...new Set(cameraParticipantIDs)].filter((id) => !incomingShedCameraIDs.has(id)).sort();
   const message = {
     version: 1,
     type: "set_video_subscriptions",
@@ -11100,6 +11164,7 @@ leave.addEventListener("click", () => {
   poorSamples = 0;
   goodSamples = 0;
   climbBackoff.reset();
+  resetIncomingCameraShed();
   cameraLayer = "medium";
   cameraLayerPoorSamples = 0;
   cameraLayerGoodSamples = 0;

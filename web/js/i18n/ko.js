@@ -639,6 +639,7 @@
   "video paused": "비디오 일시 중지됨",
   "Video paused": "비디오 일시 중지됨",
   "Video paused to protect audio": "오디오 보호를 위해 비디오 일시 중지됨",
+  "Video paused: your connection": "비디오 일시 중지됨: 내 연결",
   "Video stalled": "비디오 멈춤",
   "video_codecs entry is too long": "video_codecs 항목이 너무 깁니다",
   "video_codecs has too many entries": "video_codecs 항목이 너무 많습니다",

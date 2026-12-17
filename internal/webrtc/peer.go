@@ -735,6 +735,17 @@ func (p *Peer) AudioLossHint() uint8 {
 	return uint8(p.audioLoss.fraction.Load())
 }
 
+// DownlinkQueueDelay reports how long the participant's download holds what
+// this peer sends it in a queue that does not empty, in milliseconds, from
+// the participant's transport-cc feedback (downlinkMeter.queueDelay). ok is
+// false without a recent measurement.
+func (p *Peer) DownlinkQueueDelay() (queueMs int, ok bool) {
+	if p == nil || p.downlink == nil {
+		return 0, false
+	}
+	return p.downlink.queueDelay(time.Now())
+}
+
 // ResendArrived tells the peer that a packet of one of the participant's
 // streams came as a resend, so it is not asked for again. A resend comes on
 // the retransmission stream, which the request generator does not read.
