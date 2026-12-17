@@ -72,6 +72,11 @@ func (l *resendLimiter) BindLocalStream(info *interceptor.StreamInfo, writer int
 		}
 		if !stream.spend() {
 			l.refused.Add(1)
+			// The responder's resends say so, to let the packet be asked
+			// for again at once (nack_responder.go).
+			if refused, ok := attributes[resendRefusalKey{}].(*bool); ok {
+				*refused = true
+			}
 			return 0, nil
 		}
 		return writer.Write(header, payload, attributes)

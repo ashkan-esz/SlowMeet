@@ -349,6 +349,17 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 			buf = appendMetricInteger(buf, entry.count)
 			buf = append(buf, '\n')
 		}
+		resends := hub.NackResends()
+		for _, entry := range []struct {
+			result string
+			count  uint64
+		}{{"sent", resends.Sent}, {"suppressed", resends.Suppressed}, {"refused", resends.Refused}} {
+			buf = append(buf, `slowmeet_nack_resends_total{result=`...)
+			buf = strconv.AppendQuote(buf, entry.result)
+			buf = append(buf, `} `...)
+			buf = appendMetricInteger(buf, entry.count)
+			buf = append(buf, '\n')
+		}
 		buf = appendMetric(buf, "slowmeet_network_sample_available", boolMetric(snapshot.HasNetworkSample))
 		if snapshot.HasNetworkSample {
 			buf = appendMetric(buf, "slowmeet_last_network_sample_timestamp_seconds", snapshot.LastNetworkSample)

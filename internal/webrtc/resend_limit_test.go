@@ -336,6 +336,9 @@ func TestResendFloodWithoutTheLimiter(t *testing.T) {
 	info := &interceptor.StreamInfo{
 		SSRC: ssrc, SSRCRetransmission: rtxSSRC, PayloadTypeRetransmission: 97,
 		RTCPFeedback: []interceptor.RTCPFeedback{plainNack},
+		// The flood as it was before repeats were skipped, to show what the
+		// limiter alone is there for.
+		Attributes: interceptor.Attributes{nackResendGapKey{}: time.Duration(0)},
 	}
 	write := responder.BindLocalStream(info, interceptor.RTPWriterFunc(
 		func(header *rtp.Header, _ []byte, _ interceptor.Attributes) (int, error) {

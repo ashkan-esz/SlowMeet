@@ -432,6 +432,14 @@ SRTCP session closes before its first read, every read until the sender stops
 fails with an error that is not a closure, so a burst there with no other
 symptom is not a bad batch from the subscriber.
 
+`slowmeet_nack_resends_total{result=...}` counts the video packets
+subscribers asked for with a NACK that the SFU still held. `sent` were
+resent. `suppressed` were not, because the same packet had been resent less
+than the subscriber's round trip (from its receiver reports) plus 5 ms
+earlier: that request was sent before the earlier resend could have arrived.
+`refused` were dropped by the per-stream resend budget that bounds what a
+subscriber can draw with NACKs.
+
 `slowmeet_audio_read_errors_total` and `slowmeet_video_read_errors_total`
 count publisher packets the SFU read but could not use, such as one that does
 not parse. The packet is skipped and the publication goes on; before, one such

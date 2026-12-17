@@ -13,6 +13,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/interceptor"
@@ -61,7 +62,39 @@ const (
 	// rtxPrefixLength is the original sequence number an RTX packet carries
 	// ahead of the payload (RFC 4588).
 	rtxPrefixLength = 2
+	// nackResendGap is added to the stream's round trip to give how long a
+	// packet that was resent is not resent again, as pion/interceptor
+	// v0.1.53's responder does (responder_interceptor.go resendPackets) after
+	// libwebrtc's RtpPacketHistory: a request that arrives sooner than the
+	// earlier resend could have reached the receiver and been reported is
+	// one the receiver sent before that resend arrived, so a second copy
+	// would only add to a link that is already losing packets.
+	nackResendGap = 5 * time.Millisecond
+	// nackRTTWeight is the weight of a new round-trip sample in the stream's
+	// smoothed round trip, 1/8 as in TCP's (RFC 6298).
+	nackRTTWeight = 8
 )
+
+// NackResendCounts are, over the whole process, the packets the NACK
+// responders were asked for and still held: sent, skipped because the same
+// packet was resent less than a round trip earlier, or refused by the resend
+// limiter (resend_limit.go).
+type NackResendCounts struct {
+	Sent, Suppressed, Refused uint64
+}
+
+var nackResendTotals struct {
+	sent, suppressed, refused atomic.Uint64
+}
+
+// NackResendTotals returns the process's NackResendCounts.
+func NackResendTotals() NackResendCounts {
+	return NackResendCounts{
+		Sent:       nackResendTotals.sent.Load(),
+		Suppressed: nackResendTotals.suppressed.Load(),
+		Refused:    nackResendTotals.refused.Load(),
+	}
+}
 
 // nackBufferSizes are the capacities a stored packet's buffer is taken from,
 // each a Go allocation size class so none rounds up further. A packet is the
@@ -171,7 +204,18 @@ type nackResponderStream struct {
 	// this only keeps the responder's own output a valid stream.
 	rtxSequence uint16
 	ring        nackRing
+	// rtt is the smoothed round trip to the receiver, from its reports on
+	// this stream; zero until the first one.
+	rtt time.Duration
+	// resendGap is nackResendGap unless the stream's info gives another
+	// (nackResendGapKey).
+	resendGap time.Duration
 }
+
+// nackResendGapKey is a stream info attribute that replaces nackResendGap for
+// the stream. Only tests set it: zero, with no receiver reports, resends every
+// request again, for tests about what repeated resends carry.
+type nackResendGapKey struct{}
 
 // BindRTCPReader answers every NACK that comes in, each in a goroutine of its
 // own, as the library does.
@@ -188,13 +232,60 @@ func (n *nackResponder) BindRTCPReader(reader interceptor.RTCPReader) intercepto
 		if err != nil {
 			return 0, nil, err
 		}
+		now := time.Now()
 		for _, packet := range pkts {
-			if nack, ok := packet.(*rtcp.TransportLayerNack); ok {
-				go n.resendPackets(nack)
+			switch packet := packet.(type) {
+			case *rtcp.TransportLayerNack:
+				go n.resendPackets(packet)
+			case *rtcp.ReceiverReport:
+				n.updateRTT(packet.Reports, now)
+			case *rtcp.SenderReport:
+				n.updateRTT(packet.Reports, now)
 			}
 		}
 		return i, attr, err
 	})
+}
+
+// updateRTT takes a round-trip sample from each report block about a stream
+// that answers NACKs: the time since the sender report it names, less the
+// delay the receiver says it held that report (RFC 3550 6.4.1). The sender
+// reports are pion's report interceptor's, stamped with the wall clock.
+func (n *nackResponder) updateRTT(reports []rtcp.ReceptionReport, now time.Time) {
+	nowNTP := ntpCompact(now)
+	for _, report := range reports {
+		if report.LastSenderReport == 0 {
+			continue
+		}
+		sample := nowNTP - report.LastSenderReport - report.Delay
+		if sample >= 1<<31 {
+			// The report names a sender report from the future.
+			continue
+		}
+		n.mu.Lock()
+		stream, ok := n.streams[report.SSRC]
+		n.mu.Unlock()
+		if !ok {
+			continue
+		}
+		rtt := time.Duration(sample) * time.Second / (1 << 16)
+		stream.mu.Lock()
+		if stream.rtt == 0 {
+			stream.rtt = rtt
+		} else {
+			stream.rtt += (rtt - stream.rtt) / nackRTTWeight
+		}
+		stream.mu.Unlock()
+	}
+}
+
+// ntpCompact is t in the middle 32 bits of an NTP timestamp, the form report
+// blocks carry: seconds since 1900 in the high 16 bits, the fraction in the
+// low 16.
+func ntpCompact(t time.Time) uint32 {
+	seconds := uint64(t.Unix()) + 2208988800
+	fraction := uint64(t.Nanosecond()) << 32 / uint64(time.Second)
+	return uint32(seconds<<16) | uint32(fraction>>16)
 }
 
 // BindLocalStream keeps the packets of a stream that negotiated NACK.
@@ -208,6 +299,10 @@ func (n *nackResponder) BindLocalStream(info *interceptor.StreamInfo, writer int
 		rtxSSRC:        info.SSRCRetransmission,
 		rtxPayloadType: info.PayloadTypeRetransmission,
 		rtxSequence:    uint16(rand.Uint32()),
+		resendGap:      nackResendGap,
+	}
+	if gap, ok := info.Attributes[nackResendGapKey{}].(time.Duration); ok {
+		stream.resendGap = gap
 	}
 	n.mu.Lock()
 	n.streams[info.SSRC] = stream
@@ -362,8 +457,9 @@ func (s *nackResponderStream) store(header *rtp.Header, payload []byte, now, ret
 }
 
 // resendPackets writes every packet a NACK names that the stream still holds,
-// in the order it names them, as the library does. The ring's lock is held
-// only to copy a packet out, never across the write.
+// in the order it names them, as the library does, except one resent less
+// than a round trip and nackResendGap earlier. The ring's lock is held only to
+// copy a packet out, never across the write.
 func (n *nackResponder) resendPackets(nack *rtcp.TransportLayerNack) {
 	n.mu.Lock()
 	stream, ok := n.streams[nack.MediaSSRC]
@@ -375,12 +471,24 @@ func (n *nackResponder) resendPackets(nack *rtcp.TransportLayerNack) {
 	defer nackResends.Put(resend)
 	for i := range nack.Nacks {
 		nack.Nacks[i].Range(func(seq uint16) bool {
-			header, payload, ok := stream.load(seq, n.now(), resend)
-			if !ok {
+			header, payload, status := stream.load(seq, n.now(), resend)
+			switch status {
+			case nackMissing:
+				return true
+			case nackSuppressed:
+				nackResendTotals.suppressed.Add(1)
 				return true
 			}
-			if _, err := stream.writer.Write(header, payload, interceptor.Attributes{}); err != nil {
+			resend.refused = false
+			if _, err := stream.writer.Write(header, payload, resend.attributes); err != nil {
 				n.log.Warnf("failed resending nacked packet: %+v", err)
+			}
+			if resend.refused {
+				// The limiter dropped it, so the receiver can ask again at once.
+				stream.unmarkResend(seq, resend.stamp, resend.previousStamp)
+				nackResendTotals.refused.Add(1)
+			} else {
+				nackResendTotals.sent.Add(1)
 			}
 			return true
 		})
@@ -398,24 +506,86 @@ type nackResend struct {
 	extensions [pooledExtensions]rtp.Extension
 	csrc       [15]uint32
 	wire       []byte
+	// attributes go with the write and carry refused, which the resend
+	// limiter sets when it drops the resend (resendRefusalKey).
+	attributes interceptor.Attributes
+	refused    bool
+	// stamp and previousStamp are the mark load put on the packet and the
+	// one it replaced, to give back if the limiter refuses the resend.
+	stamp, previousStamp uint32
 }
 
+// resendRefusalKey is the attribute under which a resend carries a *bool the
+// resend limiter sets when it drops the resend.
+type resendRefusalKey struct{}
+
 var nackResends = sync.Pool{New: func() any {
-	return &nackResend{wire: make([]byte, 0, nackBufferSizes[len(nackBufferSizes)-1])}
+	resend := &nackResend{wire: make([]byte, 0, nackBufferSizes[len(nackBufferSizes)-1])}
+	resend.attributes = interceptor.Attributes{resendRefusalKey{}: &resend.refused}
+	return resend
 }}
+
+// nackLoad is what load found for a requested sequence number.
+type nackLoad int
+
+const (
+	// nackMissing: the stream no longer holds the packet.
+	nackMissing nackLoad = iota
+	// nackSuppressed: the packet was resent less than a round trip and
+	// nackResendGap ago.
+	nackSuppressed
+	// nackLoaded: the packet is copied out and marked as resent now.
+	nackLoaded
+)
+
+// resendStamp is now on the responder's clock in whole milliseconds, never
+// zero, which a slot's resentAt keeps for a packet never resent. It wraps
+// after 49 days; the comparison is by difference, so only a packet held
+// across the wrap, past the retention window, could be read wrong.
+func resendStamp(now time.Duration) uint32 {
+	stamp := uint32(now / time.Millisecond)
+	if stamp == 0 {
+		stamp = 1
+	}
+	return stamp
+}
+
+// unmarkResend gives back the mark load put on a packet the limiter then
+// refused, if the slot still holds that packet and that mark.
+func (s *nackResponderStream) unmarkResend(seq uint16, stamp, previous uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ring.slots == nil {
+		return
+	}
+	slot := &s.ring.slots[seq%nackResponderSize]
+	if slot.buf != nil && slot.seq == seq && slot.resentAt == stamp {
+		slot.resentAt = previous
+	}
+}
 
 // load copies the packet with sequence number seq into resend and returns its
 // header and payload in the form the library resent it: the original header,
 // or on the RTX stream the header with the RTX SSRC, payload type and a
 // sequence number of its own and without padding, and the RTX prefix ahead of
 // the payload.
-func (s *nackResponderStream) load(seq uint16, now time.Duration, resend *nackResend) (*rtp.Header, []byte, bool) {
+func (s *nackResponderStream) load(seq uint16, now time.Duration, resend *nackResend) (*rtp.Header, []byte, nackLoad) {
 	s.mu.Lock()
 	entry, ok := s.ring.get(seq, now)
 	if !ok {
 		s.mu.Unlock()
-		return nil, nil, false
+		return nil, nil, nackMissing
 	}
+	// A resend is marked when it is copied out, so a request handled at the
+	// same time on another goroutine sees it too.
+	stamp := resendStamp(now)
+	gap := uint32((s.rtt + s.resendGap + time.Millisecond - 1) / time.Millisecond)
+	if entry.resentAt != 0 && stamp-entry.resentAt < gap {
+		s.mu.Unlock()
+		return nil, nil, nackSuppressed
+	}
+	s.ring.slots[seq%nackResponderSize].resentAt = stamp
+	resend.stamp, resend.previousStamp = stamp, entry.resentAt
 	resend.wire = append(resend.wire[:0], (*entry.buf)[:entry.size]...)
 	var rtxSequence uint16
 	if s.rtx {
@@ -428,7 +598,7 @@ func (s *nackResponderStream) load(seq uint16, now time.Duration, resend *nackRe
 	*header = rtp.Header{CSRC: resend.csrc[:0], Extensions: resend.extensions[:0]}
 	if _, err := header.Unmarshal(resend.wire[:entry.headerLength]); err != nil {
 		// It was marshalled by store, so this does not happen.
-		return nil, nil, false
+		return nil, nil, nackMissing
 	}
 	// Neither is in the header's bytes: the profile is only when the
 	// extension bit is set, and the padding length is the packet's last byte.
@@ -443,7 +613,7 @@ func (s *nackResponderStream) load(seq uint16, now time.Duration, resend *nackRe
 			header.PaddingSize = 0
 		}
 	}
-	return header, resend.wire[entry.headerLength:entry.size], true
+	return header, resend.wire[entry.headerLength:entry.size], nackLoaded
 }
 
 // nackSlot is one packet in a ring: its marshalled header, the RTX prefix if
@@ -458,6 +628,9 @@ type nackSlot struct {
 	size             uint16
 	extensionProfile uint16
 	paddingSize      uint8
+	// resentAt is resendStamp of the packet's last resend, zero if it was
+	// never resent. It fits the slot's padding, so a ring stays 32 KB.
+	resentAt uint32
 }
 
 // nackRing is the library's RTPBuffer with the size fixed at

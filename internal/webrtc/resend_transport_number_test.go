@@ -79,6 +79,9 @@ func (c *resendChain) bind(ssrc, rtxSSRC uint32) interceptor.RTPWriter {
 		SSRC: ssrc, ClockRate: 90000, MimeType: pion.MimeTypeVP8, PayloadType: 96,
 		RTPHeaderExtensions: []interceptor.RTPHeaderExtension{{URI: sdp.TransportCCURI, ID: resendTestExtension}},
 		RTCPFeedback:        []interceptor.RTCPFeedback{{Type: "nack"}},
+		// These tests are about what each resend carries, so every request
+		// is answered, however soon after the last.
+		Attributes: interceptor.Attributes{nackResendGapKey{}: time.Duration(0)},
 	}
 	if rtxSSRC != 0 {
 		info.SSRCRetransmission, info.PayloadTypeRetransmission = rtxSSRC, 97

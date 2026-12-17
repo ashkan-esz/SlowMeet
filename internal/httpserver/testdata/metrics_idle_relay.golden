@@ -47,6 +47,9 @@ slowmeet_rtcp_relayed_total{type="sender_report"} 0
 slowmeet_rtcp_relayed_total{type="transport_cc"} 0
 slowmeet_rtcp_relayed_total{type="remb"} 0
 slowmeet_rtcp_relayed_total{type="other"} 0
+slowmeet_nack_resends_total{result="sent"} 0
+slowmeet_nack_resends_total{result="suppressed"} 0
+slowmeet_nack_resends_total{result="refused"} 0
 slowmeet_network_sample_available 0
 slowmeet_max_participants 5
 slowmeet_max_video_bitrate 500000

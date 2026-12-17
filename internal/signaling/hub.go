@@ -379,6 +379,13 @@ func (h *Hub) RTCPRelay() metrics.RTCPRelaySnapshot {
 	return h.router.RTCPRelay()
 }
 
+// NackResends reports, for /metrics, the packets the NACK responders were
+// asked for and held: resent, skipped as a repeat within a round trip, or
+// refused by the resend limiter.
+func (h *Hub) NackResends() webrtc.NackResendCounts {
+	return webrtc.NackResendTotals()
+}
+
 // VideoCodecs reports the media router's video codec state for /metrics.
 func (h *Hub) VideoCodecs() media.VideoCodecStats {
 	return h.router.VideoCodecs()
