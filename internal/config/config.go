@@ -698,7 +698,7 @@ func (c Config) ServerTURNURLs() []string {
 // candidate that duplicates the public address on another port (gather.go
 // gatherCandidatesSrflx, agent_config.go defaultSTUNGatherTimeout). Under the
 // relay policy pion gathers relay candidates only (pion/webrtc
-// icegatherer.go:216-217), so the list is unused there either way. A server without a public address may sit
+// icegatherer.go:228-229), so the list is unused there either way. A server without a public address may sit
 // behind NAT and keeps the list. Browsers always get every STUN URL from
 // /ice-config.
 func (c Config) ServerSTUNURLs() []string {

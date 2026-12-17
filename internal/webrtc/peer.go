@@ -198,7 +198,7 @@ func NewPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 
 // newMediaEngineAndRegistry registers the codecs the router can forward
 // (codecs.go) and replicates pion's RegisterDefaultInterceptors
-// (webrtc/v4@v4.2.23 interceptor.go:33-74, including its logger wiring and
+// (webrtc/v4@v4.2.30 interceptor.go:33-74, including its logger wiring and
 // the default logger fallback of api.go:40-42) minus the stats interceptor
 // (interceptor.go:69). The recorder data the stats interceptor collects is
 // consumed only by PeerConnection.GetStats, which nothing in this application
@@ -298,10 +298,10 @@ const (
 	// sctpMaxReceiveBufferSize caps an SCTP association's receive buffer.
 	sctpMaxReceiveBufferSize = 64 * 1024
 	// sctpMaxMessageSize is the largest data channel message the server
-	// advertises (a=max-message-size) and accepts: a channel's read buffer
-	// starts at 64 KiB whatever this is and grows only for a message below
-	// it (webrtc/v4@v4.2.23 datachannel.go:411-418), so it bounds that
-	// growth without shrinking the starting buffer.
+	// advertises (a=max-message-size) and accepts. A channel's read buffer
+	// starts at the smaller of this and 64 KiB and doubles up to it for a
+	// longer message; a message longer still closes the channel
+	// (webrtc/v4@v4.2.30 datachannel.go:417-444).
 	sctpMaxMessageSize = 16 * 1024
 )
 
@@ -340,7 +340,7 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	settingEngine := pion.SettingEngine{}
 	// Set before newMediaEngineAndRegistry, which hands it to the
 	// interceptors; pion.NewAPI takes it from the same SettingEngine for the
-	// PeerConnection, ICE, DTLS, SRTP and SCTP (webrtc/v4@v4.2.23
+	// PeerConnection, ICE, DTLS, SRTP and SCTP (webrtc/v4@v4.2.30
 	// api.go:40-42 builds its own default factory only when it is nil).
 	settingEngine.LoggerFactory = newPionLoggerFactory(logger)
 	setICEAcceptanceWaits(&settingEngine)
@@ -380,10 +380,10 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// 250 ms (a relayed TURN leg across continents) the cost is one
 	// redundant flight 4 before the doubling takes the interval past the
 	// round trip. pion/webrtc applies this as dtls.WithFlightInterval
-	// (webrtc/v4@v4.2.23 dtlstransport.go:422-427).
+	// (webrtc/v4@v4.2.30 dtlstransport.go:480-485).
 	settingEngine.SetDTLSRetransmissionInterval(dtlsRetransmissionInterval)
 	// Without a connect context maker pion/webrtc runs the handshake with
-	// context.Background() (webrtc/v4@v4.2.23 dtlstransport.go:573-576), and
+	// context.Background() (webrtc/v4@v4.2.30 dtlstransport.go:631-634), and
 	// pion/dtls has no overall timeout of its own: SetDTLSConnectContextMaker's
 	// doc mentions a 30 s default that dtls/v3@v3.1.10 does not have. Its only
 	// timer is the flight retransmit, which caps at 60 s and repeats forever
@@ -391,11 +391,11 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// that passes STUN but drops DTLS) the transport never fails, watchDTLS
 	// never reports it, and the participant sits on "Connecting media..."
 	// until they reload. With a deadline the handshake returns an error, the
-	// transport goes to failed (dtlstransport.go:361-366,605-608) and the hub
+	// transport goes to failed (dtlstransport.go:419-424, 680-692) and the hub
 	// ends the session, so the client reconnects with a fresh peer.
 	//
-	// The context is made when the handshake starts (dtlstransport.go:572-583),
-	// which is after ICE has selected a pair (peerconnection.go:3073-3108), so
+	// The context is made when the handshake starts (dtlstransport.go:631-641),
+	// which is after ICE has selected a pair (peerconnection.go:3193-3228), so
 	// the deadline adds nothing to a healthy join and does not count gathering
 	// or connectivity checks. With the 250 ms first retransmit, flight 4 goes
 	// out at 0 s and again at 0.25, 0.75, 1.75, 3.75, 7.75 and 15.75 s: 20 s
@@ -439,7 +439,7 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	}
 	// The SFU carries media over UDP only, and says so instead of relying on
 	// pion/webrtc's default. That default is UDP4 and UDP6 today (webrtc/v4@
-	// v4.2.23 networktype.go lists TCP as not supported yet), but the ice
+	// v4.2.30 networktype.go lists TCP as not supported yet), but the ice
 	// agent's own default adds TCP4 and TCP6 with active ICE-TCP on. With
 	// those, every remote "tcptype passive" candidate a client signals makes
 	// the agent dial a TCP connection to it from each local address (the
@@ -473,8 +473,8 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 		return acceptRemoteCandidateIP(remoteIP, allowLoopback)
 	})
 	// mDNS is off for every peer, whatever ICE_PUBLIC_IP and the transport
-	// policy. pion's default is QueryOnly (webrtc/v4@v4.2.23
-	// icegatherer.go:237-243, the forked ice agent.go setupMDNSConfig): each
+	// policy. pion's default is QueryOnly (webrtc/v4@v4.2.30
+	// icegatherer.go:249-255, the forked ice agent.go setupMDNSConfig): each
 	// agent then opens its own udp4 and udp6 sockets on the mDNS port
 	// (third_party/pion-ice mdns.go, createMulticastDNS), and every remote
 	// "<uuid>.local" host candidate a client sends starts a goroutine that
@@ -550,23 +550,24 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 }
 
 // watchDTLS latches a DTLS handshake failure and reports it. A failed
-// handshake sets the transport to failed (pion/webrtc/v4@v4.2.23
-// dtlstransport.go:593,608), but the handshake's fatal alert also closes
-// the DTLS endpoint while its close handler is still set (it is cleared
-// only afterwards, dtlstransport.go:349,362; internal/mux/endpoint.go:24-27),
-// and that handler closes the whole peer connection as it does for
-// close_notify (peerconnection.go:3088-3099). So the transport ends up
-// closed and the connection state may go straight to closed (as
+// handshake sets the transport to failed (pion/webrtc/v4@v4.2.30
+// dtlstransport.go:657-659, 687-689). If the handshake's fatal alert closes
+// the DTLS endpoint while the handshake runs, the endpoint's close handler,
+// once the failed state is published, closes the whole peer connection as
+// it does for close_notify (dtlstransport.go:393-406; internal/mux/endpoint.go:24-27;
+// peerconnection.go:3208-3219). So the transport may end up closed and the
+// connection state may go straight to closed (as
 // TestPeerReportsDTLSFailureWhileICEConnected shows). The library does not
-// use the transport's state handler itself. It runs with the transport's
-// lock held (dtlstransport.go:134-139, 605-608), so it only stores and
-// hands the report to a goroutine; the ICE state is an atomic load
-// (peerconnection.go:535).
+// use the transport's state handler itself. It calls the handler in the
+// library's own handshake path (dtlstransport.go:145-153), so the handler
+// only stores and hands the report to a goroutine; the ICE state is an
+// atomic load (peerconnection.go:536).
 //
-// Close during the handshake also fails it: the library stops the DTLS
-// transport and then ICE (peerconnection.go:2869-2875), which breaks the
-// running handshake and sets the transport to failed. That is this server
-// ending the session, so it is neither latched nor reported. Close sets
+// Close during the handshake also cuts it short: the library stops the DTLS
+// transport and then ICE (peerconnection.go:2986-2992). Up to v4.2.23 the
+// broken handshake then set the transport to failed; since v4.2.30 a stopped
+// transport stays closed (dtlstransport.go:680-686). Either way it is this
+// server ending the session, so it is neither latched nor reported. Close sets
 // closedByServer before it closes anything.
 func (p *Peer) watchDTLS() {
 	p.connection.SCTP().Transport().OnStateChange(func(state pion.DTLSTransportState) {
@@ -870,11 +871,11 @@ func (p *Peer) OnICEConnectionStateChange(handler func(pion.ICEConnectionState))
 // OnConnectionStateChange sets the handler for the combined ICE and DTLS
 // state. The ICE state alone misses two ends of a session: a DTLS handshake
 // that fails while ICE stays connected turns only this state to failed
-// (pion/webrtc/v4@v4.2.23 peerconnection.go:859, dtlstransport.go:593,608)
+// (pion/webrtc/v4@v4.2.30 peerconnection.go:859, dtlstransport.go:659,659)
 // or closed (see watchDTLS, and OnDTLSFailure to tell which), and a DTLS
 // close_notify from the participant makes the library close the whole
-// connection by itself (peerconnection.go:3088-3099). The library runs the
-// handler on a goroutine of its own (peerconnection.go:552).
+// connection by itself (peerconnection.go:3208-3219). The library runs the
+// handler on a goroutine of its own (peerconnection.go:553).
 func (p *Peer) OnConnectionStateChange(handler func(pion.PeerConnectionState)) {
 	p.connection.OnConnectionStateChange(handler)
 }
@@ -897,7 +898,7 @@ func (p *Peer) Close() error {
 	var err error
 	p.closeOnce.Do(func() {
 		// Set before closing: the library reports the closed state from
-		// inside Close (peerconnection.go:2881), and the handler must
+		// inside Close (peerconnection.go:2998), and the handler must
 		// already see that this server asked for it.
 		p.closedByServer.Store(true)
 		err = p.connection.Close()

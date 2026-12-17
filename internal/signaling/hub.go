@@ -1414,7 +1414,7 @@ func (h *Hub) streamLimitReached(c *client, participantID string) func(kind stri
 // a progressing state since the failure timer was armed. ICE checking or
 // connected counts only while DTLS has not failed and the connection is not
 // closed: after a DTLS failure ICE can still report connected while the
-// connection is failed (pion/webrtc/v4@v4.2.23 peerconnection.go:859) or
+// connection is failed (pion/webrtc/v4@v4.2.30 peerconnection.go:859) or
 // already closed (see webrtc.Peer.watchDTLS), and neither recovers. The ICE
 // state is read rather than the connection state because the library calls
 // the ICE handler, which cancels the timer, before it updates the
@@ -2480,7 +2480,7 @@ func (c *client) checkSDPCandidateBudgetLocked(sdp string) error {
 
 // noteRemoteICEGeneration records the ICE username fragment of a remote
 // description just applied. A new fragment is an ICE restart: pion detects a
-// browser-initiated one the same way (pion webrtc peerconnection.go:1377,
+// browser-initiated one the same way (pion webrtc peerconnection.go:1413,
 // haveRemoteCredentialsChange) and the agent's Restart discards the previous
 // generation's remote candidates (the forked ice agent.go Restart), so the
 // candidate budget starts over. The description's a=candidate lines count

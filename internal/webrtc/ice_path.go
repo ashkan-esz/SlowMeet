@@ -34,7 +34,7 @@ func (p ICEPath) Relayed() bool {
 
 // iceAddressFamily names the family of a candidate address. The server never
 // gathers mDNS host candidates (it never sets MulticastDNSModeQueryAndGather;
-// pion/webrtc/v4@v4.2.23 icegatherer.go:237-243), so its local candidates
+// pion/webrtc/v4@v4.2.30 icegatherer.go:249-255), so its local candidates
 // carry an IP; a remote mDNS name does not parse and reads as unknown.
 func iceAddressFamily(address string) string {
 	addr, err := netip.ParseAddr(address)
@@ -94,7 +94,7 @@ func replacesPrflxRemote(prev, next *pion.ICECandidatePair) bool {
 // and renomination. The patched pion/ice keeps one agent across restarts
 // (third_party/pion-ice agent.go, Agent.Restart) and announces every
 // selection (agent.go setSelectedPair), and pion/webrtc forwards each one to
-// this handler (pion/webrtc/v4@v4.2.23 icetransport.go:132-141, 280-288), so
+// this handler (pion/webrtc/v4@v4.2.30 icetransport.go:132-141, 280-288), so
 // registering once covers the whole connection. The library calls it one
 // selection at a time on its own goroutine (third_party/pion-ice
 // agent_handlers.go, handlerNotifier.EnqueueSelectedCandidatePair), so the

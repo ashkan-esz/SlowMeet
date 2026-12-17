@@ -13,8 +13,8 @@ import (
 //
 // The library keeps a track's retransmissions apart from its packets. A read
 // of the track takes a waiting retransmission only before it starts to wait
-// for the next packet of the track itself (webrtc/v4@v4.2.23
-// track_remote.go:153-162, rtpreceiver.go:807-833), so a resend that comes
+// for the next packet of the track itself (webrtc/v4@v4.2.30
+// track_remote.go:153-162, rtpreceiver.go:833-859), so a resend that comes
 // while the reader waits stays queued until the camera sends its next packet
 // or the reader's deadline passes: up to a frame interval, and the router's
 // whole 100 ms poll on a quiet screen share. The server's request generator
@@ -54,9 +54,9 @@ func (w *rtxWake) NewInterceptor(string) (interceptor.Interceptor, error) {
 
 // BindRemoteStream wraps the reader of each retransmission stream. The
 // library binds those with the codec's MIME type replaced by video/rtx and no
-// RTCP feedback (webrtc/v4@v4.2.23 rtpreceiver.go:249-255); a stream it
+// RTCP feedback (webrtc/v4@v4.2.30 rtpreceiver.go:258-264); a stream it
 // learns of from its first packet takes the MIME type of that packet's
-// payload type (peerconnection.go:2111-2157), which is video/rtx too.
+// payload type (peerconnection.go:2188-2233), which is video/rtx too.
 func (w *rtxWake) BindRemoteStream(info *interceptor.StreamInfo, reader interceptor.RTPReader) interceptor.RTPReader {
 	if !strings.EqualFold(info.MimeType, pion.MimeTypeRTX) {
 		return reader
@@ -85,7 +85,7 @@ func (w *rtxWake) set(rtxSSRC uint32, wake func()) (remove func()) {
 // a resend. A packet whose body after the header and padding is shorter than
 // the two bytes of the original sequence number is a bandwidth probe, which
 // the library throws away rather than passing to the track's reader
-// (webrtc/v4@v4.2.23 rtpreceiver.go:704-731); waking the reader for it would
+// (webrtc/v4@v4.2.30 rtpreceiver.go:726-753); waking the reader for it would
 // only cost a read that finds nothing. The header is measured as the library
 // measures it.
 func rtxCarriesPacket(packet []byte) bool {

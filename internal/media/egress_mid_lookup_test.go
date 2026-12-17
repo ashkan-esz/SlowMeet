@@ -16,8 +16,8 @@ import (
 
 // lockHoldingTrack stalls the receiver connection's CreateOffer while it
 // holds pc.mu. CreateOffer locks pc.mu for its whole SDP build
-// (pion/webrtc v4.2.23 peerconnection.go:727-728) and reads every sending
-// track's StreamID while building it (sdp.go:491), after it has assigned
+// (pion/webrtc v4.2.30 peerconnection.go:727-728) and reads every sending
+// track's StreamID while building it (sdp.go:539), after it has assigned
 // mids (peerconnection.go:760-776).
 type lockHoldingTrack struct {
 	*pion.TrackLocalStaticRTP
