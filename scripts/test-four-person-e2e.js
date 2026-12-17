@@ -261,7 +261,8 @@ async function createParticipant(role, name, expectRejected = false, skipJoin = 
               screen_share_enabled: parsed.screen_share_enabled, max_video_bitrate: parsed.max_video_bitrate,
               reconnect_token: parsed.reconnect_token, participant: parsed.participant?.id,
               hand_raised: parsed.hand_raised, audio_enabled: parsed.audio_enabled,
-              video_enabled: parsed.video_enabled, error: parsed.error };
+              video_enabled: parsed.video_enabled, error: parsed.error,
+              chat_history: Array.isArray(parsed.chat_history) ? parsed.chat_history.map((entry) => entry?.text) : undefined };
           } catch (_) { message = value.slice(0, 200); }
         }
         window.__slowMeetTest.socketEvents.push({ direction, message,
@@ -1305,11 +1306,13 @@ async function scenarioRejoinViaButton() {
   await page.locator("#leave").click();
   await page.locator("#meeting").waitFor({ state: "hidden", timeout: 10000 });
   await page.locator("#meeting-ended").waitFor({ state: "visible", timeout: 10000 });
+  // The form still holds the name (and password) of the meeting just left,
+  // so Rejoin submits it straight away instead of stopping at the join form.
+  assert.equal(await page.locator("#rejoin").textContent(), "Rejoin meeting",
+    "Rejoin should offer to rejoin directly while the form holds the name");
   await page.locator("#rejoin").click();
-  await page.locator("#join-form").waitFor({ state: "visible", timeout: 10000 });
-  assert.equal(await page.locator("#name").inputValue(), names[3], "rejoin should preserve the participant name");
-  await page.locator("#join").click();
   await page.locator("#meeting").waitFor({ state: "visible", timeout: 20000 });
+  assert.equal(await page.locator("#name").inputValue(), names[3], "rejoin should preserve the participant name");
   for (const peer of pages.values()) await roster(peer, names);
   await assertMedia();
 }
@@ -1866,6 +1869,10 @@ async function scenarioAdminShareEviction() {
 // history retention off empties what a reconnect replays.
 async function scenarioAdminCapsAndChatReset() {
   await setupRoom();
+  // The room starts with retain_chat_history=true, so this one is recorded.
+  const retained = `retained-probe-${Date.now()}`;
+  await sendChat(pages.get("P2"), retained);
+  for (const page of pages.values()) await waitText(page, "#chat-messages", retained);
   const baselines = new Map();
   for (const [role, page] of pages) baselines.set(role, await page.evaluate(() => (window.__slowMeetTest?.socketEvents || []).length));
   const adminHeaders = { "Content-Type": "application/json", "X-Admin-Password": adminPassword };
@@ -1884,18 +1891,36 @@ async function scenarioAdminCapsAndChatReset() {
   await sendChat(pages.get("P1"), marker);
   for (const page of pages.values()) await waitText(page, "#chat-messages", marker);
   const reconnecting = pages.get("P1");
-  const socketCount = await reconnecting.evaluate(() => window.__slowMeetTest.sockets.length);
-  await reconnecting.evaluate(() => window.__slowMeetTest.sockets.at(-1).close(4001, "chat reset check"));
-  await reconnecting.waitForFunction((count) => window.__slowMeetTest.sockets.length > count &&
-    window.__slowMeetTest.sockets.at(-1).readyState === WebSocket.OPEN, socketCount, { timeout: 20000 });
-  await delay(1000);
-  const stillThere = await reconnecting.evaluate((text) =>
-    (document.querySelector("#chat-messages")?.textContent || "").includes(text), marker);
-  assert.ok(!stillThere, "chat history survived the retain_chat_history=false reset");
+  // Drops P1's signaling socket and returns the chat_history texts the server
+  // replayed in the participant message that readmitted it (absent: none).
+  const reconnectReplay = async (reason) => {
+    const socketCount = await reconnecting.evaluate(() => window.__slowMeetTest.sockets.length);
+    const eventBaseline = await reconnecting.evaluate(() => window.__slowMeetTest.socketEvents.length);
+    await reconnecting.evaluate((closeReason) => window.__slowMeetTest.sockets.at(-1).close(4001, closeReason), reason);
+    await reconnecting.waitForFunction((count) => window.__slowMeetTest.sockets.length > count &&
+      window.__slowMeetTest.sockets.at(-1).readyState === WebSocket.OPEN, socketCount, { timeout: 20000 });
+    const admitted = await reconnecting.waitForFunction((baseline) =>
+      window.__slowMeetTest.socketEvents.slice(baseline).find((event) =>
+        event.direction === "receive" && event.message?.type === "participant")?.message || false,
+    eventBaseline, { timeout: 20000 });
+    return (await admitted.jsonValue()).chat_history || [];
+  };
+  // The reset must leave nothing to replay: neither what was recorded before
+  // it nor what was said while retention was off.
+  const replayedWhileOff = await reconnectReplay("chat reset check");
+  assert.ok(!replayedWhileOff.includes(retained) && !replayedWhileOff.includes(marker),
+    `the server replayed chat after the retain_chat_history=false reset: ${JSON.stringify(replayedWhileOff)}`);
+  // With nothing replayed the client keeps its own rail and says that
+  // messages sent while it was away may be missing (it does not wipe it).
+  await waitText(reconnecting, "#chat-messages", "Reconnected. Messages sent while you were away may be missing.");
   const restore = await fetch(`${server.url}/admin/config`, {
     method: "POST", headers: adminHeaders, body: JSON.stringify({ retain_chat_history: true })
   });
   assert.equal(restore.status, 200, "restoring retain_chat_history was rejected");
+  // Turning retention back on must not bring the cleared history back.
+  const replayedAfterRestore = await reconnectReplay("chat restore check");
+  assert.ok(!replayedAfterRestore.includes(retained),
+    `the history cleared by the reset came back once retention was restored: ${JSON.stringify(replayedAfterRestore)}`);
   for (const page of pages.values()) await roster(page, names);
 }
 
@@ -2054,7 +2079,9 @@ async function scenarioAxeAccessibility() {
   const results = await page.evaluate(async () => window.axe.run(document.querySelector("#meeting")));
   const blocking = results.violations.filter((violation) =>
     violation.impact === "critical" || violation.impact === "serious");
-  assert.deepEqual(blocking.map(({ id, impact, nodes }) => ({ id, impact, nodes: nodes.map((node) => node.target) })), [],
+  // The markup and axe's own summary name what to fix without a rerun.
+  assert.deepEqual(blocking.map(({ id, impact, nodes }) => ({ id, impact, nodes: nodes.map((node) => ({
+    target: node.target, html: node.html, summary: node.failureSummary })) })), [],
     "the meeting surface has axe critical/serious violations");
 }
 
@@ -6038,9 +6065,8 @@ async function scenarioLongBlackoutRetryBudget() {
   await p2.locator("#leave").click();
   await p2.locator("#meeting").waitFor({ state: "hidden", timeout: 10000 });
   await p2.locator("#meeting-ended").waitFor({ state: "visible", timeout: 10000 });
+  // Rejoin submits the remembered name straight away.
   await p2.locator("#rejoin").click();
-  await p2.locator("#join-form").waitFor({ state: "visible", timeout: 10000 });
-  await p2.locator("#join").click();
   await p2.locator("#meeting").waitFor({ state: "visible", timeout: 20000 });
   await enableCamera(p2);
   await unmuteAllForAudioGuarantee();
