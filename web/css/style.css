@@ -6888,9 +6888,34 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-sidebar .connection-metrics-list > div:nth-child(n + 3) { border-block-start: 0; }
   .meeting-sidebar .connection-metrics-list > div:nth-child(n + 4) { border-block-start: 1px solid var(--lm-border); }
   /* Diagnostics: round-trip time, jitter, loss and video rates are already
-     in the Connection metrics, so they are not listed a second time. */
-  .meeting-sidebar .stats-list > div:has(> :is(#stat-rtt, #stat-jitter, #stat-loss, #stat-bitrate)) { display: none; }
+     in the Connection metrics, and the sending resolution in the Sending
+     line above, so they are not listed a second time. */
+  .meeting-sidebar .stats-list > div:has(> :is(#stat-rtt, #stat-jitter, #stat-loss, #stat-bitrate, #stat-send-resolution)) { display: none; }
 }
 @media (max-width: 700px) and (prefers-reduced-motion: reduce) {
   .meeting-sidebar .settings-card > .settings-advanced-toggle::after { transition: none; }
+}
+/* Phone Diagnostics: the two readouts (what the camera sends, and the
+   requested and effective profile) sit together in one quiet panel, in
+   smaller figures that line up, instead of two loose paragraphs of prose. */
+@media (max-width: 700px) {
+  [data-settings-group="diagnostics"] > .settings-group__body > :is(#effective-sending, #effective-profile) {
+    margin: 0;
+    padding: 10px 12px 0;
+    color: var(--lm-text-muted);
+    background: var(--lm-surface-2);
+    border: 1px solid var(--lm-border);
+    border-block-end: 0;
+    border-radius: 12px 12px 0 0;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
+  }
+  [data-settings-group="diagnostics"] > .settings-group__body > #effective-sending { color: var(--lm-text); font-weight: 600; }
+  [data-settings-group="diagnostics"] > .settings-group__body > #effective-profile {
+    padding-block: 4px 10px;
+    border-block-start: 0;
+    border-block-end: 1px solid var(--lm-border);
+    border-radius: 0 0 12px 12px;
+  }
 }
