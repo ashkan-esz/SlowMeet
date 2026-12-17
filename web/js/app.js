@@ -327,11 +327,14 @@ function updateControlLabel(button, label) {
   const visibleLabel = button.querySelector("[data-control-label]")?.textContent.trim();
   // Count badges (participants, unread chat) are part of the button's visible
   // text; the accessible name must include them or axe's
-  // label-content-name-mismatch fires the moment a badge appears.
+  // label-content-name-mismatch fires the moment a badge appears. The count
+  // is a word of its own: the compact toolbar hides the label, leaving the
+  // badge as the only visible text, and the markup keeps a space between
+  // icon and label so the badge never fuses with a shown label either.
   const badge = button.querySelector(".count-badge");
   const count = (button.id === "participants-button" || button.id === "chat") &&
     badge && !badge.hidden ? badge.textContent.trim() : undefined;
-  const namePrefix = count ? `${count}${visibleLabel}` : visibleLabel;
+  const namePrefix = count ? `${count} ${visibleLabel}` : visibleLabel;
   const accessibleLabel = namePrefix && !` ${label.toLowerCase()} `.includes(` ${namePrefix.toLowerCase()} `)
     ? `${namePrefix}: ${label}` : label;
   button.setAttribute("aria-label", accessibleLabel);

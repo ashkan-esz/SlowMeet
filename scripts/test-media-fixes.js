@@ -567,7 +567,14 @@ controlLabelContext.updateControlLabel(handButton, "Lower hand");
 assert.equal(handButton.attributes["aria-label"], "Lower hand");
 const chatButton = fakeControl("chat", "Chat", "3");
 controlLabelContext.updateControlLabel(chatButton, "Open chat");
-assert.equal(chatButton.attributes["aria-label"], "3Chat: Open chat");
+assert.equal(chatButton.attributes["aria-label"], "3 Chat: Open chat");
+// The count stays a word of its own whether or not the label is shown, so
+// the markup keeps whitespace between the icon (with its badge) and the label.
+const indexSource = fs.readFileSync(path.join(__dirname, "../web/index.html"), "utf8");
+for (const id of ["chat", "participants-button"]) {
+  assert.match(indexSource, new RegExp(`<button id="${id}"[^\\n]*?</span></span> <span data-control-label>`),
+    `#${id} needs a space between its count badge and its label`);
+}
 chatButton.parts[".count-badge"].hidden = true;
 controlLabelContext.updateControlLabel(chatButton, "Close chat");
 assert.equal(chatButton.attributes["aria-label"], "Close chat");
