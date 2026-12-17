@@ -5103,6 +5103,141 @@ async function scenarioLossyDownlinkCleanSendersFirefox() {
   await lossyDownlinkCleanSenders("P2", "lossy-downlink-clean-senders-firefox");
 }
 
+// What a page's browser counted so far: per inbound audio stream, the packets
+// received and the ones that carried Opus in-band FEC (NetEq counts a packet
+// with an LBRR frame as an FEC packet received), and the send-side bandwidth
+// estimate of the selected candidate pair. Firefox has no FEC counter: null.
+async function audioFecCounters(page) {
+  return page.evaluate(async () => {
+    const peer = [...(window.__slowMeetTest?.peerConnections || [])].at(-1);
+    if (!peer) return null;
+    const report = await peer.getStats();
+    const byID = new Map();
+    report.forEach((stat) => byID.set(stat.id, stat));
+    const audio = {};
+    let availableOutgoingBitrate = null;
+    report.forEach((stat) => {
+      if (stat.type === "inbound-rtp" && stat.kind === "audio") {
+        audio[stat.ssrc] = { received: stat.packetsReceived ?? 0, fec: stat.fecPacketsReceived ?? null };
+      }
+      if (stat.type === "transport" && stat.selectedCandidatePairId) {
+        availableOutgoingBitrate = byID.get(stat.selectedCandidatePairId)?.availableOutgoingBitrate ?? null;
+      }
+    });
+    return { audio, availableOutgoingBitrate };
+  });
+}
+
+// Each inbound audio stream's share of packets with FEC between two counter
+// reads, highest first.
+function fecShares(before, after) {
+  const shares = [];
+  for (const [ssrc, now] of Object.entries(after?.audio || {})) {
+    const then = before?.audio?.[ssrc];
+    if (!then || now.fec === null || then.fec === null) continue;
+    const received = now.received - then.received;
+    if (received < 100) continue;
+    shares.push({ ssrc: Number(ssrc), received, sharePct: Math.round(1000 * (now.fec - then.fec) / received) / 10 });
+  }
+  return shares.sort((a, b) => b.sharePct - a.sharePct);
+}
+
+// Samples a page's send-side bandwidth estimate once a second for durationMs.
+async function sampleOutgoingEstimate(page, durationMs) {
+  const values = [];
+  const end = Date.now() + durationMs;
+  while (Date.now() < end) {
+    const counters = await audioFecCounters(page).catch(() => null);
+    if (Number.isFinite(counters?.availableOutgoingBitrate)) values.push(counters.availableOutgoingBitrate);
+    await delay(1000);
+  }
+  return values;
+}
+
+// One participant's download loses 12 % (lossy-downlink) while every upload
+// is clean. The publishers it hears lose nothing on their own uploads, so
+// their browsers' Opus encoders used to add no in-band FEC, the only repair
+// audio has. The SFU now reports the listener's download loss in the
+// fraction lost of each publisher's microphone report (capped near 10 %),
+// which libwebrtc's Opus encoder reads as its packet loss rate: the lossy
+// listener's inbound audio must start carrying FEC. Only that 8-bit field
+// changes, never the cumulative loss the bandwidth estimate reads, so a
+// hinted publisher's send-side estimate must not drop. A clean listener's
+// stream from the lossy participant, whose own listeners are all clean, must
+// stay without FEC.
+async function scenarioLossyDownlinkOpusFec() {
+  const tag = "lossy-downlink-opus-fec";
+  const lossy = "P1";
+  // P1 and P3 are Chromium in every engine mode; Firefox has no FEC counter.
+  const cleanListener = "P3";
+  const hintedPublisher = "P3";
+  const counters = async () => ({
+    lossy: await audioFecCounters(pages.get(lossy)),
+    clean: await audioFecCounters(pages.get(cleanListener))
+  });
+  await setupRoom();
+  await unmuteAllForAudioGuarantee();
+  await clearStaleVideoSuspensions();
+  let armer;
+  let evidence = null;
+  installRoomQdisc({ include: ["lossy-downlink"] });
+  try {
+    await Promise.all(roles.map((role) =>
+      waitForTopAutomaticLevel(role, 60000, `on a clean link before ${lossy}'s download turned lossy`)));
+    const baselineStart = await counters();
+    const baselineEstimate = await sampleOutgoingEstimate(pages.get(hintedPublisher), 15000);
+    const baselineEnd = await counters();
+    armer = armParticipantTiers({ [lossy]: "lossy-downlink" });
+    // libwebrtc smooths the loss it is given over about 10 s.
+    await delay(20000);
+    const impairedStart = await counters();
+    const impairedEstimate = await sampleOutgoingEstimate(pages.get(hintedPublisher), 20000);
+    const impairedEnd = await counters();
+    evidence = {
+      engines: Object.fromEntries(browserNames),
+      baseline: { lossy: fecShares(baselineStart.lossy, baselineEnd.lossy), clean: fecShares(baselineStart.clean, baselineEnd.clean) },
+      impaired: { lossy: fecShares(impairedStart.lossy, impairedEnd.lossy), clean: fecShares(impairedStart.clean, impairedEnd.clean) },
+      estimateKbps: {
+        baseline: Math.round(median(baselineEstimate) / 1000),
+        impaired: Math.round(median(impairedEstimate) / 1000),
+        baselineSamples: baselineEstimate.length,
+        impairedSamples: impairedEstimate.length
+      }
+    };
+  } finally {
+    if (armer) armer.stopped = true;
+    clearRoomProfiles();
+  }
+  recordEvidence(`${tag}-evidence`, evidence);
+  console.log(`[${tag}] inbound audio FEC share (% of packets) at ${lossy} (lossy download) and ${cleanListener} (clean), before and while ${lossy}'s download lost 12 %: ${JSON.stringify({ baseline: evidence.baseline, impaired: evidence.impaired })}; ${hintedPublisher}'s send-side estimate ${JSON.stringify(evidence.estimateKbps)}`);
+
+  // Before: nobody loses anything, so no publisher adds FEC.
+  for (const [listener, shares] of Object.entries(evidence.baseline)) {
+    assert.ok(shares.length >= 1 && shares.every((stream) => stream.sharePct < 5),
+      `${listener}'s inbound audio carried FEC on clean links: ${JSON.stringify(shares)}`);
+  }
+  // While P1's download loses 12 % the audio it hears carries FEC: from each
+  // of its three publishers in the all-Chromium room, and at least from P3
+  // when Firefox publishes too (its encoder is not checked here).
+  const lossyShares = evidence.impaired.lossy;
+  const needed = engineMode === "chromium" ? 3 : 1;
+  assert.ok(lossyShares.filter((stream) => stream.sharePct >= 20).length >= needed,
+    `${lossy}'s inbound audio carried too little FEC while its download lost 12 %: ${JSON.stringify(lossyShares)}`);
+  // P3 hears P1, whose listeners are all clean: that stream stays without FEC.
+  const cleanShares = evidence.impaired.clean;
+  assert.ok(cleanShares.length >= 2 && cleanShares.at(-1).sharePct < 5,
+    `${cleanListener}'s stream from ${lossy}, whose listeners are clean, carried FEC: ${JSON.stringify(cleanShares)}`);
+  // The hint changes only the fraction lost, which the bandwidth estimate
+  // does not read: the hinted publisher's estimate must not fall.
+  assert.ok(evidence.estimateKbps.baselineSamples >= 10 && evidence.estimateKbps.impairedSamples >= 10 &&
+    evidence.estimateKbps.impaired >= 0.8 * evidence.estimateKbps.baseline,
+    `${hintedPublisher}'s send-side estimate fell while only its audio's fraction lost was raised: ${JSON.stringify(evidence.estimateKbps)}`);
+
+  await Promise.all(roles.map((role) =>
+    waitForTopAutomaticLevel(role, 90000, `after ${lossy}'s download recovered`)));
+  await assertMedia();
+}
+
 async function scenarioAllFourImpaired() {
   const tag = "all-impaired";
   // A rebuild or two per participant is the recovery machinery working on a
@@ -6360,6 +6495,7 @@ const scenarios = [
   { name: "all-four-impaired", description: "All four participants on a moderate link of their own at once: audio keeps flowing everywhere, the impairment does not turn into a peer-rebuild storm, and every camera and Automatic ladder recovers when the links lift.", run: scenarioAllFourImpaired, netns: true },
   // Opt-in mixed-engine netns scenarios: MEDIA_E2E_FOUR_GROUP=firefox, or by
   // exact name, with MEDIA_E2E_FOUR_ENGINES=mixed. Never in CI.
+  { name: "lossy-downlink-opus-fec", description: "One participant's download loses 12 % while every upload is clean: the SFU reports that loss for the publishers' microphones, so the audio the lossy participant hears carries Opus in-band FEC, a clean listener's stream from the lossy participant does not, and the hinted publisher's send-side bandwidth estimate does not fall.", run: scenarioLossyDownlinkOpusFec, netns: true },
   { name: "lossy-downlink-clean-senders-firefox", group: "firefox", description: "A Firefox participant's download loses 12 % and carries only video, from three senders on clean links: the SFU measures it from Firefox's transport-cc feedback although every lost packet is resent, Firefox's adaptation uses that measurement, and the room recovers.", run: scenarioLossyDownlinkCleanSendersFirefox, netns: true },
   // Opt-in resilience scenarios: MEDIA_E2E_FOUR_GROUP=resilience (or
   // resilience-slow), or each by its exact name. Never in CI.

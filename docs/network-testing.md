@@ -119,6 +119,21 @@ host interface:
     own; it also asserts that Firefox's adaptation used the SFU's value. In
     the `firefox` group, so it runs only by name or with
     `MEDIA_E2E_FOUR_GROUP=firefox`, and needs `MEDIA_E2E_FOUR_ENGINES=mixed`.
+  - `lossy-downlink-opus-fec` — the audio loss hint: one participant's
+    download loses 12 % while every upload is clean. The SFU raises the
+    fraction lost of each publisher's microphone receiver report to the
+    worst download loss among that microphone's listeners (capped at
+    26/256, `internal/webrtc/audio_loss_hint.go`), which is the only input
+    libwebrtc's Opus encoder takes for its loss rate, so the publishers add
+    in-band FEC. The lossy listener's inbound audio must carry FEC on at
+    least 20 % of packets from every publisher (all-Chromium room), no
+    stream may carry any on clean links, a clean listener's stream from the
+    lossy participant (whose listeners are clean) must stay under 5 %, and
+    the hinted publisher's send-side estimate must not fall below 0.8 of its
+    clean value. Measured with Chromium's fake beeping microphone, where
+    only the active frames carry FEC: 0 % before, 23-24 % while impaired, 0 %
+    on the lossy participant's own microphone, estimate 968 kbps before and
+    during. Not in the CI list.
 
 Deterministic coverage for the same rooms runs in `make check` without a
 namespace:
