@@ -1996,22 +1996,22 @@ async function scenarioCongestionAdaptation() {
     if (!peer || typeof peer.getStats !== "function") return false;
     const native = peer.getStats.bind(peer);
     peer.__injectPoor = true;
-    // Loss percentages come from deltas between cumulative counters, so the
-    // injected counters must keep growing with 60% of samples lost.
-    peer.__poorSampleIndex = 0;
+    // A congested upload: the round trip of the selected pair climbs past the
+    // critical bar and the send-side estimate starves. Pausing the own camera
+    // is the remedy for the upload only; inbound loss no longer drives it,
+    // because the SFU measures this download itself (ownLinkSource "server")
+    // and the ladder follows that clean measurement, so the camera stayed at
+    // "high" and never reached the floor the pause needs. The candidate
+    // pair's responsesReceived stays native, so the round trip is only fresh
+    // when a real consent check answered (selectedCandidatePairRTTSample).
     peer.getStats = async () => {
       const report = await native();
       if (!peer.__injectPoor) return report;
-      peer.__poorSampleIndex += 1;
-      const total = peer.__poorSampleIndex * 100;
       const entries = [...report.values()].map((entry) => ({ ...entry }));
       for (const entry of entries) {
-        // Audio AND video must both carry the injected loss: the client's
-        // own-link loss attribution takes the minimum across streams, so a
-        // clean audio stream would mask the impaired video path entirely.
-        if (entry.type === "inbound-rtp" && (entry.kind === "video" || entry.kind === "audio")) {
-          entry.packetsReceived = Math.round(total * 0.4);
-          entry.packetsLost = Math.round(total * 0.6);
+        if (entry.type === "candidate-pair") {
+          entry.currentRoundTripTime = 0.9;
+          entry.availableOutgoingBitrate = 60000;
         }
       }
       return { forEach: (cb) => entries.forEach(cb), values: () => entries, get: (id) => entries.find((item) => item.id === id) };
@@ -6583,7 +6583,7 @@ const scenarios = [
   { name: "connection-method-switch", description: "Switching the connection method mid-meeting restarts that participant's ICE in place, on the same signaling socket and peer, while the others keep flowing.", run: scenarioConnectionMethodSwitch },
   { name: "metrics-endpoint", description: "The metrics endpoint reports four active participants and live network samples.", run: scenarioMetricsEndpoint },
   { name: "chat-dom-cap", description: "A four-sender flood cannot grow the chat rail past its 300-node cap.", run: scenarioChatDomCap },
-  { name: "congestion-adaptation", description: "Injected packet loss drives automatic video pause room-wide and recovery restores it.", run: scenarioCongestionAdaptation },
+  { name: "congestion-adaptation", description: "An injected congested upload (900 ms round trip, 60 kbps send estimate) drives the automatic video pause seen room-wide, and recovery restores it.", run: scenarioCongestionAdaptation },
   { name: "axe-accessibility", description: "The meeting surface has no axe critical or serious accessibility violations.", run: scenarioAxeAccessibility },
   { name: "fifth-participant-capacity", description: "The room rejects a fifth browser with a clear full-room message and every present participant sees the room-full notice.", run: scenarioFifthParticipantCapacity },
   { name: "mixed-quality-room", description: "Four participants on three different link qualities: audio survives everywhere, degradation stays per-participant, and recovery is prompt.", run: scenarioMixedQualityRoom, netns: true },
