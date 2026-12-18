@@ -360,6 +360,7 @@ for old_caddy_mode in direct xray http-only; do
     write_caddy_site final "$old_caddy_caddyfile"
     assert_reverse_proxy_stream_close_delay "$old_caddy_caddyfile"
     (
+        # shellcheck disable=SC2317
         log() { printf '[slowmeet] %s\n' "$*"; }
         CADDY_VERSION_OUTPUT=2.6.2 CADDY_REJECTS_STREAM_CLOSE_DELAY=yes \
             write_caddy_site final "$old_caddy_caddyfile"
