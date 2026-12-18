@@ -7308,3 +7308,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-sidebar .screen-purpose { gap: 4px; }
   .meeting-sidebar .screen-purpose > .picker__chip { min-height: 28px; font-size: 12px; }
 }
+/* Self-view menu: "Show as a tile" (a grid of tiles) and "Float self-view"
+   (a small picture over a larger one). */
+.participant-menu > [data-action="self-tile"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='8' height='7' rx='1.5'/%3E%3Crect x='13' y='4' width='8' height='7' rx='1.5'/%3E%3Crect x='3' y='13' width='8' height='7' rx='1.5'/%3E%3Crect x='13' y='13' width='8' height='7' rx='1.5'/%3E%3C/svg%3E"); }
+.participant-menu > [data-action="self-tile"][data-state="on"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='4' width='20' height='16' rx='2'/%3E%3Crect x='12' y='12' width='7' height='5' rx='1'/%3E%3C/svg%3E"); }

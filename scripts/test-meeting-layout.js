@@ -169,6 +169,10 @@ if (shouldFloatSelfView() ||
 if (shouldFloatSelfView({ ...floatingSelfState, pinnedParticipantIds: ["remote", "local"] })) {
   throw new Error("a self tile the user pinned should stay a full tile");
 }
+// "Show as a tile" keeps the self tile among the others without pinning it.
+if (shouldFloatSelfView({ ...floatingSelfState, selfAsTile: true })) {
+  throw new Error("a self tile shown as a tile should not float");
+}
 // The floating self-view's place: fractions of the room it has to move in.
 const samePosition = (position, x, y) => position.x === x && position.y === y;
 if (!samePosition(normalizeSelfViewPosition(undefined), 1, 1) ||
@@ -760,6 +764,7 @@ const selfFloatSandbox = {
   selfFloatRenderPending: false,
   meetingLayoutHost: { dataset: {} },
   shouldFloatSelfView,
+  selfViewAsTile: false,
   queueMicrotask(task) { selfFloatMicrotasks.push(task); },
   renders: 0,
   renderMeetingLayout() {
@@ -788,6 +793,11 @@ selfFloatMicrotasks.shift()();
 if (selfFloatSandbox.renders !== 2) {
   throw new Error("the queued layout render should be skipped once a render has run");
 }
+selfFloatSandbox.selfViewAsTile = true;
+if (selfFloatSandbox.updateSelfViewFloat(true) !== false || selfFloatClasses.has("is-floating-self")) {
+  throw new Error("Show as a tile should keep the self tile out of the float");
+}
+selfFloatSandbox.selfViewAsTile = false;
 selfFloatSandbox.participantElements.clear();
 if (selfFloatSandbox.updateSelfViewFloat(true) !== false) {
   throw new Error("without a local tile nothing floats");
@@ -1214,9 +1224,9 @@ if ((sizeRow.match(/role="menuitemradio"[^>]*data-action="self-size" data-size="
 {
   const menuActions = [...selfMenuSource.matchAll(/<(?:button|a|div|li|span)\b[^>]*\brole="menuitem(?:radio|checkbox)?"[^>]*>/g)]
     .map((tag) => tag[0].match(/data-action="([^"]*)"/)?.[1] || "");
-  if (menuActions.join(",") !== "pin,stage-focus,hide-tile,self-view,self-size,self-size,self-size" ||
-      (selfMenuSource.match(/<button\b/g) || []).length !== 7) {
-    throw new Error(`the tile menu should hold pin, expand, hide tile, hide self-view and three sizes, in that order: ${menuActions.join(",")}`);
+  if (menuActions.join(",") !== "pin,stage-focus,hide-tile,self-tile,self-view,self-size,self-size,self-size" ||
+      (selfMenuSource.match(/<button\b/g) || []).length !== 8) {
+    throw new Error(`the tile menu should hold pin, expand, hide tile, show as a tile, hide self-view and three sizes, in that order: ${menuActions.join(",")}`);
   }
 }
 if (!/  if \(isSelf\) \{\n    participantMenuPin\.textContent = pinnedParticipantIDs\.includes\(participantID\)\n      \? "Unpin from stage" : "Pin to stage";\n  \} else \{\n    participantMenuPin\.textContent = pinnedParticipantIDs\.includes\(participantID\)\n      \? "Unpin participant" : "Pin participant";\n  \}/.test(appSource) ||

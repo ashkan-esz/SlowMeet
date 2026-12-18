@@ -150,6 +150,7 @@ const participantMenuStageFocus = document.querySelector("#participant-menu-stag
 const participantMenuPin = document.querySelector("#participant-menu-pin");
 const participantMenuHideTile = document.querySelector("#participant-menu-hide-tile");
 const participantMenuSelfView = document.querySelector("#participant-menu-self-view");
+const participantMenuSelfTile = document.querySelector("#participant-menu-self-tile");
 const participantMenuSizeGroup = document.querySelector("#participant-menu-sizes");
 const participantMenuSizes = [...document.querySelectorAll('#participant-menu [data-action="self-size"]')];
 // Plain items and the self-view's size choices.
@@ -463,6 +464,10 @@ function cancelSelfTap() {
   selfTap = undefined;
 }
 let selfFloatRenderPending = false;
+// The self-view menu's "Show as a tile": the self tile stays among the other
+// tiles instead of floating over the stage, without being pinned. Kept on
+// this device, like the self-view's place and size.
+let selfViewAsTile = readStoredValue("meeting.selfViewAsTile") === "true";
 let preferredLayoutColumns = 0;
 let participantResizeObserver;
 let tileFitObserver;
@@ -576,7 +581,8 @@ function updateSelfViewFloat(hasVisibleRemote) {
       showSelfView: selfViewVisible,
       hasVisibleRemote,
       localParticipantId: localParticipantID,
-      pinnedParticipantIds: pinnedParticipantIDs
+      pinnedParticipantIds: pinnedParticipantIDs,
+      selfAsTile: selfViewAsTile
     });
   if (local) {
     local.item.classList.toggle("is-floating-self", floats);
@@ -1692,6 +1698,14 @@ function openParticipantMenu(participantID, trigger) {
   participantMenuHideTile.textContent = hiddenParticipantIDs.has(participantID) ? "Show tile" : "Hide tile";
   participantMenuSelfView.hidden = participantID !== localParticipantID;
   participantMenuSelfView.textContent = selfViewVisible ? "Hide self-view" : "Show self-view";
+  // Offered while the self tile floats, or after it was made a tile; not for
+  // a self tile that is pinned or alone in the room.
+  if (participantMenuSelfTile) {
+    participantMenuSelfTile.hidden = !isSelf || pinnedParticipantIDs.includes(participantID) ||
+      !(floatingSelf || selfViewAsTile);
+    participantMenuSelfTile.textContent = selfViewAsTile ? "Float self-view" : "Show as a tile";
+    participantMenuSelfTile.dataset.state = selfViewAsTile ? "on" : "off";
+  }
   // The size belongs to the floating tile only.
   if (participantMenuSizeGroup) participantMenuSizeGroup.hidden = !floatingSelf;
   participantMenuSizes.forEach((button) => {
@@ -1960,6 +1974,17 @@ meetingLayoutHost.addEventListener("click", (event) => {
   openParticipantMenu(trigger.dataset.participantId, trigger);
 });
 
+// Puts the self tile among the other tiles, or back to floating over the
+// stage. The pagination pass decides the float (updateSelfViewFloat) and
+// queues the layout render that moves the tile.
+function setSelfViewAsTile(asTile) {
+  selfViewAsTile = Boolean(asTile);
+  writeStoredValue("meeting.selfViewAsTile", String(selfViewAsTile));
+  updateParticipantPagination();
+  if (participantFocusStatus) participantFocusStatus.textContent = selfViewAsTile
+    ? "Self-view shown as a tile." : "Self-view floating.";
+}
+
 participantMenu?.addEventListener("click", (event) => {
   const actionButton = event.target.closest?.("[data-action]");
   const action = actionButton?.dataset.action;
@@ -1985,6 +2010,8 @@ participantMenu?.addEventListener("click", (event) => {
     if (participantFocusStatus) participantFocusStatus.textContent = shouldPin
       ? `${owner.item.querySelector(".participant-name")?.textContent || "Participant"} pinned.`
       : `${owner.item.querySelector(".participant-name")?.textContent || "Participant"} unpinned.`;
+  } else if (action === "self-tile" && owner.participantID === localParticipantID) {
+    setSelfViewAsTile(!selfViewAsTile);
   } else if (action === "self-size" && owner.item.classList.contains("is-floating-self")) {
     setSelfViewSize(owner.item, actionButton.dataset.size);
   } else if (action === "self-view" && owner.participantID === localParticipantID) {

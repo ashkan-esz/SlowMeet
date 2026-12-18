@@ -74,16 +74,18 @@ function visibleParticipantIds(participantOrder, localParticipantId, showSelfVie
  * With someone else on the stage the self tile leaves the grid or filmstrip
  * and floats over the stage, so the remote tiles get the whole stage.
  * Alone in the room it stays a full tile, and so does a self tile the user
- * pinned.
- * @param {{showSelfView?: boolean, hasVisibleRemote?: boolean, localParticipantId?: string, pinnedParticipantIds?: string[]}} state
+ * pinned or chose to show as a tile (the self-view menu's "Show as a tile",
+ * which puts it among the others without pinning it).
+ * @param {{showSelfView?: boolean, hasVisibleRemote?: boolean, localParticipantId?: string, pinnedParticipantIds?: string[], selfAsTile?: boolean}} state
  */
 function shouldFloatSelfView({
   showSelfView = true,
   hasVisibleRemote = false,
   localParticipantId,
-  pinnedParticipantIds = []
+  pinnedParticipantIds = [],
+  selfAsTile = false
 } = {}) {
-  if (!showSelfView || !hasVisibleRemote || !localParticipantId) return false;
+  if (!showSelfView || !hasVisibleRemote || !localParticipantId || selfAsTile) return false;
   return !(Array.isArray(pinnedParticipantIds) && pinnedParticipantIds.includes(localParticipantId));
 }
 
