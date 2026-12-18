@@ -6919,3 +6919,27 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
     border-radius: 0 0 12px 12px;
   }
 }
+/* Phone Devices group: the microphone level bar is named ("Microphone
+   level", the meter's own label, shown beside it) instead of a bare green
+   line under the device rows. Wider screens keep the bare bar. */
+.mic-level__label { display: none; }
+@media (max-width: 700px) {
+  .meeting-sidebar .mic-level {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    min-height: 36px;
+    margin-block-start: 6px;
+    padding-inline: 12px;
+  }
+  .meeting-sidebar .mic-level__label { display: block; color: var(--lm-text-muted); font-size: 12.5px; }
+  .meeting-sidebar .mic-level #mic-level-meter { margin: 0; }
+}
+/* Phone Preferences: the note on participant pages describes the grid, not
+   a setting; the Previous / Next page controls under the call already show
+   it when there is more than one page, so the sheet ends with the last
+   switch. */
+@media (max-width: 700px) {
+  .meeting-sidebar [data-settings-group="preferences"] .settings-card-group__note { display: none; }
+}
