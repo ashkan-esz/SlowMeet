@@ -2449,9 +2449,9 @@ async function testParticipantFlows(pageA, pageB, peers, expectedPeerConnectionC
   console.log("[pass] connection details opened and retry completed an ICE restart");
 
   await openMeetingSidebar(pageA, "#more");
-  await pageA.locator("#profile").selectOption("normal");
+  await pageA.locator("#profile").selectOption("normal", { force: true });
   await pageA.waitForFunction(() => localStorage.getItem("meeting.bandwidthProfile") === "normal");
-  await pageA.locator("#camera-quality").selectOption("240p");
+  await pageA.locator("#camera-quality").selectOption("240p", { force: true });
   await pageA.waitForFunction(() => localStorage.getItem("meeting.cameraQuality") === "240p");
   const senderID = await activeVideoSenderID(pageA);
   assert.ok(senderID, "quality controls require an active video sender");
@@ -2487,8 +2487,8 @@ async function testParticipantFlows(pageA, pageB, peers, expectedPeerConnectionC
   await waitForRemoteParticipantState(pageB, "Media A", "camera", "on");
   await waitForCameraProgress("Protect audio camera restore -> B", "Media A", pageB, peers,
     expectedPeerConnectionCounts, expectedSocketCounts, mediaStartedAt);
-  await pageA.locator("#camera-quality").selectOption("360p");
-  await pageA.locator("#profile").selectOption("auto");
+  await pageA.locator("#camera-quality").selectOption("360p", { force: true });
+  await pageA.locator("#profile").selectOption("auto", { force: true });
   await pageA.waitForFunction(() => localStorage.getItem("meeting.cameraQuality") === "360p" &&
     localStorage.getItem("meeting.bandwidthProfile") === "auto");
   await closeMeetingSidebar(pageA);

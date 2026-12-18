@@ -409,11 +409,14 @@ async function openSettingsPanel(page) {
       group.open = true;
     }
   });
-  const quality = page.locator("#camera-quality");
-  if (!(await quality.isVisible().catch(() => false))) {
+  // The quality selects sit in hidden rows behind the picker, the slider and
+  // the Advanced toggle, so the always-shown Advanced toggle proves the
+  // panel is open; scenarios then set the selects with selectOption force.
+  const advanced = page.locator("#bandwidth-advanced");
+  if (!(await advanced.isVisible().catch(() => false))) {
     await page.locator("#more").click();
   }
-  await quality.waitFor({ state: "visible", timeout: 5000 });
+  await advanced.waitFor({ state: "visible", timeout: 5000 });
 }
 
 async function participantIDFor(page, name) {
@@ -1169,9 +1172,9 @@ async function scenarioCameraQualityPreset() {
   const page = pages.get("P2");
   const participantID = await participantIDFor(page, names[1]);
   await openSettingsPanel(page);
-  await page.locator("#camera-quality").selectOption("off");
+  await page.locator("#camera-quality").selectOption("off", { force: true });
   for (const peer of pages.values()) await waitForTileState(peer, participantID, "camera", "off");
-  await page.locator("#camera-quality").selectOption("360p");
+  await page.locator("#camera-quality").selectOption("360p", { force: true });
   await page.waitForFunction(() => {
     const button = document.querySelector("#camera");
     return Boolean(button) && !button.disabled && button.getAttribute("aria-pressed") === "false";
@@ -2979,7 +2982,7 @@ async function scenarioDelayAndJitterLinks() {
   // impaired participants select auto explicitly.
   for (const role of ["P2", "P3"]) {
     await openSettingsPanel(pages.get(role));
-    await pages.get(role).selectOption("#profile", "auto");
+    await pages.get(role).selectOption("#profile", "auto", { force: true });
     await pages.get(role).waitForFunction(() =>
       document.querySelector("#profile")?.value === "auto", null, { timeout: 5000 });
   }
@@ -3310,7 +3313,7 @@ async function clearStaleVideoSuspensions() {
 async function restartAutomaticLadder(page) {
   await openSettingsPanel(page);
   for (const selection of ["normal", "auto"]) {
-    await page.selectOption("#profile", selection);
+    await page.selectOption("#profile", selection, { force: true });
     await page.waitForFunction((expected) =>
       window.__slowMeetTest?.adaptationState?.selectedProfile === expected,
     selection, { timeout: 10000 });
@@ -3963,7 +3966,7 @@ async function scenarioResendsUnderUploadLoss() {
     if (fixedProfile) {
       for (const role of idle) {
         await openSettingsPanel(pages.get(role));
-        await pages.get(role).selectOption("#profile", fixedProfile);
+        await pages.get(role).selectOption("#profile", fixedProfile, { force: true });
       }
       await delay(5000);
     }
@@ -3974,9 +3977,9 @@ async function scenarioResendsUnderUploadLoss() {
       await phase("after a profile change and back", async () => {
         for (const role of ["P2", "P3"]) {
           await openSettingsPanel(pages.get(role));
-          await pages.get(role).selectOption("#profile", "normal");
+          await pages.get(role).selectOption("#profile", "normal", { force: true });
           await delay(1500);
-          await pages.get(role).selectOption("#profile", "auto");
+          await pages.get(role).selectOption("#profile", "auto", { force: true });
         }
       }, 20000);
     } else {
@@ -4713,7 +4716,7 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
       for (const [role, page] of pages) {
         restoreQuality.set(role, await page.evaluate(() => document.querySelector("#camera-quality").value));
         await openSettingsPanel(page);
-        await page.selectOption("#camera-quality", "360p");
+        await page.selectOption("#camera-quality", "360p", { force: true });
       }
     }
     armer = armParticipantTiers(fastTierByRole);
@@ -4949,7 +4952,7 @@ async function runTwoFastTwoBad({ tag, badTiers, include, simulcast = false }) {
       for (const [role, quality] of restoreQuality) {
         const page = pages.get(role);
         await openSettingsPanel(page).catch(() => {});
-        await page.selectOption("#camera-quality", quality).catch(() => {});
+        await page.selectOption("#camera-quality", quality, { force: true }).catch(() => {});
       }
     }
   }
@@ -6295,9 +6298,9 @@ async function scenarioSimulcastMixedRoom() {
       profile: document.querySelector("#profile").value
     })));
     await openSettingsPanel(page);
-    await page.selectOption("#camera-quality", "360p");
+    await page.selectOption("#camera-quality", "360p", { force: true });
     await openSettingsPanel(page);
-    await page.selectOption("#profile", "normal");
+    await page.selectOption("#profile", "normal", { force: true });
   }
   try {
     for (const [role, page] of pages) {
@@ -6388,9 +6391,9 @@ async function scenarioSimulcastMixedRoom() {
     for (const [role, page] of pages) {
       const { quality, profile } = restore.get(role);
       await openSettingsPanel(page).catch(() => {});
-      await page.selectOption("#camera-quality", quality).catch(() => {});
+      await page.selectOption("#camera-quality", quality, { force: true }).catch(() => {});
       await openSettingsPanel(page).catch(() => {});
-      await page.selectOption("#profile", profile).catch(() => {});
+      await page.selectOption("#profile", profile, { force: true }).catch(() => {});
     }
   }
 }

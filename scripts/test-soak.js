@@ -217,17 +217,18 @@ async function enableMedia(page) {
   // impairment — the ladder and the uplink-loss signal only actuate on the
   // "Automatic" profile selection. Fresh browsers start on it
   // (initialProfileSelection); selecting it again keeps the soak explicit.
-  // Settings groups start collapsed; expand them so the profile select is
-  // reachable once the sidebar is open.
+  // Settings groups start collapsed; expand them so the Bandwidth group shows
+  // once the sidebar is open. The profile select itself sits in a hidden row
+  // behind the slider, so the Advanced toggle proves the panel is open.
   await page.evaluate(() => {
     for (const group of document.querySelectorAll("#meeting-sidebar details[data-settings-group]")) {
       group.open = true;
     }
   });
-  if (!(await page.locator("#profile").isVisible().catch(() => false))) {
+  if (!(await page.locator("#bandwidth-advanced").isVisible().catch(() => false))) {
     await page.locator("#more").click();
   }
-  await page.locator("#profile").selectOption("auto");
+  await page.locator("#profile").selectOption("auto", { force: true });
   await page.waitForFunction(() =>
     document.querySelector("#profile")?.value === "auto", null, { timeout: 10000 });
 }

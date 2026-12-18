@@ -252,12 +252,12 @@ const scenarios = [
       const initialSenderID = await activeVideoSenderID(fixture, "A");
 
       await fixture.openSidebar("A");
-      await page.locator("#camera-quality").selectOption("off");
+      await page.locator("#camera-quality").selectOption("off", { force: true });
       await fixture.waitForRemoteState("B", participants.A, "camera", "off");
       const offState = await fixture.diagnostics("A");
       assert.equal(offState.capturedTracks.find((track) => track.id === initialTrackID)?.readyState, "ended",
         "camera quality Off should release the previous capture track");
-      await page.locator("#camera-quality").selectOption("360p");
+      await page.locator("#camera-quality").selectOption("360p", { force: true });
       await fixture.closeSidebar("A");
 
       await fixture.setPressed("A", "#camera", true);
@@ -304,7 +304,7 @@ const scenarios = [
         await page.waitForFunction(() => window.__slowMeetTest?.cameraCaptureGate?.waiting === true,
           null, { timeout: 5000 });
         await fixture.openSidebar("A");
-        await page.locator("#camera-quality").selectOption("off");
+        await page.locator("#camera-quality").selectOption("off", { force: true });
         await page.evaluate(() => window.__slowMeetTest?.cameraCaptureGate?.release?.());
         await page.waitForFunction(() => {
           const camera = document.querySelector("#camera");
@@ -333,7 +333,7 @@ const scenarios = [
       const page = pageFor(fixture, "A");
       const previousPageErrorCount = page.__mediaE2EEvents.filter((event) => event.type === "pageerror").length;
       await fixture.openSidebar("A");
-      await page.locator("#camera-quality").selectOption("off");
+      await page.locator("#camera-quality").selectOption("off", { force: true });
       await delay(100);
 
       const pageErrors = page.__mediaE2EEvents.filter((event) => event.type === "pageerror")

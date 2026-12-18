@@ -437,12 +437,12 @@ const scenarios = [
       assert.equal(await pageB.locator("#receive-video").getAttribute("aria-pressed"), "true");
 
       for (const value of profiles) {
-        await pageA.locator("#profile").selectOption(value);
+        await pageA.locator("#profile").selectOption(value, { force: true });
         assert.equal(await pageA.locator("#profile").inputValue(), value);
         assert.equal(await pageB.locator("#profile").inputValue(), remoteProfileBefore);
       }
       for (const value of cameraQualities) {
-        await pageA.locator("#camera-quality").selectOption(value);
+        await pageA.locator("#camera-quality").selectOption(value, { force: true });
         assert.equal(await pageA.locator("#camera-quality").inputValue(), value);
         assert.equal(await pageB.locator("#camera-quality").inputValue(), remoteQualityBefore);
       }
@@ -468,7 +468,7 @@ const scenarios = [
       // Under Automatic the ladder decides what is sent, so the quality row
       // and the three camera rows it drives name Automatic and the value in
       // force. A fixed quality hands each row back to its own choice.
-      await page.locator("#profile").selectOption("auto");
+      await page.locator("#profile").selectOption("auto", { force: true });
       await page.waitForFunction(() =>
         /^Automatic · \S/.test(document.querySelector("#profile + .picker .picker__value")?.textContent || ""),
       null, { timeout: 5000 });
@@ -492,18 +492,18 @@ const scenarios = [
       assert.match(await rowValue("screen-bitrate-cap"), /^Automatic · [\d.]+ (kB\/s|MB\/s)$/,
         "Screen share max bitrate should show its applied budget");
       assert.match(await rowValue("audio-upload-quality"), /^Automatic · [\d.]+ kB\/s$/, "Audio upload quality should show its applied bitrate");
-      await page.locator("#audio-upload-quality").selectOption("low");
+      await page.locator("#audio-upload-quality").selectOption("low", { force: true });
       await page.waitForFunction(() =>
         document.querySelector("#audio-upload-quality + .picker .picker__value")?.textContent === "Low · 3 kB/s",
       null, { timeout: 5000 });
-      await page.locator("#audio-upload-quality").selectOption("auto");
+      await page.locator("#audio-upload-quality").selectOption("auto", { force: true });
       const fpsBefore = await page.locator("#video-fps-cap").inputValue();
       await page.locator('#video-fps-cap + .picker [role="combobox"]').click();
       await page.locator('#video-fps-cap + .picker .picker__option[aria-selected="true"]').click();
       assert.equal(await page.locator("#video-fps-cap").inputValue(), fpsBefore, "choosing the checked Automatic must change nothing");
       assert.equal(await page.locator("#profile").inputValue(), "auto", "choosing the checked Automatic must stay on Automatic");
 
-      await page.locator("#profile").selectOption("high");
+      await page.locator("#profile").selectOption("high", { force: true });
       await page.waitForFunction(() =>
         document.querySelector("#profile + .picker .picker__value")?.textContent === "High", null, { timeout: 5000 });
       assert.equal(await checkedEntry("video-fps-cap"), "24 FPS", "a fixed quality should check its own frame rate");
@@ -511,10 +511,10 @@ const scenarios = [
       assert.equal(await rowValue("video-bitrate-cap"), "81 kB/s", "a fixed quality should show its own bitrate");
       assert.equal(await rowValue("camera-quality"), "480p", "a fixed quality should set the resolution to its own size");
       assert.equal(await page.locator("#camera-quality").inputValue(), "480p");
-      await page.locator("#profile").selectOption("normal");
+      await page.locator("#profile").selectOption("normal", { force: true });
       await page.waitForFunction(() =>
         document.querySelector("#camera-quality + .picker .picker__value")?.textContent === "360p", null, { timeout: 5000 });
-      await page.locator("#profile").selectOption("high");
+      await page.locator("#profile").selectOption("high", { force: true });
       await page.waitForFunction(() =>
         document.querySelector("#camera-quality + .picker .picker__value")?.textContent === "480p", null, { timeout: 5000 });
 
@@ -529,7 +529,7 @@ const scenarios = [
         "choosing in a row should reach the app's change handler");
       assert.equal(await page.locator("#camera-quality + .picker .picker__value").textContent(), "720p");
       assert.equal(await qualityButton.getAttribute("aria-expanded"), "false", "choosing should close the row");
-      await page.locator("#camera-quality").selectOption("360p");
+      await page.locator("#camera-quality").selectOption("360p", { force: true });
       await page.waitForFunction(() =>
         document.querySelector("#camera-quality + .picker .picker__value")?.textContent === "360p",
       null, { timeout: 5000 });
@@ -590,7 +590,7 @@ const scenarios = [
       const profileValue = page.locator("#profile + .picker .picker__value");
       const sidebarOpen = () => page.evaluate(() =>
         document.querySelector("#meeting-sidebar")?.getAttribute("aria-hidden") === "false");
-      await page.locator("#profile").selectOption("slow");
+      await page.locator("#profile").selectOption("slow", { force: true });
       await page.waitForFunction(() =>
         document.querySelector("#profile + .picker .picker__value")?.textContent === "Slow", null, { timeout: 5000 });
 
@@ -702,7 +702,7 @@ const scenarios = [
 
       const before = await cameraEncodings();
       for (const [value, bitrate] of [["low", 24000], ["best", 96000], ["standard", 32000]]) {
-        await pageA.locator("#audio-upload-quality").selectOption(value);
+        await pageA.locator("#audio-upload-quality").selectOption(value, { force: true });
         await pageA.waitForFunction((want) => localStorage.getItem("meeting.audioUploadQuality") === want, value);
         await audioCapIs(Math.min(bitrate, hostMax));
         assert.equal(await pageB.locator("#audio-upload-quality").inputValue(), remoteAudioQualityBefore);
@@ -711,8 +711,8 @@ const scenarios = [
         "an audio upload quality change must leave the camera sender's encodings alone");
 
       // Automatic hands the audio cap back to the video profile.
-      await pageA.locator("#profile").selectOption("very-slow");
-      await pageA.locator("#audio-upload-quality").selectOption("auto");
+      await pageA.locator("#profile").selectOption("very-slow", { force: true });
+      await pageA.locator("#audio-upload-quality").selectOption("auto", { force: true });
       await pageA.waitForFunction(() => localStorage.getItem("meeting.audioUploadQuality") === "auto");
       await audioCapIs(Math.min(24000, hostMax));
       await fixture.assertPeersConnected("audio upload quality settings");
