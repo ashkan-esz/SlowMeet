@@ -145,8 +145,8 @@ assert.match(app, /if \(profile\.value === "custom-fixed"\) \{\s+const top = cus
   "Custom fixed must have a one-step ladder");
 assert.match(app, /function isAdaptiveProfile\(\) \{\s+return profile\.value === "auto" \|\| profile\.value === "custom";\s+\}/,
   "only Automatic and Custom may adapt");
-assert.match(app, /const next = profile\.value === "custom-fixed" \? "custom-fixed" : "custom";/,
-  "changing a limit under Custom fixed must stay Custom fixed");
+assert.match(app, /const next = profile\.value === "custom" \? "custom" : "custom-fixed";/,
+  "changing a limit under Custom must stay Custom, and from anywhere else start at Custom fixed (Adapt to network off)");
 for (const id of ["video-fps-cap", "video-bitrate-cap", "screen-fps-cap", "screen-bitrate-cap", "receive-quality"]) {
   assert.match(html, new RegExp(`<select id="${id}"`), `Settings must have #${id}`);
 }

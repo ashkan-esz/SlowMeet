@@ -56,7 +56,7 @@ class FakeNode {
     this.children = [];
     this.listeners = {};
     this.dataset = {};
-    this.style = {setProperty: (name, value) => { this.style[name] = value; }};
+    this.style = {setProperty: (name, value) => { this.style[name] = value; }, removeProperty: (name) => { delete this.style[name]; }};
     this.classList = {toggle: () => {}};
     this.textContent = "";
     this.hidden = false;
@@ -145,5 +145,13 @@ for (const purpose of Object.values(SCREEN_PURPOSES)) {
   assert.ok(screenFpsOptions.includes(purpose.fps), `screen frame rate ${purpose.fps} is an option of #screen-fps-cap`);
 }
 for (const key of Object.keys(SCREEN_PURPOSES)) assert.match(html, new RegExp(`data-purpose="${key}"`), `#screen-purpose has a ${key} button`);
+
+// Level colours run red (0) at the lowest step to green (140) at the top.
+const {levelHue} = slider;
+assert.equal(levelHue(0, 6), 0);
+assert.equal(levelHue(5, 6), 140);
+assert.equal(levelHue(2, 6), 56);
+assert.equal(levelHue(9, 6), 140, "an index past the end is the top colour");
+assert.equal(levelHue(0, 1), 140, "a single step is green");
 
 console.log("quality slider ok");

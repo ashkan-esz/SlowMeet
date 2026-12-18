@@ -4277,7 +4277,10 @@ const cameraQualityPresets = {
   "360p": { width: 640, height: 360, fps: 15 },
   "240p": { width: 426, height: 240, fps: 15 }
 };
-const cameraQualityOptions = Object.keys(cameraQualityPresets).concat("off");
+// "auto" sets no resolution of its own: the camera is captured as tall as
+// the server allows (limitedCameraPreset) and the frame rate and bitrate
+// limits, or the ladder, decide the rest.
+const cameraQualityOptions = ["auto", ...Object.keys(cameraQualityPresets), "off"];
 const storedCameraQuality = readStoredValue("meeting.cameraQuality");
 let selectedCameraQuality = cameraQualityOptions.includes(storedCameraQuality) ? storedCameraQuality : "360p";
 // Outgoing audio bitrate choice, separate from the video upload quality.
@@ -5595,10 +5598,10 @@ function syncAutomaticRowValues() {
       delete select.dataset.pickerRechoose;
     } else {
       select.dataset.pickerChecked = "auto";
-      select.dataset.pickerChosenNote = select === cameraQuality ? "your maximum" : "your limit in Custom";
-      // Picking the kept frame rate or bitrate again switches to Custom with
-      // it; the resolution under Automatic is already the maximum in force.
-      if (select !== cameraQuality) select.dataset.pickerRechoose = "true";
+      select.dataset.pickerChosenNote = "your limit in Custom";
+      // Picking the kept resolution, frame rate or bitrate again switches
+      // to Custom with it.
+      select.dataset.pickerRechoose = "true";
     }
   }
   // The estimates in the quality list move with the limits and the audio
@@ -5720,20 +5723,16 @@ if (window.SlowMeetQualitySlider && screenPurposeRoot && screenFpsCapSelect && s
     {fpsSelect: screenFpsCapSelect, bitrateSelect: screenBitrateCapSelect});
 }
 // Shown only under a Custom quality: on is Custom (adapts below the
-// limits), off is Custom fixed (holds them). Its note is the chosen
-// option's own hint, kept in English here for the page translation.
+// limits), off is Custom fixed (holds them), which choosing a limit starts
+// from (enterCustomProfile). Its one-line note is fixed in index.html.
 const profileAdaptRow = document.querySelector("#profile-adapt-row");
 const profileAdaptSwitch = document.querySelector("#profile-adapt");
-const profileAdaptHelp = document.querySelector("#profile-adapt-help");
 function syncProfileAdaptSwitch() {
   if (!profileAdaptRow || !profileAdaptSwitch) return;
   const custom = usesCustomLimits(profile.value);
   if (profileAdaptRow.hidden === custom) profileAdaptRow.hidden = !custom;
   if (!custom) return;
   profileAdaptSwitch.checked = profile.value === "custom";
-  const option = profile.selectedOptions[0];
-  const hint = window.SlowMeetI18n?.attributeSourceOf?.(option, "data-picker-hint") ?? option?.getAttribute("data-picker-hint");
-  setTextIfChanged(profileAdaptHelp, hint || "");
 }
 profileAdaptSwitch?.addEventListener("change", () => {
   profile.value = profileAdaptSwitch.checked ? "custom" : "custom-fixed";
@@ -9974,9 +9973,10 @@ profile.addEventListener("change", async () => {
 // select does (setting the select's value from code fires no change event):
 // stored, no server-default frame rate, fresh streaks, at the top step.
 function enterCustomProfile() {
-  // A limit changed under Custom fixed stays Custom fixed; from anywhere
-  // else it leads to Custom.
-  const next = profile.value === "custom-fixed" ? "custom-fixed" : "custom";
+  // A limit changed under Custom stays Custom (adapting); from anywhere
+  // else it leads to Custom fixed, which holds the limits as chosen until
+  // Adapt to network is turned on.
+  const next = profile.value === "custom" ? "custom" : "custom-fixed";
   profile.value = next;
   writeStoredValue("meeting.bandwidthProfile", next);
   serverDefaultProfile = false;
@@ -10060,6 +10060,11 @@ function refreshVideoCapSelects() {
 // The camera preset in force for a quality: the chosen one, or the server's
 // maximum resolution when the choice is above it. Undefined for "off".
 function limitedCameraPreset(quality) {
+  if (quality === "auto") {
+    const maxHeight = maxCameraHeight();
+    return Object.values(cameraQualityPresets).find((item) => item.height <= maxHeight) ||
+      cameraQualityPresets["240p"];
+  }
   const preset = cameraQualityPresets[quality];
   const limit = cameraQualityPresets[hostLimits.maxCameraQuality];
   return preset && limit && preset.height > limit.height ? limit : preset;
@@ -10263,6 +10268,9 @@ cameraQuality?.addEventListener("change", async () => {
     lastCameraQuality = value;
     // A resolution chosen by hand is the one Automatic keeps.
     setCameraQualityBeforeFixed("");
+    // Choosing a resolution is choosing a limit, like Frame rate and Max
+    // bitrate: Upload quality becomes Custom (Custom fixed stays fixed).
+    enterCustomProfile();
   }
   if (usesCustomLimits(profile.value)) adaptationLevel = activeLadder().length - 1;
   refreshCameraConstraints();

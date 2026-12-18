@@ -6840,47 +6840,51 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-sidebar .settings-group__body .text-button { min-height: 44px; }
   .meeting-sidebar .rail-header .icon-button { width: 44px; height: 44px; min-height: 44px; margin-inline-end: -8px; }
 }
-/* Phone settings sheet: Bandwidth shows the two Upload quality rows, the
-   ones most people change. Resolution, frame rate, max bitrate, codec and the
+/* Settings: Bandwidth shows the two Upload quality sliders, the controls
+   most people change. Resolution, frame rate, max bitrate, codec and the
    screen-share limits wait behind an Advanced row (app.js
-   syncBandwidthAdvanced), which opens by itself under a Custom quality,
-   since those rows then hold the user's own limits. Wider screens show every
-   row and no Advanced row. */
-.settings-advanced-toggle { display: none; }
+   setBandwidthAdvanced), which opens by itself under a Custom quality,
+   since those rows then hold the user's own limits. */
+.meeting-sidebar .settings-card > .settings-advanced-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  color: var(--lm-text-muted);
+  background: transparent;
+  border: 0;
+  border-block-start: 1px solid var(--lm-border);
+  border-radius: 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.meeting-sidebar .settings-card > .settings-advanced-toggle::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 3px;
+  border: solid currentColor;
+  border-width: 0 1.6px 1.6px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform .15s ease;
+}
+.meeting-sidebar .settings-card > .settings-advanced-toggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(-135deg); }
+.meeting-sidebar .settings-card > .settings-advanced-toggle:hover { color: var(--lm-text); }
+.meeting-sidebar .settings-card > .settings-advanced-toggle:active { background: var(--lm-surface-hover, var(--lm-surface-2)); }
+[data-settings-group="bandwidth"]:not(.is-advanced) #bandwidth-camera-title + .settings-card > :not(.setting-line--primary, .settings-advanced-toggle),
+[data-settings-group="bandwidth"]:not(.is-advanced) .settings-card-group:has(> #bandwidth-screen-title) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .meeting-sidebar .settings-card > .settings-advanced-toggle::after { transition: none; }
+}
 @media (max-width: 700px) {
-  .meeting-sidebar .settings-card > .settings-advanced-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    width: 100%;
-    min-height: 44px;
-    padding: 0 12px;
-    color: var(--lm-text-muted);
-    background: transparent;
-    border: 0;
-    border-block-start: 1px solid var(--lm-border);
-    border-radius: 0;
-    font: inherit;
-    font-size: 14px;
-    font-weight: 600;
-    text-align: start;
-    -webkit-tap-highlight-color: transparent;
-  }
-  .meeting-sidebar .settings-card > .settings-advanced-toggle::after {
-    content: "";
-    width: 7px;
-    height: 7px;
-    margin-inline-end: 3px;
-    border: solid currentColor;
-    border-width: 0 1.6px 1.6px 0;
-    transform: translateY(-2px) rotate(45deg);
-    transition: transform .15s ease;
-  }
-  .meeting-sidebar .settings-card > .settings-advanced-toggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(-135deg); }
-  .meeting-sidebar .settings-card > .settings-advanced-toggle:active { background: var(--lm-surface-hover, var(--lm-surface-2)); }
-  [data-settings-group="bandwidth"]:not(.is-advanced) #bandwidth-camera-title + .settings-card > :not(.setting-line--primary, .settings-advanced-toggle),
-  [data-settings-group="bandwidth"]:not(.is-advanced) .settings-card-group:has(> #bandwidth-screen-title) { display: none; }
+  .meeting-sidebar .settings-card > .settings-advanced-toggle { min-height: 44px; font-size: 14px; }
 
   /* Connection metrics: the group header already shows the status in
      colour, so the Status figure goes; ICE and Path RTT lead the grid. */
@@ -6891,9 +6895,6 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
      in the Connection metrics, and the sending resolution in the Sending
      line above, so they are not listed a second time. */
   .meeting-sidebar .stats-list > div:has(> :is(#stat-rtt, #stat-jitter, #stat-loss, #stat-bitrate, #stat-send-resolution)) { display: none; }
-}
-@media (max-width: 700px) and (prefers-reduced-motion: reduce) {
-  .meeting-sidebar .settings-card > .settings-advanced-toggle::after { transition: none; }
 }
 /* Phone Diagnostics: the two readouts (what the camera sends, and the
    requested and effective profile) sit together in one quiet panel, in
@@ -6963,158 +6964,298 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   border-inline-end: 0;
   border-inline-start: 1.5px solid var(--lm-text-muted);
 }
-/* Phone settings sheet: the camera and audio Upload quality rows are an
-   Automatic switch over a slider of the fixed levels (quality-slider.js),
-   not a choice row whose list opened inside the already expanded Bandwidth
-   group. Under Automatic, or a Custom quality (whose limits are under
-   Advanced), the slider is dimmed and rests on the level in force; moving
-   it chooses that level and turns Automatic off. Levels the server rules
-   out lie past a faded stretch of the track that the thumb cannot reach.
-   Wider screens keep the choice rows and never show the sliders. */
-.quality-slider { display: none; }
-@media (max-width: 700px) {
-  .meeting-sidebar .settings-card > .setting-line--primary:has(> #profile, > #audio-upload-quality) { display: none; }
-  .meeting-sidebar .settings-card > .quality-slider {
-    display: block;
-    padding: 0 12px 8px;
-    background: var(--lm-accent-soft);
-  }
-  .quality-slider__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; }
-  .quality-slider__title { color: var(--lm-text); font-size: 14px; font-weight: 700; }
-  .quality-slider__auto { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 40px; color: var(--lm-text-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
-  .quality-slider__auto input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-  .quality-slider__auto input:checked + .switch { background: var(--lm-accent); }
-  .quality-slider__auto input:checked + .switch::after { transform: translateX(16px); background: #fff; }
-  .quality-slider__auto input:focus-visible + .switch { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
-  /* The global "label span" rule would shrink and shift the switch's name. */
-  .quality-slider__auto > span:first-child { margin: 0; color: inherit; font-size: inherit; font-weight: inherit; }
-  .quality-slider__auto > .switch { margin: 0; }
-  .quality-slider[data-mode="auto"] .quality-slider__auto { color: var(--lm-text); }
+/* Settings: the camera and audio Upload quality rows are an Automatic
+   switch over a slider of the fixed levels (quality-slider.js), not a
+   choice row with a long list. Under Automatic, or a Custom quality (whose
+   limits are the rows below it), the slider is dimmed and rests on the
+   level in force; moving it chooses that level and turns Automatic off.
+   Levels the server rules out lie past a faded stretch of the track that
+   the thumb cannot reach. Custom against Custom fixed is the Adapt to
+   network switch. */
+.meeting-sidebar .settings-card > .setting-line--primary:has(> #profile, > #audio-upload-quality) { display: none; }
+.meeting-sidebar .settings-card > .quality-slider {
+  display: block;
+  padding: 0 12px 8px;
+  background: var(--lm-accent-soft);
+}
+.quality-slider__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; }
+.quality-slider__title { color: var(--lm-text); font-size: 14px; font-weight: 700; }
+.quality-slider__auto { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 40px; color: var(--lm-text-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
+.quality-slider__auto input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.quality-slider__auto input:checked + .switch { background: var(--lm-accent); }
+.quality-slider__auto input:checked + .switch::after { transform: translateX(16px); background: #fff; }
+.quality-slider__auto input:focus-visible + .switch { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
+/* The global "label span" rule would shrink and shift the switch's name. */
+.quality-slider__auto > span:first-child { margin: 0; color: inherit; font-size: inherit; font-weight: inherit; }
+.quality-slider__auto > .switch { margin: 0; }
+.quality-slider[data-mode="auto"] .quality-slider__auto { color: var(--lm-text); }
 
-  /* The track: solid up to the server's limit (--quality-limit, set by
-     quality-slider.js), faded past it. The thumb is a 14px disc on a
-     3px track; the input itself stays 28px tall so a fingertip can still
-     catch it without the slider taking a large block of the card. */
-  .quality-slider__range {
-    --quality-track: linear-gradient(to right, var(--lm-border-strong, rgba(255, 255, 255, .28)) var(--quality-limit, 100%), rgba(255, 255, 255, .08) var(--quality-limit, 100%));
-    display: block;
-    width: 100%;
-    height: 28px;
-    min-height: 0;
-    margin: 0;
-    padding: 0;
-    background: transparent;
-    border: 0;
-    border-radius: 0;
-    -webkit-appearance: none;
-    appearance: none;
-    cursor: pointer;
-    touch-action: pan-y;
-  }
-  [dir="rtl"] .quality-slider__range { --quality-track: linear-gradient(to left, var(--lm-border-strong, rgba(255, 255, 255, .28)) var(--quality-limit, 100%), rgba(255, 255, 255, .08) var(--quality-limit, 100%)); }
-  .quality-slider__range::-webkit-slider-runnable-track { height: 3px; background: var(--quality-track); border-radius: 999px; }
-  .quality-slider__range::-moz-range-track { height: 3px; background: var(--quality-track); border-radius: 999px; }
-  .quality-slider__range::-webkit-slider-thumb {
-    width: 14px;
-    height: 14px;
-    margin-block-start: -5.5px;
-    background: var(--lm-accent);
-    border: 2px solid #fff;
-    border-radius: 50%;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
-    -webkit-appearance: none;
-    appearance: none;
-  }
-  .quality-slider__range::-moz-range-thumb { width: 10px; height: 10px; background: var(--lm-accent); border: 2px solid #fff; border-radius: 50%; }
-  .quality-slider__range:focus-visible { outline: none; }
-  .quality-slider__range:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
-  .quality-slider__range:focus-visible::-moz-range-thumb { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
-  /* One dot under each level, centred under the thumb's stops (the thumb's
-     centre travels 7px in from each end). */
-  .quality-slider__ticks { display: flex; justify-content: space-between; margin-block-start: -7px; padding-inline: 5.5px; }
-  .quality-slider__ticks > span { width: 3px; height: 3px; background: var(--lm-text-muted); border-radius: 50%; }
-  .quality-slider__ticks > span.is-limited { opacity: .3; }
-  .quality-slider__ends { display: flex; justify-content: space-between; margin-block-start: 1px; color: var(--lm-text-muted); font-size: 10.5px; }
-  .quality-slider[data-mode="auto"] :is(.quality-slider__range, .quality-slider__ticks, .quality-slider__ends),
-  .quality-slider[data-mode="other"] :is(.quality-slider__range, .quality-slider__ticks, .quality-slider__ends) { opacity: .45; }
-  .quality-slider__value { margin: 4px 0 0; color: var(--lm-text-muted); font-size: 12px; line-height: 1.3; }
-  .quality-slider__value strong { color: var(--lm-focus); font-size: 13px; font-weight: 700; }
-  .quality-slider__note { margin: 4px 0 0; color: var(--lm-text-muted); font-size: 12.5px; }
-  .quality-slider__note[hidden] { display: none; }
-  /* The slider stays in view while Advanced is closed, like the row it
-     replaces. */
-  [data-settings-group="bandwidth"]:not(.is-advanced) #bandwidth-camera-title + .settings-card > .quality-slider { display: block; }
+/* The track: solid up to the server's limit (--quality-limit, set by
+   quality-slider.js), faded past it. The thumb is a 14px disc on a
+   3px track; the input itself stays 28px tall so a fingertip can still
+   catch it without the slider taking a large block of the card. */
+.quality-slider__range {
+  --quality-track: linear-gradient(to right, var(--lm-border-strong, rgba(255, 255, 255, .28)) var(--quality-limit, 100%), rgba(255, 255, 255, .08) var(--quality-limit, 100%));
+  display: block;
+  width: 100%;
+  height: 28px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  touch-action: pan-y;
 }
-/* Adapt to network (Custom against Custom fixed) is the phone's way to pick
-   between the two; wider screens pick them in the Upload quality list. */
-@media (min-width: 701px) {
-  #profile-adapt-row { display: none; }
+[dir="rtl"] .quality-slider__range { --quality-track: linear-gradient(to left, var(--lm-border-strong, rgba(255, 255, 255, .28)) var(--quality-limit, 100%), rgba(255, 255, 255, .08) var(--quality-limit, 100%)); }
+.quality-slider__range::-webkit-slider-runnable-track { height: 3px; background: var(--quality-track); border-radius: 999px; }
+.quality-slider__range::-moz-range-track { height: 3px; background: var(--quality-track); border-radius: 999px; }
+.quality-slider__range::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-block-start: -5.5px;
+  background: var(--lm-accent);
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+  -webkit-appearance: none;
+  appearance: none;
 }
+.quality-slider__range::-moz-range-thumb { width: 10px; height: 10px; background: var(--lm-accent); border: 2px solid #fff; border-radius: 50%; }
+.quality-slider__range:focus-visible { outline: none; }
+.quality-slider__range:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
+.quality-slider__range:focus-visible::-moz-range-thumb { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
+/* One dot under each level, centred under the thumb's stops (the thumb's
+   centre travels 7px in from each end). */
+.quality-slider__ticks { display: flex; justify-content: space-between; margin-block-start: -7px; padding-inline: 5.5px; }
+.quality-slider__ticks > span { width: 3px; height: 3px; background: var(--lm-text-muted); border-radius: 50%; }
+.quality-slider__ticks > span.is-limited { opacity: .3; }
+.quality-slider__ends { display: flex; justify-content: space-between; margin-block-start: 1px; color: var(--lm-text-muted); font-size: 10.5px; }
+.quality-slider[data-mode="auto"] :is(.quality-slider__range, .quality-slider__ticks, .quality-slider__ends),
+.quality-slider[data-mode="other"] :is(.quality-slider__range, .quality-slider__ticks, .quality-slider__ends) { opacity: .45; }
+.quality-slider__value { margin: 4px 0 0; color: var(--lm-text-muted); font-size: 12px; line-height: 1.3; }
+.quality-slider__value strong { color: var(--lm-focus); font-size: 13px; font-weight: 700; }
+.quality-slider__note { margin: 4px 0 0; color: var(--lm-text-muted); font-size: 12.5px; }
+.quality-slider__note[hidden] { display: none; }
+/* The slider stays in view while Advanced is closed, like the row it
+   replaces. */
+[data-settings-group="bandwidth"]:not(.is-advanced) #bandwidth-camera-title + .settings-card > .quality-slider { display: block; }
 /* Right-to-left pages: a switch's knob starts at the inline start (the
    right), so on it travels left; translateX(16px) pushed it out of the
    track. Covers the Preferences switches and the phone quality switches. */
 [dir="rtl"] :is(.switch-row, .quality-slider__auto) input:checked + .switch::after { transform: translateX(-16px); }
-/* Chip rows (select-picker.js data-picker-chips): on a phone the camera's
-   Resolution, Frame rate and Max bitrate show every choice as a chip under
-   the row's name, one tap each, instead of a list to open. The value in
-   force stays at the end of the name line ("Automatic · 15 FPS"). Wider
-   screens keep the button and its list and never show the chips. */
-.picker__chips, .picker__chip-value { display: none; }
-@media (max-width: 700px) {
-  .meeting-sidebar .settings-card .setting-line--chips { grid-template-columns: auto minmax(0, 1fr); padding-block-end: 10px; }
-  .meeting-sidebar .settings-card .setting-line--chips > label { min-height: 40px; }
-  .meeting-sidebar .setting-line--chips .picker__button,
-  .meeting-sidebar .setting-line--chips .picker__list { display: none; }
-  .meeting-sidebar .setting-line--chips .picker__chip-value {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    min-width: 0;
-    padding-inline: 8px 12px;
-    overflow: hidden;
-    color: var(--lm-text-muted);
-    font-size: 12.5px;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .meeting-sidebar .setting-line--chips .picker__chips {
-    display: flex;
-    flex-wrap: wrap;
-    grid-column: 1 / -1;
-    gap: 5px;
-    padding-inline: 12px;
-  }
-  .picker__chip {
-    min-width: 36px;
-    min-height: 30px;
-    padding: 0 9px;
-    color: var(--lm-text);
-    background: var(--lm-surface);
-    border: 1px solid var(--lm-border);
-    border-radius: 999px;
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-    transition: background-color .15s ease, border-color .15s ease, color .15s ease;
-  }
-  .picker__chip[aria-checked="true"] { color: #fff; background: var(--lm-accent); border-color: var(--lm-accent); }
-  .picker__chip.is-kept { border-style: dashed; border-color: var(--lm-text-muted); }
-  .picker__chip:disabled { opacity: .35; cursor: not-allowed; }
-  .picker__chip:focus-visible { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
-  .meeting-sidebar .settings-card .setting-line--chips:hover { background: transparent; }
+/* Chip rows (select-picker.js data-picker-chips): the camera's Resolution,
+   Frame rate and Max bitrate show every choice as a chip under the row's
+   name, one click or tap each, instead of a list to open. The value in
+   force stays at the end of the name line ("Automatic · 15 FPS"). A chip's
+   tooltip carries what the list showed beside the option ("your limit in Custom",
+   a server limit). Phones get larger chips for fingertips. */
+.meeting-sidebar .settings-card .setting-line--chips { grid-template-columns: auto minmax(0, 1fr); padding-block-end: 8px; }
+.meeting-sidebar .setting-line--chips .picker__button,
+.meeting-sidebar .setting-line--chips .picker__list { display: none; }
+.meeting-sidebar .settings-card .setting-line--chips.setting-line--row:hover { background: transparent; }
+.picker__chip-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  padding-inline: 8px 12px;
+  overflow: hidden;
+  color: var(--lm-text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-@media (max-width: 700px) and (prefers-reduced-motion: reduce) {
+.picker__chips {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 4px;
+  padding-inline: 12px;
+}
+.picker__chip {
+  min-width: 32px;
+  min-height: 26px;
+  padding: 0 8px;
+  color: var(--lm-text);
+  background: var(--lm-surface);
+  border: 1px solid var(--lm-border);
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+.picker__chip:hover:not(:disabled, [aria-checked="true"]) { border-color: var(--lm-accent); }
+.picker__chip[aria-checked="true"] { color: #fff; background: var(--lm-accent); border-color: var(--lm-accent); }
+.picker__chip.is-kept { border-style: dashed; border-color: var(--lm-text-muted); }
+.picker__chip:disabled { opacity: .35; cursor: not-allowed; }
+.picker__chip[hidden] { display: none; }
+.picker__chip:focus-visible { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
+@media (max-width: 700px) {
+  .meeting-sidebar .settings-card .setting-line--chips { padding-block-end: 10px; }
+  .meeting-sidebar .settings-card .setting-line--chips > label { min-height: 40px; }
+  .picker__chip-value { font-size: 12.5px; }
+  .picker__chips { gap: 5px; }
+  .picker__chip { min-width: 36px; min-height: 30px; padding: 0 9px; font-size: 12.5px; }
+}
+@media (prefers-reduced-motion: reduce) {
   .picker__chip { transition: none; }
 }
-/* Phone screen sharing: one choice by what is shared (Automatic, Sharp
-   text, Balanced, Smooth video; quality-slider.js attachPurpose) takes the
-   place of the Frame rate and Max bitrate rows. Wider screens keep the
-   rows and never show the purpose chips. */
-.screen-purpose { display: none; }
+/* Screen sharing is chosen by what is shared (Auto, Sharp text, Balanced,
+   Smooth video; quality-slider.js attachPurpose). Wider screens keep the
+   exact Frame rate and Max bitrate rows under it for anyone who wants
+   numbers; a phone shows the purposes alone. */
+.meeting-sidebar .screen-purpose { display: flex; flex-wrap: wrap; gap: 4px; margin-block-end: 8px; }
 @media (max-width: 700px) {
-  .meeting-sidebar .screen-purpose { display: flex; flex-wrap: wrap; gap: 5px; }
+  .meeting-sidebar .screen-purpose { gap: 5px; margin-block-end: 0; }
   .meeting-sidebar .settings-card-group:has(> #screen-purpose) > .settings-card { display: none; }
+}
+/* Codec is the one camera row that is still a list, not chips, and it
+   picks a format rather than a limit: a darker band sets it apart from the
+   chip rows above it. */
+.meeting-sidebar .settings-card > .setting-line:has(> #video-codec) { background: var(--lm-surface); }
+.meeting-sidebar .settings-card > .setting-line:has(> #video-codec):not(.is-open):hover { background: var(--lm-surface-hover, var(--lm-surface-2)); }
+/* Wider screens: the settings title row is one centred line, title and
+   Close on the same axis, and stays pinned to the top while the panel
+   scrolls (as on a phone), so Close is always in reach. It reaches the
+   panel's edges over the panel's own 20px padding. */
+@media (min-width: 701px) {
+  .meeting-sidebar .rail-header {
+    position: sticky;
+    inset-block-start: -20px;
+    z-index: 3;
+    flex-shrink: 0;
+    align-items: center;
+    min-height: 0;
+    margin: -20px -20px 0;
+    padding-block: 12px;
+    padding-inline: 20px 14px;
+  }
+  .meeting-sidebar .rail-header h2 { margin: 0; font-size: 16px; line-height: 1.3; }
+  .meeting-sidebar .rail-header .icon-button { width: 32px; height: 32px; min-height: 32px; font-size: 18px; }
+  .meeting-sidebar .rail-header .icon-button:hover { color: var(--lm-text); background: var(--lm-surface-hover); }
+}
+/* Bandwidth: what Advanced opens reads as one level deeper. Its rows
+   sit on a darker band with an accent line at their start edge, the open
+   Advanced row joins that band, and the screen share section, which only
+   shows under Advanced, gets the same band and line. Codec, still a list,
+   is a shade darker again. */
+[data-settings-group="bandwidth"].is-advanced #bandwidth-camera-title + .settings-card > :not(.quality-slider, .setting-line--primary, .settings-advanced-toggle) {
+  background: rgba(0, 0, 0, .2);
+  box-shadow: inset 3px 0 0 var(--lm-accent);
+}
+[data-settings-group="bandwidth"].is-advanced #bandwidth-camera-title + .settings-card > .setting-line:has(> #video-codec) { background: rgba(0, 0, 0, .34); }
+.meeting-sidebar .settings-card > .settings-advanced-toggle[aria-expanded="true"] {
+  color: var(--lm-text);
+  background: rgba(0, 0, 0, .2);
+  box-shadow: inset 3px 0 0 var(--lm-accent);
+}
+[data-settings-group="bandwidth"].is-advanced .settings-card-group:has(> #bandwidth-screen-title) {
+  margin-block-start: 10px;
+  padding: 4px 12px 12px;
+  background: rgba(0, 0, 0, .2);
+  border-radius: 12px;
+  box-shadow: inset 3px 0 0 var(--lm-accent);
+}
+[dir="rtl"] [data-settings-group="bandwidth"].is-advanced #bandwidth-camera-title + .settings-card > :not(.quality-slider, .setting-line--primary, .settings-advanced-toggle),
+[dir="rtl"] .meeting-sidebar .settings-card > .settings-advanced-toggle[aria-expanded="true"],
+[dir="rtl"] [data-settings-group="bandwidth"].is-advanced .settings-card-group:has(> #bandwidth-screen-title) { box-shadow: inset -3px 0 0 var(--lm-accent); }
+/* Upload quality colours: the thumb and the level's name show how much is
+   sent, red at the lowest level through amber to green at the highest
+   (quality-slider.js sets --quality-hue). Under Automatic they keep the
+   colour of the level Automatic sends, dimmed with the rest of the slider;
+   a Custom quality keeps the accent colour. */
+.quality-slider__range::-webkit-slider-thumb { background: hsl(var(--quality-hue, 220) 80% 62%); }
+.quality-slider__range::-moz-range-thumb { background: hsl(var(--quality-hue, 220) 80% 62%); }
+.quality-slider__value strong { color: hsl(var(--quality-hue, 220) 85% 70%); }
+.quality-slider:not([style*="--quality-hue"]) .quality-slider__value strong { color: var(--lm-focus); }
+.quality-slider:not([style*="--quality-hue"]) .quality-slider__range::-webkit-slider-thumb { background: var(--lm-accent); }
+/* Bandwidth: the Advanced rows also step in from the card's start edge, so
+   the band and its accent line read as nested under Advanced. */
+[data-settings-group="bandwidth"].is-advanced #bandwidth-camera-title + .settings-card > :not(.quality-slider, .setting-line--primary, .settings-advanced-toggle) {
+  margin-inline-start: 6px;
+  border-start-start-radius: 6px;
+  border-end-start-radius: 6px;
+}
+/* The four screen sharing purposes stay on one row: each chip is as wide
+   as its name and the spare width is shared out; on a very narrow phone a
+   two-word name wraps at its space inside its chip instead of pushing the
+   last chip to a second row. */
+.meeting-sidebar .screen-purpose { flex-wrap: nowrap; }
+.meeting-sidebar .screen-purpose > .picker__chip {
+  flex: 1 1 auto;
+  min-width: min-content;
+  padding-inline: 6px;
+  line-height: 1.15;
+  white-space: normal;
+}
+/* Wider screens: the screen share section under Advanced keeps its own
+   cards and chips flush with the rest of the panel, with no band, inset or
+   accent line of its own. */
+@media (min-width: 701px) {
+  [data-settings-group="bandwidth"].is-advanced .settings-card-group:has(> #bandwidth-screen-title),
+  [dir="rtl"] [data-settings-group="bandwidth"].is-advanced .settings-card-group:has(> #bandwidth-screen-title) {
+    padding: 0;
+    background: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+/* Wider screens: the rows Advanced opens (Adapt to network, Resolution,
+   Frame rate, Max bitrate) sit flush in the card on its own background,
+   like the screen share rows, with no inset, band or accent line; the open
+   Advanced row loses its band and line with them. Codec keeps its darker
+   band. */
+@media (min-width: 701px) {
+  [data-settings-group="bandwidth"].is-advanced #bandwidth-camera-title + .settings-card > :not(.quality-slider, .setting-line--primary, .settings-advanced-toggle),
+  [dir="rtl"] [data-settings-group="bandwidth"].is-advanced #bandwidth-camera-title + .settings-card > :not(.quality-slider, .setting-line--primary, .settings-advanced-toggle) {
+    margin-inline-start: 0;
+    background: transparent;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  [data-settings-group="bandwidth"].is-advanced #bandwidth-camera-title + .settings-card > .setting-line:has(> #video-codec) { background: var(--lm-surface); }
+  .meeting-sidebar .settings-card > .settings-advanced-toggle[aria-expanded="true"],
+  [dir="rtl"] .meeting-sidebar .settings-card > .settings-advanced-toggle[aria-expanded="true"] { background: transparent; box-shadow: none; }
+}
+/* Phone Bandwidth: the chip rows under Advanced (Resolution, Frame rate,
+   Max bitrate) keep the darker band and the inset, without the accent line. */
+@media (max-width: 700px) {
+  [data-settings-group="bandwidth"].is-advanced #bandwidth-camera-title + .settings-card > .setting-line--chips,
+  [dir="rtl"] [data-settings-group="bandwidth"].is-advanced #bandwidth-camera-title + .settings-card > .setting-line--chips { box-shadow: none; }
+}
+/* The Screen share heading gets a little room above it, so it does not sit
+   on the band's top edge or the camera card above. */
+.meeting-sidebar #bandwidth-screen-title { margin-block-start: 6px; }
+/* Wider screens: the open Advanced row keeps its accent line at its start
+   edge, marking where the Advanced rows begin. */
+@media (min-width: 701px) {
+  .meeting-sidebar .settings-card > .settings-advanced-toggle[aria-expanded="true"] { box-shadow: inset 3px 0 0 var(--lm-accent); }
+  [dir="rtl"] .meeting-sidebar .settings-card > .settings-advanced-toggle[aria-expanded="true"] { box-shadow: inset -3px 0 0 var(--lm-accent); }
+}
+/* Wider screens: the screen share purposes and its Frame rate and Max
+   bitrate rows read as one group, a single card with the purpose chips as
+   its first row and a divider above the number rows. */
+@media (min-width: 701px) {
+  .meeting-sidebar .settings-card-group:has(> #screen-purpose) > .screen-purpose {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--lm-surface-hover);
+    border: 1px solid var(--lm-border);
+    border-block-end: 0;
+    border-start-start-radius: var(--lm-radius-sm);
+    border-start-end-radius: var(--lm-radius-sm);
+  }
+  .meeting-sidebar .settings-card-group:has(> #screen-purpose) > .settings-card {
+    margin-block-start: 0;
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+  }
 }

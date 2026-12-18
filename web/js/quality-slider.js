@@ -21,6 +21,15 @@
   // The index of the value closest to target, or -1 without a usable one.
   // Ties keep the lower level, so a figure between two levels never claims
   // the dearer one.
+  // A level's colour runs from red at the lowest step to green at the
+  // highest (an HSL hue, 0 to 140), so how much is being sent reads at a
+  // glance. A single-step slider is green.
+  function levelHue(index, count) {
+    if (!(count > 1)) return 140;
+    const clamped = Math.min(Math.max(Number(index) || 0, 0), count - 1);
+    return Math.round((clamped / (count - 1)) * 140);
+  }
+
   function nearestIndex(values, target) {
     if (!Array.isArray(values) || !(Number(target) > 0)) return -1;
     let best = -1;
@@ -99,7 +108,16 @@
     };
 
     // The value line for a slider step, before or after it is committed.
+    // The thumb and the level's name take the level's colour (--quality-hue);
+    // a Custom quality the slider does not hold has none and stays in the
+    // accent colour.
+    function paint(index) {
+      if (index === null) container.style.removeProperty("--quality-hue");
+      else container.style.setProperty("--quality-hue", String(levelHue(index, levels.length)));
+    }
+
     function showLevel(index) {
+      paint(index);
       const option = optionFor(levels[index]);
       const name = select.value === levels[index] && select.dataset.pickerDisplay
         ? select.dataset.pickerDisplay : optionName(option);
@@ -131,6 +149,7 @@
       // A kept choice the server now rules out sits at the highest step
       // still allowed, the one actually sent.
       range.value = String(clampToEnabled(index, enabled));
+      paint(mode === "other" ? null : Number(range.value));
       if (mode === "level") showLevel(levels.indexOf(select.value));
       else {
         const option = select.selectedOptions[0];
@@ -236,7 +255,7 @@
     return sync;
   }
 
-  const utilities = Object.freeze({clampToEnabled, nearestIndex, modeFor, valueText, optionName, attach,
+  const utilities = Object.freeze({clampToEnabled, levelHue, nearestIndex, modeFor, valueText, optionName, attach,
     SCREEN_PURPOSES, screenPurposeFor, attachPurpose});
   root.SlowMeetQualitySlider = utilities;
   if (typeof module !== "undefined" && module.exports) module.exports = utilities;

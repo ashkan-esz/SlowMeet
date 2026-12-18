@@ -246,9 +246,9 @@
     list.hidden = true;
     wrapper.append(button, list);
     // A row with only a few short choices (data-picker-chips) can show them
-    // all as a line of chips under its name instead of a list to open. Both
-    // are built; the stylesheet shows the chips on a phone and the button and
-    // list elsewhere. The chips are the list's entries, so the Automatic
+    // all as a line of chips under its name instead of a list to open. The
+    // button and list are still built (keyboard paths and tests reach them)
+    // but the stylesheet hides them. The chips are the list's entries, so the Automatic
     // entry, server limits and "your limit in Custom" behave the same: the
     // checked chip is the one in force, and a kept choice that is not in
     // force just now has a dashed edge (is-kept).
@@ -268,7 +268,7 @@
       chips.addEventListener("keydown", (event) => {
         const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[event.key];
         if (!step) return;
-        const all = [...chips.children].filter((chip) => !chip.disabled);
+        const all = [...chips.children].filter((chip) => !chip.disabled && !chip.hidden);
         const current = all.indexOf(root.document.activeElement);
         if (current < 0) return;
         event.preventDefault();
@@ -351,6 +351,9 @@
           // takes its short name from the select (data-picker-chip-auto).
           chip.textContent = (source ? source.getAttribute("data-picker-chip") : select.dataset.pickerChipAuto) || option.label;
           if (chip.textContent !== option.label) chip.setAttribute("aria-label", option.label);
+          // An option kept for stored values and links but not offered as a
+          // choice (data-picker-chip-hidden) gets no chip on screen.
+          if (source?.hasAttribute("data-picker-chip-hidden")) chip.hidden = true;
           return chip;
         }));
       }
@@ -361,6 +364,11 @@
         chip.setAttribute("aria-checked", String(option.checked));
         chip.classList.toggle("is-kept", !option.checked && option.index === select.selectedIndex && Boolean(select.dataset.pickerDisplay));
         chip.disabled = option.disabled || select.disabled;
+        // What the list showed beside or under the option ("your limit in Custom",
+        // a server limit, a hint) is the chip's tooltip.
+        const tip = [option.detail, option.hint].filter(Boolean).join(" — ");
+        if (tip) chip.title = tip;
+        else chip.removeAttribute("title");
         if (root.document.activeElement?.parentElement !== chips) chip.tabIndex = position === focusable ? 0 : -1;
       });
     }
@@ -528,9 +536,13 @@
     select.after(picker.root);
     // The label still names the select, but the whole row is the control the
     // user sees: a click on the name opens or closes the row.
+    // A chip row has no list on screen to open: its name moves focus to
+    // the chip in force instead.
     label?.addEventListener("click", (event) => {
       event.preventDefault();
-      picker.toggle();
+      const chip = picker.root.querySelector('.picker__chip[tabindex="0"]');
+      if (chip) chip.focus();
+      else picker.toggle();
     });
     // Pressing the name must not take focus from the row's button, or an
     // open row would close on blur and then reopen on the click.
