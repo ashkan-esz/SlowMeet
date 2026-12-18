@@ -6943,3 +6943,23 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 @media (max-width: 700px) {
   .meeting-sidebar [data-settings-group="preferences"] .settings-card-group__note { display: none; }
 }
+/* Phone settings sheet: a choice row's value wraps onto a second line,
+   ending flush with the arrow, instead of being cut to "Automatisch · H…"
+   on a narrow phone or in a longer language. */
+@media (max-width: 700px) {
+  .meeting-sidebar .settings-card .picker__value {
+    padding-block: 4px;
+    line-height: 1.3;
+    white-space: normal;
+    text-align: end;
+    text-wrap: balance;
+  }
+}
+/* Right-to-left pages (Persian): the down chevrons on the settings group
+   headers and choice rows are drawn from the bottom and inline-end borders,
+   which flip to the left there and turned the arrow sideways ("<" closed,
+   ">" open). The inline-start border is the physical right one again. */
+[dir="rtl"] :is(.settings-group__row, .picker__button)::after {
+  border-inline-end: 0;
+  border-inline-start: 1.5px solid var(--lm-text-muted);
+}
