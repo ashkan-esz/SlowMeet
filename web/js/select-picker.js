@@ -245,6 +245,39 @@
     if (select.dataset.pickerDetail === "inline") list.classList.add("picker__list--inline-detail");
     list.hidden = true;
     wrapper.append(button, list);
+    // A row with only a few short choices (data-picker-chips) can show them
+    // all as a line of chips under its name instead of a list to open. Both
+    // are built; the stylesheet shows the chips on a phone and the button and
+    // list elsewhere. The chips are the list's entries, so the Automatic
+    // entry, server limits and "your limit in Custom" behave the same: the
+    // checked chip is the one in force, and a kept choice that is not in
+    // force just now has a dashed edge (is-kept).
+    const chips = select.dataset.pickerChips === "true"
+      ? element("div", "picker__chips", labelId ? {role: "radiogroup", "aria-labelledby": labelId} : {role: "radiogroup"})
+      : null;
+    const chipValue = chips ? element("span", "picker__chip-value", {"aria-hidden": "true"}) : null;
+    if (chips) {
+      wrapper.append(chipValue, chips);
+      chips.addEventListener("click", (event) => {
+        const chip = event.target.closest(".picker__chip");
+        if (chip && !chip.disabled) pick(Number(chip.dataset.position));
+      });
+      // One chip is in the tab order (the checked one); arrow keys move
+      // focus along the line and Space or Enter chooses, so stepping over
+      // the chips does not change the setting at each step.
+      chips.addEventListener("keydown", (event) => {
+        const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[event.key];
+        if (!step) return;
+        const all = [...chips.children].filter((chip) => !chip.disabled);
+        const current = all.indexOf(root.document.activeElement);
+        if (current < 0) return;
+        event.preventDefault();
+        const rtl = /Left|Right/.test(event.key) && root.getComputedStyle?.(chips).direction === "rtl";
+        const next = all[(current + (rtl ? -step : step) + all.length) % all.length];
+        all.forEach((chip) => { chip.tabIndex = chip === next ? 0 : -1; });
+        next.focus();
+      });
+    }
 
     let options = [];
     let signature = null;
@@ -303,6 +336,33 @@
         else item.removeAttribute("aria-disabled");
       });
       showActive();
+      if (chips) renderChips();
+    }
+
+    // A chip names its option briefly where the option says how
+    // (data-picker-chip, e.g. "60" for "60 FPS"); otherwise by its name.
+    function renderChips() {
+      if (chips.childElementCount !== options.length || chips.dataset.signature !== signature) {
+        chips.dataset.signature = signature;
+        chips.replaceChildren(...options.map((option, position) => {
+          const chip = element("button", "picker__chip", {type: "button", role: "radio", "data-position": String(position)});
+          const source = option.index >= 0 ? select.options[option.index] : null;
+          // The stand-in Automatic entry of a select with no such option
+          // takes its short name from the select (data-picker-chip-auto).
+          chip.textContent = (source ? source.getAttribute("data-picker-chip") : select.dataset.pickerChipAuto) || option.label;
+          if (chip.textContent !== option.label) chip.setAttribute("aria-label", option.label);
+          return chip;
+        }));
+      }
+      chipValue.textContent = value.textContent;
+      const focusable = Math.max(0, options.findIndex((option) => option.checked));
+      [...chips.children].forEach((chip, position) => {
+        const option = options[position];
+        chip.setAttribute("aria-checked", String(option.checked));
+        chip.classList.toggle("is-kept", !option.checked && option.index === select.selectedIndex && Boolean(select.dataset.pickerDisplay));
+        chip.disabled = option.disabled || select.disabled;
+        if (root.document.activeElement?.parentElement !== chips) chip.tabIndex = position === focusable ? 0 : -1;
+      });
     }
 
     function setOpen(next) {
@@ -464,6 +524,7 @@
     select.tabIndex = -1;
     select.setAttribute("aria-hidden", "true");
     line?.classList.add(kind === "field" ? "form-field--picker" : "setting-line--row");
+    if (select.dataset.pickerChips === "true") line?.classList.add("setting-line--chips");
     select.after(picker.root);
     // The label still names the select, but the whole row is the control the
     // user sees: a click on the name opens or closes the row.

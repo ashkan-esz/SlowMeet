@@ -130,4 +130,20 @@ assert.equal(container.dataset.mode, "other");
 assert.equal(container.parts["data-quality-note"].hidden, false, "Custom shows the note pointing to Advanced");
 assert.equal(range.value, "2");
 
+// Screen sharing purposes: each sets the frame rate ceiling and leaves the
+// bitrate to Automatic; limits set another way match no purpose.
+const {SCREEN_PURPOSES, screenPurposeFor} = slider;
+assert.deepEqual(Object.keys(SCREEN_PURPOSES), ["auto", "text", "balanced", "motion"]);
+assert.equal(screenPurposeFor("auto", "auto"), "auto");
+assert.equal(screenPurposeFor("5", "auto"), "text");
+assert.equal(screenPurposeFor("15", "auto"), "balanced");
+assert.equal(screenPurposeFor("30", "auto"), "motion");
+assert.equal(screenPurposeFor("10", "auto"), "", "a frame rate no purpose uses matches none");
+assert.equal(screenPurposeFor("30", "600"), "", "a set bitrate matches none");
+const screenFpsOptions = [...html.match(/<select id="screen-fps-cap"[\s\S]*?<\/select>/)[0].matchAll(/value="([^"]+)"/g)].map((m) => m[1]);
+for (const purpose of Object.values(SCREEN_PURPOSES)) {
+  assert.ok(screenFpsOptions.includes(purpose.fps), `screen frame rate ${purpose.fps} is an option of #screen-fps-cap`);
+}
+for (const key of Object.keys(SCREEN_PURPOSES)) assert.match(html, new RegExp(`data-purpose="${key}"`), `#screen-purpose has a ${key} button`);
+
 console.log("quality slider ok");

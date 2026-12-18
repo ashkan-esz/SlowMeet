@@ -5555,6 +5555,7 @@ function syncBandwidthGroupHint() {
 // audio upload qualities (quality-slider.js); set up below the Advanced row.
 let syncProfileSlider = null;
 let syncAudioQualitySlider = null;
+let syncScreenPurpose = null;
 
 // Under Automatic the ladder decides what is sent, not the choices kept in
 // the Resolution, Frame rate and Max bitrate rows. Those rows and the Upload
@@ -5645,6 +5646,7 @@ function syncQualitySliders(camera, sending) {
       sending?.audioBitrate)
   });
   syncProfileAdaptSwitch();
+  syncScreenPurpose?.();
 }
 
 function syncBandwidthRows() {
@@ -5709,6 +5711,13 @@ if (window.SlowMeetQualitySlider && profileSliderRoot) {
 }
 if (window.SlowMeetQualitySlider && audioQualitySliderRoot && audioUploadQuality) {
   syncAudioQualitySlider = window.SlowMeetQualitySlider.attach(audioQualitySliderRoot, {select: audioUploadQuality, levels: audioSliderLevels});
+}
+// Phone screen sharing (style.css .screen-purpose): Sharp text, Balanced
+// or Smooth video in place of the frame rate and bitrate rows.
+const screenPurposeRoot = document.querySelector("#screen-purpose");
+if (window.SlowMeetQualitySlider && screenPurposeRoot && screenFpsCapSelect && screenBitrateCapSelect) {
+  syncScreenPurpose = window.SlowMeetQualitySlider.attachPurpose(screenPurposeRoot,
+    {fpsSelect: screenFpsCapSelect, bitrateSelect: screenBitrateCapSelect});
 }
 // Shown only under a Custom quality: on is Custom (adapts below the
 // limits), off is Custom fixed (holds them). Its note is the chosen

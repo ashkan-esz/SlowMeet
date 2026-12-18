@@ -7054,3 +7054,67 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
    right), so on it travels left; translateX(16px) pushed it out of the
    track. Covers the Preferences switches and the phone quality switches. */
 [dir="rtl"] :is(.switch-row, .quality-slider__auto) input:checked + .switch::after { transform: translateX(-16px); }
+/* Chip rows (select-picker.js data-picker-chips): on a phone the camera's
+   Resolution, Frame rate and Max bitrate show every choice as a chip under
+   the row's name, one tap each, instead of a list to open. The value in
+   force stays at the end of the name line ("Automatic · 15 FPS"). Wider
+   screens keep the button and its list and never show the chips. */
+.picker__chips, .picker__chip-value { display: none; }
+@media (max-width: 700px) {
+  .meeting-sidebar .settings-card .setting-line--chips { grid-template-columns: auto minmax(0, 1fr); padding-block-end: 10px; }
+  .meeting-sidebar .settings-card .setting-line--chips > label { min-height: 40px; }
+  .meeting-sidebar .setting-line--chips .picker__button,
+  .meeting-sidebar .setting-line--chips .picker__list { display: none; }
+  .meeting-sidebar .setting-line--chips .picker__chip-value {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+    padding-inline: 8px 12px;
+    overflow: hidden;
+    color: var(--lm-text-muted);
+    font-size: 12.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .meeting-sidebar .setting-line--chips .picker__chips {
+    display: flex;
+    flex-wrap: wrap;
+    grid-column: 1 / -1;
+    gap: 5px;
+    padding-inline: 12px;
+  }
+  .picker__chip {
+    min-width: 36px;
+    min-height: 30px;
+    padding: 0 9px;
+    color: var(--lm-text);
+    background: var(--lm-surface);
+    border: 1px solid var(--lm-border);
+    border-radius: 999px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+  }
+  .picker__chip[aria-checked="true"] { color: #fff; background: var(--lm-accent); border-color: var(--lm-accent); }
+  .picker__chip.is-kept { border-style: dashed; border-color: var(--lm-text-muted); }
+  .picker__chip:disabled { opacity: .35; cursor: not-allowed; }
+  .picker__chip:focus-visible { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
+  .meeting-sidebar .settings-card .setting-line--chips:hover { background: transparent; }
+}
+@media (max-width: 700px) and (prefers-reduced-motion: reduce) {
+  .picker__chip { transition: none; }
+}
+/* Phone screen sharing: one choice by what is shared (Automatic, Sharp
+   text, Balanced, Smooth video; quality-slider.js attachPurpose) takes the
+   place of the Frame rate and Max bitrate rows. Wider screens keep the
+   rows and never show the purpose chips. */
+.screen-purpose { display: none; }
+@media (max-width: 700px) {
+  .meeting-sidebar .screen-purpose { display: flex; flex-wrap: wrap; gap: 5px; }
+  .meeting-sidebar .settings-card-group:has(> #screen-purpose) > .settings-card { display: none; }
+}

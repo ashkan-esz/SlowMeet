@@ -168,7 +168,76 @@
     return sync;
   }
 
-  const utilities = Object.freeze({clampToEnabled, nearestIndex, modeFor, valueText, optionName, attach});
+  // Screen sharing on a phone is chosen by what is shared, not by numbers:
+  // a purpose sets the frame rate ceiling and leaves the bitrate to the
+  // adaptation (Automatic). Slides and documents want few, sharp frames;
+  // video wants many. Wider screens keep the two number rows.
+  const SCREEN_PURPOSES = Object.freeze({
+    auto: Object.freeze({fps: "auto", bitrate: "auto"}),
+    text: Object.freeze({fps: "5", bitrate: "auto"}),
+    balanced: Object.freeze({fps: "15", bitrate: "auto"}),
+    motion: Object.freeze({fps: "30", bitrate: "auto"})
+  });
+
+  // The purpose whose limits both rows hold now, or "" for limits set
+  // another way (on a wider screen), which no purpose button claims.
+  function screenPurposeFor(fps, bitrate) {
+    return Object.keys(SCREEN_PURPOSES).find((key) =>
+      SCREEN_PURPOSES[key].fps === fps && SCREEN_PURPOSES[key].bitrate === bitrate) || "";
+  }
+
+  // container holds one button per purpose ([data-purpose]). A purpose
+  // whose frame rate the server rules out is disabled. Choosing writes both
+  // selects and reports input and change from each that moved, as their
+  // choice rows do. Returns sync(), for when options or values change.
+  function attachPurpose(container, {fpsSelect, bitrateSelect}) {
+    const buttons = [...container.querySelectorAll("[data-purpose]")];
+    const usable = (select, value) => [...select.options].some((option) => option.value === value && !option.disabled);
+    function set(select, value) {
+      if (select.value === value) return;
+      select.value = value;
+      select.dispatchEvent(new Event("input", {bubbles: true}));
+      select.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    function sync() {
+      const current = screenPurposeFor(fpsSelect.value, bitrateSelect.value);
+      const focusable = buttons.find((button) => button.dataset.purpose === current) || buttons[0];
+      for (const button of buttons) {
+        const purpose = SCREEN_PURPOSES[button.dataset.purpose];
+        button.setAttribute("aria-checked", String(button.dataset.purpose === current));
+        button.disabled = !purpose || !usable(fpsSelect, purpose.fps) || !usable(bitrateSelect, purpose.bitrate);
+        if (root.document.activeElement?.parentElement !== container) button.tabIndex = button === focusable ? 0 : -1;
+      }
+    }
+    container.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-purpose]");
+      const purpose = button && !button.disabled && SCREEN_PURPOSES[button.dataset.purpose];
+      if (!purpose) return;
+      set(fpsSelect, purpose.fps);
+      set(bitrateSelect, purpose.bitrate);
+      sync();
+    });
+    // Arrow keys move focus along the buttons; Space or Enter chooses.
+    container.addEventListener("keydown", (event) => {
+      const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[event.key];
+      if (!step) return;
+      const all = buttons.filter((button) => !button.disabled);
+      const current = all.indexOf(root.document.activeElement);
+      if (current < 0) return;
+      event.preventDefault();
+      const rtl = /Left|Right/.test(event.key) && root.getComputedStyle?.(container).direction === "rtl";
+      const next = all[(current + (rtl ? -step : step) + all.length) % all.length];
+      all.forEach((button) => { button.tabIndex = button === next ? 0 : -1; });
+      next.focus();
+    });
+    fpsSelect.addEventListener("change", sync);
+    bitrateSelect.addEventListener("change", sync);
+    sync();
+    return sync;
+  }
+
+  const utilities = Object.freeze({clampToEnabled, nearestIndex, modeFor, valueText, optionName, attach,
+    SCREEN_PURPOSES, screenPurposeFor, attachPurpose});
   root.SlowMeetQualitySlider = utilities;
   if (typeof module !== "undefined" && module.exports) module.exports = utilities;
 })(typeof window !== "undefined" ? window : globalThis);
