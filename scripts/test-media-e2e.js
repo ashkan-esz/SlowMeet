@@ -1228,6 +1228,17 @@ async function createScenarioFixture({
     if (context.browser()?.browserType().name() === "chromium") {
       await context.grantPermissions(["camera", "microphone"], { origin: new URL(baseURL).origin });
     }
+    if (testNetworkNamespace) {
+      // The namespace has only loopback, so Chromium reports navigator.onLine
+      // false for the whole run, and the client then treats every signaling
+      // close as a lost network ("Waiting for network...", 30 s fallback try)
+      // instead of a backoff retry. A real device in a call is online; report
+      // that here rather than adding an interface, which would change the ICE
+      // candidates every scenario gathers.
+      await context.addInitScript(() => {
+        Object.defineProperty(Navigator.prototype, "onLine", { configurable: true, get: () => true });
+      });
+    }
   }));
 
   const [pageA, pageB] = await Promise.all([
