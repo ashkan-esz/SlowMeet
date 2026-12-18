@@ -34,9 +34,9 @@ type egressHeaderExtensions struct {
 	// transceiver is the receiver transceiver that owns sender, found once
 	// when the target is created. Its mid is read per packet until it
 	// appears: RTPTransceiver.Mid is an atomic.Value load (pion/webrtc
-	// v4.2.23 rtptransceiver.go:262), whereas finding the transceiver means
+	// v4.2.30 rtptransceiver.go:286), whereas finding the transceiver means
 	// GetTransceivers, which takes the receiver connection's exclusive pc.mu
-	// (peerconnection.go:2470). A new sender has no mid until the receiver's
+	// (peerconnection.go:2572). A new sender has no mid until the receiver's
 	// next CreateOffer assigns one (peerconnection.go:760-776), and that offer
 	// waits behind any offer in flight; until then every packet to every new
 	// target of that receiver used to take pc.mu and walk all its
@@ -69,8 +69,8 @@ func newEgressHeaderExtensions(peer *webrtc.Peer, sender *pion.RTPSender) *egres
 	}
 	// The caller runs right after AddTrack returned this sender, so its
 	// transceiver is already attached: AddTrack sets it under pc.mu before
-	// returning (peerconnection.go:2480-2512). It stays there until
-	// RemoveTrack (rtptransceiver.go:378-380), after which the target is
+	// returning (peerconnection.go:2582-2614). It stays there until
+	// RemoveTrack (rtptransceiver.go:414-416), after which the target is
 	// stopped.
 	e.lookupTransceiver()
 	return e
@@ -130,7 +130,7 @@ func (e *egressHeaderExtensions) resolve() {
 	// The sender check keeps the old scan's meaning: a sender that RemoveTrack
 	// took off this transceiver (which a later AddTrack may reuse) never
 	// resolves to that transceiver's mid. Sender is an atomic load too
-	// (rtptransceiver.go:215).
+	// (rtptransceiver.go:239).
 	if e.transceiver.Sender() != e.sender {
 		return
 	}

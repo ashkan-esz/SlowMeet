@@ -128,7 +128,7 @@ func shortenICEFailureTeardown(t *testing.T) {
 // A browser that ends its DTLS session (close_notify) but keeps its
 // WebSocket open must not stay in the room as a participant with dead
 // tiles: the library closes the server's peer connection by itself
-// (pion/webrtc/v4@v4.2.23 peerconnection.go:3088-3099), which the ICE state
+// (pion/webrtc/v4@v4.2.30 peerconnection.go:3208-3219), which the ICE state
 // alone reports only as closed, so the hub must end the signaling
 // connection too. Closing is not a failure, so nothing is counted.
 func TestParticipantDTLSCloseNotifyEndsSignalingConnection(t *testing.T) {
@@ -138,7 +138,7 @@ func TestParticipantDTLSCloseNotifyEndsSignalingConnection(t *testing.T) {
 	waitForPeerConnected(t, browser.peer)
 
 	// Closing the peer connection sends close_notify before ICE stops
-	// (peerconnection.go:2872-2877); the WebSocket stays open and keeps
+	// (peerconnection.go:2989-2994); the WebSocket stays open and keeps
 	// answering pings.
 	_ = browser.peer.Close()
 	browser.awaitSignalingClosed(t, 5*time.Second, "the browser closed its DTLS session")

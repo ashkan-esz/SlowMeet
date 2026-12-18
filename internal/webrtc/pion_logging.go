@@ -22,7 +22,7 @@ import (
 // pionLoggerFactory routes what pion logs for one SFU peer (the ICE agent,
 // DTLS, SRTP, SCTP, the PeerConnection and the interceptors) into the
 // application's slog logger, which carries the participant's id. Without it
-// pion builds its own default factory (webrtc/v4@v4.2.23 api.go:40-42), which
+// pion builds its own default factory (webrtc/v4@v4.2.30 api.go:40-42), which
 // writes unstructured text to stderr at error level only, configurable only
 // through PION_LOG_* (logging@v0.2.4 logger.go:189-221): the ICE agent's
 // only report of an exhausted ICE_UDP_PORT_MIN-MAX range, a Warnf
@@ -39,7 +39,7 @@ import (
 // them per packet, are dropped.
 //
 // Some warnings repeat for every packet or candidate of a misbehaving client:
-// an unhandled SSRC (peerconnection.go:2319), SRTP replay or decrypt
+// an unhandled SSRC (peerconnection.go:2417), SRTP replay or decrypt
 // failures. (The forked pion/ice logs refused remote candidates at debug,
 // third_party/README.md, so only the debug gate sees them.) Each format string of each scope is therefore
 // let through a few times per window, per peer; what is held back is counted
@@ -108,7 +108,7 @@ type pionFormatRule struct {
 	redact func(args []any) []any
 }
 
-// pionFormatRules holds the format strings pion (webrtc/v4@v4.2.23, the
+// pionFormatRules holds the format strings pion (webrtc/v4@v4.2.30, the
 // forked pion/ice, srtp@v3.1.3) logs that need more than the level mapping.
 // Each warning listed was logged at warn level in a normal session (go test
 // -v of internal/webrtc, internal/signaling and internal/media) although
@@ -116,10 +116,10 @@ type pionFormatRule struct {
 // being closed is routine whatever its format (pionArgsHaveClosingError).
 var pionFormatRules = map[string]pionFormatRule{
 	// A peer closing while its SRTP sessions wait for a stream
-	// (peerconnection.go:2278 and 2343): "stream is already closed".
+	// (peerconnection.go:2378 and 2441): "stream is already closed".
 	"Failed to accept RTP %v":  {routine: pionAlways},
 	"Failed to accept RTCP %v": {routine: pionAlways},
-	// A packet arriving before DTLS finished (peerconnection.go:2264-2336).
+	// A packet arriving before DTLS finished (peerconnection.go:2364, 2371, 2434).
 	"undeclaredMediaProcessor failed to open SrtpSession: %v":  {routine: pionAlways},
 	"undeclaredMediaProcessor failed to open SrtcpSession: %v": {routine: pionAlways},
 	// A packet arriving before its DTLS or SRTP endpoint is set up, which
@@ -127,15 +127,15 @@ var pionFormatRules = map[string]pionFormatRule{
 	// the queue is full stays a warning.
 	"Warning: mux: no endpoint for packet starting with %d, adding to queue size(%d)": {routine: pionAlways},
 	// A receiver report about an SSRC the SDP does not list yet or any
-	// more (peerconnection.go:2347), sent around every renegotiation. An
+	// more (peerconnection.go:2445), sent around every renegotiation. An
 	// unhandled RTP SSRC stays a warning.
 	"Incoming unhandled RTCP ssrc(%d), OnTrack will not be fired": {routine: pionAlways},
-	// An unhandled RTP SSRC (peerconnection.go:2319), a warning, except
+	// An unhandled RTP SSRC (peerconnection.go:2417), a warning, except
 	// when pion could not add a transceiver for it because the peer closed:
-	// peerconnection.go:1995 formats that error without wrapping it.
+	// peerconnection.go:2072 formats that error without wrapping it.
 	"Incoming unhandled RTP ssrc(%d), OnTrack will not be fired. %v": {routine: pionArgErrorEndsWith(1, ": "+pion.ErrConnectionClosed.Error())},
 	// A receiver started as its peer closes: OpenReadStream on a closed
-	// SRTP session (peerconnection.go:1668, srtp session_srtp.go:93-99).
+	// SRTP session (peerconnection.go:1733, srtp session_srtp.go:93-99).
 	"RTPReceiver Receive failed %s": {routine: pionArgErrorEndsWith(0, "failed to cast child")},
 	// The ICE agent's first check, before any remote candidate arrived
 	// (agent.go pingAllCandidates).

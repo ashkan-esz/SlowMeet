@@ -39,8 +39,8 @@ func sdpCandidateKeys(sdp string) []string {
 // SlowMeet's client never opens a data channel on its server peer (its one
 // data channel is the browser-to-browser relay probe in web/js/app.js). Pion
 // starts an SCTP association for any remote description with an application
-// section whose port is not zero (pion/webrtc/v4@v4.2.23
-// peerconnection.go:3128-3133, startSCTP at peerconnection.go:1936); that
+// section whose port is not zero (pion/webrtc/v4@v4.2.30
+// peerconnection.go:3253-3258, startSCTP at peerconnection.go:2013); that
 // association, its buffers and the data channels the remote opens on it are
 // state a client could make the server hold for nothing.
 //
@@ -48,16 +48,16 @@ func sdpCandidateKeys(sdp string) []string {
 // through SetRemoteOffer. So does an answer to a server renegotiation offer:
 // pion does not check that an answer's media sections match the local offer,
 // and on a renegotiation it is the offerer for it queues startRTP with the
-// answer (peerconnection.go:1398-1406), so an answer that appends an
+// answer (peerconnection.go:1435-1444), so an answer that appends an
 // application section starts SCTP although the server never offered one.
 // The hub checks every remote description with this before pion sees it.
 // A port-zero section is refused too: it is no use to SlowMeet either, and
 // refusing every application section keeps the rule simple.
 //
 // Pion recognises the section by the exact media name "application"
-// (constants.go:35, sdp.go:1117), so this does too. A description that does
+// (constants.go:35, sdp.go:1195), so this does too. A description that does
 // not parse is refused here; pion's SetRemoteDescription parses it with the
-// same UnmarshalString (peerconnection.go:1247, sessiondescription.go:51) and
+// same UnmarshalString (peerconnection.go:1260, sessiondescription.go:51) and
 // would refuse it anyway.
 func rejectApplicationSection(description string) error {
 	var desc sdp.SessionDescription

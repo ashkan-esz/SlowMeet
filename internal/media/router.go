@@ -376,13 +376,13 @@ func (t *publicationTarget) continueAudioFrom(predecessor *publicationTarget, cl
 // videoRebase keeps one receiver's video stream continuous across a
 // publication swap, as audioRebase does for audio. ReplaceTrack keeps the
 // sender, its SSRC and its interceptor binding: pion binds a sender's
-// interceptors only in Send and unbinds them only in Stop (rtpsender.go:362,
-// :400 in webrtc v4.2.23), and the new track rewrites nothing but the SSRC and
-// payload type (track_local_static.go:202-203). So the NACK responder's packet
+// interceptors only in Send and unbinds them only in Stop (rtpsender.go:371,
+// :400 in webrtc v4.2.30), and the new track rewrites nothing but the SSRC and
+// payload type (track_local_static.go:207-208). So the NACK responder's packet
 // buffer and the sender report's RTP anchor carry on from the old source. When
 // the new source's sequence numbers land behind the old highest one (about
 // half of all swaps), the buffer stores them but never advances
-// (rtpbuffer.go:40-71 in interceptor v0.1.49) and answers no NACK for them
+// (rtpbuffer.go:40-71 in interceptor v0.1.53) and answers no NACK for them
 // (Get, rtpbuffer.go:86-93) until the new numbers pass the old highest, up to
 // 32767 packets later; the sender report keeps the old anchor just as long,
 // because it moves only on in-order packets (report/sender_stream.go:43).
@@ -1250,7 +1250,7 @@ func (r *Router) Publish(sourceID string, roleOrSource interface{}, args ...inte
 		// peer) or it resumed onto a new peer while the superseded one stays
 		// open for supersededCloseDelay. Pion fires OnTrack only once the
 		// first RTP packet of a track has been read (startReceiver's peek,
-		// pion/webrtc v4.2.23 peerconnection.go:1684-1698, and simulcast RIDs
+		// pion/webrtc v4.2.30 peerconnection.go:1749-1763, and simulcast RIDs
 		// in handleIncomingSSRC, :2242) and runs the handler on a fresh
 		// goroutine (:513-522), so the callback can land after either event.
 		// Taking it would replace the registered peer's live publication
@@ -1520,7 +1520,7 @@ func (r *Router) RequestVideoKeyFrameForPublisher(sourceID string, onError ...fu
 // targetSenderNegotiated is senderNegotiated without the receiver
 // connection's lock, for callers that hold r.mu. It reads the transceiver the
 // target recorded when it was built; Sender and Mid are atomic loads (pion/
-// webrtc v4.2.23 rtptransceiver.go:215, 262). The sender check keeps
+// webrtc v4.2.30 rtptransceiver.go:239, 286). The sender check keeps
 // senderNegotiated's answer for a sender RemoveTrack took off that
 // transceiver. known is false when the target has no recorded transceiver;
 // the caller then asks senderNegotiated after releasing r.mu.
@@ -2292,16 +2292,16 @@ type rtcpBatchReader interface {
 // forwardAudio) stop on it; every other read error is about one datagram.
 //
 // The library returns io.ErrClosedPipe from RTPSender.Read once Stop was
-// called (webrtc/v4@v4.2.23 rtpsender.go:410-416, srtp_writer_future.go:29-51)
+// called (webrtc/v4@v4.2.30 rtpsender.go:410-416, srtp_writer_future.go:29-56)
 // and io.EOF from TrackRemote.Read once its receiver stopped
-// (track_remote.go:143, rtpreceiver.go:540). The SRTP and SRTCP read streams
-// return io.EOF once their buffer is closed and drained (transport/v5@v5.1.1
+// (track_remote.go:143, rtpreceiver.go:556). The SRTP and SRTCP read streams
+// return io.EOF once their buffer is closed and drained (transport/v5@v5.1.7
 // packetio/buffer.go:232-235). net.ErrClosed is what a closed connection
 // returns, should one surface here.
 //
 // Everything else is about one datagram, read off the stream before the error
-// came back: an interceptor that parses it (the NACK responder,
-// interceptor@v0.1.49 pkg/nack/responder_interceptor.go:79-95, or the NACK
+// came back: an interceptor that parses it (the NACK responder's RTCP parse,
+// internal/webrtc/nack_responder.go BindRTCPReader, or the NACK
 // generator's header parse, internal/webrtc/nack_generator.go), or
 // readSenderRTCP and decodeIngressPacket themselves, return the parse error
 // of a datagram that does not parse.
@@ -2617,7 +2617,7 @@ func (r *Router) forwardVideo(pub *publication) {
 		if resent {
 			// The generator that asked for this packet does not read the
 			// retransmission stream: the library binds it with no feedback
-			// (pion/webrtc/v4@v4.2.23 rtpreceiver.go:249-255), and a resend
+			// (pion/webrtc/v4@v4.2.30 rtpreceiver.go:258-264), and a resend
 			// does not pass the media stream's reader
 			// (track_remote.go:153-160). queueVideoPacket tells it only of a
 			// packet it finds late, and a resend for the frame still in
@@ -2677,8 +2677,8 @@ func nextRTXReadPoll() time.Time {
 // videoRTXWakeDelay is how long after a resend is read off the network the
 // video read loop is woken to take it. The library's repair reader queues
 // the resend for the track only after the interceptors' read has returned
-// and the packet has been rewritten (webrtc/v4@v4.2.23
-// rtpreceiver.go:685-751). Woken at once, the loop could look before the
+// and the packet has been rewritten (webrtc/v4@v4.2.30
+// rtpreceiver.go:707-773). Woken at once, the loop could look before the
 // resend is queued, find nothing, and wait the whole poll again.
 const videoRTXWakeDelay = time.Millisecond
 
@@ -2695,7 +2695,7 @@ const videoRTXWakeDelay = time.Millisecond
 //
 // The library knows the retransmission SSRC of a track signalled by SSRC
 // from the start; one signalled by rid only, from its first resend
-// (rtpreceiver.go:636-646). wakeOnRTX is therefore also called when a late
+// (rtpreceiver.go:658-667). wakeOnRTX is therefore also called when a late
 // packet is read, and sets the waker once the SSRC is known. Only the video
 // read loop calls it.
 func (p *publication) wakeOnRTX() {
@@ -2838,12 +2838,12 @@ func readIngressPacket(pub *publication) (packet *rtp.Packet, resent bool, err e
 // isRTXResend reports whether a packet the track returned came on its
 // retransmission stream. The library's repair reader rewrites such a packet
 // into the media stream's form and marks it with the retransmission SSRC,
-// payload type and sequence number (pion/webrtc/v4@v4.2.23
-// rtpreceiver.go:733-738); a bandwidth probe is skipped before that
-// (rtpreceiver.go:726-731), so only real resends carry the mark. The track
+// payload type and sequence number (pion/webrtc/v4@v4.2.30
+// rtpreceiver.go:755-760); a bandwidth probe is skipped before that
+// (rtpreceiver.go:748-753), so only real resends carry the mark. The track
 // returns the packet with that map (track_remote.go:153-160), the one the
 // repair stream's chain returned for this packet alone, read with nil
-// attributes (rtpreceiver.go:685). Looking it up costs no allocation. A
+// attributes (rtpreceiver.go:707). Looking it up costs no allocation. A
 // reader in that chain that handed the same map to every read would make
 // this lookup race the repair reader's goroutine, so the inbound RTP
 // attributes must not be reused across reads.

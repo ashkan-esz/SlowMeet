@@ -138,7 +138,7 @@ func TestPeerReportsWhoClosedTheConnection(t *testing.T) {
 				_ = pair.server.Close()
 			} else {
 				// A client close sends close_notify before it stops ICE
-				// (pion/webrtc/v4@v4.2.23 peerconnection.go:2872-2877).
+				// (pion/webrtc/v4@v4.2.30 peerconnection.go:2989-2994).
 				_ = pair.client.Close()
 			}
 			closed := pair.awaitServerState(t, pion.PeerConnectionStateClosed)
@@ -234,7 +234,7 @@ func TestPeerDoesNotReportDTLSFailureWhenServerClosesMidHandshake(t *testing.T) 
 		t.Fatal("the client did not start its DTLS handshake")
 	}
 	// The server's handshake is running once its transport is connecting
-	// (pion/webrtc/v4@v4.2.23 dtlstransport.go:397); it waits there for the
+	// (pion/webrtc/v4@v4.2.30 dtlstransport.go:381); it waits there for the
 	// held ClientHello.
 	transport := pair.server.Connection().SCTP().Transport()
 	deadline := time.Now().Add(10 * time.Second)
@@ -251,8 +251,9 @@ func TestPeerDoesNotReportDTLSFailureWhenServerClosesMidHandshake(t *testing.T) 
 		t.Fatal("the server's close was not reported as the server's")
 	}
 	// The transport ends closed, or failed where the library reports the
-	// broken handshake that way. Its state handler runs under the lock State
-	// takes, so once the end state shows, the peer has seen it.
+	// broken handshake that way. The library calls the state handler after
+	// it releases the lock State takes (pion/webrtc/v4@v4.2.30
+	// dtlstransport.go:145-153), so a late report is waited for below.
 	deadline = time.Now().Add(10 * time.Second)
 	for !dtlsTransportEnded(transport.State()) {
 		if time.Now().After(deadline) {
@@ -260,12 +261,12 @@ func TestPeerDoesNotReportDTLSFailureWhenServerClosesMidHandshake(t *testing.T) 
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if pair.server.DTLSFailed() {
-		t.Fatal("a handshake the server closed was latched as a DTLS failure")
-	}
 	select {
 	case <-pair.dtlsFailures:
 		t.Fatal("a handshake the server closed was reported as a DTLS failure")
 	case <-time.After(200 * time.Millisecond):
+	}
+	if pair.server.DTLSFailed() {
+		t.Fatal("a handshake the server closed was latched as a DTLS failure")
 	}
 }

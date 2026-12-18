@@ -147,10 +147,10 @@ func (g *streamGuard) newBuffer(packetType packetio.BufferPacketType, ssrc uint3
 		switch own, rtx := g.ownKind(ssrc); {
 		case rtx:
 			// Nothing reads it: pion's sender reads the RTCP of its media
-			// id only (webrtc/v4@v4.2.23 rtpsender.go:325-333, which reads
-			// the stream srtp_writer_future.go:58 opens), and this
+			// id only (webrtc/v4@v4.2.30 rtpsender.go:334-342, which reads
+			// the stream srtp_writer_future.go:63 opens), and this
 			// stream is accepted as undeclared and kept unread
-			// (peerconnection.go:2326-2349). It is still where a browser's
+			// (peerconnection.go:2424-2447). It is still where a browser's
 			// transport-cc feedback lands when it names the retransmission
 			// stream: the library hands each RTCP packet only to the ids it
 			// names (srtp/v3@v3.1.3 session_srtcp.go:215-257), and a

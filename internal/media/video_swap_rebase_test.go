@@ -428,7 +428,7 @@ func TestVideoSwapKeepsReceiverNACKRepair(t *testing.T) {
 	// The responder answers a NACK for a packet sent after the swap. pion
 	// hands the viewer a resend that came on the RTX stream only when ReadRTP
 	// is called again, not while it waits for the next packet
-	// (track_remote.go:154 in webrtc v4.2.23), so the new publisher keeps
+	// (track_remote.go:154 in webrtc v4.2.30), so the new publisher keeps
 	// sending meanwhile. It skips the packet the mailbox drop below is about.
 	resent := newSource + 3
 	if err := viewerClient.WriteRTCP([]rtcp.Packet{&rtcp.TransportLayerNack{SenderSSRC: nackFrom,

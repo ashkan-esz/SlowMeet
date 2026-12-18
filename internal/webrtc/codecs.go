@@ -7,9 +7,9 @@ import (
 )
 
 // registerForwardableCodecs registers only the codecs the router can
-// forward, in place of pion's RegisterDefaultCodecs (webrtc/v4@v4.2.23
-// mediaengine.go:64-236). The negotiated set is the remote offer intersected
-// with this list (mediaengine.go:664-700), so a codec left out here is never
+// forward, in place of pion's RegisterDefaultCodecs (webrtc/v4@v4.2.30
+// mediaengine.go:69-241). The negotiated set is the remote offer intersected
+// with this list (mediaengine.go:705-741), so a codec left out here is never
 // negotiated:
 //
 //   - G722, PCMU and PCMA: 8 kHz audio. The audio path assumes 48 kHz Opus
