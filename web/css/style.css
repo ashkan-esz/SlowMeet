@@ -6976,10 +6976,10 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .meeting-sidebar .settings-card > .setting-line--primary:has(> #profile, > #audio-upload-quality) { display: none; }
   .meeting-sidebar .settings-card > .quality-slider {
     display: block;
-    padding: 4px 14px 12px;
+    padding: 0 12px 10px;
     background: var(--lm-accent-soft);
   }
-  .quality-slider__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; }
+  .quality-slider__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
   .quality-slider__title { color: var(--lm-text); font-size: 15px; font-weight: 700; }
   .quality-slider__auto { position: relative; display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: var(--lm-text-muted); font-size: 14px; font-weight: 600; cursor: pointer; }
   .quality-slider__auto input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
@@ -6992,13 +6992,14 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .quality-slider[data-mode="auto"] .quality-slider__auto { color: var(--lm-text); }
 
   /* The track: solid up to the server's limit (--quality-limit, set by
-     quality-slider.js), faded past it. The thumb is a 24px disc inside a
-     44px-tall input, so a fingertip can catch it. */
+     quality-slider.js), faded past it. The thumb is an 18px disc on a
+     4px track; the input itself stays 32px tall so a fingertip can still
+     catch it without the slider taking a large block of the card. */
   .quality-slider__range {
     --quality-track: linear-gradient(to right, var(--lm-border-strong, rgba(255, 255, 255, .28)) var(--quality-limit, 100%), rgba(255, 255, 255, .08) var(--quality-limit, 100%));
     display: block;
     width: 100%;
-    height: 44px;
+    height: 32px;
     min-height: 0;
     margin: 0;
     padding: 0;
@@ -7011,33 +7012,33 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
     touch-action: pan-y;
   }
   [dir="rtl"] .quality-slider__range { --quality-track: linear-gradient(to left, var(--lm-border-strong, rgba(255, 255, 255, .28)) var(--quality-limit, 100%), rgba(255, 255, 255, .08) var(--quality-limit, 100%)); }
-  .quality-slider__range::-webkit-slider-runnable-track { height: 6px; background: var(--quality-track); border-radius: 999px; }
-  .quality-slider__range::-moz-range-track { height: 6px; background: var(--quality-track); border-radius: 999px; }
+  .quality-slider__range::-webkit-slider-runnable-track { height: 4px; background: var(--quality-track); border-radius: 999px; }
+  .quality-slider__range::-moz-range-track { height: 4px; background: var(--quality-track); border-radius: 999px; }
   .quality-slider__range::-webkit-slider-thumb {
-    width: 24px;
-    height: 24px;
-    margin-block-start: -9px;
+    width: 18px;
+    height: 18px;
+    margin-block-start: -7px;
     background: var(--lm-accent);
-    border: 3px solid #fff;
+    border: 2px solid #fff;
     border-radius: 50%;
     box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
     -webkit-appearance: none;
     appearance: none;
   }
-  .quality-slider__range::-moz-range-thumb { width: 18px; height: 18px; background: var(--lm-accent); border: 3px solid #fff; border-radius: 50%; }
+  .quality-slider__range::-moz-range-thumb { width: 14px; height: 14px; background: var(--lm-accent); border: 2px solid #fff; border-radius: 50%; }
   .quality-slider__range:focus-visible { outline: none; }
   .quality-slider__range:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
   .quality-slider__range:focus-visible::-moz-range-thumb { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
   /* One dot under each level, centred under the thumb's stops (the thumb's
-     centre travels 12px in from each end). */
-  .quality-slider__ticks { display: flex; justify-content: space-between; margin-block-start: -12px; padding-inline: 10px; }
-  .quality-slider__ticks > span { width: 4px; height: 4px; background: var(--lm-text-muted); border-radius: 50%; }
+     centre travels 9px in from each end). */
+  .quality-slider__ticks { display: flex; justify-content: space-between; margin-block-start: -8px; padding-inline: 7.5px; }
+  .quality-slider__ticks > span { width: 3px; height: 3px; background: var(--lm-text-muted); border-radius: 50%; }
   .quality-slider__ticks > span.is-limited { opacity: .3; }
-  .quality-slider__ends { display: flex; justify-content: space-between; margin-block-start: 4px; color: var(--lm-text-muted); font-size: 12px; }
+  .quality-slider__ends { display: flex; justify-content: space-between; margin-block-start: 2px; color: var(--lm-text-muted); font-size: 11px; }
   .quality-slider[data-mode="auto"] :is(.quality-slider__range, .quality-slider__ticks, .quality-slider__ends),
   .quality-slider[data-mode="other"] :is(.quality-slider__range, .quality-slider__ticks, .quality-slider__ends) { opacity: .45; }
-  .quality-slider__value { margin: 10px 0 0; color: var(--lm-text-muted); font-size: 13px; line-height: 1.4; }
-  .quality-slider__value strong { color: var(--lm-focus); font-size: 15px; font-weight: 700; }
+  .quality-slider__value { margin: 6px 0 0; color: var(--lm-text-muted); font-size: 12.5px; line-height: 1.35; }
+  .quality-slider__value strong { color: var(--lm-focus); font-size: 14px; font-weight: 700; }
   .quality-slider__note { margin: 4px 0 0; color: var(--lm-text-muted); font-size: 12.5px; }
   .quality-slider__note[hidden] { display: none; }
   /* The slider stays in view while Advanced is closed, like the row it
