@@ -259,18 +259,33 @@ func (c *resendChain) wireCounts(ssrc uint32) (media, resent int) {
 	return media, resent
 }
 
-// settle waits until the responder's goroutines have written what they will.
-func (c *resendChain) settle(ssrc uint32) (media, resent int) {
+// settle waits until the responder's goroutines have written what they will:
+// until nothing more has reached the wire for quiet.
+func (c *resendChain) settle(ssrc uint32, quiet time.Duration) (media, resent int) {
 	previous, since := -1, time.Now()
 	for {
 		media, resent = c.wireCounts(ssrc)
 		if media+resent != previous {
 			previous, since = media+resent, time.Now()
-		} else if time.Since(since) > 200*time.Millisecond {
+		} else if time.Since(since) > quiet {
 			return media, resent
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
+}
+
+// answered waits until the responder has started answering a request, the
+// count of resends having grown past before, and then until it has done.
+// Without it the stream can run ahead of the responder's goroutines on a
+// slow runner, and its packets then earn into a budget that is still full.
+func (c *resendChain) answered(ssrc uint32, before int) int {
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if _, resent := c.wireCounts(ssrc); resent > before {
+			break
+		}
+	}
+	_, resent := c.settle(ssrc, 20*time.Millisecond)
+	return resent
 }
 
 // A participant that receives a stream and keeps asking for its newest
@@ -282,16 +297,17 @@ func TestResendFloodDrawsNoMoreThanWasSent(t *testing.T) {
 	t.Parallel()
 	const ssrc, rtxSSRC, packets = 1111, 2222, 1500
 	chain := newResendChain(t, ssrc, rtxSSRC)
-	asked := 0
+	asked, resent := 0, 0
 	for sequence := uint16(0); sequence < packets; sequence++ {
 		chain.send(t, ssrc, sequence)
 		if sequence >= 16 && sequence%30 == 29 {
 			chain.receive(t, floodNack(ssrc, sequence))
 			chain.receive(t, floodNack(ssrc, sequence))
 			asked += 2 * 172 * 17
+			resent = chain.answered(ssrc, resent)
 		}
 	}
-	media, resent := chain.settle(ssrc)
+	media, resent := chain.settle(ssrc, 200*time.Millisecond)
 	t.Logf("%d packets sent, %d resends asked for, %d resent: %.2f resends for each packet sent", media, asked, resent, float64(resent)/float64(media))
 	if media != packets {
 		t.Fatalf("%d of the stream's %d packets reached the wire", media, packets)
