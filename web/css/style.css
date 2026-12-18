@@ -7259,3 +7259,17 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
     border-start-end-radius: 0;
   }
 }
+/* Phone Bandwidth, Advanced: the chip rows (Resolution, Frame rate, Max
+   bitrate) and the screen share purposes are one step smaller: a shorter
+   name line, 28px chips in 12px type, and tighter gaps, so the three camera
+   limits fit on less than a screen. Codec and Adapt to network keep their
+   44px rows. */
+@media (max-width: 700px) {
+  .meeting-sidebar .settings-card .setting-line--chips { padding-block-end: 8px; }
+  .meeting-sidebar .settings-card .setting-line--chips > label { min-height: 34px; font-size: 14px; }
+  .meeting-sidebar .setting-line--chips .picker__chip-value { font-size: 12px; }
+  .meeting-sidebar .setting-line--chips .picker__chips { gap: 4px; }
+  .meeting-sidebar .setting-line--chips .picker__chip { min-width: 34px; min-height: 28px; padding: 0 8px; font-size: 12px; }
+  .meeting-sidebar .screen-purpose { gap: 4px; }
+  .meeting-sidebar .screen-purpose > .picker__chip { min-height: 28px; font-size: 12px; }
+}
