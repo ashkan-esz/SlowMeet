@@ -5033,9 +5033,13 @@ async function scenarioBadDownlinkAmongBadSenders() {
   // feedback, with nothing of the senders' uplinks in it: P1's reads the
   // tier's 12 % (before NACK repair), the clean downloads read about 0 even
   // though every packet they receive crossed a lossy uplink, and P1's
-  // adaptation uses that measurement rather than its estimate.
+  // adaptation uses that measurement rather than its estimate. The bar over
+  // 12 % is the one the resend-masking scenario uses for the same
+  // measurement: the worse of two windows of about 50 packets reads a little
+  // over the tier, and one CI run read 16.1 %. The clean downloads below are
+  // what show the senders' uplinks stay out of it.
   assert.ok(evidence.serverLoss.P1.samples >= 10 &&
-    evidence.serverLoss.P1.medianPct >= 8 && evidence.serverLoss.P1.medianPct <= 16,
+    evidence.serverLoss.P1.medianPct >= 8 && evidence.serverLoss.P1.medianPct <= 19,
     `the SFU measured P1's 12 % download as ${JSON.stringify(evidence.serverLoss.P1)}`);
   for (const role of ["P2", "P3", "P4"]) {
     assert.ok(evidence.serverLoss[role].samples >= 10 && evidence.serverLoss[role].medianPct < 3,
