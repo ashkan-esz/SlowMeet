@@ -59,9 +59,14 @@ for (const id of [
 ]) {
   assert.ok(bandwidthMarkup.includes(`id="${id}"`), `the Bandwidth group must contain #${id}`);
 }
-// Bandwidth holds only pickers. The on/off switches live in Preferences, so
-// the rows that set what is sent are not buried among unrelated toggles.
-assert.ok(!bandwidthMarkup.includes('class="switch-row"'), "the Bandwidth group must not contain a switch");
+// Bandwidth holds only the controls that set what is sent. The on/off
+// preferences live in Preferences, so those rows are not buried among
+// unrelated toggles; the one switch row here is the phone's Adapt to network
+// (Custom against Custom fixed), and the phone's Automatic switches belong
+// to the Upload quality sliders.
+assert.deepEqual([...bandwidthMarkup.matchAll(/<label id="([^"]+)" class="switch-row"/g)].map((match) => match[1]),
+  ["profile-adapt-row"], "the Bandwidth group's only switch row is Adapt to network");
+assert.ok(!bandwidthMarkup.includes('<label class="switch-row"'), "the Bandwidth group must not contain a preference switch");
 const preferencesAt = indexSource.indexOf('data-settings-group="preferences"');
 const preferencesMarkup = indexSource.slice(preferencesAt, indexSource.indexOf('data-settings-group="diagnostics"'));
 for (const id of [

@@ -5551,6 +5551,11 @@ function syncBandwidthGroupHint() {
   setTextIfChanged(bandwidthGroupHint, label);
 }
 
+// The phone sheet's Automatic switch and level slider for the camera and
+// audio upload qualities (quality-slider.js); set up below the Advanced row.
+let syncProfileSlider = null;
+let syncAudioQualitySlider = null;
+
 // Under Automatic the ladder decides what is sent, not the choices kept in
 // the Resolution, Frame rate and Max bitrate rows. Those rows and the Upload
 // quality row then read "Automatic" with the value in force now ("Automatic ·
@@ -5620,6 +5625,26 @@ function syncAutomaticRowValues() {
   // The group's header follows suit; outside Automatic it names the quality.
   if (labels.header) setTextIfChanged(bandwidthGroupHint, labels.header);
   else syncBandwidthGroupHint();
+  syncQualitySliders(camera, sending);
+}
+
+// The phone sliders rest on the level in force: Automatic's current step,
+// and under Custom the fixed level nearest its top bitrate. The audio
+// slider under Automatic rests on the level nearest the audio bitrate the
+// camera's quality sends.
+function syncQualitySliders(camera, sending) {
+  const sliderTools = window.SlowMeetQualitySlider;
+  if (!sliderTools) return;
+  syncProfileSlider?.({
+    automaticIndex: camera ? profiles.findIndex((item) => item.name === camera.requested.name) : -1,
+    otherIndex: usesCustomLimits(profile.value)
+      ? sliderTools.nearestIndex(profiles.map((item) => item.bitrate), customTopProfile()?.bitrate) : -1
+  });
+  syncAudioQualitySlider?.({
+    automaticIndex: sliderTools.nearestIndex(audioSliderLevels.map((value) => audioUploadQualityBitrates[value]),
+      sending?.audioBitrate)
+  });
+  syncProfileAdaptSwitch();
 }
 
 function syncBandwidthRows() {
@@ -5668,6 +5693,45 @@ bandwidthAdvancedToggle?.addEventListener("click", () => {
 bandwidthGroupDetails?.addEventListener("toggle", () => {
   if (bandwidthGroupDetails.open) setBandwidthAdvanced(profile.value.startsWith("custom"));
 });
+
+// Phone Bandwidth group (style.css .quality-slider): the camera and audio
+// Upload quality rows are an Automatic switch and a slider of the fixed
+// levels, which write the hidden selects as their choice rows do. Custom
+// and Custom fixed are not slider steps: their limits live under Advanced,
+// where the Adapt to network switch picks between the two.
+const profileSliderLevels = profiles.map((item) => item.name);
+const audioSliderLevels = [...(audioUploadQuality?.options || [])]
+  .map((option) => option.value).filter((value) => value !== "auto");
+const profileSliderRoot = document.querySelector("#profile-slider");
+const audioQualitySliderRoot = document.querySelector("#audio-quality-slider");
+if (window.SlowMeetQualitySlider && profileSliderRoot) {
+  syncProfileSlider = window.SlowMeetQualitySlider.attach(profileSliderRoot, {select: profile, levels: profileSliderLevels});
+}
+if (window.SlowMeetQualitySlider && audioQualitySliderRoot && audioUploadQuality) {
+  syncAudioQualitySlider = window.SlowMeetQualitySlider.attach(audioQualitySliderRoot, {select: audioUploadQuality, levels: audioSliderLevels});
+}
+// Shown only under a Custom quality: on is Custom (adapts below the
+// limits), off is Custom fixed (holds them). Its note is the chosen
+// option's own hint, kept in English here for the page translation.
+const profileAdaptRow = document.querySelector("#profile-adapt-row");
+const profileAdaptSwitch = document.querySelector("#profile-adapt");
+const profileAdaptHelp = document.querySelector("#profile-adapt-help");
+function syncProfileAdaptSwitch() {
+  if (!profileAdaptRow || !profileAdaptSwitch) return;
+  const custom = usesCustomLimits(profile.value);
+  if (profileAdaptRow.hidden === custom) profileAdaptRow.hidden = !custom;
+  if (!custom) return;
+  profileAdaptSwitch.checked = profile.value === "custom";
+  const option = profile.selectedOptions[0];
+  const hint = window.SlowMeetI18n?.attributeSourceOf?.(option, "data-picker-hint") ?? option?.getAttribute("data-picker-hint");
+  setTextIfChanged(profileAdaptHelp, hint || "");
+}
+profileAdaptSwitch?.addEventListener("change", () => {
+  profile.value = profileAdaptSwitch.checked ? "custom" : "custom-fixed";
+  profile.dispatchEvent(new Event("input", {bubbles: true}));
+  profile.dispatchEvent(new Event("change", {bubbles: true}));
+});
+syncProfileAdaptSwitch();
 
 // Assigning srcObject reloads the video even when the stream is the same one,
 // so the Settings preview only takes a stream that changed. It follows the
@@ -10101,6 +10165,9 @@ function refreshQualityOptionLimits() {
     markServerLimit(option, !hostLimitsKnown || !(bitrate > 0) || !(maxAudio > 0) || bitrate <= maxAudio);
   }
   refreshUploadEstimates();
+  // The phone sliders stop at the new limit.
+  syncProfileSlider?.();
+  syncAudioQualitySlider?.();
 }
 
 // What an upload quality sends at most, video and audio together, under the

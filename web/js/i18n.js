@@ -24,7 +24,7 @@
   const DEFAULT_LANGUAGE = "en";
   const URL_PARAMETER = "lang";
   const STORAGE_KEY = "meeting.language";
-  const ATTRIBUTES = Object.freeze(["aria-label", "title", "placeholder", "data-hint", "data-tooltip", "data-picker-hint", "alt"]);
+  const ATTRIBUTES = Object.freeze(["aria-label", "title", "placeholder", "data-hint", "data-tooltip", "data-picker-hint", "alt", "aria-valuetext"]);
   // Text people typed (chat) and machine-readable dumps stay as they are.
   const SKIP_TREE = "[translate=\"no\"], script, style, #diagnostics, .chat-message:not(.chat-message--system)";
   // Elements whose own text and tooltip are a participant's name; their

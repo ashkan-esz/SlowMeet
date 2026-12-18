@@ -24,7 +24,7 @@ PODMAN_COMPOSE ?= podman compose -f podman-compose.yml
 	podman-check podman-build podman-up podman-turn-up podman-down podman-logs \
 	container-config container-parity image-build image-build-podman image-check release-preflight \
 	image-publish image-publish-docker image-publish-podman \
-	test-login-url test-i18n test-path-memory test-settings-groups test-select-picker test-weaknet test-weaknet-extended test-known-failing-go \
+	test-login-url test-i18n test-path-memory test-settings-groups test-select-picker test-quality-slider test-weaknet test-weaknet-extended test-known-failing-go \
 	test-media-e2e-four-netns test-media-e2e-four-netns-strict test-media-e2e-four-resilience test-media-e2e-four-resilience-slow \
 	test-media-e2e-four-reconnect test-media-e2e-four-reconnect-expiry test-soak-netns-strict
 
@@ -62,7 +62,7 @@ tidy: ## Synchronize Go module dependencies
 	$(GO) mod tidy
 
 test-js: ## Run all JavaScript checks
-	$(MAKE) test-js-syntax test-camera-subscriptions test-admin test-protocol test-connection-methods test-login-url test-i18n test-opus-dtx test-music-mode test-video-quality test-video-codec test-relay-rotation test-plain-relay-probe test-path-memory test-settings-groups test-select-picker test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-chat-rate-budget test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-video-fit test-keyboard-inset test-camera-flip test-participant-identity test-media-profile test-connection-history test-media-fixes test-error-routing test-connection-ui-fixes test-publish-stats-retry test-hand-state-version
+	$(MAKE) test-js-syntax test-camera-subscriptions test-admin test-protocol test-connection-methods test-login-url test-i18n test-opus-dtx test-music-mode test-video-quality test-video-codec test-relay-rotation test-plain-relay-probe test-path-memory test-settings-groups test-select-picker test-quality-slider test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-chat-rate-budget test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-video-fit test-keyboard-inset test-camera-flip test-participant-identity test-media-profile test-connection-history test-media-fixes test-error-routing test-connection-ui-fixes test-publish-stats-retry test-hand-state-version
 
 test-js-syntax: ## Syntax-check every browser JavaScript file
 	@status=0; \
@@ -125,6 +125,9 @@ test-path-memory: ## Test remembered direct-UDP failure freshness rules
 
 test-settings-groups: ## Test the collapsible settings sidebar groups
 	$(NODE) scripts/test-settings-groups.js
+
+test-quality-slider: ## Test the phone Upload quality switch and slider
+	$(NODE) scripts/test-quality-slider.js
 
 test-select-picker: ## Test the chips and expanding lists that stand in for sidebar selects
 	$(NODE) scripts/test-select-picker.js
