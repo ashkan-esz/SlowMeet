@@ -17,6 +17,7 @@
   "Lowers quality when the network is weak.": "در شبکهٔ ضعیف کیفیت را پایین می‌آورد.",
   "Sharp text": "متن واضح",
   "Smooth video": "ویدیوی روان",
+  "You can rejoin with the same link.": "می‌توانید با همان پیوند دوباره بپیوندید.",
   "{{APP_INITIAL}}": "{{APP_INITIAL}}",
   "{0} — {1} state: {2}{3}": "{0} — وضعیت {1}: {2}{3}",
   "{0} (not supported on this device)": "{0} (روی این دستگاه پشتیبانی نمی‌شود)",

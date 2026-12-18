@@ -17,6 +17,7 @@
   "Lowers quality when the network is weak.": "네트워크가 약하면 화질을 낮춥니다.",
   "Sharp text": "선명한 텍스트",
   "Smooth video": "부드러운 영상",
+  "You can rejoin with the same link.": "같은 링크로 다시 참여할 수 있습니다.",
   "{{APP_INITIAL}}": "{{APP_INITIAL}}",
   "{0} — {1} state: {2}{3}": "{0} — {1} 상태: {2}{3}",
   "{0} (not supported on this device)": "{0}(이 기기에서 지원되지 않음)",

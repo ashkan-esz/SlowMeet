@@ -17,6 +17,7 @@
   "Lowers quality when the network is weak.": "Riduce la qualità quando la rete è debole.",
   "Sharp text": "Testo nitido",
   "Smooth video": "Video fluido",
+  "You can rejoin with the same link.": "Puoi rientrare con lo stesso link.",
   "{{APP_INITIAL}}": "{{APP_INITIAL}}",
   "{0} — {1} state: {2}{3}": "{0} — {1}, stato: {2}{3}",
   "{0} (not supported on this device)": "{0} (non supportato su questo dispositivo)",

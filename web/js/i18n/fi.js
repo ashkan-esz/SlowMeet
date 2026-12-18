@@ -17,6 +17,7 @@
   "Lowers quality when the network is weak.": "Laskee laatua, kun verkko on heikko.",
   "Sharp text": "Terävä teksti",
   "Smooth video": "Sujuva video",
+  "You can rejoin with the same link.": "Voit liittyä uudelleen samalla linkillä.",
   "{{APP_INITIAL}}": "{{APP_INITIAL}}",
   "{0} — {1} state: {2}{3}": "{0} — {1}, tila: {2}{3}",
   "{0} (not supported on this device)": "{0} (ei tuettu tällä laitteella)",

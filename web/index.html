@@ -351,9 +351,11 @@
         </div>
       </nav>
       <div id="leave-confirm" class="leave-confirm" hidden>
-        <div class="leave-confirm__card" role="alertdialog" aria-modal="true" aria-labelledby="leave-confirm-title">
+        <div class="leave-confirm__card" role="alertdialog" aria-modal="true" aria-labelledby="leave-confirm-title" aria-describedby="leave-confirm-note">
+          <span class="leave-confirm__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6V4a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-2M15 12H3m0 0 4-4m-4 4 4 4"/></svg></span>
           <p id="leave-confirm-title" class="leave-confirm__title">Leave meeting?</p>
-          <div class="leave-confirm__actions"><button id="leave-confirm-cancel" class="leave-confirm__button" type="button">Cancel</button><button id="leave-confirm-leave" class="leave-confirm__button leave-confirm__button--danger" type="button">Leave</button></div>
+          <p id="leave-confirm-note" class="leave-confirm__note">You can rejoin with the same link.</p>
+          <div class="leave-confirm__actions"><button id="leave-confirm-leave" class="leave-confirm__button leave-confirm__button--danger" type="button">Leave meeting</button><button id="leave-confirm-cancel" class="leave-confirm__button" type="button">Cancel</button></div>
         </div>
       </div>
     </section>

@@ -17,6 +17,7 @@
   "Lowers quality when the network is weak.": "Senker kvaliteten når nettet er svakt.",
   "Sharp text": "Skarp tekst",
   "Smooth video": "Jevn video",
+  "You can rejoin with the same link.": "Du kan bli med igjen med samme lenke.",
   "{{APP_INITIAL}}": "{{APP_INITIAL}}",
   "{0} — {1} state: {2}{3}": "{0} — {1}, tilstand: {2}{3}",
   "{0} (not supported on this device)": "{0} (støttes ikke på denne enheten)",

@@ -6566,46 +6566,81 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 @media (hover: none) and (pointer: coarse) {
   .meeting-sidebar .switch-row[for="key-shortcuts"] { display: none; }
 }
-/* Phone leave confirmation (app.js setLeaveConfirmOpen): a dialog centred
-   over the dimmed call; the backdrop covers the toolbar too, and a tap on it
-   cancels. */
+/* Phone leave confirmation (app.js setLeaveConfirmOpen): a bottom sheet
+   over the dimmed, blurred call, close to the Leave button the thumb just
+   pressed. An exit icon, the question and what happens next, then Leave
+   meeting (danger) above Cancel, both full width and 48px tall. The
+   backdrop covers the toolbar too, and a tap on it cancels. */
+@keyframes slowmeet-leave-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
 .leave-confirm {
   position: fixed;
   inset: 0;
   z-index: calc(var(--lm-z-rail) + 10);
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(8, 10, 13, .66);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 0 8px max(8px, env(safe-area-inset-bottom));
+  background: rgba(8, 10, 13, .6);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  animation: slowmeet-backdrop-in .18s ease-out;
 }
 .leave-confirm[hidden] { display: none; }
 .leave-confirm__card {
   display: grid;
-  gap: 16px;
-  width: min(300px, 100%);
-  padding: 20px 16px 16px;
+  justify-items: center;
+  gap: 4px;
+  width: min(420px, 100%);
+  margin-inline: auto;
+  padding: 22px 16px 16px;
   color: var(--lm-text);
   background: var(--lm-surface, #151b22);
   border: 1px solid var(--lm-border);
-  border-radius: 16px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, .55);
+  border-radius: 20px;
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, .5);
   text-align: center;
+  animation: slowmeet-leave-sheet-in .24s cubic-bezier(.2, .8, .2, 1);
 }
-.leave-confirm__title { margin: 0; font-size: 16px; font-weight: 650; }
-.leave-confirm__actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.leave-confirm__icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-block-end: 8px;
+  color: var(--lm-danger);
+  background: color-mix(in srgb, var(--lm-danger) 16%, transparent);
+  border-radius: 50%;
+}
+.leave-confirm__icon svg { width: 24px; height: 24px; }
+[dir="rtl"] .leave-confirm__icon svg { transform: scaleX(-1); }
+.leave-confirm__title { margin: 0; font-size: 17px; font-weight: 700; }
+.leave-confirm__note { margin: 0; color: var(--lm-text-muted); font-size: 13.5px; line-height: 1.4; }
+.leave-confirm__actions { display: grid; gap: 8px; width: 100%; margin-block-start: 18px; }
 .leave-confirm__button {
-  min-height: 44px;
-  padding: 0 12px;
+  min-height: 48px;
+  padding: 0 16px;
   color: var(--lm-text);
   background: var(--lm-surface-2);
   border: 1px solid var(--lm-border);
-  border-radius: 10px;
+  border-radius: 12px;
   font: inherit;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color .15s ease, transform .1s ease;
 }
+.leave-confirm__button:active { background: var(--lm-surface-hover, var(--lm-surface-2)); transform: scale(.98); }
+.leave-confirm__button:focus-visible { outline: 3px solid var(--lm-focus); outline-offset: 2px; }
 .leave-confirm__button--danger { color: #fff; background: var(--lm-danger); border-color: transparent; }
 .leave-confirm__button--danger:active { background: var(--lm-danger-hover); }
+@media (prefers-reduced-motion: reduce) {
+  .leave-confirm, .leave-confirm__card { animation: none; }
+  .leave-confirm__button { transition: none; }
+  .leave-confirm__button:active { transform: none; }
+}
 /* Phone settings sheet: an opened choice list scrolls into view (select-picker
    setOpen) clear of the pinned title row, and Close gets a full-size target. */
 @media (max-width: 700px) {
