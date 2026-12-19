@@ -70,13 +70,13 @@
         <div class="form-field" id="join-connection-method-field">
           <label for="join-connection-method">Connection type</label>
           <select id="join-connection-method" autocomplete="off" aria-describedby="join-connection-method-help" data-picker="field">
-            <option value="auto" data-picker-hint="Starts direct and moves to a relay if the direct path fails.">Automatic</option>
-            <option value="direct" data-picker-hint="Straight to the server with no relay.">Direct</option>
-            <option value="turn-udp" data-picker-hint="Through the relay over UDP.">TURN over UDP</option>
-            <option value="turn-tcp" data-picker-hint="Through the relay over TCP, for networks that block UDP.">TURN over TCP</option>
-            <option value="turn-tls" data-picker-hint="Through the relay inside TLS, for strict firewalls.">TURN over TLS</option>
-            <option value="turn-tcp-rotate" data-picker-hint="TCP relay on a fresh connection every few seconds, for networks that choke long-lived ones.">TURN over TCP (rotating)</option>
-            <option value="turn-tls-rotate" data-picker-hint="TLS relay on a fresh connection every few seconds, for networks that choke long-lived ones.">TURN over TLS (rotating)</option>
+            <option value="auto" data-picker-hint="Direct first, relay if needed.">Automatic</option>
+            <option value="direct" data-picker-hint="No relay.">Direct</option>
+            <option value="turn-udp" data-picker-hint="Relay over UDP.">TURN over UDP</option>
+            <option value="turn-tcp" data-picker-hint="Relay over TCP, when UDP is blocked.">TURN over TCP</option>
+            <option value="turn-tls" data-picker-hint="Relay over TLS, for strict firewalls.">TURN over TLS</option>
+            <option value="turn-tcp-rotate" data-picker-hint="TCP relay, reconnects every few seconds.">TURN over TCP (rotating)</option>
+            <option value="turn-tls-rotate" data-picker-hint="TLS relay, reconnects every few seconds.">TURN over TLS (rotating)</option>
           </select>
           <span id="join-connection-method-help" class="field-help">Automatic suits most networks. Choose a relay type if calls keep reconnecting.</span>
         </div>
