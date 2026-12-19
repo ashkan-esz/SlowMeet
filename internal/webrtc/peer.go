@@ -75,6 +75,9 @@ type Peer struct {
 	// rtxWake wakes a track's reader when a resend comes on its
 	// retransmission stream (rtx_wake.go). Nil in a peer built without it.
 	rtxWake *rtxWake
+	// resendLimit bounds the resends the participant can draw
+	// (resend_limit.go). Nil in a peer built without it.
+	resendLimit *resendLimiter
 	// streams is the buffer factory that bounds the read streams the
 	// library keeps for the participant (stream_guard.go). Nil in a peer
 	// built without it.
@@ -211,14 +214,14 @@ func NewPeerWithPortRange(configuration pion.Configuration, portMin, portMax int
 // pins every non-codec SDP line against a default-construction peer, and
 // TestRegisteredCodecsArePinned pins the codec lines. Re-verify this recipe
 // against interceptor.go if the pion version is ever bumped.
-func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEngine, *interceptor.Registry, *downlinkMeter, *nackGenerator, *audioLossHint, error) {
+func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEngine, *interceptor.Registry, *downlinkMeter, *nackGenerator, *audioLossHint, *resendLimiter, error) {
 	loggerFactory := settingEngine.LoggerFactory
 	if loggerFactory == nil {
 		loggerFactory = logging.NewDefaultLoggerFactory()
 	}
 	mediaEngine := &pion.MediaEngine{}
 	if err := registerForwardableCodecs(mediaEngine); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	registry := &interceptor.Registry{}
 	// ConfigureTWCCSenderWithOptions (below) only generates feedback for what
@@ -251,7 +254,8 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	registry.Add(resendHeaderCloner{})
 	// The limiter is the writer the responder resends through, so a resend
 	// it refuses costs nothing further down (resend_limit.go).
-	registry.Add(&resendLimiter{})
+	resendLimit := &resendLimiter{}
+	registry.Add(resendLimit)
 	// What pion.ConfigureNackWithOptions does, with the generator replaced
 	// by one that can be told a resend arrived (nack_generator.go) and the
 	// responder, which answers the receivers' requests, by one that lets go
@@ -273,10 +277,10 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 		report.SenderTicker(func(interval time.Duration) report.Ticker {
 			return tickgrid.NewTicker(interval)
 		})); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	if err := pion.ConfigureSimulcastExtensionHeaders(mediaEngine); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	// The feedback ticker is on the process's grid: every peer's feedback
 	// still goes out every 100 ms, at the same moments as the other peers'
@@ -287,9 +291,9 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 		twcc.SendTicker(func(interval time.Duration) twcc.Ticker {
 			return tickgrid.NewTicker(interval)
 		})); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
-	return mediaEngine, registry, downlink, nacks, audioLoss, nil
+	return mediaEngine, registry, downlink, nacks, audioLoss, resendLimit, nil
 }
 
 // SCTP limits for the server peer (see newPeerWithAddresses). Both are far
@@ -519,7 +523,7 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// track rather than at once; the router reads every track it is given.
 	streams := newStreamGuard()
 	settingEngine.BufferFactory = streams.newBuffer
-	mediaEngine, registry, downlink, nacks, audioLoss, err := newMediaEngineAndRegistry(&settingEngine)
+	mediaEngine, registry, downlink, nacks, audioLoss, resendLimit, err := newMediaEngineAndRegistry(&settingEngine)
 	if err != nil {
 		return nil, fmt.Errorf("configure media engine and interceptors: %w", err)
 	}
@@ -541,7 +545,7 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	if logger == nil {
 		logger = slog.Default()
 	}
-	peer := &Peer{connection: connection, ciphers: ciphers, downlink: downlink, nacks: nacks, audioLoss: audioLoss, rtxWake: rtxWake, streams: streams, logger: logger}
+	peer := &Peer{connection: connection, ciphers: ciphers, downlink: downlink, nacks: nacks, audioLoss: audioLoss, rtxWake: rtxWake, resendLimit: resendLimit, streams: streams, logger: logger}
 	// No packet reaches the guard before the connection is negotiated, so
 	// the handler is in place before it can be called.
 	streams.onExceeded = peer.streamLimitReached
@@ -714,6 +718,22 @@ func (p *Peer) DownlinkQuality() (loss10, jitterMs, packets int, ok bool) {
 		return 0, 0, 0, false
 	}
 	return p.downlink.quality(time.Now())
+}
+
+// SetDownlinkOverloaded tells the peer whether the SFU measures the
+// participant's download as overloaded: while it is, the participant can
+// draw far fewer resends (resend_limit.go). It reports whether that changed
+// what was set before.
+func (p *Peer) SetDownlinkOverloaded(overloaded bool) (changed bool) {
+	if p == nil || p.resendLimit == nil {
+		return false
+	}
+	return p.resendLimit.overloaded.Swap(overloaded) != overloaded
+}
+
+// DownlinkOverloaded reports what SetDownlinkOverloaded last set.
+func (p *Peer) DownlinkOverloaded() bool {
+	return p != nil && p.resendLimit != nil && p.resendLimit.overloaded.Load()
 }
 
 // SetAudioLossHint sets the download loss, in tenths of a percent, of the

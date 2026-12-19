@@ -1,6 +1,10 @@
 package media
 
-import "SlowMeet/internal/webrtc"
+import (
+	"log/slog"
+
+	"SlowMeet/internal/webrtc"
+)
 
 // A receiver's download counts as overloaded on the same bars the browser
 // sheds remote cameras on (incomingOverload in web/js/adaptation-policy.js):
@@ -89,4 +93,25 @@ func peerDownlinkOverloaded(peer *webrtc.Peer) (overloaded, ok bool) {
 		return false, false
 	}
 	return queueMs > viewerOverloadQueueMs || (loss10 > viewerOverloadLoss10 && queueMs > viewerOverloadLossQueueMs), true
+}
+
+// RefreshResendLimits tells each participant's peer whether its download is
+// overloaded, on the same bars as SourcesWithViewersOverloaded; while it is,
+// the participant can draw far fewer resends (webrtc resend_limit.go), so
+// resends of packets already queued too long to play stop filling the
+// queue. A peer without a measurement counts as not overloaded. It runs on
+// every hub source quality tick: two atomic reads a peer.
+func (r *Router) RefreshResendLimits() {
+	overloaded := r.downlinkOverloaded
+	if overloaded == nil {
+		overloaded = peerDownlinkOverloaded
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for participantID, peer := range r.peers {
+		over, ok := overloaded(peer)
+		if peer.SetDownlinkOverloaded(ok && over) {
+			slog.Default().Info("resend_limit_overloaded", "participant_id", participantID, "overloaded", ok && over)
+		}
+	}
 }

@@ -456,3 +456,86 @@ func TestResendLimiterRefusesNothingAtThirtyPercentLoss(t *testing.T) {
 		})
 	}
 }
+
+// While the download is overloaded the saved-up budget is given up down to
+// overloadedResendBudgetMax, a resend is earned for every
+// overloadedResendEarnEvery packets, and no more than
+// overloadedResendBudgetMax are held; once it is not, a packet earns one
+// again, up to the full buffer.
+func TestResendLimiterOnAnOverloadedDownload(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		rtxSSRC uint32
+	}{{"resends on the RTX stream", 2222}, {"resends on the media stream", 0}} {
+		t.Run(test.name, func(t *testing.T) {
+			const ssrc = 1111
+			resendSSRC := uint32(ssrc)
+			if test.rtxSSRC != 0 {
+				resendSSRC = test.rtxSSRC
+			}
+			limiter := &resendLimiter{}
+			stream := newLimitedStream(limiter, ssrc, test.rtxSSRC, plainNack)
+			stream.send(t, ssrc, 100)
+			drain := func(sequence uint16) int {
+				allowed := 0
+				for stream.send(t, resendSSRC, sequence) {
+					allowed++
+				}
+				return allowed
+			}
+			limiter.overloaded.Store(true)
+			if got := drain(100); got != overloadedResendBudgetMax {
+				t.Fatalf("with a full budget saved up, an overloaded download could draw %d resends, want %d", got, overloadedResendBudgetMax)
+			}
+			sequence := uint16(101)
+			for range 40 {
+				stream.send(t, ssrc, sequence)
+				sequence++
+			}
+			if got := drain(sequence - 1); got != 40/overloadedResendEarnEvery {
+				t.Fatalf("40 packets on an overloaded download earned %d resends, want %d", got, 40/overloadedResendEarnEvery)
+			}
+			for range 10 * overloadedResendBudgetMax * overloadedResendEarnEvery {
+				stream.send(t, ssrc, sequence)
+				sequence++
+			}
+			if got := drain(sequence - 1); got != overloadedResendBudgetMax {
+				t.Fatalf("an overloaded download saved up %d resends, want at most %d", got, overloadedResendBudgetMax)
+			}
+			limiter.overloaded.Store(false)
+			for range 100 {
+				stream.send(t, ssrc, sequence)
+				sequence++
+			}
+			if got := drain(sequence - 1); got != 100 {
+				t.Fatalf("100 packets once the overload ended earned %d resends, want 100", got)
+			}
+		})
+	}
+}
+
+// A peer passes the overload on to its limiter; a nil peer or one built
+// without a limiter ignores it.
+func TestPeerSetDownlinkOverloaded(t *testing.T) {
+	t.Parallel()
+	peer, err := NewPeer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	if peer.DownlinkOverloaded() {
+		t.Fatal("a new peer starts overloaded")
+	}
+	peer.SetDownlinkOverloaded(true)
+	if !peer.DownlinkOverloaded() || !peer.resendLimit.overloaded.Load() {
+		t.Fatal("SetDownlinkOverloaded(true) did not reach the limiter")
+	}
+	peer.SetDownlinkOverloaded(false)
+	if peer.DownlinkOverloaded() {
+		t.Fatal("SetDownlinkOverloaded(false) did not clear it")
+	}
+	var nilPeer *Peer
+	nilPeer.SetDownlinkOverloaded(true)
+	new(Peer).SetDownlinkOverloaded(true)
+}
