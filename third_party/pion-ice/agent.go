@@ -1367,6 +1367,9 @@ func (a *Agent) addRemoteCandidate(cand Candidate) bool { //nolint:cyclop
 	if !a.remoteCandidateBudgetAllows(cand) {
 		return false
 	}
+	// The budget may have dropped a stale peer-reflexive candidate to make
+	// room, so the set is read again.
+	set = a.remoteCandidates[cand.NetworkType()]
 
 	// RFC 8838 §11.4: If a trickled candidate is redundant with an existing
 	// peer-reflexive candidate (same transport address), prefer the signaled

@@ -351,3 +351,34 @@ func TestRawUDPSwitchedOff(t *testing.T) {
 		t.Fatalf("read: n=%d err=%v", n, err)
 	}
 }
+
+// A link-local IPv6 source needs its interface's name on every datagram.
+// The names come from a table read again at most once per zoneCacheMaxAge,
+// for a hit and a miss alike, not from a netlink dump per datagram.
+func TestRawUDPZoneNamesAreCached(t *testing.T) {
+	lists := 0
+	cache := &zoneNameCache{list: func() ([]net.Interface, error) {
+		lists++
+
+		return []net.Interface{{Index: 1, Name: "lo"}, {Index: 7, Name: "eth0"}}, nil
+	}}
+	start := time.Now()
+	for i := 0; i < 1000; i++ {
+		if name, ok := cache.lookup(7, start); !ok || name != "eth0" {
+			t.Fatalf("lookup(7) = %q, %v; want eth0", name, ok)
+		}
+		if _, ok := cache.lookup(99, start); ok {
+			t.Fatal("lookup(99) found an interface that does not exist")
+		}
+	}
+	if lists != 1 {
+		t.Fatalf("listed the interfaces %d times for 2,000 lookups, want once", lists)
+	}
+	cache.lookup(99, start.Add(zoneCacheMaxAge))
+	if lists != 2 {
+		t.Fatalf("listed the interfaces %d times after the table aged out, want twice", lists)
+	}
+	if got := zoneName(^uint32(0)); got != "4294967295" {
+		t.Fatalf("zoneName of a missing index = %q, want the index in decimal", got)
+	}
+}

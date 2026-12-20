@@ -398,6 +398,45 @@ func TestControllingFailoverFailsBack(t *testing.T) {
 	}
 }
 
+// A tick forced between two keepalive ticks (a new remote candidate) comes
+// while the failback check of the last tick is still in flight. It neither
+// counts that check as unanswered, which would restart the hold, nor sends
+// another.
+func TestControllingFailoverFailbackIgnoresForcedTick(t *testing.T) {
+	u := newCFUnit(t)
+	var okSince time.Time
+	legacyTestOnLoop(t, u.agent, func() {
+		u.agent.setSelectedPair(u.relay)
+		cfAge(u.relay, 0, 0)
+		state := &u.agent.controllingFailover
+		state.left = u.direct
+		// The previous tick's check, a keepalive ago, was answered.
+		state.failbackCheckAt = time.Now().Add(-100 * time.Millisecond)
+		u.direct.lastResponseReceivedAt.Store(time.Now().Add(-50 * time.Millisecond))
+		u.sel.maybeFailback()
+		okSince = state.failbackOKSince
+	})
+	if okSince.IsZero() {
+		t.Fatal("precondition: the answered failback check did not start the hold")
+	}
+	if req, _ := followTestReadCheck(u.directPeer, time.Second); req == nil {
+		t.Fatal("precondition: the keepalive tick sent no failback check")
+	}
+
+	var after time.Time
+	legacyTestOnLoop(t, u.agent, func() {
+		cfAge(u.relay, 0, 0)
+		u.sel.maybeFailback() // forced tick, the check above still unanswered
+		after = u.agent.controllingFailover.failbackOKSince
+	})
+	if !after.Equal(okSince) {
+		t.Fatalf("hold start moved from %v to %v on a check still in flight", okSince, after)
+	}
+	if req, _ := followTestReadCheck(u.directPeer, 100*time.Millisecond); req != nil {
+		t.Fatal("the forced tick sent a second failback check within half a keepalive")
+	}
+}
+
 // cfUnit drives the controlling selector directly on the agent loop with no
 // ticker, aging pair timestamps instead of sleeping.
 type cfUnit struct {

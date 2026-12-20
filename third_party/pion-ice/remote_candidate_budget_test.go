@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pion/logging"
 )
@@ -297,5 +298,80 @@ func TestRemoteCandidateRefusalsLogOnlyAtDebug(t *testing.T) {
 	}
 	if got, want := log.count("debug", refusal), filteredCount+1+overBudget; got != want {
 		t.Errorf("logged %d candidate refusals at debug, want %d", got, want)
+	}
+}
+
+// Once the peer-reflexive allowance is used up, a new peer-reflexive
+// candidate (a NAT that rebound the remote's port again) takes the slot of
+// the one the remote has been silent on longest, if that is at least
+// peerReflexiveEvictAfter and no pair on it is held. Its pairs go with it.
+func TestRemoteCandidateBudgetEvictsStalePeerReflexive(t *testing.T) {
+	agent := legacyTestAgent(t)
+	budgetTestLocal(t, agent)
+	prflx := make([]Candidate, 0, maxPeerReflexiveRemoteCandidates)
+	for i := range maxPeerReflexiveRemoteCandidates {
+		prflx = append(prflx, budgetTestPrflx(t, 20000+i))
+	}
+	if got := budgetTestAdd(t, agent, prflx...); got != maxPeerReflexiveRemoteCandidates {
+		t.Fatalf("accepted %d peer-reflexive candidates, want %d", got, maxPeerReflexiveRemoteCandidates)
+	}
+	now := time.Now()
+	for _, cand := range prflx {
+		cand.(*CandidatePeerReflexive).setLastReceived(now) //nolint:forcetypeassert
+	}
+	if got := budgetTestAdd(t, agent, budgetTestPrflx(t, 30000)); got != 0 {
+		t.Fatal("a peer-reflexive candidate took the slot of one the remote still uses")
+	}
+
+	// Two went silent long ago; the older one is selected, so the other goes.
+	selected, stale := prflx[0], prflx[1]
+	selected.(*CandidatePeerReflexive).setLastReceived(now.Add(-2 * peerReflexiveEvictAfter)) //nolint:forcetypeassert
+	stale.(*CandidatePeerReflexive).setLastReceived(now.Add(-peerReflexiveEvictAfter))        //nolint:forcetypeassert
+	legacyTestOnLoop(t, agent, func() {
+		for _, pair := range agent.checklist {
+			if pair.Remote == selected {
+				agent.setSelectedPair(pair)
+			}
+		}
+	})
+	if got := budgetTestAdd(t, agent, budgetTestPrflx(t, 30001)); got != 1 {
+		t.Fatal("a new peer-reflexive candidate was refused while a held one had been silent for the eviction time")
+	}
+	var staleHeld, stalePairs, selectedHeld int
+	legacyTestOnLoop(t, agent, func() {
+		for _, set := range agent.remoteCandidates {
+			for _, cand := range set {
+				switch cand {
+				case stale:
+					staleHeld++
+				case selected:
+					selectedHeld++
+				}
+			}
+		}
+		for _, pair := range agent.checklist {
+			if pair.Remote == stale {
+				stalePairs++
+			}
+		}
+		for _, pair := range agent.pairsByID {
+			if pair.Remote == stale {
+				stalePairs++
+			}
+		}
+	})
+	if staleHeld != 0 || stalePairs != 0 {
+		t.Fatalf("the silent candidate is still held (%d) with %d pairs", staleHeld, stalePairs)
+	}
+	if selectedHeld != 1 {
+		t.Fatal("the candidate of the selected pair was dropped")
+	}
+	if candidates, pairs := budgetTestHeld(t, agent); candidates != maxPeerReflexiveRemoteCandidates ||
+		pairs != maxPeerReflexiveRemoteCandidates {
+		t.Fatalf("held %d remote candidates and %d pairs, want %d of each",
+			candidates, pairs, maxPeerReflexiveRemoteCandidates)
+	}
+	if got := budgetTestAdd(t, agent, budgetTestPrflx(t, 30002)); got != 0 {
+		t.Fatal("a second candidate was let in with no silent candidate left to drop")
 	}
 }

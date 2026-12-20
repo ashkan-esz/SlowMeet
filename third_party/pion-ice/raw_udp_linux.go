@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -220,6 +221,7 @@ type rawUDPReceive struct {
 	n       int
 	errno   syscall.Errno
 	call    func(fd uintptr) bool
+	batch   *rawUDPBatch // with MEDIA_RECV_BATCH (raw_udp_batch_linux.go), made on the first read
 }
 
 func (r *rawUDPReceive) run(fd uintptr) bool {
@@ -274,6 +276,13 @@ func (r *rawUDPReceive) read(payload, control []byte) (int, int, int, netip.Addr
 	if len(payload) == 0 {
 		return r.conn.ReadMsgUDPAddrPort(payload, control)
 	}
+	if rawUDPBatchSize > 1 {
+		if r.batch == nil {
+			r.batch = newRawUDPBatch(rawUDPBatchSize, len(payload), len(control))
+		}
+
+		return r.readBatched(payload, control)
+	}
 	r.payload, r.control = payload, control
 	err := r.raw.Read(r.call)
 	r.payload, r.control = nil, nil
@@ -282,23 +291,29 @@ func (r *rawUDPReceive) read(payload, control []byte) (int, int, int, netip.Addr
 		return 0, 0, 0, netip.AddrPort{}, err
 	}
 	if r.errno != 0 {
-		return 0, 0, 0, netip.AddrPort{}, &net.OpError{
-			Op: "read", Net: r.network, Source: r.conn.LocalAddr(), Err: os.NewSyscallError("recvmsg", r.errno),
-		}
+		return 0, 0, 0, netip.AddrPort{}, r.recvError("recvmsg", r.errno)
 	}
 
-	return r.n, int(r.message.Controllen), int(r.message.Flags), r.source(), nil //nolint:gosec // Both fit in int.
+	return r.n, int(r.message.Controllen), int(r.message.Flags), sockaddrToAddrPort(&r.name), nil //nolint:gosec // Both fit in int.
 }
 
-// source is the sender's address as net.UDPConn.ReadMsgUDPAddrPort gives it.
-func (r *rawUDPReceive) source() netip.AddrPort {
-	switch r.name.Addr.Family {
+// recvError is the error net.UDPConn.ReadMsgUDPAddrPort gives for errno.
+func (r *rawUDPReceive) recvError(call string, errno syscall.Errno) error {
+	return &net.OpError{
+		Op: "read", Net: r.network, Source: r.conn.LocalAddr(), Err: os.NewSyscallError(call, errno),
+	}
+}
+
+// sockaddrToAddrPort is the sender's address in raw as
+// net.UDPConn.ReadMsgUDPAddrPort gives it.
+func sockaddrToAddrPort(raw *syscall.RawSockaddrAny) netip.AddrPort {
+	switch raw.Addr.Family {
 	case syscall.AF_INET:
-		name := (*syscall.RawSockaddrInet4)(unsafe.Pointer(&r.name))
+		name := (*syscall.RawSockaddrInet4)(unsafe.Pointer(raw))
 
 		return netip.AddrPortFrom(netip.AddrFrom4(name.Addr), name.Port<<8|name.Port>>8)
 	case syscall.AF_INET6:
-		name := (*syscall.RawSockaddrInet6)(unsafe.Pointer(&r.name))
+		name := (*syscall.RawSockaddrInet6)(unsafe.Pointer(raw))
 		ip := netip.AddrFrom16(name.Addr)
 		if name.Scope_id != 0 {
 			ip = ip.WithZone(zoneName(name.Scope_id))
@@ -312,11 +327,58 @@ func (r *rawUDPReceive) source() netip.AddrPort {
 
 // zoneName is the name of the interface with the given index, or the index
 // in decimal when there is no such interface, as the net package's own zone
-// lookup gives.
+// lookup gives. Like that lookup it reads the names from a table refreshed at
+// most once per zoneCacheMaxAge: listing the interfaces is a netlink dump, and
+// every datagram from a link-local IPv6 source needs a name. Before the
+// table, anyone on the server's link could make it list them once per
+// datagram sent to a media port.
 func zoneName(index uint32) string {
-	if iface, err := net.InterfaceByIndex(int(index)); err == nil {
-		return iface.Name
+	if name, ok := zoneCache.lookup(index, time.Now()); ok {
+		return name
 	}
 
 	return strconv.FormatUint(uint64(index), 10)
+}
+
+// zoneCacheMaxAge is how old the interface table may get before a lookup
+// reads it again; the net package uses the same.
+const zoneCacheMaxAge = 60 * time.Second
+
+var zoneCache = &zoneNameCache{list: net.Interfaces} //nolint:gochecknoglobals
+
+type zoneNameCache struct {
+	list func() ([]net.Interface, error)
+
+	mu        sync.RWMutex
+	names     map[uint32]string
+	refreshed time.Time
+}
+
+// lookup returns the name of the interface with the given index. A miss
+// rereads the table only when it is older than zoneCacheMaxAge, so an index
+// with no interface costs no dump per datagram either.
+func (c *zoneNameCache) lookup(index uint32, now time.Time) (string, bool) {
+	c.mu.RLock()
+	name, ok := c.names[index]
+	fresh := !c.refreshed.IsZero() && now.Sub(c.refreshed) < zoneCacheMaxAge
+	c.mu.RUnlock()
+	if fresh {
+		return name, ok
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.refreshed.IsZero() || now.Sub(c.refreshed) >= zoneCacheMaxAge {
+		c.refreshed = now
+		if ifaces, err := c.list(); err == nil {
+			names := make(map[uint32]string, len(ifaces))
+			for _, iface := range ifaces {
+				names[uint32(iface.Index)] = iface.Name //nolint:gosec // interface indexes are positive int32
+			}
+			c.names = names
+		}
+	}
+	name, ok = c.names[index]
+
+	return name, ok
 }

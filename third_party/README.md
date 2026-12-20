@@ -9,7 +9,8 @@ plus `pion-ice.patch`, which makes eight changes and adds their guard tests
 `nomination_follow_wire_test.go`, `controlling_failover_test.go`,
 `remote_candidate_budget_test.go`, `duplicate_local_address_test.go`,
 `backup_keepalive_test.go`, `controlling_nomination_test.go`,
-`raw_udp_linux_test.go`). No exported API changes.
+`raw_udp_linux_test.go`, `raw_udp_batch_linux_test.go`). No exported API
+changes.
 
 ### 1. Make-before-break restarts (`legacy_pair.go`)
 
@@ -141,7 +142,11 @@ browser still uses (a check or data from it within that window):
   left once per keepalive and moves back once that pair has answered every
   check for two consent windows (8 s), so a path that came back, or whose
   keepalive answers were only lost for a moment, is used again without
-  flapping on one that answers intermittently;
+  flapping on one that answers intermittently. A tick forced between two
+  keepalive ticks (a new remote candidate arrived) leaves the failback alone
+  when the last failback check went out less than half a keepalive before:
+  that check may still be in flight, and counting it unanswered restarted
+  the 8 s hold;
 - a pair the initial checks gave up on is not lost for good. Before a pair is
   selected pion marks a pair Failed after 8 unanswered checks (about 1.6 s),
   for example the direct pairs of a restart that runs while the direct path
@@ -187,7 +192,14 @@ the IP filter and the duplicate check, so the candidates a renegotiation
 repeats take no new slot. The count is the candidate set itself, so it starts
 over on `Restart` (and on failure or close); the make-before-break legacy
 pair is detached from the set first and is not charged to the new
-generation. Past the budget a candidate is dropped (logged at debug only).
+generation. Past the budget a candidate is dropped (logged at debug only),
+except that a new peer-reflexive candidate takes the slot of the held one
+the remote has been silent on longest, once that silence reaches 30 s
+(libwebrtc drops such a connection by then) and no pair on it is selected,
+nominated or held by the patch's failover, nomination or backup-keepalive
+state; its pairs leave the checklist with it. Without that, a client whose
+NAT rebound its port more than 16 times between ICE restarts (a long direct
+call on a mobile network) had its next address refused.
 See the comment at the top of `pion-ice/remote_candidate_budget.go`. The
 SlowMeet hub keeps its own trickle limit only to tell the client early.
 
@@ -351,6 +363,22 @@ calls and 2.9% with the patch.
 `MEDIA_RAW_SYSCALLS=0` (also `false` or `off`) in the environment turns the
 path off: reads and writes then go through `net.UDPConn` as upstream's do.
 Other platforms, zoned IPv6 destinations and empty datagrams always do.
+The interface name of a link-local IPv6 source comes from a table read again
+at most once a minute, as in the net package, not from a netlink dump per
+datagram.
+
+**Batched receive (prototype, off by default, `raw_udp_batch_linux.go`).**
+With `MEDIA_RECV_BATCH=<n>` (2 to 64) a read that finds the batch empty
+takes every datagram already queued on the socket, up to n, with one
+`recvmmsg`, and the next reads are served from it with one copy each.
+Nothing waits for a batch to fill, so no datagram is delivered later. Same
+bytes, source addresses, ECN marks and truncation flags as recvmsg. On a
+laptop core (`BenchmarkRawUDPReceiveBurst`, n=16, 1,200-byte datagrams
+queued before the read): a lone datagram costs about 350 ns against 262 ns,
+a burst of 4 about 785 ns against 897 ns, a burst of 12 about 1.91 us
+against 2.34 us. Audio arrives one datagram at a time and video in bursts,
+so whether it pays depends on the call; it stays off until an A/B on the
+one-vCPU host shows a gain.
 SlowMeet's own `internal/rawsock` does the same for the built-in TURN
 relay's sockets and reads the same variable; without it a relayed
 participant's packets pass three of the relay's sockets on `net`'s calls and
@@ -401,8 +429,11 @@ the monitor thread is woken as before.
   dual-stack sockets, the ECN mark, truncation, `net.ErrClosed` for a waiting
   and a later call on a closed socket, read deadlines, the same errors for
   destinations and sizes the socket refuses, concurrent senders, no
-  allocation per datagram, and the off switch.
-- `make test` runs all nine guard files (`-run
+  allocation per datagram, the off switch, and the cached zone names.
+  `pion-ice/raw_udp_batch_linux_test.go` holds the batched receive to the
+  same: a burst longer than the batch from two senders on IPv4 and IPv6, the
+  ECN mark of each datagram, truncation and a closed socket.
+- `make test` runs all ten guard files (`-run
   'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive|ControllingNomination|RawUDP'`).
   `make test-pion-ice-patch` runs them together with upstream's own test
   suite, taken from the Go module cache, against the patched tree (about two
@@ -447,7 +478,8 @@ the monitor thread is woken as before.
    read in `newECNPacketReader` in `ecn_unix.go`;
    `legacy_pair.go`, `nomination_follow.go`, `controlling_failover.go`,
    `remote_candidate_budget.go`, `backup_keepalive.go`,
-   `controlling_nomination.go`, `raw_udp_linux.go`, `raw_udp_other.go`, their
+   `controlling_nomination.go`, `raw_udp_linux.go`, `raw_udp_batch_linux.go`,
+   `raw_udp_other.go`, their
    tests and `duplicate_local_address_test.go` are new files).
 3. Regenerate `pion-ice.patch` from a pristine copy
    (`diff -ruN a b > pion-ice.patch`), update the version in the heading

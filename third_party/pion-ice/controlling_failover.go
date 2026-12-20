@@ -360,6 +360,14 @@ func (s *controllingSelector) maybeFailback() {
 	if !agent.pairConsentFresh(selected, now) {
 		return // a failover from the current pair comes first
 	}
+	// The ticks come a keepalive interval apart, but a new remote candidate
+	// forces one in between (requestConnectivityCheck). The check sent on
+	// the last tick may then still be in flight: judging it unanswered would
+	// restart the hold, and a second check would break the one-per-keepalive
+	// pacing. Such a tick leaves the failback alone.
+	if !state.failbackCheckAt.IsZero() && now.Sub(state.failbackCheckAt) < agent.keepaliveInterval/2 {
+		return
+	}
 	if !state.failbackCheckAt.IsZero() {
 		if left.LastResponseReceivedAt().Before(state.failbackCheckAt) {
 			state.failbackOKSince = time.Time{}
