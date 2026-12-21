@@ -14,6 +14,8 @@ const {
   chooseAdaptationLevel,
   createClimbBackoff,
   countLadderRecoverySamples,
+  countLadderSteadySamples,
+  steadyStreakClimbs,
   stepAdaptationLadder,
   shouldRecoverVideo,
   chooseCameraLayer,
@@ -659,6 +661,54 @@ if (countLadderRecoverySamples(0, { transportHealthy: true }) !== 1 ||
     countLadderRecoverySamples(3, { transportHealthy: true, uplinkPoor: true }) !== 0) {
   throw new Error("the ladder climb must count transport-healthy samples while transport-damaged, signal-less, and uplink-degraded samples reset it");
 }
+// The steady streak (mobile links whose round trip and jitter never read
+// healthy for long): counts steady samples, passes over one lone unsteady
+// sample, ends on a second in a row or a full uplink, and climbs only at three
+// times the healthy threshold once the round trip and the jitter have each
+// dipped under their healthy bars.
+{
+  const { deepStrictEqual, strictEqual } = require("node:assert");
+  const hotspot = classifyNetworkSample({ rttMs: 230, packetLoss: 0, jitterMs: 38, availableOutgoingKbps: 180, rttBaselineMs: 120 });
+  strictEqual(hotspot.transportSteady && !hotspot.transportHealthy && !hotspot.rttCalm && !hotspot.jitterCalm, true,
+    `a 230 ms, 38 ms jitter, lossless sample on a 120 ms floor is steady but not healthy (${JSON.stringify(hotspot)})`);
+  const dip = classifyNetworkSample({ rttMs: 150, packetLoss: 0, jitterMs: 20, availableOutgoingKbps: 180, rttBaselineMs: 120 });
+  strictEqual(dip.rttCalm && dip.jitterCalm && dip.transportSteady, true, "a dip to 150 ms and 20 ms is calm on both");
+  for (const [label, sample] of [
+    ["0.8 % loss", { rttMs: 150, packetLoss: 0.8, jitterMs: 20 }],
+    ["1 % loss", { rttMs: 150, packetLoss: 1, jitterMs: 20 }],
+    ["jitter past 50 ms", { rttMs: 150, packetLoss: 0, jitterMs: 51 }],
+    ["a round trip past the poor bar", { rttMs: 271, packetLoss: 0, jitterMs: 20 }]
+  ]) {
+    const condition = classifyNetworkSample({ ...sample, availableOutgoingKbps: 180, rttBaselineMs: 120 });
+    strictEqual(condition.transportSteady, label === "0.8 % loss", `${label}: transportSteady`);
+  }
+  const steady = { transportSteady: true, rttCalm: false, jitterCalm: false, uplinkPoor: false };
+  let streak = null;
+  for (let index = 0; index < 4; index += 1) streak = countLadderSteadySamples(streak, steady);
+  deepStrictEqual(streak, { samples: 4, rttCalm: false, jitterCalm: false, missed: false }, "four steady samples");
+  streak = countLadderSteadySamples(streak, { ...steady, rttCalm: true });
+  streak = countLadderSteadySamples(streak, { ...steady, transportSteady: false });
+  deepStrictEqual(streak, { samples: 5, rttCalm: true, jitterCalm: false, missed: true },
+    "one lone unsteady sample is passed over without counting");
+  streak = countLadderSteadySamples(streak, { ...steady, jitterCalm: true });
+  deepStrictEqual(streak, { samples: 6, rttCalm: true, jitterCalm: true, missed: false }, "the streak goes on after one miss");
+  strictEqual(countLadderSteadySamples(countLadderSteadySamples(streak, { ...steady, transportSteady: false }),
+    { ...steady, transportSteady: false }).samples, 0, "two unsteady samples in a row end the streak");
+  strictEqual(countLadderSteadySamples(streak, { ...steady, uplinkPoor: true }).samples, 0, "a full uplink ends the streak");
+  strictEqual(steadyStreakClimbs({ samples: 15, rttCalm: true, jitterCalm: true }, 5), true, "15 calm steady samples climb at threshold 5");
+  strictEqual(steadyStreakClimbs({ samples: 14, rttCalm: true, jitterCalm: true }, 5), false, "14 do not");
+  strictEqual(steadyStreakClimbs({ samples: 60, rttCalm: true, jitterCalm: false }, 5), false, "a jitter that never dipped does not climb");
+  strictEqual(steadyStreakClimbs({ samples: 60, rttCalm: false, jitterCalm: true }, 5), false, "a round trip that never dipped does not climb");
+  strictEqual(steadyStreakClimbs({ samples: 29, rttCalm: true, jitterCalm: true }, 10), false, "a doubled back-off triples too");
+  // A caller that does not pass transportSteady keeps the healthy-only ladder.
+  const backoff = createClimbBackoff();
+  let state = { level: 0, poorSamples: 0, goodSamples: 0 };
+  for (let index = 0; index < 60; index += 1) {
+    state = stepAdaptationLadder(state, { poor: false, transportHealthy: false, sendPathPoor: false, uplinkLossPct: 0 },
+      { profileCount: 4, climbBackoff: backoff });
+  }
+  strictEqual(state.level, 0, "without transportSteady the steady streak never builds");
+}
 // Deep starvation, end to end: a fully healed link whose estimate sits at
 // 191 kbps classifies poor (below the 220 kbps bar) yet transport-healthy —
 // the ladder must still climb on it. This is the state that previously froze
@@ -752,8 +802,9 @@ if (signalLessWalk.level !== 2 || signalLessWalk.goodSamples !== 0) {
     state = step(state, ladderSample(poorRTT, true));
     state = step(state, ladderSample(poorRTT, false));
     state = step(state, ladderSample(poorRTT, false));
-    deepStrictEqual(state, { level: 3, poorSamples: 1, goodSamples: 0, reset: null },
-      "one late answer read three times must not step the ladder down");
+    deepStrictEqual(state, {
+      level: 3, poorSamples: 1, goodSamples: 0, steady: { samples: 0, rttCalm: false, jitterCalm: false, missed: false }, reset: null
+    }, "one late answer read three times must not step the ladder down");
     strictEqual(backoff.threshold(), 5, "a skipped reading must not charge a failed climb");
     state = step(state, ladderSample(poorRTT, true));
     strictEqual(state.level, 2, "a second late answer is a second poor sample and steps down");
@@ -1498,9 +1549,9 @@ if (!appSource.includes('stat.type === "remote-inbound-rtp"') ||
 }
 const ladderFunction = /function stepAdaptationLadder[\s\S]*?\n\}\n/.exec(policySource);
 if (!ladderFunction ||
-    !/climbBackoff\.tick\(\);\s*const transition = chooseAdaptationLevel\([\s\S]{0,160}climbBackoff\.threshold\(\)\s*\);/.test(ladderFunction[0]) ||
-    !/transition\.reset === "poor"\) \{\s*climbBackoff\.noteStepDown\(uplinkPoor \|\| sample\.sendPathPoor\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, reset: "poor" \};/.test(ladderFunction[0]) ||
-    !/transition\.reset === "good"\) \{\s*climbBackoff\.noteClimb\(\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, reset: "good" \};/.test(ladderFunction[0]) ||
+    !/climbBackoff\.tick\(\);\s*const threshold = climbBackoff\.threshold\(\);\s*const transition = chooseAdaptationLevel\([\s\S]{0,200}threshold\s*\);/.test(ladderFunction[0]) ||
+    !/transition\.reset === "poor"\) \{\s*climbBackoff\.noteStepDown\(uplinkPoor \|\| sample\.sendPathPoor\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "poor" \};/.test(ladderFunction[0]) ||
+    !/transition\.reset === "good"\) \{\s*climbBackoff\.noteClimb\(\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "good" \};/.test(ladderFunction[0]) ||
     !/ladder\.reset !== null\) \{\s*adaptationLevel = ladder\.level;\s*await applyProfile/.test(appSource)) {
   throw new Error("every ladder transition must clear both streaks and feed the climb backoff");
 }

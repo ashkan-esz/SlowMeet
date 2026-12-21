@@ -293,12 +293,53 @@ function countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor 
   return 0;
 }
 
+// The slower second way up, for links that are never quiet enough to read
+// healthy. A phone hotspot measured on 2026-12-21 had a 110 ms floor and sat
+// at 150-300 ms with 25-45 ms of jitter and no loss at all: only a quarter of
+// its samples were transport-healthy, never five in a row, so after the
+// browser's estimate fell on one delay spike the ladder stayed at very-slow
+// for the rest of the call while the link carried two 140 kbps cameras
+// cleanly. A sample whose transport is steady (no loss, jitter and round trip
+// under the poor bars, see classifyNetworkSample) counts here; a climb needs
+// steadyClimbFactor times the healthy count, and a climb that congests is
+// stepped back down and doubles the next wait through the same back-off.
+// The streak must also have seen the round trip and the jitter each back
+// under its healthy bar at least once (rttCalm, jitterCalm): such a link
+// keeps dipping to its floor, while a queue that has built up holds the
+// round trip up on every sample (a rise from 20 to 180 ms must stop the
+// climb, as it always did). As a step-down needs two poor samples in a row,
+// one lone unsteady sample (a single round-trip spike) is passed over without
+// counting; a second in a row, or a full uplink, ends the streak.
+const steadyClimbFactor = 3;
+
+// streak: { samples, rttCalm, jitterCalm, missed } or null; returns the next one.
+function countLadderSteadySamples(streak, { transportSteady, rttCalm, jitterCalm, uplinkPoor }) {
+  const samples = streak?.samples || 0;
+  if (uplinkPoor || (!transportSteady && (streak?.missed || samples === 0))) {
+    return { samples: 0, rttCalm: false, jitterCalm: false, missed: false };
+  }
+  if (!transportSteady) return { ...streak, missed: true };
+  return {
+    samples: samples + 1,
+    rttCalm: Boolean(streak?.rttCalm || rttCalm),
+    jitterCalm: Boolean(streak?.jitterCalm || jitterCalm),
+    missed: false
+  };
+}
+
+function steadyStreakClimbs(streak, threshold) {
+  return Boolean(streak && streak.rttCalm && streak.jitterCalm &&
+    streak.samples >= threshold * steadyClimbFactor);
+}
+
 // One diagnostics tick of the Auto ladder, as a decision. Pure apart from
 // `options.climbBackoff`, the in-memory back-off object from
 // createClimbBackoff(), which this advances in the same order the app always
 // has: tick, then noteStepDown or noteClimb on a level change.
-//   state:   { level, poorSamples, goodSamples } before this sample.
-//   sample:  { poor, transportHealthy, sendPathPoor, uplinkLossPct } from the
+//   state:   { level, poorSamples, goodSamples, steady } before this sample;
+//            steady is the countLadderSteadySamples streak (absent: none).
+//   sample:  { poor, transportHealthy, sendPathPoor, uplinkLossPct } and
+//            optionally { transportSteady, rttCalm, jitterCalm } from the
 //            classified network sample and the camera's outbound loss, and
 //            optionally { rttFresh, poorOnRTTAlone } (absent: fresh) and
 //            viewersOverloaded: the SFU says every receiver of this
@@ -307,7 +348,7 @@ function countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor 
 //            cure, as for a full uplink: it counts as poor, stops the climb,
 //            and a step-down on it counts as on the send path.
 //   options: { profileCount, climbBackoff }.
-// Returns { level, poorSamples, goodSamples, reset } where reset is "poor"
+// Returns { level, poorSamples, goodSamples, steady, reset } where reset is "poor"
 // (stepped down), "good" (climbed) or null (no change). A caller that sees a
 // non-null reset applies the profile for `level`; the streaks are already
 // cleared on a change.
@@ -340,30 +381,42 @@ function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
   // ticks still count toward the climb below.
   if (sample.rttFresh === false && sample.poorOnRTTAlone && !uplinkPoor) {
     climbBackoff.tick();
-    return { level: state.level, poorSamples: state.poorSamples, goodSamples: state.goodSamples, reset: null };
+    return {
+      level: state.level, poorSamples: state.poorSamples, goodSamples: state.goodSamples,
+      steady: state.steady ?? null, reset: null
+    };
   }
   const poorSamples = sample.poor || uplinkPoor ? state.poorSamples + 1 : 0;
   const goodSamples = countLadderRecoverySamples(state.goodSamples, {
     transportHealthy: sample.transportHealthy,
     uplinkPoor
   });
+  // A caller that does not report transportSteady never builds a steady
+  // streak and gets the healthy-only ladder it always had.
+  const steady = countLadderSteadySamples(state.steady, {
+    transportSteady: sample.transportSteady === true,
+    rttCalm: sample.rttCalm === true,
+    jitterCalm: sample.jitterCalm === true,
+    uplinkPoor
+  });
   climbBackoff.tick();
+  const threshold = climbBackoff.threshold();
   const transition = chooseAdaptationLevel(
     state.level,
     poorSamples,
-    goodSamples,
+    steadyStreakClimbs(steady, threshold) ? Math.max(goodSamples, threshold) : goodSamples,
     profileCount,
-    climbBackoff.threshold()
+    threshold
   );
   if (transition.reset === "poor") {
     climbBackoff.noteStepDown(uplinkPoor || sample.sendPathPoor);
-    return { level: transition.level, poorSamples: 0, goodSamples: 0, reset: "poor" };
+    return { level: transition.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "poor" };
   }
   if (transition.reset === "good") {
     climbBackoff.noteClimb();
-    return { level: transition.level, poorSamples: 0, goodSamples: 0, reset: "good" };
+    return { level: transition.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "good" };
   }
-  return { level: state.level, poorSamples, goodSamples, reset: null };
+  return { level: state.level, poorSamples, goodSamples, steady, reset: null };
 }
 
 function shouldRecoverVideo(goodSamples, isGood, threshold = 5) {
@@ -976,6 +1029,14 @@ function classifyNetworkSample({ rttMs, packetLoss, jitterMs, availableOutgoingK
   // metric must be measured — capacity alone cannot vouch for health.
   const transportHealthy = (rttKnown || lossKnown || jitterKnown) && !critical &&
     (!rttKnown || rttMs < healthyBelowMs) && (!lossKnown || packetLoss < 1) && (!jitterKnown || jitterMs < 30);
+  // Steady: no loss and nothing past the poor bars, the starved estimate
+  // ignored as for transportHealthy. Between the two sit the mobile links
+  // whose round trip and jitter never settle (countLadderSteadySamples).
+  const transportSteady = (rttKnown || lossKnown || jitterKnown) && !critical &&
+    (!rttKnown || rttMs <= poorAboveMs) && (!lossKnown || packetLoss < 1) && (!jitterKnown || jitterMs <= 50);
+  // Each of the two under its healthy bar (or not measured) on this sample.
+  const rttCalm = !rttKnown || rttMs < healthyBelowMs;
+  const jitterCalm = !jitterKnown || jitterMs < 30;
   // The part of `poor` that this participant's own sending can cause: a
   // queue building on its path (round trip) or a starved send estimate. Loss
   // and jitter here are inbound, measured on what the others send.
@@ -985,7 +1046,7 @@ function classifyNetworkSample({ rttMs, packetLoss, jitterMs, availableOutgoingK
   const poorOnRTTAlone = poor && !((lossKnown && packetLoss > 5) || (jitterKnown && jitterMs > 50) ||
     (capacityKnown && isBelowBitrate(availableOutgoingKbps, 220)));
   const criticalOnRTTAlone = critical && !((lossKnown && packetLoss > 10) || (jitterKnown && jitterMs > 120));
-  return { poor, critical, good, transportHealthy, sendPathPoor, poorOnRTTAlone, criticalOnRTTAlone };
+  return { poor, critical, good, transportHealthy, transportSteady, rttCalm, jitterCalm, sendPathPoor, poorOnRTTAlone, criticalOnRTTAlone };
 }
 
 // The critical streak that pauses the camera (shouldPauseVideo). A tick
@@ -1556,6 +1617,8 @@ if (typeof module !== "undefined") {
     rttThresholds,
     createRTTBaseline,
     countLadderRecoverySamples,
+    countLadderSteadySamples,
+    steadyStreakClimbs,
     stepAdaptationLadder,
     uploadLossShowsAFullLink,
     shouldPauseVideo,

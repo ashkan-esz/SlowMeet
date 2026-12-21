@@ -3433,6 +3433,9 @@ function resetMeetingConnectionMetrics() {
 let adaptationLevel = 2;
 let poorSamples = 0;
 let goodSamples = 0;
+// The transport-steady streak (countLadderSteadySamples): the slower climb
+// for links whose round trip and jitter never read healthy for long.
+let steadyStreak = null;
 // Lengthens the wait before the next quality climb after a climb that had to
 // be stepped back down, so a link between two levels does not flip every few
 // seconds (see createClimbBackoff).
@@ -3477,6 +3480,8 @@ let criticalSamples = 0;
 const rttBaseline = createRTTBaseline();
 let lastPauseCriticalSamples = 0;
 let recoverySamples = 0;
+// The steady streak of a paused camera's samples (see suspendedSteady).
+let pauseSteadyStreak = null;
 let videoSuspended = false;
 let videoSuspendedAutomatically = false;
 let microphoneRequested = false;
@@ -7474,6 +7479,7 @@ function resetMediaConnection() {
   cameraUplinkSamples.clear();
   criticalSamples = 0;
   recoverySamples = 0;
+  pauseSteadyStreak = null;
   // The server measured the old peer connection's download.
   serverDownlink = null;
   viewersOverloadedAt = null;
@@ -9460,9 +9466,10 @@ async function runDiagnosticsUpdate() {
     // and a congesting upgrade steps straight back down through the poor
     // hysteresis. The decision lives in stepAdaptationLadder (adaptation-policy.js).
     const ladder = stepAdaptationLadder(
-      { level: adaptationLevel, poorSamples, goodSamples },
+      { level: adaptationLevel, poorSamples, goodSamples, steady: steadyStreak },
       {
-        poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
+        poor, transportHealthy, transportSteady: networkCondition.transportSteady,
+        rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
         rttFresh: rttSample.fresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
         // The SFU's word that every viewer of this video is overloaded.
         viewersOverloaded,
@@ -9475,6 +9482,7 @@ async function runDiagnosticsUpdate() {
     );
     poorSamples = ladder.poorSamples;
     goodSamples = ladder.goodSamples;
+    steadyStreak = ladder.steady;
     // A level change starts both streaks over at the new level (done in
     // stepAdaptationLadder): a streak earned at the old level says nothing
     // about the new one, and a stale poor streak used to step a fresh climb
@@ -9493,7 +9501,16 @@ async function runDiagnosticsUpdate() {
   // otherwise a paused sender with a fixed profile could never resume.
   const atFloorProfile = isAdaptiveProfile() && adaptationLevel === 0;
   const suspendedHealthy = videoSuspended && pauseCondition.transportHealthy && !critical;
-  const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy;
+  // A link whose round trip and jitter never read healthy for long (a phone
+  // hotspot) kept an automatically paused camera off for the rest of the
+  // call. A paused camera sends nothing, so it cannot be what fills the
+  // queue: the steady streak the ladder climbs on (countLadderSteadySamples)
+  // also lets it resume, at three times the healthy count.
+  pauseSteadyStreak = videoSuspended ? countLadderSteadySamples(pauseSteadyStreak, {
+    transportSteady: pauseCondition.transportSteady, rttCalm: pauseCondition.rttCalm, jitterCalm: pauseCondition.jitterCalm
+  }) : null;
+  const suspendedSteady = !critical && steadyStreakClimbs(pauseSteadyStreak, 5);
+  const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy || suspendedSteady;
   recoverySamples = recoverable ? recoverySamples + 1 : 0;
   if (simulcastEnabled) {
     // Decode-side frame drops are not network damage: when the measured
@@ -9570,6 +9587,7 @@ async function runDiagnosticsUpdate() {
       profileLevel: adaptationLevel,
       poorSamples,
       goodSamples,
+      steadySamples: steadyStreak?.samples ?? 0,
       criticalSamples,
       lastPauseCriticalSamples,
       recoverySamples,
@@ -9998,15 +10016,18 @@ profile.addEventListener("change", async () => {
     adaptationLevel = Math.min(adaptationLevel, automaticProfileCount - 1);
     poorSamples = 0;
     goodSamples = 0;
+    steadyStreak = null;
     restoreCameraQualityBeforeFixed();
   } else if (usesCustomLimits(profile.value)) {
     adaptationLevel = activeLadder().length - 1;
     poorSamples = 0;
     goodSamples = 0;
+    steadyStreak = null;
   } else {
     adaptationLevel = profiles.findIndex((item) => item.name === profile.value);
     poorSamples = 0;
     goodSamples = 0;
+    steadyStreak = null;
     fillCameraCapsFromProfile(profiles[adaptationLevel]);
   }
   refreshCameraConstraints();
@@ -11466,6 +11487,7 @@ leave.addEventListener("click", () => {
   criticalSamples = 0;
   lastPauseCriticalSamples = 0;
   recoverySamples = 0;
+  pauseSteadyStreak = null;
   const nextSelection = joinProfileSelection();
   adaptationLevel = nextSelection.adaptationLevel;
   serverDefaultProfile = nextSelection.serverDefaultProfile;

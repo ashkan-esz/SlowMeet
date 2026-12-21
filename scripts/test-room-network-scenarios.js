@@ -16,6 +16,8 @@ const {
   stabilizeParticipantQuality,
   createClimbBackoff,
   stepAdaptationLadder,
+  countLadderSteadySamples,
+  steadyStreakClimbs,
   shouldRecoverVideo,
   chooseCameraLayer,
   cameraLayerLossPct,
@@ -73,7 +75,9 @@ const localBadge = "local";
     "criticalSamples = countCriticalSamples(criticalSamples, pauseCondition, rttSample.fresh);",
     "rttFresh: rttSample.fresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,",
     "const ladder = stepAdaptationLadder(",
-    "poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,",
+    "poor, transportHealthy, transportSteady: networkCondition.transportSteady,",
+    "rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,",
+    "steadyStreak = ladder.steady;",
     "estimateKbps: values.availableOutgoingKbps,",
     "sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)",
     "{ profileCount: activeLadder().length, climbBackoff }",
@@ -82,7 +86,10 @@ const localBadge = "local";
     "cameraLayerLossPct(ownLink, cameraDownlinkLossPct),",
     'const atFloorProfile = isAdaptiveProfile() && adaptationLevel === 0;',
     "const suspendedHealthy = videoSuspended && pauseCondition.transportHealthy && !critical;",
-    "const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy;",
+    "pauseSteadyStreak = videoSuspended ? countLadderSteadySamples(pauseSteadyStreak, {",
+    "transportSteady: pauseCondition.transportSteady, rttCalm: pauseCondition.rttCalm, jitterCalm: pauseCondition.jitterCalm",
+    "const suspendedSteady = !critical && steadyStreakClimbs(pauseSteadyStreak, 5);",
+    "const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy || suspendedSteady;",
     "recoverySamples = recoverable ? recoverySamples + 1 : 0;",
     "const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0 ||",
     '(ownLink.source === "server" && Number.isFinite(ownLink.lossPct) && ownLink.lossPct < 1 &&',
@@ -132,8 +139,10 @@ function runLadder(ticks, sampleAt, {
   let adaptationLevel = startLevel;
   let poorSamples = 0;
   let goodSamples = 0;
+  let steadyStreak = null;
   let criticalSamples = 0;
   let recoverySamples = 0;
+  let pauseSteadyStreak = null;
   let videoSuspended = false;
   let cameraLayer = startLayer;
   let cameraLayerPoorSamples = 0;
@@ -301,9 +310,10 @@ function runLadder(ticks, sampleAt, {
     criticalSamples = countCriticalSamples(criticalSamples, pauseCondition, rttFresh);
 
     const ladder = stepAdaptationLadder(
-      { level: adaptationLevel, poorSamples, goodSamples },
+      { level: adaptationLevel, poorSamples, goodSamples, steady: steadyStreak },
       {
-        poor, transportHealthy, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
+        poor, transportHealthy, transportSteady: networkCondition.transportSteady,
+        rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
         rttFresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
         estimateKbps: values.availableOutgoingKbps,
         sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)
@@ -312,6 +322,7 @@ function runLadder(ticks, sampleAt, {
     );
     poorSamples = ladder.poorSamples;
     goodSamples = ladder.goodSamples;
+    steadyStreak = ladder.steady;
     if (ladder.reset === "poor") {
       result.stepDowns.push({ tick, from: adaptationLevel, to: ladder.level });
       adaptationLevel = ladder.level;
@@ -322,7 +333,11 @@ function runLadder(ticks, sampleAt, {
 
     const atFloorProfile = adaptationLevel === 0;
     const suspendedHealthy = videoSuspended && pauseCondition.transportHealthy && !critical;
-    const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy;
+    pauseSteadyStreak = videoSuspended ? countLadderSteadySamples(pauseSteadyStreak, {
+      transportSteady: pauseCondition.transportSteady, rttCalm: pauseCondition.rttCalm, jitterCalm: pauseCondition.jitterCalm
+    }) : null;
+    const suspendedSteady = !critical && steadyStreakClimbs(pauseSteadyStreak, 5);
+    const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy || suspendedSteady;
     recoverySamples = recoverable ? recoverySamples + 1 : 0;
     if (simulcastEnabled) {
       const decodeDropsNotNetwork = ownLinkEstimate.lossPct === 0 ||
@@ -364,6 +379,7 @@ function runLadder(ticks, sampleAt, {
       critical,
       good,
       transportHealthy,
+      transportSteady: networkCondition.transportSteady,
       videoSuspended,
       badgeCandidates: Object.fromEntries(badgeCandidates),
       badges: Object.fromEntries([...badges].map(([id, badge]) => [id, badge.quality]))
@@ -478,6 +494,110 @@ const poorLink = { rttMs: 400, packetLoss: 8, jitterMs: 20, availableOutgoingKbp
     "a round trip that rose from 20 ms to 180 ms must stop the climb");
   assert.deepEqual(risen.stepDowns, [], "a 180 ms round trip is not poor and must not step down");
   assert.equal(risen.level, 2, "a link whose round trip rose above the healthy bar must hold its level");
+}
+
+// A phone hotspot, measured on 2026-12-21 between this laptop and the fin VPS
+// in a two-camera call: the round trip (ms) and jitter (ms) pairs the two
+// participants' classifiers saw, one pair a second, in order. Its floor is
+// about 110 ms; the round trip wanders 130-300 ms with spikes past the poor
+// bar, the jitter 10-45 ms with a few samples past 50, and nothing was lost.
+// Under a third of the samples read transport-healthy and five rarely came in
+// a row, so once the browser's estimate had fallen the ladder stayed at
+// very-slow for the rest of the call. The estimate here follows what the
+// level sends (about twice the profile's bitrate, up to 500 kbps), as it did.
+const hotspotTrace = [
+    245,0, 245,14, 250,14, 250,21, 235,26, 235,23, 235,28, 218,29, 218,32, 218,35, 203,27, 203,27,
+    155,30, 155,30, 155,32, 213,34, 213,30, 213,33, 154,30, 154,20, 166,24, 166,20, 166,21, 141,21,
+    141,26, 141,27, 206,27, 206,24, 327,23, 327,36, 327,36, 292,34, 292,34, 292,27, 276,38, 276,41,
+    260,41, 260,23, 260,24, 194,21, 194,21, 194,22, 224,30, 224,19, 211,24, 211,24, 211,23, 159,25,
+    159,28, 179,24, 179,33, 179,29, 164,31, 164,28, 164,19, 153,20, 153,26, 142,26, 142,31, 142,31,
+    140,26, 140,29, 140,28, 318,30, 318,24, 177,27, 177,26, 177,30, 218,30, 218,21, 218,21, 265,22,
+    265,22, 253,33, 253,33, 253,27, 237,28, 237,28, 237,22, 220,22, 220,30, 204,30, 204,30, 204,30,
+    190,32, 190,35, 393,35, 393,35, 350,35, 350,40, 350,40, 139,40, 139,0, 182,0, 187,20, 187,36,
+    310,0, 149,0, 279,51, 279,41, 209,34, 245,22, 230,9, 230,35, 213,32, 198,7, 183,15, 183,35, 164,37,
+    148,38, 150,29, 150,23, 286,13, 140,5, 306,1, 306,22, 162,36, 162,36, 271,36, 271,46, 248,44,
+    304,26, 248,31, 248,33, 164,6, 164,38, 148,36, 196,22, 196,33, 167,37, 167,7, 167,46, 156,57,
+    156,20, 156,39, 137,6, 137,34, 158,23, 158,23, 158,25, 324,33, 324,24, 324,34, 154,45, 154,42,
+    293,40, 293,25, 293,38, 132,19, 132,31, 132,9, 260,38, 260,33, 244,3, 244,27, 244,5, 226,17,
+    226,30, 226,38, 210,11, 210,40, 194,29, 194,31, 194,33, 179,8, 179,40, 161,8, 161,32, 161,34,
+    146,37, 146,36, 146,50, 142,15, 142,16, 133,11, 133,30, 133,40, 317,20, 317,22, 317,18, 173,40,
+    173,31, 173,34, 284,3, 284,34, 146,1, 146,34, 146,13, 255,35, 255,29, 236,7, 236,38, 236,46,
+    219,12, 219,19, 219,23, 203,10, 203,20, 188,8, 188,31, 188,41, 171,13, 171,44, 171,0, 154,54,
+    154,52, 138,12, 138,53, 138,5, 144,46, 144,31, 144,20, 174,39, 174,29, 179,7, 179,45, 179,55,
+    161,28, 161,28, 161,8, 277,37, 277,7, 260,38, 260,44, 260,5, 245,53, 245,57, 245,12, 229,51,
+    229,33, 197,48, 197,46, 197,11, 196,50, 196,23, 196,57, 180,56, 180,48, 165,25, 165,48, 165,28,
+    367,39, 367,37, 131,11, 131,30, 131,6, 126,47, 126,45, 126,25, 144,48, 144,44, 157,19, 157,31,
+    157,32, 286,41, 286,41, 286,1, 270,41, 270,0, 270,55, 254,45, 254,51, 335,1, 335,3, 335,11, 222,22,
+    222,17, 205,41, 292,51
+];
+{
+  const profileKbps = [90, 180, 400, 650];
+  const pairs = hotspotTrace.length / 2;
+  const hotspot = runLadder(pairs * 2, (tick, { level }) => {
+    const at = ((tick - 1) % pairs) * 2;
+    return {
+      rttMs: hotspotTrace[at],
+      // A round trip read again from the same connectivity-check answer is
+      // stale (selectedCandidatePairRTTSample), as in the app.
+      rttFresh: at === 0 || hotspotTrace[at] !== hotspotTrace[at - 2],
+      packetLoss: 0,
+      jitterMs: hotspotTrace[at + 1],
+      availableOutgoingKbps: Math.min(500, profileKbps[level] * 2.1),
+      uplinkLossPct: 0
+    };
+  }, { startLevel: 0 });
+  const healthyShare = hotspot.samples.filter((sample) => sample.transportHealthy).length / hotspot.samples.length;
+  assert.ok(healthyShare < 0.3, `the trace must read transport-healthy under a third of the time (${healthyShare})`);
+  const floorTicks = hotspot.levels.filter((level) => level === 0).length;
+  const meanLevel = hotspot.levels.reduce((sum, level) => sum + level, 0) / hotspot.levels.length;
+  // With the healthy streak alone this replay spent 454 of its 538 ticks at
+  // the floor (mean level 0.17); the steady streak gives 185 (mean 1.33).
+  assert.ok(floorTicks < hotspot.levels.length * 0.4,
+    `a lossless hotspot must not spend most of the call at the floor (${floorTicks} of ${hotspot.levels.length} ticks)`);
+  assert.ok(meanLevel >= 1, `a lossless hotspot must average at least the slow level (${meanLevel.toFixed(2)})`);
+  assert.ok(hotspot.climbs.some((climb) => climb.tick > 40),
+    "the ladder must climb again after the spikes have stepped it down");
+  assert.ok(hotspot.climbs.length + hotspot.stepDowns.length <= 20,
+    `the steady climb must not flip the level every few seconds (${hotspot.climbs.length + hotspot.stepDowns.length} changes)`);
+  assert.deepEqual(hotspot.pauses, [], "a lossless hotspot must never pause video");
+}
+
+// The same hotspot after a three-second outage (seen on the same link on
+// 2026-12-21): the critical streak pauses the camera at the floor, and with
+// the healthy rule alone it stayed paused for the rest of the call, the
+// estimate starved at 81 kbps. The steady streak must resume it.
+{
+  const pairs = hotspotTrace.length / 2;
+  const outage = runLadder(pairs, (tick, { videoSuspended }) => {
+    if (tick <= 6) return { rttMs: 900, packetLoss: 40, jitterMs: 150, availableOutgoingKbps: 80, uplinkLossPct: 0 };
+    // From its 60th second, where the trace is rougher than at its start.
+    const at = ((tick - 1 + 60) % pairs) * 2;
+    return {
+      rttMs: hotspotTrace[at],
+      rttFresh: hotspotTrace[at] !== hotspotTrace[at - 2],
+      packetLoss: 0,
+      jitterMs: hotspotTrace[at + 1],
+      availableOutgoingKbps: videoSuspended ? 81 : 189,
+      uplinkLossPct: 0
+    };
+  }, { startLevel: 0 });
+  assert.ok(outage.pauses.length >= 1 && outage.pauses[0] <= 6, `the outage must pause the camera (${JSON.stringify(outage.pauses)})`);
+  // The healthy rule alone resumed at tick 233 here; the steady streak at 24.
+  assert.ok(outage.resumes.length >= 1 && outage.resumes[0] < 60,
+    `a lossless hotspot must resume a paused camera within a minute (${JSON.stringify(outage.resumes)})`);
+}
+
+// The steady streak must not climb into a queue: a round trip held between
+// the healthy and the poor bar on every sample never dips to its floor, so the
+// streak never reads calm (the 20 to 180 ms rise above stays put for good).
+{
+  const queued = runLadder(300, (tick) => (tick <= 5 ? { ...fastLink, rttMs: 20 }
+    : { ...fastLink, rttMs: 180 + (tick % 3) * 20, jitterMs: 35 }),
+    { startLevel: 1, uplinkLossPct: 0 });
+  assert.deepEqual(queued.climbs, [{ tick: 5, from: 1, to: 2 }],
+    "a round trip that stays up and a jitter that stays over the healthy bar must not climb on the steady streak");
+  assert.ok(queued.samples.slice(5).every((sample) => sample.transportSteady && !sample.transportHealthy),
+    "the queued samples must be steady but never healthy, or this checks nothing");
 }
 
 // A single blip at the ceiling: an isolated lossy sample every twenty seconds

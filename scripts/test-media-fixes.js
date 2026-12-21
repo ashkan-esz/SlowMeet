@@ -298,7 +298,7 @@ assert.match(adaptationTick,
   /const atFloorProfile = isAdaptiveProfile\(\) && adaptationLevel === 0;/,
   "the floor profile must be detected for ungated video recovery");
 assert.match(adaptationTick,
-  /const recoverable = pauseCondition\.good \|\| \(atFloorProfile && !pauseCondition\.poor && !critical\) \|\| suspendedHealthy;/,
+  /const recoverable = pauseCondition\.good \|\| \(atFloorProfile && !pauseCondition\.poor && !critical\) \|\| suspendedHealthy \|\| suspendedSteady;/,
   "recovery must accept floor-profile non-poor samples and healthy transports while suspended");
 
 // ICE-restart exhaustion schedules one full reconnect instead of stranding

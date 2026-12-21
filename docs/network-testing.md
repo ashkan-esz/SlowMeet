@@ -77,6 +77,18 @@ host interface:
     bar and steps the ladder without suspending video; the clean pair's
     chips stay unaffected, and the ladder climbs back from the floor on
     transport health once the tiers lift.
+    Policy-level only (`scripts/test-room-network-scenarios.js`): a phone
+    hotspot measured on 2026-12-21 (110 ms floor, round trip wandering
+    130-300 ms, 10-45 ms jitter, no loss) read transport-healthy in about a
+    quarter of its samples, so a ladder at the floor, or a camera paused after
+    a short outage, never came back. The ladder and the pause recovery now
+    also accept a "steady" streak (no loss, nothing past the poor bars, round
+    trip and jitter each dipping under the healthy bar at least once) at three
+    times the healthy count. The replay of that trace spent 454 of 538 s at
+    the floor before and 185 s after; a round trip that stays up between the
+    bars still never climbs. Over the hotspot itself, three alternating
+    3-minute two-camera runs against fin averaged level 1.07 against 0.67,
+    with no rise in concealed audio.
   - `all-fast-link-top-quality` — all four participants on the `fast` tier
     (20 mbit/10 ms/0% loss, both directions; shaped, unlike the unshaped
     clean default class), each on its own copy of it (`fast-2`…`fast-4`,
