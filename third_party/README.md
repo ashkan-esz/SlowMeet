@@ -174,6 +174,19 @@ answered the last backup keepalive (change 6), one in use first:
   relay) every pair left that outranks the selected one is checked this way,
   at most three, and the best that has held is used. With only the last one
   remembered, the agent never returned to the direct path;
+- a call that came up on a relay without a failover also moves to the direct
+  path: after a restart during a short outage of that path, or one whose first
+  direct checks were lost, the relay pair is selected and upstream it stayed
+  for the rest of the call. While a relay pair is selected, the best direct
+  pair that outranks it and answered a check lately (the backup keepalive of
+  change 6 sends one every 10 s) is checked and held for the same 8 s. It is
+  dropped again when it stops answering. The browser must still have a
+  connection on that pair: after a longer outage it has given the pair up, the
+  pair is Failed here, and only the next restart brings the direct path back;
+- some networks let a fresh direct UDP flow work for a few seconds and then
+  drop it. When a pair the agent moved back to dies within a minute, the hold
+  before the next return doubles, from 8 s up to 256 s. A return that lasts a
+  minute, or a restart, clears that;
 - a pair the initial checks gave up on is not lost for good. Before a pair is
   selected pion marks a pair Failed after 8 unanswered checks (about 1.6 s),
   for example the direct pairs of a restart that runs while the direct path
@@ -187,8 +200,8 @@ answered the last backup keepalive (change 6), one in use first:
   once it answers. A revived pair on the other kind of path than the selected
   one is also eligible again for the backup keepalive (change 6), whose plain
   check may be the one answered first; the switch then follows that answer
-  and the USE-CANDIDATE goes out right after it. Failback still covers only a pair a failover left, so this
-  does not move a controlling agent back to a direct pair that recovered.
+  and the USE-CANDIDATE goes out right after it. A direct pair revived this way while a relay is
+  selected is what the return above picks up, once it answers.
 
 Measured with real Chromium (`make test-controlling-failover-e2e`, direct
 UDP path cut): the downlink was on the relay 3.9 s later and the uplink
@@ -205,6 +218,11 @@ the browser's recovery restart takes over, as before. A controlling SFU also
 nominates after pion's acceptance waits, shortened in
 `internal/webrtc/ice_acceptance.go`: pion's default 2 s relay acceptance wait
 used to keep every rotation on the legacy pair for over 2 s.
+
+`make test-return-to-direct-e2e` restarts ICE while the direct path is down in
+real Chromium. The call came up on the relay and stayed there for the 30 s
+observed with a 3, 6 or 9 s outage; with the return it was on the direct path
+11-17 s after that worked again, with no audio gap over about 100 ms.
 
 ### 4. Remote candidate budget (`remote_candidate_budget.go`)
 

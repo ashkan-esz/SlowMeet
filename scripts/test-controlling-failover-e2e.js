@@ -15,6 +15,11 @@
 // itself (its failover log line) before Alice's app asked for an ICE
 // restart.
 //
+// With FAILOVER_E2E_MODE=return (make test-return-to-direct-e2e) it checks the
+// way back instead: the direct path is down for RETURN_E2E_OUTAGE_SECONDS
+// (default 4) while ICE restarts, so the call comes up on the relay, and must
+// move to the direct path by itself once that works again.
+//
 // Run through scripts/test-controlling-failover-e2e-netns.sh (make
 // test-controlling-failover-e2e): it needs root in a user and network
 // namespace for tc, and changes nothing outside it.
@@ -34,6 +39,9 @@ const turnSecret = "controlling-failover-e2e-secret";
 const waitSeconds = Number(process.env.FAILOVER_E2E_WAIT_SECONDS || 5);
 const recoveryBudgetMs = Number(process.env.FAILOVER_E2E_BUDGET_MS || 10000);
 const observeMs = 30000;
+const returnMode = process.env.FAILOVER_E2E_MODE === "return";
+const outageSeconds = Number(process.env.RETURN_E2E_OUTAGE_SECONDS || 4);
+const returnBudgetMs = 30000;
 
 if (process.env.FAILOVER_E2E_NETNS !== "1") {
   console.error("run through scripts/test-controlling-failover-e2e-netns.sh: tc must only touch a private namespace");
@@ -252,17 +260,68 @@ function tc(args) {
 // the SFU's port; the TURN legs run between loopback addresses.
 const browserAddress = "10.99.0.1";
 
-// Drops all UDP between the browser's address and the SFU's port, both
-// directions (local traffic, even to the dummy address, goes through lo).
+// Drops all UDP between the browser's address and the SFU's port (every port
+// without one), both directions (local traffic, even to the dummy address,
+// goes through lo).
 function cutDirectPath(sfuPort) {
   tc(["qdisc", "replace", "dev", "lo", "root", "handle", "1:", "prio"]);
   for (const [addressField, portField] of [["src", "dport"], ["dst", "sport"]]) {
     tc(["filter", "add", "dev", "lo", "parent", "1:", "protocol", "ip", "prio", "1", "u32",
       "match", "ip", "protocol", "17", "0xff",
       "match", "ip", addressField, `${browserAddress}/32`,
-      "match", "ip", portField, String(sfuPort), "0xffff",
+      ...(sfuPort ? ["match", "ip", portField, String(sfuPort), "0xffff"] : []),
       "action", "drop"]);
   }
+}
+
+function restoreDirectPath() {
+  tc(["qdisc", "del", "dev", "lo", "root"]);
+}
+
+// Restarts ICE while the participant's direct path is down, brings the path
+// back and waits for the call to move to it.
+async function checkReturnToDirect({ name, page, other }, server) {
+  const fmt = (ms) => `${(ms / 1000).toFixed(1)}s`;
+  const hasRelay = async () =>
+    (await iceState(page)).localCandidates.some((candidate) => candidate.startsWith("relay/"));
+  for (const deadline = Date.now() + 15000; Date.now() < deadline && !(await hasRelay());) await delay(200);
+  if (!(await hasRelay())) {
+    console.log(`[skip] ${name}: the browser gathered no relay candidate`);
+    return "skipped";
+  }
+  cutDirectPath(null);
+  const cutAt = Date.now();
+  await page.evaluate(() => window.__e2e.sockets.at(-1).send(JSON.stringify({ version: 1, type: "ice_restart" })));
+  await waitFor(async () => (await iceState(page)).path?.startsWith("relay/"), `${name} on the relay`, server, 20000);
+  const relayAt = Date.now();
+  await delay(Math.max(0, cutAt + outageSeconds * 1000 - Date.now()));
+  restoreDirectPath();
+  const restoredAt = Date.now();
+  const logAt = server.output.join("").length;
+  const { role, restarts } = await iceState(page);
+  let returnedAt = null;
+  while (Date.now() - restoredAt < returnBudgetMs && returnedAt === null) {
+    if ((await iceState(page)).path === "host/udp") returnedAt = Date.now();
+    else await delay(200);
+  }
+  await delay(5000);
+  const after = await iceState(page);
+  // The longest silence, either way, around the move to the direct path.
+  const gaps = [];
+  for (const listener of [page, other]) {
+    const times = (await listener.evaluate(() => window.__e2e.audio.at.slice())).filter((at) => at > restoredAt);
+    gaps.push(times.slice(1).reduce((longest, at, i) => Math.max(longest, at - times[i]), 0));
+  }
+  // The outage cuts the other participant's path too, so only this one's line
+  // counts.
+  const log = server.output.join("");
+  const id = new RegExp(`"participant_joined","participant_id":"([^"]+)","name":"${name}"`).exec(log)?.[1];
+  const moved = log.slice(logAt).split("\n").some((line) => line.includes("switching back from") && line.includes(id));
+  console.log(`[return] ${name}: browser ${role}; relay ${fmt(relayAt - cutAt)} after the cut, direct path back at ${
+    fmt(restoredAt - cutAt)}; ${returnedAt === null ? `still on ${after.path}` : `on it ${fmt(returnedAt - restoredAt)} later`} (${
+    moved ? "moved by the SFU" : "not moved by the SFU"}); path now ${after.path}; longest audio gap down ${
+    gaps[0]} ms, up ${gaps[1]} ms; app restarts since ${after.restarts.length - restarts.length}`);
+  return returnedAt !== null && after.path === "host/udp" ? "returned" : "stuck on the relay";
 }
 
 async function main() {
@@ -357,6 +416,15 @@ async function main() {
         return current.connection === "connected" && current.path === "host/udp" &&
           /checking/i.test(server.output.join("").slice(logBefore));
       }, `${name} reconnected after the SFU-offered restart`, server, 20000);
+    }
+
+    if (returnMode) {
+      const outcomes = [];
+      for (const participant of participants) outcomes.push(await checkReturnToDirect(participant, server));
+      assert.ok(outcomes.some((outcome) => outcome !== "skipped"), "no participant had a relay candidate");
+      assert.ok(!outcomes.includes("stuck on the relay"), "a call stayed on the relay after its direct path came back");
+      console.log(`return to direct e2e passed (${outcomes.join(", ")})`);
+      return;
     }
 
     console.log(`[wait] ${waitSeconds}s before cutting the first direct path`);

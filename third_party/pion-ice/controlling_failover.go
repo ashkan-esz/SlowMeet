@@ -67,6 +67,19 @@ import (
 // that outranks the selected one is checked this way, at most maxFailbackPairs
 // of them, and the best that has held is used: with only the last one
 // remembered the agent never returned to the direct path.
+//
+// Return from a relay nobody failed over to. A restart during a short outage of
+// the direct path, or one whose first direct checks were lost, selects the relay
+// pair, and upstream a controlling agent stays there for the rest of the call.
+// While a relay pair is selected, the best direct pair that outranks it and has
+// answered a check lately (backup_keepalive.go sends one every 10 s) is treated
+// like a pair a failover left (adoptDirectPair).
+//
+// Backoff. Some networks let a fresh direct UDP flow work for a few seconds and
+// then drop it. When a pair the agent moved back to dies within
+// returnProvenAfter, the hold before the next return doubles, up to
+// failbackHold << maxReturnPenalty; a pair that lasts longer clears it, and so
+// does a Restart.
 
 // controllingFailoverState is the failover and failback state (agent loop
 // only, except the timer).
@@ -79,15 +92,21 @@ type controllingFailoverState struct {
 	selectedCheckSent time.Time // last such check
 	selectedChecks    int       // such checks sent since selectedCheck
 
-	left []failbackPair // pairs failovers moved away from, best first
+	left []failbackPair // pairs to move back to, best first
+
+	returned      *CandidatePair // the pair last moved back to, while selected
+	returnedAt    time.Time
+	returnPenalty int // returns in a row that did not last
 
 	timerMu sync.Mutex // guards timer
 	timer   *time.Timer
 }
 
-// failbackPair is a pair a failover moved away from.
+// failbackPair is a pair to move back to: one a failover moved away from, or a
+// direct pair adopted while a relay is selected.
 type failbackPair struct {
 	pair    *CandidatePair
+	adopted bool
 	checkAt time.Time // last failback check
 	okSince time.Time // since when it has answered every check, or zero
 }
@@ -95,6 +114,14 @@ type failbackPair struct {
 // maxFailbackPairs bounds the pairs checked for a failback, and so the checks
 // per keepalive.
 const maxFailbackPairs = 3
+
+const (
+	// returnProvenAfter is how long a pair the agent moved back to must last to
+	// count as recovered.
+	returnProvenAfter = time.Minute
+	// maxReturnPenalty bounds the doubling of the hold: 8 s to 256 s.
+	maxReturnPenalty = 5
+)
 
 func (s *controllingFailoverState) resetProbe() {
 	s.pending = nil
@@ -117,6 +144,24 @@ const failoverSelectedChecks = 5
 
 func (s *controllingFailoverState) resetFailback() {
 	s.left = nil
+	s.returned = nil
+	s.returnedAt = time.Time{}
+	s.returnPenalty = 0
+}
+
+// noteReturnEnded sets the backoff when a failover leaves selected: one step
+// more if that is the pair last moved back to and it did not last, none if it
+// lasted. Leaving any other pair (the relay used meanwhile) changes nothing.
+func (s *controllingFailoverState) noteReturnEnded(selected *CandidatePair, now time.Time) {
+	if s.returned != selected {
+		return
+	}
+	s.returned = nil
+	if now.Sub(s.returnedAt) >= returnProvenAfter {
+		s.returnPenalty = 0
+	} else if s.returnPenalty < maxReturnPenalty {
+		s.returnPenalty++
+	}
 }
 
 // leave remembers selected, which a failover to pair moves away from, next to
@@ -125,13 +170,16 @@ func (s *controllingFailoverState) leave(selected, pair *CandidatePair) {
 	left := make([]failbackPair, 0, len(s.left)+1)
 	for _, entry := range s.left {
 		if entry.pair != selected && entry.pair != pair {
-			left = append(left, failbackPair{pair: entry.pair})
+			left = append(left, failbackPair{pair: entry.pair, adopted: entry.adopted})
 		}
 	}
-	left = append(left, failbackPair{pair: selected})
-	sort.SliceStable(left, func(i, j int) bool { return left[i].pair.priority() > left[j].pair.priority() })
-	s.left = left
+	s.left = append(left, failbackPair{pair: selected})
 	s.keepAbove(pair)
+	s.sortLeft()
+}
+
+func (s *controllingFailoverState) sortLeft() {
+	sort.SliceStable(s.left, func(i, j int) bool { return s.left[i].pair.priority() > s.left[j].pair.priority() })
 	if len(s.left) > maxFailbackPairs {
 		s.left = s.left[:maxFailbackPairs]
 	}
@@ -152,6 +200,9 @@ func (s *controllingFailoverState) keepAbove(selected *CandidatePair) {
 func (s *controllingFailoverState) retarget(oldPair, newPair *CandidatePair) {
 	if s.pending == oldPair {
 		s.pending = newPair
+	}
+	if s.returned == oldPair {
+		s.returned = newPair
 	}
 	for i := range s.left {
 		if s.left[i].pair == oldPair {
@@ -217,9 +268,8 @@ func (a *Agent) failoverCandidate(pair *CandidatePair, now time.Time) bool {
 	if a.remoteStillUses(pair, now) {
 		return true
 	}
-	last := pair.LastResponseReceivedAt()
 
-	return !last.IsZero() && now.Sub(last) <= backupKeepaliveInterval+a.consentStaleAfter()
+	return a.answeredLately(pair, now)
 }
 
 // failoverGrace is how long a check on the stale selected pair may go
@@ -237,9 +287,47 @@ func (a *Agent) failoverGrace(selected *CandidatePair) time.Duration {
 }
 
 // failbackHold is how long a pair a failover left must answer every check
-// before the agent moves back to it: eight keepalives, 8 s in SlowMeet.
+// before the agent moves back to it: eight keepalives, 8 s in SlowMeet, doubled
+// for each return in a row that did not last.
 func (a *Agent) failbackHold() time.Duration {
-	return 8 * a.keepaliveInterval
+	return 8 * a.keepaliveInterval << a.controllingFailover.returnPenalty
+}
+
+// answeredLately reports whether pair has answered a check within the time an
+// answered backup keepalive covers.
+func (a *Agent) answeredLately(pair *CandidatePair, now time.Time) bool {
+	last := pair.LastResponseReceivedAt()
+
+	return !last.IsZero() && now.Sub(last) <= backupKeepaliveInterval+a.consentStaleAfter()
+}
+
+// adoptDirectPair (agent loop) makes the best direct pair that outranks the
+// selected relay pair and has answered lately one to move back to. An adopted
+// pair that stops answering is dropped again, so it is checked every keepalive
+// only while it works and costs no more than its backup keepalive otherwise.
+func (a *Agent) adoptDirectPair(selected *CandidatePair, now time.Time) {
+	state := &a.controllingFailover
+	state.left = slices.DeleteFunc(state.left, func(entry failbackPair) bool {
+		return entry.adopted && !a.answeredLately(entry.pair, now)
+	})
+	if !backupPathOf(selected).relay {
+		return
+	}
+	var best *CandidatePair
+	for _, pair := range a.checklist {
+		if pair.state != CandidatePairStateSucceeded || backupPathOf(pair).relay ||
+			pair.priority() <= selected.priority() || !a.answeredLately(pair, now) {
+			continue
+		}
+		if best == nil || pair.priority() > best.priority() {
+			best = pair
+		}
+	}
+	if best == nil || slices.ContainsFunc(state.left, func(entry failbackPair) bool { return entry.pair == best }) {
+		return
+	}
+	state.left = append(state.left, failbackPair{pair: best, adopted: true})
+	state.sortLeft()
 }
 
 // maybeFailover (agent loop) runs on every controlling tick and on every
@@ -396,19 +484,21 @@ func (s *controllingSelector) failoverTo(pair, selected *CandidatePair) {
 		selected, pair)
 	state := &s.agent.controllingFailover
 	state.resetProbe()
+	state.noteReturnEnded(selected, time.Now())
 	state.leave(selected, pair)
 	pair.nominated = true
 	s.agent.setSelectedPair(pair)
 }
 
 // maybeFailback (agent loop) runs on every controlling tick while a pair is
-// selected: it checks the pairs failovers left and moves to the best of them
-// that has answered every check for failbackHold.
+// selected: it checks the pairs failovers left, and a direct pair that answers
+// while a relay is selected, and moves to the best of them that has answered
+// every check for failbackHold.
 func (s *controllingSelector) maybeFailback() {
 	agent := s.agent
 	state := &agent.controllingFailover
 	selected := agent.getSelectedPair()
-	if len(state.left) == 0 {
+	if agent.lite || agent.keepaliveInterval <= 0 {
 		return
 	}
 	if selected == nil {
@@ -416,8 +506,9 @@ func (s *controllingSelector) maybeFailback() {
 
 		return
 	}
-	state.keepAbove(selected)
 	now := time.Now()
+	agent.adoptDirectPair(selected, now)
+	state.keepAbove(selected)
 	if !agent.pairConsentFresh(selected, now) {
 		return // a failover from the current pair comes first
 	}
@@ -440,8 +531,9 @@ func (s *controllingSelector) maybeFailback() {
 		}
 		if !left.okSince.IsZero() && now.Sub(left.okSince) >= agent.failbackHold() {
 			pair := left.pair
-			s.log.Infof("Pair %s answered checks for %s again; switching back from %s",
+			s.log.Infof("Pair %s answered checks for %s; switching back from %s",
 				pair, agent.failbackHold(), selected)
+			state.returned, state.returnedAt = pair, now
 			state.keepAbove(pair) // the better ones are still waited for
 			pair.nominated = true
 			agent.setSelectedPair(pair)

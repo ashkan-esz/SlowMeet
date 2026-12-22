@@ -1110,3 +1110,124 @@ func TestControllingFailoverBeforeBrowserUsesBackup(t *testing.T) {
 	wireWaitFor(t, 20*keepalive, "relay pair selected while the browser does not use it",
 		func() bool { return browser.selectedPath() == browser.relay })
 }
+
+// The direct path is down while the pairs are first checked, so the relay pair
+// is selected without a failover. Once the direct path works again the agent
+// moves to it, after the hold.
+func TestControllingFailoverReturnsFromRelaySelectedFirst(t *testing.T) {
+	const keepalive = 100 * time.Millisecond
+	browser := newWireSetupDirectFailed(t, keepalive)
+	wireWaitFor(t, 2*time.Second, "relay pair selected", func() bool { return browser.selects(browser.relay) })
+	browser.direct.dropIn.Store(false)
+	browser.direct.dropOut.Store(false)
+	stop := make(chan struct{})
+	defer close(stop)
+	go browser.runBrowserOn(stop, 50*time.Millisecond, browser.direct)
+	took := wireWaitFor(t, 30*keepalive, "direct pair selected",
+		func() bool { return browser.selects(browser.direct) })
+	if took < 7*keepalive {
+		t.Fatalf("moved to the direct pair after %v, before it had answered for the hold time", took)
+	}
+}
+
+// Only a direct pair that outranks a selected relay pair and answers is
+// adopted, and it is dropped once it stops answering.
+func TestControllingFailoverAdoptsAnsweringDirectPair(t *testing.T) {
+	u := newCFUnit(t)
+	legacyTestOnLoop(t, u.agent, func() {
+		state := &u.agent.controllingFailover
+		now := time.Now()
+		silent := u.agent.consentStaleAfter() + backupKeepaliveInterval + time.Second
+		u.direct.state = CandidatePairStateSucceeded
+
+		cfAge(u.direct, silent, 0)
+		u.agent.adoptDirectPair(u.relay, now)
+		if len(state.left) != 0 {
+			t.Error("adopted a direct pair that does not answer")
+		}
+		cfAge(u.direct, time.Second, 0)
+		u.agent.adoptDirectPair(u.direct, now)
+		if len(state.left) != 0 {
+			t.Error("adopted a pair while the direct pair is selected")
+		}
+		u.agent.adoptDirectPair(u.relay, now)
+		u.agent.adoptDirectPair(u.relay, now)
+		if len(state.left) != 1 || state.left[0].pair != u.direct || !state.left[0].adopted {
+			t.Errorf("left = %+v, want the direct pair adopted once", state.left)
+		}
+		cfAge(u.direct, silent, 0)
+		u.agent.adoptDirectPair(u.relay, now)
+		if len(state.left) != 0 {
+			t.Error("kept an adopted pair that stopped answering")
+		}
+
+		// A pair a failover left stays, answering or not.
+		state.leave(u.direct, u.relay)
+		u.agent.adoptDirectPair(u.relay, now)
+		if len(state.left) != 1 {
+			t.Error("dropped a pair a failover left")
+		}
+	})
+}
+
+// Each return that does not last doubles the hold before the next one, up to a
+// bound; one that lasts, or a Restart, clears it.
+func TestControllingFailoverReturnBackoff(t *testing.T) {
+	u := newCFUnit(t)
+	legacyTestOnLoop(t, u.agent, func() {
+		state := &u.agent.controllingFailover
+		base := u.agent.failbackHold()
+		now := time.Now()
+		dies := func(after time.Duration) {
+			state.returned, state.returnedAt = u.direct, now.Add(-after)
+			state.noteReturnEnded(u.direct, now)
+		}
+		for step := 1; step <= maxReturnPenalty+2; step++ {
+			dies(time.Second)
+			if want := base << min(step, maxReturnPenalty); u.agent.failbackHold() != want {
+				t.Errorf("hold %v after %d returns that did not last, want %v", u.agent.failbackHold(), step, want)
+			}
+		}
+		held := u.agent.failbackHold()
+		state.returned, state.returnedAt = u.direct, now
+		state.noteReturnEnded(u.relay, now)
+		if u.agent.failbackHold() != held || state.returned != u.direct {
+			t.Error("leaving another pair changed the backoff")
+		}
+		dies(returnProvenAfter)
+		if u.agent.failbackHold() != base {
+			t.Errorf("hold %v after a return that lasted, want %v", u.agent.failbackHold(), base)
+		}
+		dies(time.Second)
+		u.agent.resetControllingFailover()
+		if u.agent.failbackHold() != base {
+			t.Error("the backoff survived a restart")
+		}
+	})
+}
+
+// On the wire: a direct path that dies again soon after the agent moved back
+// to it is held off for twice as long.
+func TestControllingFailoverBackoffAfterShortReturn(t *testing.T) {
+	const keepalive = 100 * time.Millisecond
+	browser, _ := newWireSetupRole(t, keepalive, true)
+	browser.connectControlling(keepalive)
+	stop := make(chan struct{})
+	defer close(stop)
+	go browser.runControlledBrowser(stop, 50*time.Millisecond, browser.relay)
+	cut := func(down bool) {
+		browser.direct.dropIn.Store(down)
+		browser.direct.dropOut.Store(down)
+	}
+	var took [2]time.Duration
+	for i := range took {
+		cut(true)
+		wireWaitFor(t, 20*keepalive, "relay pair selected", func() bool { return browser.selects(browser.relay) })
+		cut(false)
+		took[i] = wireWaitFor(t, 40*keepalive, "direct pair selected again",
+			func() bool { return browser.selects(browser.direct) })
+	}
+	if took[0] > 14*keepalive || took[1] < 15*keepalive {
+		t.Fatalf("back after %v and then %v, want about 8 and then 16 keepalives of %v", took[0], took[1], keepalive)
+	}
+}

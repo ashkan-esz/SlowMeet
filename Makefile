@@ -112,6 +112,10 @@ test-pion-ice-patch: ## Run upstream pion/ice's tests and the patch's guard test
 test-controlling-failover-e2e: ## Cut a direct UDP path in Chromium (private netns) and check the SFU moves to the relay by itself
 	./scripts/test-controlling-failover-e2e-netns.sh
 
+.PHONY: test-return-to-direct-e2e
+test-return-to-direct-e2e: ## Restart ICE during a short direct outage in Chromium (private netns) and check the call leaves the relay again
+	FAILOVER_E2E_MODE=return ./scripts/test-controlling-failover-e2e-netns.sh
+
 .PHONY: test-relay-rotation-e2e
 test-relay-rotation-e2e: ## Verify rotating TURN methods, in-place method switching, and the Automatic relay handoff in Chromium
 	$(NODE) scripts/test-relay-rotation-e2e.js
