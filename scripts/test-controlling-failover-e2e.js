@@ -39,6 +39,7 @@ const turnSecret = "controlling-failover-e2e-secret";
 const waitSeconds = Number(process.env.FAILOVER_E2E_WAIT_SECONDS || 5);
 const recoveryBudgetMs = Number(process.env.FAILOVER_E2E_BUDGET_MS || 10000);
 const observeMs = 30000;
+const withRestart = process.env.FAILOVER_E2E_RESTART !== "0";
 const returnMode = process.env.FAILOVER_E2E_MODE === "return";
 const outageSeconds = Number(process.env.RETURN_E2E_OUTAGE_SECONDS || 4);
 const returnBudgetMs = 30000;
@@ -113,6 +114,18 @@ async function waitFor(check, description, processInfo, timeoutMs = 60000) {
 async function join(browser, baseURL, name) {
   const context = await browser.newContext({ permissions: ["camera", "microphone"] });
   const page = await context.newPage();
+  if (!withRestart) {
+    // On localhost the direct pair connects before Chrome starts on its TURN
+    // servers, and it then stops gathering. An answer that takes as long as a
+    // real one leaves it the time.
+    await page.addInitScript(() => {
+      const apply = RTCPeerConnection.prototype.setRemoteDescription;
+      RTCPeerConnection.prototype.setRemoteDescription = async function (description) {
+        if (description?.type === "answer") await new Promise((resolve) => setTimeout(resolve, 300));
+        return apply.call(this, description);
+      };
+    });
+  }
   await page.addInitScript(() => {
     window.__e2e = { restarts: [], peers: [], sockets: [] };
     const NativeWebSocket = window.WebSocket;
@@ -403,10 +416,12 @@ async function main() {
     // Each participant gets an ICE restart offered by the SFU. Whether the
     // SFU's agent is controlled or controlling afterwards is decided per
     // participant by the ICE tiebreakers (third_party/README.md), so a run
-    // exercises the controlled follow (change 2), the controlling failover
-    // (change 3), or both.
+    // exercises the failover (change 3) in the controlled role, the
+    // controlling one, or both.
     const participants = [{ name: "Alice", page: alice, other: bob }, { name: "Bob", page: bob, other: alice }];
-    for (const { name, page } of participants) {
+    // FAILOVER_E2E_RESTART=0 skips it: the browser then controls, as in a call
+    // that never restarted ICE, unless something else restarts it.
+    for (const { name, page } of withRestart ? participants : []) {
       const before = await iceState(page);
       assert.equal(before.path, "host/udp", `${name} must start on the direct path, is on ${before.path}`);
       const logBefore = server.output.join("").length;
@@ -486,7 +501,8 @@ async function main() {
       const line = server.output.join("").slice(logAtCut).split("\n").find((entry) =>
         entry.includes(`127.0.0.1:${sfuPort}`) &&
         (entry.includes("stopped answering checks; switching") || entry.includes("Following nomination of lower-priority")));
-      const mechanism = !line ? "none" : line.includes("Following nomination") ? "controlled follow" : "controlling failover";
+      const mechanism = !line ? "none" : line.includes("Following nomination") ? "controlled follow"
+        : line.includes("(controlled agent)") ? "controlled failover" : "controlling failover";
       console.log(`[result] ${name}: SFU ${mechanism}; downlink back ${fmt(downAt, cutAt)}, uplink back ${
         fmt(upAt, cutAt)}; app ice_restart ${
         restarts.length ? restarts.map((r) => `${r.reason}@${fmt(r.at, cutAt)}`).join(", ") : "none"}; path now ${after.path}`);

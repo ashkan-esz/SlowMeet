@@ -1,6 +1,7 @@
 package webrtc
 
 import (
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -214,12 +215,18 @@ func TestReplacesPrflxRemote(t *testing.T) {
 // pair.
 func TestOnSelectedCandidatePairChangeReportsPrflxReplacement(t *testing.T) {
 	t.Parallel()
-	server, err := NewPeerWithConfiguration(pion.Configuration{})
+	// Loopback only: a source address NAT rewrites (Docker's, for a socket on
+	// one of its bridges) matches no signaled candidate, so a pair on it is
+	// never replaced.
+	server, err := newPeerWithPortRange(pion.Configuration{}, 0, 0, true, "127.0.0.1")
 	if err != nil {
 		t.Fatalf("server peer: %v", err)
 	}
 	defer func() { _ = server.Close() }()
-	client, err := pion.NewPeerConnection(pion.Configuration{})
+	clientSettings := pion.SettingEngine{}
+	clientSettings.SetIncludeLoopbackCandidate(true)
+	clientSettings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
+	client, err := pion.NewAPI(pion.WithSettingEngine(clientSettings)).NewPeerConnection(pion.Configuration{})
 	if err != nil {
 		t.Fatalf("client peer: %v", err)
 	}

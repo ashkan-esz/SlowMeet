@@ -71,7 +71,7 @@ func (s *controllingSelector) ContactCandidates() {
 			}
 
 			s.checkForAutomaticRenomination()
-			s.maybeFailover()              // SlowMeet patch: see controlling_failover.go
+			s.agent.maybeFailover()        // SlowMeet patch: see controlling_failover.go
 			s.maybeFailback()              // SlowMeet patch
 			s.agent.maybeBackupKeepalive() // SlowMeet patch: see backup_keepalive.go
 		}
@@ -131,7 +131,7 @@ func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local,
 	if pair == nil {
 		pair = s.agent.addPair(local, remote)
 		pair.UpdateRequestReceived()
-		s.maybeFailover() // SlowMeet patch: see controlling_failover.go
+		s.agent.maybeFailover() // SlowMeet patch: see controlling_failover.go
 
 		return
 	}
@@ -147,7 +147,7 @@ func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local,
 		pair.state = CandidatePairStateWaiting
 		pair.bindingRequestCount = 0
 	}
-	s.maybeFailover() // SlowMeet patch: see controlling_failover.go
+	s.agent.maybeFailover() // SlowMeet patch: see controlling_failover.go
 
 	if pair.state == CandidatePairStateSucceeded && s.nominatedPair == nil && s.agent.getSelectedPair() == nil {
 		bestPair := s.agent.getBestAvailableCandidatePair()
@@ -239,7 +239,7 @@ func (s *controllingSelector) HandleSuccessResponse(
 		} else if selectedPair == nil {
 			s.agent.setSelectedPair(pair)
 		} else {
-			s.failoverOnResponse(pair) // SlowMeet patch: see controlling_failover.go
+			s.agent.failoverOnResponse(pair) // SlowMeet patch: see controlling_failover.go
 		}
 	}
 
@@ -405,6 +405,7 @@ func (s *controlledSelector) ContactCandidates() {
 		if s.agent.validateSelectedPair() {
 			s.log.Trace("Checking keepalive")
 			s.agent.checkKeepalive()
+			s.agent.maybeFailover()        // SlowMeet patch: see controlling_failover.go
 			s.agent.maybeBackupKeepalive() // SlowMeet patch: see backup_keepalive.go
 		}
 	} else {
@@ -499,6 +500,7 @@ func (s *controlledSelector) HandleSuccessResponse( //nolint:cyclop
 	}
 
 	pair.UpdateRoundTripTime(rtt)
+	s.agent.failoverOnResponse(pair) // SlowMeet patch: see controlling_failover.go
 }
 
 func (s *controlledSelector) HandleBindingRequest(message *stun.Message, local, remote Candidate) { //nolint:cyclop
@@ -571,6 +573,7 @@ func (s *controlledSelector) HandleBindingRequest(message *stun.Message, local, 
 		s.PingCandidate(local, remote)
 	}
 
+	s.agent.maybeFailover() // SlowMeet patch: see controlling_failover.go
 	s.agent.handleBindingRequestWithCustomHandler(message, local, remote, pair)
 }
 

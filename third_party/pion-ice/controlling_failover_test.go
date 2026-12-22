@@ -638,7 +638,7 @@ func TestControllingFailoverNeedsAnswerAfterSelectedWentQuiet(t *testing.T) {
 	legacyTestOnLoop(t, u.agent, func() {
 		cfAge(u.direct, time.Second, -1)
 		cfAge(u.relay, 0, 0)
-		u.sel.maybeFailover()
+		u.agent.maybeFailover()
 	})
 	if req, _ := followTestReadCheck(u.directPeer, time.Second); req == nil {
 		t.Fatal("the stale selected pair was not checked before the failover")
@@ -671,7 +671,7 @@ func cfStaleSelectedRelayAnswered(t *testing.T) (*cfUnit, *stun.Message, net.Add
 	legacyTestOnLoop(t, u.agent, func() {
 		cfAge(u.direct, time.Second, -1)
 		cfAge(u.relay, time.Second, 0)
-		u.sel.maybeFailover()
+		u.agent.maybeFailover()
 	})
 	nominating := cfReadUseCandidate(t, u.relayPeer, time.Second)
 	if nominating == nil {
@@ -746,7 +746,7 @@ func TestControllingFailoverNoSwitchWhenSelectedAnsweredMeanwhile(t *testing.T) 
 	legacyTestOnLoop(t, u.agent, func() {
 		cfAge(u.direct, time.Second, -1)
 		cfAge(u.relay, time.Second, 0)
-		u.sel.maybeFailover()
+		u.agent.maybeFailover()
 	})
 	req := cfReadUseCandidate(t, u.relayPeer, time.Second)
 	if req == nil {
@@ -772,7 +772,7 @@ func TestControllingFailoverSwitchesAfterResponse(t *testing.T) {
 	legacyTestOnLoop(t, u.agent, func() {
 		cfAge(u.direct, time.Second, -1)
 		cfAge(u.relay, time.Second, 0)
-		u.sel.maybeFailover()
+		u.agent.maybeFailover()
 	})
 	req := cfReadUseCandidate(t, u.relayPeer, time.Second)
 	if req == nil {
@@ -794,7 +794,7 @@ func TestControllingFailoverSkipExpiresAfterTwoWindows(t *testing.T) {
 	legacyTestOnLoop(t, u.agent, func() {
 		cfAge(u.direct, time.Second, -1)
 		cfAge(u.relay, time.Second, 0)
-		u.sel.maybeFailover()
+		u.agent.maybeFailover()
 	})
 	if cfReadUseCandidate(t, u.relayPeer, time.Second) == nil {
 		t.Fatal("precondition: first check not sent")
@@ -804,7 +804,7 @@ func TestControllingFailoverSkipExpiresAfterTwoWindows(t *testing.T) {
 		state.probing[u.relay] = time.Now().Add(-u.window - 10*time.Millisecond)
 		state.sentAt = time.Now().Add(-time.Hour) // not rate-limited
 		cfAge(u.relay, time.Second, 0)
-		u.sel.maybeFailover()
+		u.agent.maybeFailover()
 	})
 	if cfReadUseCandidate(t, u.relayPeer, 100*time.Millisecond) != nil {
 		t.Fatal("checked a pair inside its skip window")
@@ -813,7 +813,7 @@ func TestControllingFailoverSkipExpiresAfterTwoWindows(t *testing.T) {
 		state.probing[u.relay] = time.Now().Add(-2*u.window - 10*time.Millisecond)
 		state.sentAt = time.Now().Add(-time.Hour)
 		cfAge(u.relay, time.Second, 0)
-		u.sel.maybeFailover()
+		u.agent.maybeFailover()
 	})
 	if cfReadUseCandidate(t, u.relayPeer, time.Second) == nil {
 		t.Fatal("not checked again after two windows")
@@ -875,7 +875,7 @@ func TestControllingFailoverRestartDuringPendingCheck(t *testing.T) {
 	legacyTestOnLoop(t, u.agent, func() {
 		cfAge(u.direct, time.Second, -1)
 		cfAge(u.relay, time.Second, 0)
-		u.sel.maybeFailover()
+		u.agent.maybeFailover()
 	})
 	req := cfReadUseCandidate(t, u.relayPeer, time.Second)
 	if req == nil {
@@ -921,7 +921,7 @@ func TestControllingFailoverFailsBackToReplacedPeerReflexivePair(t *testing.T) {
 	prflx, peer, srflx := followTestPrflx(t, u.followTestSetup)
 	legacyTestOnLoop(t, u.agent, func() {
 		u.agent.setSelectedPair(prflx)
-		u.sel.failoverTo(u.relay, prflx) // the direct path died
+		u.agent.failoverTo(u.relay, prflx) // the direct path died
 	})
 	if got := u.selected(); got != u.relay {
 		t.Fatalf("precondition: selected %v after the failover, want the relay pair", got)
@@ -1230,4 +1230,31 @@ func TestControllingFailoverBackoffAfterShortReturn(t *testing.T) {
 	if took[0] > 14*keepalive || took[1] < 15*keepalive {
 		t.Fatalf("back after %v and then %v, want about 8 and then 16 keepalives of %v", took[0], took[1], keepalive)
 	}
+}
+
+// The browser controls and has moved its media to the relay, but has not
+// nominated it yet. The agent follows the media once the direct pair is dead,
+// without USE-CANDIDATE, and goes back when the direct path answers and the
+// browser nominates it again.
+func TestControllingFailoverWhileControlled(t *testing.T) {
+	const keepalive = 100 * time.Millisecond
+	browser, _ := newWireSetup(t, keepalive)
+	browser.connectDirect()
+	time.Sleep(4 * keepalive)
+	browser.direct.dropIn.Store(true)
+	browser.direct.dropOut.Store(true)
+	stop := make(chan struct{})
+	go browser.runControlledBrowser(stop, 50*time.Millisecond, browser.relay)
+	wireWaitFor(t, 20*keepalive, "relay pair selected without a nomination",
+		func() bool { return browser.selectedPath() == browser.relay })
+	close(stop)
+	if got := browser.relay.gotUseCand.Load() + browser.direct.gotUseCand.Load(); got != 0 {
+		t.Fatalf("a controlled agent sent USE-CANDIDATE %d times", got)
+	}
+
+	browser.direct.dropIn.Store(false)
+	browser.direct.dropOut.Store(false)
+	browser.check(browser.direct, true)
+	wireWaitFor(t, 5*keepalive, "direct pair selected on the browser's nomination",
+		func() bool { return browser.selectedPath() == browser.direct })
 }

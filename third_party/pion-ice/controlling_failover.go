@@ -41,6 +41,16 @@ import (
 //
 // Checks for this go out at most once per check interval.
 //
+// Controlled role. The same failover runs, with plain checks, while the browser
+// controls. nomination_follow.go moves the selection on the browser's
+// nomination, but Chrome puts USE-CANDIDATE only on the check after the one that
+// made it move, 2.7 s later, and sends its own media on the new pair all that
+// time; the downlink came back 6.4 s after the direct path died. The agent only
+// chooses where it sends: libwebrtc, itself controlled, also moves to the pair
+// it receives on, and takes media on any pair. There is no failback here. The
+// browser nominates its selected pair with every check, and
+// nomination_follow.go goes back to a better pair on that once it answers.
+//
 // Failed pairs. Before a pair is selected, pingAllCandidates marks a pair
 // Failed after maxBindingRequests unanswered checks (about 1.6 s with the
 // defaults), for example a direct pair whose path is down during a
@@ -330,15 +340,25 @@ func (a *Agent) adoptDirectPair(selected *CandidatePair, now time.Time) {
 	state.sortLeft()
 }
 
-// maybeFailover (agent loop) runs on every controlling tick and on every
-// check the remote sends while a pair is selected.
-func (s *controllingSelector) maybeFailover() {
-	agent := s.agent
-	if agent.lite || agent.keepaliveInterval <= 0 {
+// failoverCheck (agent loop) checks pair for a failover. A controlling agent
+// nominates it with that check; a controlled one must not send USE-CANDIDATE.
+func (a *Agent) failoverCheck(pair *CandidatePair) {
+	if s, ok := a.getSelector().(*controllingSelector); ok {
+		s.nominatePair(pair)
+
 		return
 	}
-	state := &agent.controllingFailover
-	selected := agent.getSelectedPair()
+	a.getSelector().PingCandidate(pair.Local, pair.Remote)
+}
+
+// maybeFailover (agent loop) runs on every tick, in either role, and on every
+// check the remote sends while a pair is selected.
+func (a *Agent) maybeFailover() {
+	if a.lite || a.keepaliveInterval <= 0 {
+		return
+	}
+	state := &a.controllingFailover
+	selected := a.getSelectedPair()
 	now := time.Now()
 	if selected == nil {
 		state.resetProbe()
@@ -346,21 +366,21 @@ func (s *controllingSelector) maybeFailover() {
 
 		return
 	}
-	if agent.pairConsentFresh(selected, now) {
+	if a.pairConsentFresh(selected, now) {
 		state.resetProbe()
 
 		return
 	}
 
-	window := agent.consentStaleAfter()
+	window := a.consentStaleAfter()
 	var best *CandidatePair
 	bestUsed := false // the remote uses best now; such a pair goes first
-	for _, pair := range agent.checklist {
-		if pair == selected || pair.state == CandidatePairStateFailed || !agent.failoverCandidate(pair, now) ||
+	for _, pair := range a.checklist {
+		if pair == selected || pair.state == CandidatePairStateFailed || !a.failoverCandidate(pair, now) ||
 			state.unanswered(pair, now, window) {
 			continue
 		}
-		used := agent.remoteStillUses(pair, now)
+		used := a.remoteStillUses(pair, now)
 		if best == nil || (used && !bestUsed) || (used == bestUsed && pair.priority() > best.priority()) {
 			best, bestUsed = pair, used
 		}
@@ -374,12 +394,12 @@ func (s *controllingSelector) maybeFailover() {
 	// of the whole link that began after it: the selection moved to a pair
 	// that was just as dead, and back again once the stall was over.
 	if !state.selectedCheck.IsZero() && !best.LastResponseReceivedAt().Before(state.selectedCheck) {
-		s.switchIfSelectedDead(best, selected, now)
+		a.switchIfSelectedDead(best, selected, now)
 
 		return
 	}
-	s.checkSelected(selected, now)
-	if now.Sub(state.sentAt) < agent.checkInterval {
+	a.checkSelected(selected, now)
+	if now.Sub(state.sentAt) < a.checkInterval {
 		return
 	}
 	if state.probing == nil {
@@ -389,19 +409,19 @@ func (s *controllingSelector) maybeFailover() {
 		state.probing[best] = now
 	}
 	state.pending, state.sentAt = best, now
-	s.nominatePair(best)
+	a.failoverCheck(best)
 }
 
 // checkSelected (agent loop) gives the stale selected pair a chance to show
 // it is alive: a check now (at most once per check interval), remembering
 // the first one it has not answered.
-func (s *controllingSelector) checkSelected(selected *CandidatePair, now time.Time) {
-	state := &s.agent.controllingFailover
+func (a *Agent) checkSelected(selected *CandidatePair, now time.Time) {
+	state := &a.controllingFailover
 	if !state.selectedCheck.IsZero() && !selected.LastResponseReceivedAt().Before(state.selectedCheck) {
 		state.selectedCheck = time.Time{} // answered since: start over
 		state.selectedChecks = 0
 	}
-	if !state.selectedCheck.IsZero() && now.Sub(state.selectedCheckSent) < s.agent.checkInterval {
+	if !state.selectedCheck.IsZero() && now.Sub(state.selectedCheckSent) < a.checkInterval {
 		return
 	}
 	if state.selectedCheck.IsZero() {
@@ -409,18 +429,18 @@ func (s *controllingSelector) checkSelected(selected *CandidatePair, now time.Ti
 	}
 	state.selectedCheckSent = now
 	state.selectedChecks++
-	s.PingCandidate(selected.Local, selected.Remote)
+	a.getSelector().PingCandidate(selected.Local, selected.Remote)
 }
 
 // selectedDead (agent loop) reports whether the stale selected pair has left
 // failoverSelectedChecks checks in a row unanswered, the last of them for the
 // grace period.
-func (s *controllingSelector) selectedDead(selected *CandidatePair, now time.Time) bool {
-	state := &s.agent.controllingFailover
+func (a *Agent) selectedDead(selected *CandidatePair, now time.Time) bool {
+	state := &a.controllingFailover
 
 	return state.selectedChecks >= failoverSelectedChecks &&
 		selected.LastResponseReceivedAt().Before(state.selectedCheck) &&
-		now.Sub(state.selectedCheckSent) >= s.agent.failoverGrace(selected)
+		now.Sub(state.selectedCheckSent) >= a.failoverGrace(selected)
 }
 
 // switchIfSelectedDead (agent loop) moves to pair, which has answered, once
@@ -429,19 +449,18 @@ func (s *controllingSelector) selectedDead(selected *CandidatePair, now time.Tim
 // check is due to be followed by another or, after the last, when its grace
 // period ends. The decision comes before the next check, so a check sent
 // here never puts off a failover that is already due.
-func (s *controllingSelector) switchIfSelectedDead(pair, selected *CandidatePair, now time.Time) {
-	agent := s.agent
-	state := &agent.controllingFailover
-	if s.selectedDead(selected, now) {
-		s.failoverTo(pair, selected)
-		s.nominatePair(pair) // tell the remote which pair we now use
+func (a *Agent) switchIfSelectedDead(pair, selected *CandidatePair, now time.Time) {
+	state := &a.controllingFailover
+	if a.selectedDead(selected, now) {
+		a.failoverTo(pair, selected)
+		a.failoverCheck(pair) // tell the remote which pair we now use
 
 		return
 	}
-	s.checkSelected(selected, now)
-	wait := agent.checkInterval
+	a.checkSelected(selected, now)
+	wait := a.checkInterval
 	if state.selectedChecks >= failoverSelectedChecks {
-		wait = agent.failoverGrace(selected)
+		wait = a.failoverGrace(selected)
 	}
 	after := state.selectedCheckSent.Add(wait).Sub(now) + 5*time.Millisecond
 	if after < 5*time.Millisecond {
@@ -454,40 +473,41 @@ func (s *controllingSelector) switchIfSelectedDead(pair, selected *CandidatePair
 	}
 	state.timer = time.AfterFunc(after, func() {
 		// The timer fires off the agent loop; the decision must not.
-		_ = agent.loop.Run(agent.loop, func(context.Context) {
-			if sel, ok := agent.getSelector().(*controllingSelector); ok {
-				sel.maybeFailover()
-			}
+		_ = a.loop.Run(a.loop, func(context.Context) {
+			a.maybeFailover()
 		})
 	})
 }
 
-// failoverOnResponse (agent loop) handles the response to a USE-CANDIDATE
-// check on pair while another pair is selected.
-func (s *controllingSelector) failoverOnResponse(pair *CandidatePair) {
-	agent := s.agent
-	state := &agent.controllingFailover
+// failoverOnResponse (agent loop) handles the response to a failoverCheck on
+// pair while another pair is selected.
+func (a *Agent) failoverOnResponse(pair *CandidatePair) {
+	state := &a.controllingFailover
 	if state.pending != pair {
 		return
 	}
 	state.pending = nil
-	selected := agent.getSelectedPair()
+	selected := a.getSelectedPair()
 	now := time.Now()
-	if selected == nil || selected == pair || agent.pairConsentFresh(selected, now) {
+	if selected == nil || selected == pair || a.pairConsentFresh(selected, now) {
 		return // the selected pair answered again meanwhile
 	}
-	s.switchIfSelectedDead(pair, selected, now)
+	a.switchIfSelectedDead(pair, selected, now)
 }
 
-func (s *controllingSelector) failoverTo(pair, selected *CandidatePair) {
-	s.log.Infof("Selected pair %s stopped answering checks; switching to %s, which answers",
-		selected, pair)
-	state := &s.agent.controllingFailover
+func (a *Agent) failoverTo(pair, selected *CandidatePair) {
+	role := "controlled"
+	if _, ok := a.getSelector().(*controllingSelector); ok {
+		role = "controlling"
+	}
+	a.log.Infof("Selected pair %s stopped answering checks; switching to %s, which answers (%s agent)",
+		selected, pair, role)
+	state := &a.controllingFailover
 	state.resetProbe()
 	state.noteReturnEnded(selected, time.Now())
 	state.leave(selected, pair)
 	pair.nominated = true
-	s.agent.setSelectedPair(pair)
+	a.setSelectedPair(pair)
 }
 
 // maybeFailback (agent loop) runs on every controlling tick while a pair is

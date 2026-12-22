@@ -111,6 +111,14 @@ test-controlling-failover-e2e`): with the direct UDP path cut, the downlink
 was on the relay 6.2 s later and the uplink 3.8 s later, with no ICE restart
 from the app (at the 2 s keepalive).
 
+Following alone is slow: Chrome sends its own media on the new pair at once but
+puts USE-CANDIDATE only on its next check there, 2.7 s later, so the downlink
+came back 6.4 s after the direct path died. The failover of change 3 therefore
+also runs while the agent is controlled, with checks that carry no
+USE-CANDIDATE, and brings it back in 2.3-2.5 s (`make
+test-controlled-failover-e2e`). It only chooses where the SFU
+sends. Going back is left to the browser's nomination, as described above.
+
 ### 3. Failover while controlling (`controlling_failover.go`)
 
 pion/webrtc picks the ICE role once: answering the browser's first offer, the
