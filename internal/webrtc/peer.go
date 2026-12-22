@@ -344,6 +344,7 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// api.go:40-42 builds its own default factory only when it is nil).
 	settingEngine.LoggerFactory = newPionLoggerFactory(logger)
 	setICEAcceptanceWaits(&settingEngine)
+	setICETimeouts(&settingEngine)
 	settingEngine.SetSRTPProtectionProfiles(srtpProfileOrder(hardwareAES)...)
 	settingEngine.SetSRTPReplayProtectionWindow(inboundSRTPReplayWindow)
 	// The DTLS server's preference picks the SRTP profile. Browsers send the

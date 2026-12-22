@@ -177,6 +177,7 @@ func TestControllingFailoverNoFlapOnHalfDeadDirectPath(t *testing.T) {
 	go browser.runControlledBrowser(stop, 50*time.Millisecond, browser.direct, browser.relay)
 
 	wireWaitFor(t, 20*keepalive, "relay pair selected", func() bool { return browser.selectedPath() == browser.relay })
+	wireWaitFor(t, time.Second, "the switch notified", func() bool { return changes.Load() > 0 })
 	changesAt := changes.Load()
 	deadline := time.Now().Add(10 * keepalive)
 	for time.Now().Before(deadline) {
@@ -1095,4 +1096,17 @@ func TestControllingFailoverBrowserCheckRevivesFailedPair(t *testing.T) {
 	if !u.waitSelected(u.relay) {
 		t.Fatalf("selected %v after the response, want the revived relay pair", u.selected())
 	}
+}
+
+// The browser has not noticed the dead direct path yet and uses only that: the
+// relay pair, which answered a backup keepalive, is enough to fail over to.
+func TestControllingFailoverBeforeBrowserUsesBackup(t *testing.T) {
+	const keepalive = 100 * time.Millisecond
+	browser, _ := newWireSetupRole(t, keepalive, true)
+	browser.connectControlling(keepalive)
+	time.Sleep(4 * keepalive) // the relay is unused for more than a consent window
+	browser.direct.dropIn.Store(true)
+	browser.direct.dropOut.Store(true)
+	wireWaitFor(t, 20*keepalive, "relay pair selected while the browser does not use it",
+		func() bool { return browser.selectedPath() == browser.relay })
 }

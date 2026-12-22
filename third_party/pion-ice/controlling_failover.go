@@ -21,8 +21,9 @@ import (
 //
 // Failover. When the selected pair has stopped answering keepalives
 // (consent, as in nomination_follow.go), the agent looks at the
-// highest-priority other pair the remote still uses: a check or application
-// data arrived on it within the consent window. It then
+// highest-priority other pair the remote still uses (a check or application
+// data arrived on it within the consent window) or that answered the last
+// backup keepalive (failoverCandidate), one in use first. It then
 //
 //   - checks the selected pair itself again, failoverSelectedChecks times a
 //     check interval apart, and treats it as dead only when none of them is
@@ -59,7 +60,7 @@ import (
 //
 // Failback. A failover to a lower-priority pair is not for good: the agent
 // checks the pair it left once per keepalive and moves back once that pair
-// has answered every check for failbackHold (two consent windows), so a path
+// has answered every check for failbackHold (eight keepalives), so a path
 // that came back (or whose keepalive answers were only lost for a moment) is
 // used again, without flapping on one that answers intermittently. After
 // several failovers in a row (direct, one relay, another relay) every pair left
@@ -109,8 +110,10 @@ func (s *controllingFailoverState) resetProbe() {
 // stale, and one more lost check then moved the selection off a pair that
 // worked. Measured with a fake browser on a link losing 20 % each way, on
 // both paths alike: 2 to 6 selection changes in 5 minutes with one check,
-// none with three.
-const failoverSelectedChecks = 3
+// none with three, at a 2 s keepalive. SlowMeet sets 1 s
+// (internal/webrtc/ice_timeouts.go), where the pair counts as stale after half
+// the silence; five checks then move it less often than three did at 2 s.
+const failoverSelectedChecks = 5
 
 func (s *controllingFailoverState) resetFailback() {
 	s.left = nil
@@ -204,6 +207,21 @@ func (a *Agent) remoteStillUses(pair *CandidatePair, now time.Time) bool {
 	return !last.IsZero() && now.Sub(last) <= window
 }
 
+// failoverCandidate reports whether pair is worth checking for a failover: the
+// remote uses it, or it answered the last backup keepalive
+// (backup_keepalive.go). A browser checks its unused relay connection rarely,
+// so waiting for its own use of the pair held the downlink back until the
+// browser had noticed the dead path as well, over a second later. The switch
+// still needs a new answer from the pair.
+func (a *Agent) failoverCandidate(pair *CandidatePair, now time.Time) bool {
+	if a.remoteStillUses(pair, now) {
+		return true
+	}
+	last := pair.LastResponseReceivedAt()
+
+	return !last.IsZero() && now.Sub(last) <= backupKeepaliveInterval+a.consentStaleAfter()
+}
+
 // failoverGrace is how long a check on the stale selected pair may go
 // unanswered before the pair counts as dead.
 func (a *Agent) failoverGrace(selected *CandidatePair) time.Duration {
@@ -218,8 +236,10 @@ func (a *Agent) failoverGrace(selected *CandidatePair) time.Duration {
 	return grace
 }
 
+// failbackHold is how long a pair a failover left must answer every check
+// before the agent moves back to it: eight keepalives, 8 s in SlowMeet.
 func (a *Agent) failbackHold() time.Duration {
-	return 2 * a.consentStaleAfter()
+	return 8 * a.keepaliveInterval
 }
 
 // maybeFailover (agent loop) runs on every controlling tick and on every
@@ -246,13 +266,15 @@ func (s *controllingSelector) maybeFailover() {
 
 	window := agent.consentStaleAfter()
 	var best *CandidatePair
+	bestUsed := false // the remote uses best now; such a pair goes first
 	for _, pair := range agent.checklist {
-		if pair == selected || pair.state == CandidatePairStateFailed || !agent.remoteStillUses(pair, now) ||
+		if pair == selected || pair.state == CandidatePairStateFailed || !agent.failoverCandidate(pair, now) ||
 			state.unanswered(pair, now, window) {
 			continue
 		}
-		if best == nil || pair.priority() > best.priority() {
-			best = pair
+		used := agent.remoteStillUses(pair, now)
+		if best == nil || (used && !bestUsed) || (used == bestUsed && pair.priority() > best.priority()) {
+			best, bestUsed = pair, used
 		}
 	}
 	if best == nil {
@@ -370,7 +392,7 @@ func (s *controllingSelector) failoverOnResponse(pair *CandidatePair) {
 }
 
 func (s *controllingSelector) failoverTo(pair, selected *CandidatePair) {
-	s.log.Infof("Selected pair %s stopped answering checks; switching to %s, which the remote still uses",
+	s.log.Infof("Selected pair %s stopped answering checks; switching to %s, which answers",
 		selected, pair)
 	state := &s.agent.controllingFailover
 	state.resetProbe()

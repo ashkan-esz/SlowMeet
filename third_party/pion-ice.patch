@@ -1,6 +1,6 @@
 diff -ruN a/addr.go b/addr.go
---- a/addr.go	2026-12-23 01:27:49.809792517 +0330
-+++ b/addr.go	2026-12-23 01:27:50.010494731 +0330
+--- a/addr.go	2026-12-23 01:55:22.032315249 +0330
++++ b/addr.go	2026-12-23 01:55:22.033377162 +0330
 @@ -165,6 +165,9 @@
  // raw *net.UDPConn to the transport-neutral AddrPortReaderWriter interface.
  type udpAddrPortReaderWriter struct {
@@ -32,8 +32,8 @@ diff -ruN a/addr.go b/addr.go
  
  	addrPortConn, _ := conn.(AddrPortReaderWriter)
 diff -ruN a/agent.go b/agent.go
---- a/agent.go	2026-12-23 01:27:49.864028782 +0330
-+++ b/agent.go	2026-12-23 01:27:50.010521611 +0330
+--- a/agent.go	2026-12-23 01:55:22.032419685 +0330
++++ b/agent.go	2026-12-23 01:55:22.033401147 +0330
 @@ -131,6 +131,23 @@
  
  	selectedPair atomic.Value // *CandidatePair
@@ -272,7 +272,7 @@ diff -ruN a/agent.go b/agent.go
  		a.setSelector()
 diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 --- a/backup_keepalive.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive.go	2026-12-23 01:27:50.010610828 +0330
++++ b/backup_keepalive.go	2026-12-23 01:55:22.033469215 +0330
 @@ -0,0 +1,264 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -540,7 +540,7 @@ diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 +}
 diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 --- a/backup_keepalive_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive_test.go	2026-12-23 01:27:50.010626938 +0330
++++ b/backup_keepalive_test.go	2026-12-23 01:55:22.033480847 +0330
 @@ -0,0 +1,425 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -968,8 +968,8 @@ diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 +	}
 +}
 diff -ruN a/candidate_base.go b/candidate_base.go
---- a/candidate_base.go	2026-12-23 01:27:49.822285466 +0330
-+++ b/candidate_base.go	2026-12-23 01:27:50.010655952 +0330
+--- a/candidate_base.go	2026-12-23 01:55:22.032336459 +0330
++++ b/candidate_base.go	2026-12-23 01:55:22.033506184 +0330
 @@ -388,7 +388,11 @@
  	c.remoteCandidateCaches.Range(func(key, value any) bool {
  		candidate, ok := value.(Candidate)
@@ -985,8 +985,8 @@ diff -ruN a/candidate_base.go b/candidate_base.go
  		return true
 diff -ruN a/controlling_failover.go b/controlling_failover.go
 --- a/controlling_failover.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover.go	2026-12-23 01:27:50.010774273 +0330
-@@ -0,0 +1,433 @@
++++ b/controlling_failover.go	2026-12-23 01:55:22.033325746 +0330
+@@ -0,0 +1,455 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
 +package ice
@@ -1010,8 +1010,9 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +//
 +// Failover. When the selected pair has stopped answering keepalives
 +// (consent, as in nomination_follow.go), the agent looks at the
-+// highest-priority other pair the remote still uses: a check or application
-+// data arrived on it within the consent window. It then
++// highest-priority other pair the remote still uses (a check or application
++// data arrived on it within the consent window) or that answered the last
++// backup keepalive (failoverCandidate), one in use first. It then
 +//
 +//   - checks the selected pair itself again, failoverSelectedChecks times a
 +//     check interval apart, and treats it as dead only when none of them is
@@ -1048,7 +1049,7 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +//
 +// Failback. A failover to a lower-priority pair is not for good: the agent
 +// checks the pair it left once per keepalive and moves back once that pair
-+// has answered every check for failbackHold (two consent windows), so a path
++// has answered every check for failbackHold (eight keepalives), so a path
 +// that came back (or whose keepalive answers were only lost for a moment) is
 +// used again, without flapping on one that answers intermittently. After
 +// several failovers in a row (direct, one relay, another relay) every pair left
@@ -1098,8 +1099,10 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +// stale, and one more lost check then moved the selection off a pair that
 +// worked. Measured with a fake browser on a link losing 20 % each way, on
 +// both paths alike: 2 to 6 selection changes in 5 minutes with one check,
-+// none with three.
-+const failoverSelectedChecks = 3
++// none with three, at a 2 s keepalive. SlowMeet sets 1 s
++// (internal/webrtc/ice_timeouts.go), where the pair counts as stale after half
++// the silence; five checks then move it less often than three did at 2 s.
++const failoverSelectedChecks = 5
 +
 +func (s *controllingFailoverState) resetFailback() {
 +	s.left = nil
@@ -1193,6 +1196,21 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +	return !last.IsZero() && now.Sub(last) <= window
 +}
 +
++// failoverCandidate reports whether pair is worth checking for a failover: the
++// remote uses it, or it answered the last backup keepalive
++// (backup_keepalive.go). A browser checks its unused relay connection rarely,
++// so waiting for its own use of the pair held the downlink back until the
++// browser had noticed the dead path as well, over a second later. The switch
++// still needs a new answer from the pair.
++func (a *Agent) failoverCandidate(pair *CandidatePair, now time.Time) bool {
++	if a.remoteStillUses(pair, now) {
++		return true
++	}
++	last := pair.LastResponseReceivedAt()
++
++	return !last.IsZero() && now.Sub(last) <= backupKeepaliveInterval+a.consentStaleAfter()
++}
++
 +// failoverGrace is how long a check on the stale selected pair may go
 +// unanswered before the pair counts as dead.
 +func (a *Agent) failoverGrace(selected *CandidatePair) time.Duration {
@@ -1207,8 +1225,10 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +	return grace
 +}
 +
++// failbackHold is how long a pair a failover left must answer every check
++// before the agent moves back to it: eight keepalives, 8 s in SlowMeet.
 +func (a *Agent) failbackHold() time.Duration {
-+	return 2 * a.consentStaleAfter()
++	return 8 * a.keepaliveInterval
 +}
 +
 +// maybeFailover (agent loop) runs on every controlling tick and on every
@@ -1235,13 +1255,15 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +
 +	window := agent.consentStaleAfter()
 +	var best *CandidatePair
++	bestUsed := false // the remote uses best now; such a pair goes first
 +	for _, pair := range agent.checklist {
-+		if pair == selected || pair.state == CandidatePairStateFailed || !agent.remoteStillUses(pair, now) ||
++		if pair == selected || pair.state == CandidatePairStateFailed || !agent.failoverCandidate(pair, now) ||
 +			state.unanswered(pair, now, window) {
 +			continue
 +		}
-+		if best == nil || pair.priority() > best.priority() {
-+			best = pair
++		used := agent.remoteStillUses(pair, now)
++		if best == nil || (used && !bestUsed) || (used == bestUsed && pair.priority() > best.priority()) {
++			best, bestUsed = pair, used
 +		}
 +	}
 +	if best == nil {
@@ -1359,7 +1381,7 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +}
 +
 +func (s *controllingSelector) failoverTo(pair, selected *CandidatePair) {
-+	s.log.Infof("Selected pair %s stopped answering checks; switching to %s, which the remote still uses",
++	s.log.Infof("Selected pair %s stopped answering checks; switching to %s, which answers",
 +		selected, pair)
 +	state := &s.agent.controllingFailover
 +	state.resetProbe()
@@ -1422,8 +1444,8 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +}
 diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 --- a/controlling_failover_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover_test.go	2026-12-23 01:27:50.010797947 +0330
-@@ -0,0 +1,1098 @@
++++ b/controlling_failover_test.go	2026-12-23 01:55:22.033603467 +0330
+@@ -0,0 +1,1112 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
 +//go:build !js
@@ -1603,6 +1625,7 @@ diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 +	go browser.runControlledBrowser(stop, 50*time.Millisecond, browser.direct, browser.relay)
 +
 +	wireWaitFor(t, 20*keepalive, "relay pair selected", func() bool { return browser.selectedPath() == browser.relay })
++	wireWaitFor(t, time.Second, "the switch notified", func() bool { return changes.Load() > 0 })
 +	changesAt := changes.Load()
 +	deadline := time.Now().Add(10 * keepalive)
 +	for time.Now().Before(deadline) {
@@ -2522,9 +2545,22 @@ diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 +		t.Fatalf("selected %v after the response, want the revived relay pair", u.selected())
 +	}
 +}
++
++// The browser has not noticed the dead direct path yet and uses only that: the
++// relay pair, which answered a backup keepalive, is enough to fail over to.
++func TestControllingFailoverBeforeBrowserUsesBackup(t *testing.T) {
++	const keepalive = 100 * time.Millisecond
++	browser, _ := newWireSetupRole(t, keepalive, true)
++	browser.connectControlling(keepalive)
++	time.Sleep(4 * keepalive) // the relay is unused for more than a consent window
++	browser.direct.dropIn.Store(true)
++	browser.direct.dropOut.Store(true)
++	wireWaitFor(t, 20*keepalive, "relay pair selected while the browser does not use it",
++		func() bool { return browser.selectedPath() == browser.relay })
++}
 diff -ruN a/controlling_nomination.go b/controlling_nomination.go
 --- a/controlling_nomination.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_nomination.go	2026-12-23 01:27:50.010814317 +0330
++++ b/controlling_nomination.go	2026-12-23 01:55:22.033619617 +0330
 @@ -0,0 +1,69 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2597,7 +2633,7 @@ diff -ruN a/controlling_nomination.go b/controlling_nomination.go
 +}
 diff -ruN a/controlling_nomination_test.go b/controlling_nomination_test.go
 --- a/controlling_nomination_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_nomination_test.go	2026-12-23 01:27:50.010828975 +0330
++++ b/controlling_nomination_test.go	2026-12-23 01:55:22.033632131 +0330
 @@ -0,0 +1,126 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2727,7 +2763,7 @@ diff -ruN a/controlling_nomination_test.go b/controlling_nomination_test.go
 +}
 diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 --- a/duplicate_local_address_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/duplicate_local_address_test.go	2026-12-23 01:27:50.010842279 +0330
++++ b/duplicate_local_address_test.go	2026-12-23 01:55:22.033641949 +0330
 @@ -0,0 +1,143 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2873,8 +2909,8 @@ diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 +	}
 +}
 diff -ruN a/ecn_unix.go b/ecn_unix.go
---- a/ecn_unix.go	2026-12-23 01:27:49.839417010 +0330
-+++ b/ecn_unix.go	2026-12-23 01:27:50.010861405 +0330
+--- a/ecn_unix.go	2026-12-23 01:55:22.032371345 +0330
++++ b/ecn_unix.go	2026-12-23 01:55:22.033658871 +0330
 @@ -40,9 +40,12 @@
  	}
  
@@ -2891,7 +2927,7 @@ diff -ruN a/ecn_unix.go b/ecn_unix.go
  				attrs.Set(ecnAttributeKey, ecn)
 diff -ruN a/legacy_pair.go b/legacy_pair.go
 --- a/legacy_pair.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair.go	2026-12-23 01:27:50.011134054 +0330
++++ b/legacy_pair.go	2026-12-23 01:55:22.033898440 +0330
 @@ -0,0 +1,226 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3121,7 +3157,7 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 +}
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair_test.go	2026-12-23 01:27:50.011152448 +0330
++++ b/legacy_pair_test.go	2026-12-23 01:55:22.033910112 +0330
 @@ -0,0 +1,550 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3674,8 +3710,8 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	}
 +}
 diff -ruN a/net.go b/net.go
---- a/net.go	2026-12-23 01:27:49.834576459 +0330
-+++ b/net.go	2026-12-23 01:27:50.011177355 +0330
+--- a/net.go	2026-12-23 01:55:22.032362208 +0330
++++ b/net.go	2026-12-23 01:55:22.033931783 +0330
 @@ -76,6 +76,14 @@
  		}
  	}
@@ -3704,7 +3740,7 @@ diff -ruN a/net.go b/net.go
  
 diff -ruN a/nomination_follow.go b/nomination_follow.go
 --- a/nomination_follow.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow.go	2026-12-23 01:27:50.011200307 +0330
++++ b/nomination_follow.go	2026-12-23 01:55:22.033952512 +0330
 @@ -0,0 +1,175 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3883,7 +3919,7 @@ diff -ruN a/nomination_follow.go b/nomination_follow.go
 +}
 diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 --- a/nomination_follow_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_test.go	2026-12-23 01:27:50.011217019 +0330
++++ b/nomination_follow_test.go	2026-12-23 01:55:22.033963573 +0330
 @@ -0,0 +1,415 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4302,7 +4338,7 @@ diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 +}
 diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 --- a/nomination_follow_wire_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_wire_test.go	2026-12-23 01:27:50.011235162 +0330
++++ b/nomination_follow_wire_test.go	2026-12-23 01:55:22.033976427 +0330
 @@ -0,0 +1,515 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4821,7 +4857,7 @@ diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 +}
 diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 --- a/raw_udp_linux.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_linux.go	2026-12-23 01:27:50.011283463 +0330
++++ b/raw_udp_linux.go	2026-12-23 01:55:22.034016321 +0330
 @@ -0,0 +1,370 @@
 +// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
 +// SPDX-License-Identifier: MIT
@@ -5195,7 +5231,7 @@ diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 +}
 diff -ruN a/raw_udp_linux_test.go b/raw_udp_linux_test.go
 --- a/raw_udp_linux_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_linux_test.go	2026-12-23 01:27:50.011301396 +0330
++++ b/raw_udp_linux_test.go	2026-12-23 01:55:22.034027312 +0330
 @@ -0,0 +1,384 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -5583,7 +5619,7 @@ diff -ruN a/raw_udp_linux_test.go b/raw_udp_linux_test.go
 +}
 diff -ruN a/raw_udp_other.go b/raw_udp_other.go
 --- a/raw_udp_other.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_other.go	2026-12-23 01:27:50.011311926 +0330
++++ b/raw_udp_other.go	2026-12-23 01:55:22.034036479 +0330
 @@ -0,0 +1,22 @@
 +// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
 +// SPDX-License-Identifier: MIT
@@ -5609,7 +5645,7 @@ diff -ruN a/raw_udp_other.go b/raw_udp_other.go
 +}
 diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 --- a/remote_candidate_budget.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget.go	2026-12-23 01:27:50.011322606 +0330
++++ b/remote_candidate_budget.go	2026-12-23 01:55:22.034045276 +0330
 @@ -0,0 +1,191 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -5804,7 +5840,7 @@ diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 +}
 diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 --- a/remote_candidate_budget_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget_test.go	2026-12-23 01:27:50.011337894 +0330
++++ b/remote_candidate_budget_test.go	2026-12-23 01:55:22.034059222 +0330
 @@ -0,0 +1,399 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -6206,8 +6242,8 @@ diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 +	}
 +}
 diff -ruN a/selection.go b/selection.go
---- a/selection.go	2026-12-23 01:27:49.786297469 +0330
-+++ b/selection.go	2026-12-23 01:27:50.011381956 +0330
+--- a/selection.go	2026-12-23 01:55:22.032274303 +0330
++++ b/selection.go	2026-12-23 01:55:22.034090431 +0330
 @@ -29,12 +29,14 @@
  	startTime     time.Time
  	agent         *Agent
@@ -6342,8 +6378,8 @@ diff -ruN a/selection.go b/selection.go
  		} else if selectedPair != pair {
  			s.log.Tracef("Ignore nominate new pair %s, already nominated pair %s", pair, selectedPair)
 diff -ruN a/transport.go b/transport.go
---- a/transport.go	2026-12-23 01:27:49.926989695 +0330
-+++ b/transport.go	2026-12-23 01:27:50.011484187 +0330
+--- a/transport.go	2026-12-23 01:55:22.032520485 +0330
++++ b/transport.go	2026-12-23 01:55:22.034176382 +0330
 @@ -156,6 +156,11 @@
  
  	pair := c.agent.getSelectedPair()

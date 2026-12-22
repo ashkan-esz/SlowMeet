@@ -75,6 +75,12 @@ resume when the server does.
   ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range for
   that.
 
+### Keepalive interval (changes 2, 3 and 6)
+
+SlowMeet sets pion's keepalive to 1 s (`internal/webrtc/ice_timeouts.go`)
+instead of the default 2 s. The consent window below is two keepalives, so
+2 s, and a dead path is noticed sooner.
+
 ### 2. Following the browser's nomination (`nomination_follow.go`)
 
 A controlled agent upstream only follows a nomination of a higher-priority
@@ -86,7 +92,7 @@ check recently (consent, RFC 7675), sending a check first when it has not:
 
 - a lower-priority nominated pair is followed once the selected pair has
   stopped answering pion's keepalives (its last answer older than two
-  intervals, 4 s: one unanswered keepalive plus jitter). A nomination that
+  intervals, 2 s: one unanswered keepalive plus jitter). A nomination that
   arrives while the selected pair still answers is remembered and checked
   again when that consent runs out, so the switch does not wait for the
   browser's next check on the pair;
@@ -103,7 +109,7 @@ offer, and after an SFU-offered restart in the calls where the browser takes
 control (next section). Measured with real Chromium (`make
 test-controlling-failover-e2e`): with the direct UDP path cut, the downlink
 was on the relay 6.2 s later and the uplink 3.8 s later, with no ICE restart
-from the app.
+from the app (at the 2 s keepalive).
 
 ### 3. Failover while controlling (`controlling_failover.go`)
 
@@ -125,9 +131,10 @@ A controlling agent upstream never leaves its selected pair: without
 renomination nothing moves it, and the controlled browser cannot. The patch
 moves it when the selected pair has stopped answering pion's keepalives
 (the same consent window as change 2) to the highest-priority other pair the
-browser still uses (a check or data from it within that window):
+browser still uses (a check or data from it within that window) or that
+answered the last backup keepalive (change 6), one in use first:
 
-- the selected pair gets three more checks of its own, a check interval
+- the selected pair gets five more checks of its own, a check interval
   apart, and counts as dead only if none is answered, the last one for a
   grace period (three of its RTTs, at least a check interval, at most 1 s),
   so after a stall of the whole link (a Wi-Fi roam) the recovered pair stays
@@ -138,8 +145,14 @@ browser still uses (a check or data from it within that window):
   5-minute calls, six per loss rate: at 20 % loss each way 2 to 6 selection
   changes per call with one check (12 to 43 s of each call on the relay) and
   none with three; at 30 %, 2 to 8 with one, and with three none in four
-  calls and 2 in each of the other two. The two extra checks add two check
-  intervals (0.4 s) to a real failover;
+  calls and 2 in each of the other two. That was with the 2 s keepalive. At
+  1 s a pair goes stale after half the silence, and it takes five checks to
+  move less often than before: with the fake browser at ten times the speed,
+  24 calls of 40 s (400 s of a real call) per setting, 20 % loss each way
+  gave a mean of 1.6 changes with 2 s and three checks, 2.0 with 1 s and
+  three, 0.8 with 1 s and four and 0.2 with 1 s and five; at 10 % each way
+  1 s and five gave none. Each check adds a check interval (0.2 s) to a real
+  failover;
 - the other pair must answer too, and after the selected pair went quiet:
   pion nominates it with a USE-CANDIDATE check and switches on the response.
   Consent from before does not count, however fresh. Each backup keepalive
@@ -151,7 +164,7 @@ browser still uses (a check or data from it within that window):
   gets its turn. These checks go out at most once per check interval;
 - a failover to a lower-priority pair is undone: pion checks the pair it
   left once per keepalive and moves back once that pair has answered every
-  check for two consent windows (8 s), so a path that came back, or whose
+  check for eight keepalives (8 s), so a path that came back, or whose
   keepalive answers were only lost for a moment, is used again without
   flapping on one that answers intermittently. A tick forced between two
   keepalive ticks (a new remote candidate arrived) leaves the failback alone
@@ -181,7 +194,11 @@ Measured with real Chromium (`make test-controlling-failover-e2e`, direct
 UDP path cut): the downlink was on the relay 3.9 s later and the uplink
 3.7 s later in three runs (2.5-3.5 s while the selected pair got one check),
 with no ICE restart from the app, instead of staying on the dead path until
-the agent fails 30 s later. The failover needs the browser to still have a
+the agent fails 30 s later. With the 1 s keepalive, and with a pair that
+answered the last backup keepalive tried before the browser uses it, the
+downlink was back after 2.3-2.4 s and the uplink after 2.6-2.7 s in three
+runs. The keepalive alone gave 3.6-3.7 s: until then the SFU waited for the
+browser to notice the dead path and move first. The failover needs the browser to still have a
 connection on another pair; change 6 keeps it. Where there is none (Firefox
 probably does not check its backup connections) the patch does nothing and
 the browser's recovery restart takes over, as before. A controlling SFU also
@@ -275,7 +292,7 @@ alone the browser's private host address (192.168.x.y), which outranks its
 server-reflexive one, was checked for the whole call while its real direct
 connection was dropped: pion marks a pair failed only during the checks
 before a selection. A pair whose backup check goes unanswered for a consent
-window (4 s) is passed over, ranked below every other pair, until 10 s and a
+window (2 s) is passed over, ranked below every other pair, until 10 s and a
 window after that check, so the next pair of its path gets a check; then it
 is tried again. The pass-over outlasts the budget slot the dead pair's own
 check holds: when it ended after one more window, three kept paths filled
