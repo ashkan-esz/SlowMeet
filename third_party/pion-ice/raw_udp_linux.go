@@ -221,7 +221,6 @@ type rawUDPReceive struct {
 	n       int
 	errno   syscall.Errno
 	call    func(fd uintptr) bool
-	batch   *rawUDPBatch // with MEDIA_RECV_BATCH (raw_udp_batch_linux.go), made on the first read
 }
 
 func (r *rawUDPReceive) run(fd uintptr) bool {
@@ -276,13 +275,6 @@ func (r *rawUDPReceive) read(payload, control []byte) (int, int, int, netip.Addr
 	if len(payload) == 0 {
 		return r.conn.ReadMsgUDPAddrPort(payload, control)
 	}
-	if rawUDPBatchSize > 1 {
-		if r.batch == nil {
-			r.batch = newRawUDPBatch(rawUDPBatchSize, len(payload), len(control))
-		}
-
-		return r.readBatched(payload, control)
-	}
 	r.payload, r.control = payload, control
 	err := r.raw.Read(r.call)
 	r.payload, r.control = nil, nil
@@ -291,29 +283,23 @@ func (r *rawUDPReceive) read(payload, control []byte) (int, int, int, netip.Addr
 		return 0, 0, 0, netip.AddrPort{}, err
 	}
 	if r.errno != 0 {
-		return 0, 0, 0, netip.AddrPort{}, r.recvError("recvmsg", r.errno)
+		return 0, 0, 0, netip.AddrPort{}, &net.OpError{
+			Op: "read", Net: r.network, Source: r.conn.LocalAddr(), Err: os.NewSyscallError("recvmsg", r.errno),
+		}
 	}
 
-	return r.n, int(r.message.Controllen), int(r.message.Flags), sockaddrToAddrPort(&r.name), nil //nolint:gosec // Both fit in int.
+	return r.n, int(r.message.Controllen), int(r.message.Flags), r.source(), nil //nolint:gosec // Both fit in int.
 }
 
-// recvError is the error net.UDPConn.ReadMsgUDPAddrPort gives for errno.
-func (r *rawUDPReceive) recvError(call string, errno syscall.Errno) error {
-	return &net.OpError{
-		Op: "read", Net: r.network, Source: r.conn.LocalAddr(), Err: os.NewSyscallError(call, errno),
-	}
-}
-
-// sockaddrToAddrPort is the sender's address in raw as
-// net.UDPConn.ReadMsgUDPAddrPort gives it.
-func sockaddrToAddrPort(raw *syscall.RawSockaddrAny) netip.AddrPort {
-	switch raw.Addr.Family {
+// source is the sender's address as net.UDPConn.ReadMsgUDPAddrPort gives it.
+func (r *rawUDPReceive) source() netip.AddrPort {
+	switch r.name.Addr.Family {
 	case syscall.AF_INET:
-		name := (*syscall.RawSockaddrInet4)(unsafe.Pointer(raw))
+		name := (*syscall.RawSockaddrInet4)(unsafe.Pointer(&r.name))
 
 		return netip.AddrPortFrom(netip.AddrFrom4(name.Addr), name.Port<<8|name.Port>>8)
 	case syscall.AF_INET6:
-		name := (*syscall.RawSockaddrInet6)(unsafe.Pointer(raw))
+		name := (*syscall.RawSockaddrInet6)(unsafe.Pointer(&r.name))
 		ip := netip.AddrFrom16(name.Addr)
 		if name.Scope_id != 0 {
 			ip = ip.WithZone(zoneName(name.Scope_id))

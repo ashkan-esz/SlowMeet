@@ -178,6 +178,24 @@ run; frame rates and packet loss moved with the laptop's uplink from run to
 run in both modes (13.7–14.6 fps encoded with standard calls, 14.5–15.0 with
 raw calls), with no pattern by mode.
 
+### Batched receive (`recvmmsg`), tried and removed
+
+A read that takes every queued datagram with one system call (up to 16, in
+commit `f534e97`) was measured in December 2026 and removed: it gained
+nothing measurable.
+
+- In a five-person call on one laptop, 90% of the reads found one datagram
+  waiting and the average was 1.10, so there was next to nothing to batch. A
+  lone datagram costs more with `recvmmsg` than with `recvmsg` (350 ns
+  against 262 ns).
+- Two servers at once on that laptop, each on its own core with a
+  five-person call, cores swapped each round, eight rounds of 40 seconds:
+  2.58% of a core without batching, 2.69% with it.
+- On the one-vCPU VPS, twelve interleaved 60-second calls with three
+  cameras: 23.8% without and 22.7% with, but host steal was also lower in the
+  batched calls (26.3% against 28.0%). Per datagram it was 318 and 312
+  microseconds, and of the six neighbouring pairs three favoured each side.
+
 ### What that VPS's own configuration adds
 
 Read on December 12, 2026 (Ubuntu 24.04, kernel 6.8.0-35, one vCPU); nothing

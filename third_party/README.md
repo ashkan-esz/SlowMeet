@@ -9,8 +9,7 @@ plus `pion-ice.patch`, which makes eight changes and adds their guard tests
 `nomination_follow_wire_test.go`, `controlling_failover_test.go`,
 `remote_candidate_budget_test.go`, `duplicate_local_address_test.go`,
 `backup_keepalive_test.go`, `controlling_nomination_test.go`,
-`raw_udp_linux_test.go`, `raw_udp_batch_linux_test.go`). No exported API
-changes.
+`raw_udp_linux_test.go`). No exported API changes.
 
 ### 1. Make-before-break restarts (`legacy_pair.go`)
 
@@ -367,18 +366,10 @@ The interface name of a link-local IPv6 source comes from a table read again
 at most once a minute, as in the net package, not from a netlink dump per
 datagram.
 
-**Batched receive (prototype, off by default, `raw_udp_batch_linux.go`).**
-With `MEDIA_RECV_BATCH=<n>` (2 to 64) a read that finds the batch empty
-takes every datagram already queued on the socket, up to n, with one
-`recvmmsg`, and the next reads are served from it with one copy each.
-Nothing waits for a batch to fill, so no datagram is delivered later. Same
-bytes, source addresses, ECN marks and truncation flags as recvmsg. On a
-laptop core (`BenchmarkRawUDPReceiveBurst`, n=16, 1,200-byte datagrams
-queued before the read): a lone datagram costs about 350 ns against 262 ns,
-a burst of 4 about 785 ns against 897 ns, a burst of 12 about 1.91 us
-against 2.34 us. Audio arrives one datagram at a time and video in bursts,
-so whether it pays depends on the call; it stays off until an A/B on the
-one-vCPU host shows a gain.
+Reading several datagrams per system call (`recvmmsg`) was tried on top of
+this and removed: 90% of reads in a five-person call found one datagram
+waiting, and it saved no measurable CPU on that VPS
+(`docs/vps-cpu-investigation-measurements.md`).
 SlowMeet's own `internal/rawsock` does the same for the built-in TURN
 relay's sockets and reads the same variable; without it a relayed
 participant's packets pass three of the relay's sockets on `net`'s calls and
@@ -430,10 +421,7 @@ the monitor thread is woken as before.
   and a later call on a closed socket, read deadlines, the same errors for
   destinations and sizes the socket refuses, concurrent senders, no
   allocation per datagram, the off switch, and the cached zone names.
-  `pion-ice/raw_udp_batch_linux_test.go` holds the batched receive to the
-  same: a burst longer than the batch from two senders on IPv4 and IPv6, the
-  ECN mark of each datagram, truncation and a closed socket.
-- `make test` runs all ten guard files (`-run
+- `make test` runs all nine guard files (`-run
   'Legacy|RemoteCandidate|DuplicateLocalAddress|FollowNomination|ControllingFailover|BackupKeepalive|ControllingNomination|RawUDP'`).
   `make test-pion-ice-patch` runs them together with upstream's own test
   suite, taken from the Go module cache, against the patched tree (about two
@@ -478,7 +466,7 @@ the monitor thread is woken as before.
    read in `newECNPacketReader` in `ecn_unix.go`;
    `legacy_pair.go`, `nomination_follow.go`, `controlling_failover.go`,
    `remote_candidate_budget.go`, `backup_keepalive.go`,
-   `controlling_nomination.go`, `raw_udp_linux.go`, `raw_udp_batch_linux.go`,
+   `controlling_nomination.go`, `raw_udp_linux.go`,
    `raw_udp_other.go`, their
    tests and `duplicate_local_address_test.go` are new files).
 3. Regenerate `pion-ice.patch` from a pristine copy

@@ -1,6 +1,6 @@
 diff -ruN a/addr.go b/addr.go
---- a/addr.go	2026-12-21 01:37:14.408019864 +0330
-+++ b/addr.go	2026-12-21 01:37:14.337976956 +0330
+--- a/addr.go	2026-12-23 00:37:05.188116364 +0330
++++ b/addr.go	2026-12-23 00:37:05.107534401 +0330
 @@ -165,6 +165,9 @@
  // raw *net.UDPConn to the transport-neutral AddrPortReaderWriter interface.
  type udpAddrPortReaderWriter struct {
@@ -32,8 +32,8 @@ diff -ruN a/addr.go b/addr.go
  
  	addrPortConn, _ := conn.(AddrPortReaderWriter)
 diff -ruN a/agent.go b/agent.go
---- a/agent.go	2026-12-21 01:37:14.455321948 +0330
-+++ b/agent.go	2026-12-21 01:37:14.338689419 +0330
+--- a/agent.go	2026-12-23 00:37:05.254229146 +0330
++++ b/agent.go	2026-12-23 00:37:05.108233167 +0330
 @@ -131,6 +131,23 @@
  
  	selectedPair atomic.Value // *CandidatePair
@@ -228,7 +228,7 @@ diff -ruN a/agent.go b/agent.go
  		a.setSelector()
 diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 --- a/backup_keepalive.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive.go	2026-12-21 01:37:14.338048109 +0330
++++ b/backup_keepalive.go	2026-12-23 00:37:05.107605414 +0330
 @@ -0,0 +1,264 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -496,7 +496,7 @@ diff -ruN a/backup_keepalive.go b/backup_keepalive.go
 +}
 diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 --- a/backup_keepalive_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/backup_keepalive_test.go	2026-12-21 01:37:14.338061955 +0330
++++ b/backup_keepalive_test.go	2026-12-23 00:37:05.107620532 +0330
 @@ -0,0 +1,425 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -925,7 +925,7 @@ diff -ruN a/backup_keepalive_test.go b/backup_keepalive_test.go
 +}
 diff -ruN a/controlling_failover.go b/controlling_failover.go
 --- a/controlling_failover.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover.go	2026-12-21 01:37:14.337924738 +0330
++++ b/controlling_failover.go	2026-12-23 00:37:05.107495528 +0330
 @@ -0,0 +1,390 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -1319,7 +1319,7 @@ diff -ruN a/controlling_failover.go b/controlling_failover.go
 +}
 diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 --- a/controlling_failover_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_failover_test.go	2026-12-21 01:37:14.338925731 +0330
++++ b/controlling_failover_test.go	2026-12-23 00:37:05.108459770 +0330
 @@ -0,0 +1,990 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2313,7 +2313,7 @@ diff -ruN a/controlling_failover_test.go b/controlling_failover_test.go
 +}
 diff -ruN a/controlling_nomination.go b/controlling_nomination.go
 --- a/controlling_nomination.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_nomination.go	2026-12-21 01:37:14.338205784 +0330
++++ b/controlling_nomination.go	2026-12-23 00:37:05.107770923 +0330
 @@ -0,0 +1,69 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2386,7 +2386,7 @@ diff -ruN a/controlling_nomination.go b/controlling_nomination.go
 +}
 diff -ruN a/controlling_nomination_test.go b/controlling_nomination_test.go
 --- a/controlling_nomination_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/controlling_nomination_test.go	2026-12-21 01:37:14.338217075 +0330
++++ b/controlling_nomination_test.go	2026-12-23 00:37:05.107782374 +0330
 @@ -0,0 +1,126 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2516,7 +2516,7 @@ diff -ruN a/controlling_nomination_test.go b/controlling_nomination_test.go
 +}
 diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 --- a/duplicate_local_address_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/duplicate_local_address_test.go	2026-12-21 01:37:14.338227445 +0330
++++ b/duplicate_local_address_test.go	2026-12-23 00:37:05.107792363 +0330
 @@ -0,0 +1,143 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2662,8 +2662,8 @@ diff -ruN a/duplicate_local_address_test.go b/duplicate_local_address_test.go
 +	}
 +}
 diff -ruN a/ecn_unix.go b/ecn_unix.go
---- a/ecn_unix.go	2026-12-21 01:37:14.432112086 +0330
-+++ b/ecn_unix.go	2026-12-21 01:37:14.338249195 +0330
+--- a/ecn_unix.go	2026-12-23 00:37:05.222400517 +0330
++++ b/ecn_unix.go	2026-12-23 00:37:05.107809635 +0330
 @@ -40,9 +40,12 @@
  	}
  
@@ -2680,7 +2680,7 @@ diff -ruN a/ecn_unix.go b/ecn_unix.go
  				attrs.Set(ecnAttributeKey, ecn)
 diff -ruN a/legacy_pair.go b/legacy_pair.go
 --- a/legacy_pair.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair.go	2026-12-21 01:37:14.338497310 +0330
++++ b/legacy_pair.go	2026-12-23 00:37:05.108052399 +0330
 @@ -0,0 +1,225 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -2909,7 +2909,7 @@ diff -ruN a/legacy_pair.go b/legacy_pair.go
 +}
 diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 --- a/legacy_pair_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/legacy_pair_test.go	2026-12-21 01:37:14.338514712 +0330
++++ b/legacy_pair_test.go	2026-12-23 00:37:05.108066064 +0330
 @@ -0,0 +1,487 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3399,8 +3399,8 @@ diff -ruN a/legacy_pair_test.go b/legacy_pair_test.go
 +	}
 +}
 diff -ruN a/net.go b/net.go
---- a/net.go	2026-12-21 01:37:14.428956242 +0330
-+++ b/net.go	2026-12-21 01:37:14.338539388 +0330
+--- a/net.go	2026-12-23 00:37:05.218344940 +0330
++++ b/net.go	2026-12-23 00:37:05.108089077 +0330
 @@ -76,6 +76,14 @@
  		}
  	}
@@ -3429,7 +3429,7 @@ diff -ruN a/net.go b/net.go
  
 diff -ruN a/nomination_follow.go b/nomination_follow.go
 --- a/nomination_follow.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow.go	2026-12-21 01:37:14.338559927 +0330
++++ b/nomination_follow.go	2026-12-23 00:37:05.108109716 +0330
 @@ -0,0 +1,175 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -3608,7 +3608,7 @@ diff -ruN a/nomination_follow.go b/nomination_follow.go
 +}
 diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 --- a/nomination_follow_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_test.go	2026-12-21 01:37:14.338573512 +0330
++++ b/nomination_follow_test.go	2026-12-23 00:37:05.108125035 +0330
 @@ -0,0 +1,415 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4027,7 +4027,7 @@ diff -ruN a/nomination_follow_test.go b/nomination_follow_test.go
 +}
 diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 --- a/nomination_follow_wire_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/nomination_follow_wire_test.go	2026-12-21 01:37:14.338591265 +0330
++++ b/nomination_follow_wire_test.go	2026-12-23 00:37:05.108139081 +0330
 @@ -0,0 +1,515 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -4544,393 +4544,10 @@ diff -ruN a/nomination_follow_wire_test.go b/nomination_follow_wire_test.go
 +		func() bool { return browser.selectedPath() == browser.relay })
 +	t.Logf("switched %v after the cut, with no second nomination", took)
 +}
-diff -ruN a/raw_udp_batch_linux.go b/raw_udp_batch_linux.go
---- a/raw_udp_batch_linux.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_batch_linux.go	2026-12-21 01:37:14.337939015 +0330
-@@ -0,0 +1,178 @@
-+// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
-+// SPDX-License-Identifier: MIT
-+
-+//go:build linux && (amd64 || arm64)
-+
-+package ice
-+
-+// Batched receive (prototype, off unless MEDIA_RECV_BATCH is set): one
-+// recvmmsg takes every datagram already queued on the socket, up to the batch
-+// size, and the candidate's read loop is then served from that queue without
-+// a system call per datagram.
-+//
-+// A candidate's read loop wakes when its socket becomes readable, reads one
-+// datagram, hands it on and reads again, until a read finds the socket empty
-+// and the loop parks in the poller. The datagrams of a video frame arrive
-+// microseconds apart, so a wake usually finds several queued: one recvmsg per
-+// datagram plus the one that finds the socket empty. With a batch it is one
-+// recvmmsg for all of them plus that last one. Nothing waits for a batch to
-+// fill: recvmmsg returns what is queued at once (the socket is non-blocking),
-+// so no datagram is delivered later than it would have been.
-+//
-+// Each datagram is copied once more, from the batch's buffer to the caller's,
-+// which is far cheaper than a system call. A datagram longer than the caller's
-+// buffer is cut and reported with MSG_TRUNC, as recvmsg does; the batch's
-+// buffers are as long as the caller's first buffer, the receive MTU.
-+
-+import (
-+	"net/netip"
-+	"os"
-+	"strconv"
-+	"syscall"
-+	"unsafe"
-+
-+	"golang.org/x/sys/unix"
-+)
-+
-+// rawUDPBatchEnv sets the batch size: a number from 2 to maxRawUDPBatch turns
-+// batching on. Unset, or any other value, keeps one recvmsg per datagram.
-+const rawUDPBatchEnv = "MEDIA_RECV_BATCH"
-+
-+const maxRawUDPBatch = 64
-+
-+var rawUDPBatchSize = func() int { //nolint:gochecknoglobals
-+	n, err := strconv.Atoi(os.Getenv(rawUDPBatchEnv))
-+	if err != nil || n < 2 {
-+		return 1
-+	}
-+
-+	return min(n, maxRawUDPBatch)
-+}()
-+
-+// mmsghdr is struct mmsghdr on amd64 and arm64.
-+type mmsghdr struct {
-+	hdr syscall.Msghdr
-+	len uint32
-+	_   [4]byte
-+}
-+
-+// rawUDPBatch is the recvmmsg state of one reader, kept for the life of the
-+// reader (a candidate has a single read loop).
-+type rawUDPBatch struct {
-+	size     int
-+	payloads [][]byte
-+	controls [][]byte
-+	names    []syscall.RawSockaddrAny
-+	vectors  []syscall.Iovec
-+	headers  []mmsghdr
-+
-+	queued int // datagrams the last recvmmsg returned
-+	dirty  int // headers the kernel has written since they were reset
-+	next   int // the next of them to hand out
-+	errno  syscall.Errno
-+	call   func(fd uintptr) bool
-+}
-+
-+func newRawUDPBatch(size, payloadLen, controlLen int) *rawUDPBatch {
-+	batch := &rawUDPBatch{
-+		size:     size,
-+		payloads: make([][]byte, size),
-+		controls: make([][]byte, size),
-+		names:    make([]syscall.RawSockaddrAny, size),
-+		vectors:  make([]syscall.Iovec, size),
-+		headers:  make([]mmsghdr, size),
-+	}
-+	payloads := make([]byte, size*payloadLen)
-+	controls := make([]byte, size*controlLen)
-+	for i := range size {
-+		batch.payloads[i] = payloads[i*payloadLen : (i+1)*payloadLen : (i+1)*payloadLen]
-+		batch.controls[i] = controls[i*controlLen : (i+1)*controlLen : (i+1)*controlLen]
-+	}
-+	for i := range size {
-+		batch.vectors[i].Base = unsafe.SliceData(batch.payloads[i])
-+		batch.vectors[i].SetLen(len(batch.payloads[i]))
-+		batch.headers[i].hdr = syscall.Msghdr{
-+			Name: (*byte)(unsafe.Pointer(&batch.names[i])), Iov: &batch.vectors[i], Iovlen: 1,
-+		}
-+		if controlLen > 0 {
-+			batch.headers[i].hdr.Control = unsafe.SliceData(batch.controls[i])
-+		}
-+	}
-+	batch.dirty = size
-+	batch.call = batch.run
-+
-+	return batch
-+}
-+
-+func (b *rawUDPBatch) run(fd uintptr) bool {
-+	// The kernel writes the name and control lengths and the flags of each
-+	// header it fills; only those are put back, and only for the headers the
-+	// last call filled (all of them before the first call).
-+	for i := range b.dirty {
-+		b.headers[i].hdr.Namelen = syscall.SizeofSockaddrAny
-+		b.headers[i].hdr.SetControllen(len(b.controls[i]))
-+		b.headers[i].hdr.Flags = 0
-+	}
-+	b.dirty = 0
-+	for {
-+		n, _, errno := syscall.RawSyscall6(unix.SYS_RECVMMSG, fd,
-+			uintptr(unsafe.Pointer(unsafe.SliceData(b.headers))), uintptr(b.size), 0, 0, 0)
-+		switch errno {
-+		case 0:
-+			b.queued, b.next, b.errno = int(n), 0, 0 //nolint:gosec // at most the batch size
-+			b.dirty = b.queued
-+
-+			return true
-+		case syscall.EINTR:
-+			continue
-+		case syscall.EAGAIN:
-+			b.dirty = 1 // nothing was received; reset the first header anyway
-+
-+			return false
-+		default:
-+			b.queued, b.next, b.errno = 0, 0, errno
-+			b.dirty = 1
-+
-+			return true
-+		}
-+	}
-+}
-+
-+// take hands out the next queued datagram in payload and control, with the
-+// results of recvmsg for it.
-+func (b *rawUDPBatch) take(payload, control []byte) (int, int, int, netip.AddrPort) {
-+	i := b.next
-+	b.next++
-+	header := &b.headers[i]
-+	length := int(header.len)
-+	flags := int(header.hdr.Flags)
-+	n := copy(payload, b.payloads[i][:length])
-+	if n < length {
-+		flags |= syscall.MSG_TRUNC
-+	}
-+	controlLen := int(header.hdr.Controllen) //nolint:gosec // at most the control buffer's length
-+	oobn := copy(control, b.controls[i][:controlLen])
-+	if oobn < controlLen {
-+		flags |= syscall.MSG_CTRUNC
-+	}
-+
-+	return n, oobn, flags, sockaddrToAddrPort(&b.names[i])
-+}
-+
-+// readBatched is read with batching: a queued datagram is handed out at once,
-+// and an empty queue is refilled by one recvmmsg.
-+func (r *rawUDPReceive) readBatched(payload, control []byte) (int, int, int, netip.AddrPort, error) {
-+	batch := r.batch
-+	if batch.next >= batch.queued {
-+		if err := r.raw.Read(batch.call); err != nil {
-+			// The socket is closed or its read deadline passed.
-+			return 0, 0, 0, netip.AddrPort{}, err
-+		}
-+		if batch.errno != 0 {
-+			return 0, 0, 0, netip.AddrPort{}, r.recvError("recvmmsg", batch.errno)
-+		}
-+	}
-+	n, oobn, flags, from := batch.take(payload, control)
-+
-+	return n, oobn, flags, from, nil
-+}
-diff -ruN a/raw_udp_batch_linux_test.go b/raw_udp_batch_linux_test.go
---- a/raw_udp_batch_linux_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_batch_linux_test.go	2026-12-21 01:37:14.338942502 +0330
-@@ -0,0 +1,197 @@
-+// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
-+// SPDX-License-Identifier: MIT
-+
-+//go:build linux && (amd64 || arm64)
-+
-+package ice
-+
-+import (
-+	"bytes"
-+	"errors"
-+	"fmt"
-+	"net"
-+	"net/netip"
-+	"os"
-+	"syscall"
-+	"testing"
-+	"time"
-+
-+	"github.com/pion/transport/v5/packetio"
-+)
-+
-+// withRawUDPBatch turns batched receive on with the given size for one test.
-+func withRawUDPBatch(t *testing.T, size int) {
-+	t.Helper()
-+	saved := rawUDPBatchSize
-+	rawUDPBatchSize = size
-+	t.Cleanup(func() { rawUDPBatchSize = saved })
-+}
-+
-+// A burst longer than the batch, from two senders, comes out of the batched
-+// reader in order, each datagram whole and with its own source address, and
-+// the reader then waits for more as before (here until its deadline).
-+func TestRawUDPBatchedReceiveKeepsEveryDatagram(t *testing.T) {
-+	withRawUDPBatch(t, 4)
-+	for _, test := range []struct{ name, network, address, host string }{
-+		{"ipv4", "udp4", "127.0.0.1:0", "127.0.0.1"},
-+		{"ipv6", "udp6", "[::1]:0", "::1"},
-+	} {
-+		t.Run(test.name, func(t *testing.T) {
-+			reader := listenRawUDPTest(t, test.network, test.address)
-+			senders := []*net.UDPConn{
-+				listenRawUDPTest(t, test.network, test.address),
-+				listenRawUDPTest(t, test.network, test.address),
-+			}
-+			destination := netip.AddrPortFrom(netip.MustParseAddr(test.host), rawUDPTestPort(reader))
-+			const count = 11
-+			for i := range count {
-+				payload := bytes.Repeat([]byte{byte(i)}, 100+i*37)
-+				if _, err := senders[i%2].WriteToUDPAddrPort(payload, destination); err != nil {
-+					t.Fatal(err)
-+				}
-+			}
-+			read := newUDPMessageReader(reader)
-+			buf := make([]byte, receiveMTU)
-+			oob := make([]byte, 128)
-+			for i := range count {
-+				n, _, flags, source, err := read(buf, oob)
-+				if err != nil {
-+					t.Fatalf("datagram %d: %v", i, err)
-+				}
-+				want := bytes.Repeat([]byte{byte(i)}, 100+i*37)
-+				if !bytes.Equal(buf[:n], want) {
-+					t.Fatalf("datagram %d: got %d bytes of %d, want %d of %d", i, n, buf[0], len(want), i)
-+				}
-+				if flags&(syscall.MSG_TRUNC|syscall.MSG_CTRUNC) != 0 {
-+					t.Fatalf("datagram %d: flags %#x", i, flags)
-+				}
-+				if source.Port() != rawUDPTestPort(senders[i%2]) {
-+					t.Fatalf("datagram %d: source %s, want port %d", i, source, rawUDPTestPort(senders[i%2]))
-+				}
-+			}
-+			if err := reader.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
-+				t.Fatal(err)
-+			}
-+			if _, _, _, _, err := read(buf, oob); !errors.Is(err, os.ErrDeadlineExceeded) {
-+				t.Fatalf("read on an empty socket returned %v, want the deadline", err)
-+			}
-+		})
-+	}
-+}
-+
-+// The ECN mark of each datagram of a batch reaches the caller.
-+func TestRawUDPBatchedReceiveKeepsECN(t *testing.T) {
-+	withRawUDPBatch(t, 8)
-+	reader := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
-+	sender := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
-+	readPacket, err := newECNPacketReader(reader)
-+	if err != nil || readPacket == nil {
-+		t.Fatalf("no ECN reader: %v", err)
-+	}
-+	raw, err := sender.SyscallConn()
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), rawUDPTestPort(reader))
-+	marks := []int{1, 2, 3, 0, 2}
-+	for _, mark := range marks {
-+		if err := raw.Control(func(fd uintptr) {
-+			err = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TOS, mark) //nolint:gosec
-+		}); err != nil {
-+			t.Fatal(err)
-+		}
-+		if _, err := sender.WriteToUDPAddrPort([]byte(fmt.Sprint(mark)), destination); err != nil {
-+			t.Fatal(err)
-+		}
-+	}
-+	buf := make([]byte, receiveMTU)
-+	for i, mark := range marks {
-+		var attrs packetio.Attributes
-+		_, _, got, err := readPacket(buf, attrs)
-+		if err != nil {
-+			t.Fatalf("datagram %d: %v", i, err)
-+		}
-+		ecn, ok := got.Get(ecnAttributeKey).(ECN)
-+		if !ok || int(ecn) != mark {
-+			t.Fatalf("datagram %d: ECN %v (%v), want %d", i, ecn, ok, mark)
-+		}
-+	}
-+}
-+
-+// A datagram longer than the caller's buffer is cut and flagged MSG_TRUNC,
-+// as recvmsg does.
-+func TestRawUDPBatchedReceiveTruncates(t *testing.T) {
-+	withRawUDPBatch(t, 4)
-+	reader := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
-+	sender := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
-+	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), rawUDPTestPort(reader))
-+	if _, err := sender.WriteToUDPAddrPort(bytes.Repeat([]byte{7}, 64), destination); err != nil {
-+		t.Fatal(err)
-+	}
-+	read := newUDPMessageReader(reader)
-+	buf := make([]byte, 16)
-+	n, _, flags, _, err := read(buf, nil)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	if n != 16 || flags&syscall.MSG_TRUNC == 0 {
-+		t.Fatalf("read %d bytes with flags %#x, want 16 with MSG_TRUNC", n, flags)
-+	}
-+}
-+
-+// A closed socket gives net.ErrClosed once its queue is empty.
-+func TestRawUDPBatchedReceiveClosedSocket(t *testing.T) {
-+	withRawUDPBatch(t, 4)
-+	reader := listenRawUDPTest(t, "udp4", "127.0.0.1:0")
-+	read := newUDPMessageReader(reader)
-+	_ = reader.Close()
-+	if _, _, _, _, err := read(make([]byte, 1500), nil); !errors.Is(err, net.ErrClosed) {
-+		t.Fatalf("read on a closed socket returned %v, want net.ErrClosed", err)
-+	}
-+}
-+
-+// BenchmarkRawUDPReceiveBurst reads bursts of datagrams of a video frame's
-+// size, queued before the reader wakes, one recvmsg each or batched.
-+func BenchmarkRawUDPReceiveBurst(b *testing.B) {
-+	for _, burst := range []int{1, 4, 12} {
-+		for _, size := range []int{1, 16} {
-+			b.Run(fmt.Sprintf("burst=%d/batch=%d", burst, size), func(b *testing.B) {
-+				saved := rawUDPBatchSize
-+				rawUDPBatchSize = size
-+				defer func() { rawUDPBatchSize = saved }()
-+				reader, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-+				if err != nil {
-+					b.Fatal(err)
-+				}
-+				defer reader.Close()
-+				_ = reader.SetReadBuffer(4 << 20)
-+				sender, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-+				if err != nil {
-+					b.Fatal(err)
-+				}
-+				defer sender.Close()
-+				destination := reader.LocalAddr().(*net.UDPAddr).AddrPort() //nolint:forcetypeassert
-+				read := newUDPMessageReader(reader)
-+				payload := make([]byte, 1200)
-+				buf := make([]byte, receiveMTU)
-+				oob := make([]byte, 128)
-+				b.SetBytes(int64(burst * len(payload)))
-+				b.ResetTimer()
-+				for range b.N {
-+					b.StopTimer()
-+					for range burst {
-+						if _, err := sender.WriteToUDPAddrPort(payload, destination); err != nil {
-+							b.Fatal(err)
-+						}
-+					}
-+					b.StartTimer()
-+					for range burst {
-+						if _, _, _, _, err := read(buf, oob); err != nil {
-+							b.Fatal(err)
-+						}
-+					}
-+				}
-+			})
-+		}
-+	}
-+}
 diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 --- a/raw_udp_linux.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_linux.go	2026-12-21 01:37:14.338193131 +0330
-@@ -0,0 +1,384 @@
++++ b/raw_udp_linux.go	2026-12-23 00:37:05.107757398 +0330
+@@ -0,0 +1,370 @@
 +// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
 +// SPDX-License-Identifier: MIT
 +
@@ -5154,7 +4771,6 @@ diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 +	n       int
 +	errno   syscall.Errno
 +	call    func(fd uintptr) bool
-+	batch   *rawUDPBatch // with MEDIA_RECV_BATCH (raw_udp_batch_linux.go), made on the first read
 +}
 +
 +func (r *rawUDPReceive) run(fd uintptr) bool {
@@ -5209,13 +4825,6 @@ diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 +	if len(payload) == 0 {
 +		return r.conn.ReadMsgUDPAddrPort(payload, control)
 +	}
-+	if rawUDPBatchSize > 1 {
-+		if r.batch == nil {
-+			r.batch = newRawUDPBatch(rawUDPBatchSize, len(payload), len(control))
-+		}
-+
-+		return r.readBatched(payload, control)
-+	}
 +	r.payload, r.control = payload, control
 +	err := r.raw.Read(r.call)
 +	r.payload, r.control = nil, nil
@@ -5224,29 +4833,23 @@ diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 +		return 0, 0, 0, netip.AddrPort{}, err
 +	}
 +	if r.errno != 0 {
-+		return 0, 0, 0, netip.AddrPort{}, r.recvError("recvmsg", r.errno)
++		return 0, 0, 0, netip.AddrPort{}, &net.OpError{
++			Op: "read", Net: r.network, Source: r.conn.LocalAddr(), Err: os.NewSyscallError("recvmsg", r.errno),
++		}
 +	}
 +
-+	return r.n, int(r.message.Controllen), int(r.message.Flags), sockaddrToAddrPort(&r.name), nil //nolint:gosec // Both fit in int.
++	return r.n, int(r.message.Controllen), int(r.message.Flags), r.source(), nil //nolint:gosec // Both fit in int.
 +}
 +
-+// recvError is the error net.UDPConn.ReadMsgUDPAddrPort gives for errno.
-+func (r *rawUDPReceive) recvError(call string, errno syscall.Errno) error {
-+	return &net.OpError{
-+		Op: "read", Net: r.network, Source: r.conn.LocalAddr(), Err: os.NewSyscallError(call, errno),
-+	}
-+}
-+
-+// sockaddrToAddrPort is the sender's address in raw as
-+// net.UDPConn.ReadMsgUDPAddrPort gives it.
-+func sockaddrToAddrPort(raw *syscall.RawSockaddrAny) netip.AddrPort {
-+	switch raw.Addr.Family {
++// source is the sender's address as net.UDPConn.ReadMsgUDPAddrPort gives it.
++func (r *rawUDPReceive) source() netip.AddrPort {
++	switch r.name.Addr.Family {
 +	case syscall.AF_INET:
-+		name := (*syscall.RawSockaddrInet4)(unsafe.Pointer(raw))
++		name := (*syscall.RawSockaddrInet4)(unsafe.Pointer(&r.name))
 +
 +		return netip.AddrPortFrom(netip.AddrFrom4(name.Addr), name.Port<<8|name.Port>>8)
 +	case syscall.AF_INET6:
-+		name := (*syscall.RawSockaddrInet6)(unsafe.Pointer(raw))
++		name := (*syscall.RawSockaddrInet6)(unsafe.Pointer(&r.name))
 +		ip := netip.AddrFrom16(name.Addr)
 +		if name.Scope_id != 0 {
 +			ip = ip.WithZone(zoneName(name.Scope_id))
@@ -5317,7 +4920,7 @@ diff -ruN a/raw_udp_linux.go b/raw_udp_linux.go
 +}
 diff -ruN a/raw_udp_linux_test.go b/raw_udp_linux_test.go
 --- a/raw_udp_linux_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_linux_test.go	2026-12-21 01:37:14.338636390 +0330
++++ b/raw_udp_linux_test.go	2026-12-23 00:37:05.108185978 +0330
 @@ -0,0 +1,384 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -5705,7 +5308,7 @@ diff -ruN a/raw_udp_linux_test.go b/raw_udp_linux_test.go
 +}
 diff -ruN a/raw_udp_other.go b/raw_udp_other.go
 --- a/raw_udp_other.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/raw_udp_other.go	2026-12-21 01:37:14.338648793 +0330
++++ b/raw_udp_other.go	2026-12-23 00:37:05.108195817 +0330
 @@ -0,0 +1,22 @@
 +// SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
 +// SPDX-License-Identifier: MIT
@@ -5731,7 +5334,7 @@ diff -ruN a/raw_udp_other.go b/raw_udp_other.go
 +}
 diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 --- a/remote_candidate_budget.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget.go	2026-12-21 01:37:14.337901475 +0330
++++ b/remote_candidate_budget.go	2026-12-23 00:37:05.107458028 +0330
 @@ -0,0 +1,179 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -5914,7 +5517,7 @@ diff -ruN a/remote_candidate_budget.go b/remote_candidate_budget.go
 +}
 diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 --- a/remote_candidate_budget_test.go	1970-01-01 03:30:00.000000000 +0330
-+++ b/remote_candidate_budget_test.go	2026-12-21 01:37:14.338663611 +0330
++++ b/remote_candidate_budget_test.go	2026-12-23 00:37:05.108206697 +0330
 @@ -0,0 +1,377 @@
 +// SlowMeet patch — not part of upstream pion/ice. See ../README.md.
 +
@@ -6294,8 +5897,8 @@ diff -ruN a/remote_candidate_budget_test.go b/remote_candidate_budget_test.go
 +	}
 +}
 diff -ruN a/selection.go b/selection.go
---- a/selection.go	2026-12-21 01:37:14.388990183 +0330
-+++ b/selection.go	2026-12-21 01:37:14.338736146 +0330
+--- a/selection.go	2026-12-23 00:37:05.164227447 +0330
++++ b/selection.go	2026-12-23 00:37:05.108278070 +0330
 @@ -29,12 +29,14 @@
  	startTime     time.Time
  	agent         *Agent
@@ -6430,8 +6033,8 @@ diff -ruN a/selection.go b/selection.go
  		} else if selectedPair != pair {
  			s.log.Tracef("Ignore nominate new pair %s, already nominated pair %s", pair, selectedPair)
 diff -ruN a/transport.go b/transport.go
---- a/transport.go	2026-12-21 01:37:14.495986484 +0330
-+++ b/transport.go	2026-12-21 01:37:14.338830964 +0330
+--- a/transport.go	2026-12-23 00:37:05.311115330 +0330
++++ b/transport.go	2026-12-23 00:37:05.108373268 +0330
 @@ -156,6 +156,11 @@
  
  	pair := c.agent.getSelectedPair()
