@@ -691,6 +691,7 @@ func (a *Agent) startConnectivityChecks(isControlling bool, remoteUfrag, remoteP
 func (a *Agent) connectivityChecks() { //nolint:cyclop
 	lastConnectionState := ConnectionState(0)
 	checkingDuration := time.Time{}
+	checkingGeneration := uint64(0) // SlowMeet patch
 	checkingTimeout := a.initialCheckingTimeout()
 
 	contact := func() {
@@ -706,7 +707,11 @@ func (a *Agent) connectivityChecks() { //nolint:cyclop
 				return
 			case ConnectionStateChecking:
 				// We have just entered checking for the first time so update our checking timer
-				if lastConnectionState != a.connectionState {
+				// SlowMeet patch: a Restart while still checking changes no
+				// state, but its session gets a whole deadline too. Upstream
+				// it had only what the earlier session left of its own.
+				if lastConnectionState != a.connectionState || checkingGeneration != a.remoteCandidateGeneration {
+					checkingGeneration = a.remoteCandidateGeneration
 					checkingDuration = time.Now()
 				}
 
@@ -810,6 +815,12 @@ func (a *Agent) setSelectedPair(pair *CandidatePair) {
 		a.log.Tracef("Unset selected candidate pair")
 
 		return
+	}
+
+	// SlowMeet patch: the drain of the legacy pair is bounded from the
+	// moment the restarted session has a path, however long that took.
+	if a.getSelectedPair() == nil {
+		a.legacyPairDeadline = time.Now().Add(legacyPairMaxLifetime)
 	}
 
 	pair.nominated = true
@@ -2055,8 +2066,13 @@ func (a *Agent) handleInboundRequest(
 	remoteTieBreaker := &AttrControl{}
 	if err := remoteTieBreaker.GetFrom(msg); err == nil && remoteTieBreaker.Role == a.role() {
 		a.handleRoleConflict(msg, local, remoteCandidate, remoteTieBreaker)
-
-		return nil, false
+		// SlowMeet patch: a check that made this agent switch roles is
+		// processed in the new role (RFC 8445 section 7.3.1.1). Upstream
+		// dropped it, so the remote had to send another. One that was
+		// refused with a 487 still ends here.
+		if remoteTieBreaker.Role == a.role() {
+			return nil, false
+		}
 	}
 
 	a.getSelector().HandleBindingRequest(msg, local, remoteCandidate)

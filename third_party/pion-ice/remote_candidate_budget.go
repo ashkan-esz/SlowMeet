@@ -138,8 +138,13 @@ func (a *Agent) remoteCandidateInUse(remote Candidate) bool {
 		return true
 	}
 	failover := &a.controllingFailover
-	if held(failover.pending) || held(failover.left) {
+	if held(failover.pending) {
 		return true
+	}
+	for _, left := range failover.left {
+		if held(left.pair) {
+			return true
+		}
 	}
 	for pair := range failover.probing {
 		if held(pair) {
@@ -159,9 +164,16 @@ func (a *Agent) remoteCandidateInUse(remote Candidate) bool {
 }
 
 // removeRemoteCandidate (agent loop) takes remote and its pairs out of the
-// candidate set and the checklist and closes it.
+// candidate set, the checklist and the local candidates' source caches, and
+// closes it. Left in a cache, it would be credited with the data of a remote
+// that comes back to its address, instead of the candidate held for it then.
 func (a *Agent) removeRemoteCandidate(remote Candidate) {
 	a.detachCandidate(a.remoteCandidates, remote)
+	for _, locals := range a.localCandidates {
+		for _, local := range locals {
+			local.replaceRemoteCandidateCacheValues(remote, nil)
+		}
+	}
 	kept := a.checklist[:0]
 	for _, pair := range a.checklist {
 		if pair.Remote == remote {

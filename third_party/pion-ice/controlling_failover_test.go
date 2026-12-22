@@ -398,6 +398,115 @@ func TestControllingFailoverFailsBack(t *testing.T) {
 	}
 }
 
+// newTwoStepFailover fails the direct path and then the first relay, so the
+// agent ends on a second relay.
+func newTwoStepFailover(t *testing.T, keepalive time.Duration) (*wireBrowser, *wirePath) {
+	t.Helper()
+	browser, _ := newWireSetupRole(t, keepalive, true)
+	browser.connectControlling(keepalive)
+	browser.direct.dropIn.Store(true)
+	browser.direct.dropOut.Store(true)
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go browser.runControlledBrowser(stop, 50*time.Millisecond, browser.relay)
+	wireWaitFor(t, 20*keepalive, "first relay selected", func() bool { return browser.selects(browser.relay) })
+	second := browser.addPath(true)
+	go browser.runBrowserOn(stop, 50*time.Millisecond, second)
+	wireWaitFor(t, 20*keepalive, "second relay checked", func() bool {
+		pair := browser.pair(second)
+
+		return pair != nil && !pair.LastResponseReceivedAt().IsZero()
+	})
+	browser.relay.dropIn.Store(true)
+	browser.relay.dropOut.Store(true)
+	wireWaitFor(t, 40*keepalive, "second relay selected", func() bool { return browser.selects(second) })
+
+	return browser, second
+}
+
+// After two failovers in a row the agent returns to the direct pair, whether
+// or not the first relay comes back too.
+func TestControllingFailoverTwoStepsFailsBackToDirect(t *testing.T) {
+	for _, relayToo := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct only", true: "both"}[relayToo], func(t *testing.T) {
+			const keepalive = 100 * time.Millisecond
+			browser, _ := newTwoStepFailover(t, keepalive)
+			browser.direct.dropIn.Store(false)
+			browser.direct.dropOut.Store(false)
+			if relayToo {
+				browser.relay.dropIn.Store(false)
+				browser.relay.dropOut.Store(false)
+			}
+			wireWaitFor(t, 40*keepalive, "direct pair selected again",
+				func() bool { return browser.selects(browser.direct) })
+		})
+	}
+}
+
+// The pairs failovers left are kept best first, without the pair moved to,
+// those it outranks and those that failed, and each one's hold starts over.
+func TestControllingFailoverRemembersPairsLeft(t *testing.T) {
+	u := newCFUnit(t)
+	legacyTestOnLoop(t, u.agent, func() {
+		state := &u.agent.controllingFailover
+		state.left = []failbackPair{{pair: u.direct, checkAt: time.Now(), okSince: time.Now()}}
+		state.leave(u.relay, u.relay)
+		if len(state.left) != 1 || state.left[0] != (failbackPair{pair: u.direct}) {
+			t.Errorf("left = %+v, want only the direct pair with its hold started over", state.left)
+		}
+		state.leave(u.relay, u.direct)
+		if len(state.left) != 0 {
+			t.Errorf("left = %+v after moving to the best pair, want none", state.left)
+		}
+		state.leave(u.direct, u.relay)
+		u.direct.state = CandidatePairStateFailed
+		state.keepAbove(u.relay)
+		if len(state.left) != 0 {
+			t.Errorf("left = %+v, want no failed pair", state.left)
+		}
+	})
+}
+
+// A check that makes the agent switch roles is answered, in the new role; one
+// refused with a role conflict error is not.
+func TestControllingFailoverRoleSwitchAnswersCheck(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		tieBreaker uint64
+		want       stun.MessageClass
+	}{
+		{"switches", 0, stun.ClassSuccessResponse},
+		{"refuses", 200, stun.ClassErrorResponse},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			agent := legacyTestAgent(t)
+			pair, peer := legacyTestSelectPair(t, agent, nil)
+			var ufrag, pwd string
+			legacyTestOnLoop(t, agent, func() {
+				agent.remoteUfrag, agent.remotePwd = wireBrowserUfrag, wireBrowserPwd
+				agent.tieBreaker = 100
+				ufrag, pwd = agent.localUfrag, agent.localPwd
+			})
+			check, err := stun.Build(stun.BindingRequest, stun.TransactionID,
+				stun.NewUsername(ufrag+":"+wireBrowserUfrag), AttrControlled(test.tieBreaker),
+				PriorityAttr(1), stun.NewShortTermIntegrity(pwd), stun.Fingerprint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = peer.WriteTo(check.Raw, pair.Local.addr()); err != nil {
+				t.Fatal(err)
+			}
+			answer := &stun.Message{Raw: legacyTestReadFrom(t, peer)}
+			if err = answer.Decode(); err != nil {
+				t.Fatal(err)
+			}
+			if answer.TransactionID != check.TransactionID || answer.Type.Class != test.want {
+				t.Fatalf("answer %s, want class %s for the check", answer, test.want)
+			}
+		})
+	}
+}
+
 // A tick forced between two keepalive ticks (a new remote candidate) comes
 // while the failback check of the last tick is still in flight. It neither
 // counts that check as unanswered, which would restart the hold, nor sends
@@ -409,12 +518,11 @@ func TestControllingFailoverFailbackIgnoresForcedTick(t *testing.T) {
 		u.agent.setSelectedPair(u.relay)
 		cfAge(u.relay, 0, 0)
 		state := &u.agent.controllingFailover
-		state.left = u.direct
 		// The previous tick's check, a keepalive ago, was answered.
-		state.failbackCheckAt = time.Now().Add(-100 * time.Millisecond)
+		state.left = []failbackPair{{pair: u.direct, checkAt: time.Now().Add(-100 * time.Millisecond)}}
 		u.direct.lastResponseReceivedAt.Store(time.Now().Add(-50 * time.Millisecond))
 		u.sel.maybeFailback()
-		okSince = state.failbackOKSince
+		okSince = state.left[0].okSince
 	})
 	if okSince.IsZero() {
 		t.Fatal("precondition: the answered failback check did not start the hold")
@@ -427,7 +535,7 @@ func TestControllingFailoverFailbackIgnoresForcedTick(t *testing.T) {
 	legacyTestOnLoop(t, u.agent, func() {
 		cfAge(u.relay, 0, 0)
 		u.sel.maybeFailback() // forced tick, the check above still unanswered
-		after = u.agent.controllingFailover.failbackOKSince
+		after = u.agent.controllingFailover.left[0].okSince
 	})
 	if !after.Equal(okSince) {
 		t.Fatalf("hold start moved from %v to %v on a check still in flight", okSince, after)

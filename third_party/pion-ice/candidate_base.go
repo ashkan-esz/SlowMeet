@@ -388,7 +388,11 @@ func (c *candidateBase) replaceRemoteCandidateCacheValues(oldRemote, newRemote C
 	c.remoteCandidateCaches.Range(func(key, value any) bool {
 		candidate, ok := value.(Candidate)
 		if ok && candidate == oldRemote {
-			c.remoteCandidateCaches.Store(key, newRemote)
+			if newRemote == nil { // SlowMeet patch: see removeRemoteCandidate
+				c.remoteCandidateCaches.Delete(key)
+			} else {
+				c.remoteCandidateCaches.Store(key, newRemote)
+			}
 		}
 
 		return true

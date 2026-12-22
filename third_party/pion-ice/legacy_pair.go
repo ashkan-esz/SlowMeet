@@ -43,7 +43,8 @@ import (
 // keeps receiving on it until the remote has been quiet there for
 // legacyPairDrainTimeout: a browser whose old pair outranks the new one (a
 // direct host pair replaced by a relay) keeps sending on the old pair until
-// its own connectivity timeout, several seconds after the restart.
+// its own connectivity timeout, several seconds after the restart. The drain
+// ends at the latest legacyPairMaxLifetime after the selection.
 //
 // While the restarted session has selected no pair, the legacy pair is kept
 // for as long as the remote is heard on it (data or checks): it is the only

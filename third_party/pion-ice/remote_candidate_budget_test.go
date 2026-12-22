@@ -375,3 +375,25 @@ func TestRemoteCandidateBudgetEvictsStalePeerReflexive(t *testing.T) {
 		t.Fatal("a second candidate was let in with no silent candidate left to drop")
 	}
 }
+
+// Data from the address of a dropped peer-reflexive candidate that came back
+// is credited to the candidate now held for it, not to the dropped one.
+func TestRemoteCandidateBudgetDroppedCandidateLeavesSourceCache(t *testing.T) {
+	agent := legacyTestAgent(t)
+	pair, _ := legacyTestSelectPair(t, agent, nil)
+	local := &pair.Local.(*CandidateHost).candidateBase //nolint:forcetypeassert
+	dropped := budgetTestPrflx(t, 20001)
+	budgetTestAdd(t, agent, dropped)
+	source := dropped.addrPort()
+	local.addRemoteCandidateCache(dropped, source)
+	legacyTestOnLoop(t, agent, func() { agent.removeRemoteCandidate(dropped) })
+	if local.validateSTUNTrafficCache(source) {
+		t.Fatal("the dropped candidate is still in the local candidate's source cache")
+	}
+
+	back := budgetTestPrflx(t, 20001)
+	budgetTestAdd(t, agent, back)
+	if got, ok := agent.validateNonSTUNTraffic(local, source); !ok || got != back {
+		t.Fatalf("data from the address credited to %v, want the candidate now held", got)
+	}
+}

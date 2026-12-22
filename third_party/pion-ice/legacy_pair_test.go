@@ -485,3 +485,66 @@ func TestCheckingDeadlineWaitsForLegacyPair(t *testing.T) {
 		t.Fatalf("state = %s after the legacy pair was released, want failed", got)
 	}
 }
+
+// The restarted session selects a pair late, when little is left of the
+// deadline set at the restart. The remote still sends on the old pair, so it
+// stays until the drain's own deadline.
+func TestLegacyPairFullDrainAfterLateSelection(t *testing.T) {
+	agent := legacyTestAgent(t)
+	pair, peer := legacyTestSelectPair(t, agent, nil)
+	if err := agent.Restart("", ""); err != nil {
+		t.Fatal(err)
+	}
+	legacyTestOnLoop(t, agent, func() { agent.legacyPairDeadline = time.Now().Add(100 * time.Millisecond) })
+	legacyTestSelectPair(t, agent, nil)
+	for deadline := time.Now().Add(3 * legacyPairDrainTimeout); time.Now().Before(deadline); {
+		if _, err := peer.WriteTo([]byte{0x80, 0x60, 0, 1}, pair.Local.addr()); err != nil {
+			t.Fatal(err)
+		}
+		if agent.legacyPair.Load() != pair {
+			t.Fatal("the legacy pair was released while the remote still sent on it")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A Restart while the agent is still checking gets a whole checking deadline,
+// and the agent still fails at the end of it.
+func TestCheckingDeadlineStartsOverOnRestartWithoutLegacyPair(t *testing.T) {
+	disconnected, failed, interval := 200*time.Millisecond, 600*time.Millisecond, 20*time.Millisecond
+	agent, err := NewAgent(&AgentConfig{
+		NetworkTypes:        []NetworkType{NetworkTypeUDP4},
+		MulticastDNSMode:    MulticastDNSModeDisabled,
+		DisconnectedTimeout: &disconnected,
+		FailedTimeout:       &failed,
+		CheckInterval:       &interval,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agent.Close() })
+	failedAt := make(chan time.Time, 1)
+	if err = agent.OnConnectionStateChange(func(state ConnectionState) {
+		if state == ConnectionStateFailed {
+			failedAt <- time.Now()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = agent.startConnectivityChecks(false, "remoteufrag", "remotepasswordremotepassword"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	restarted := time.Now()
+	if err = agent.Restart("", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case at := <-failedAt:
+		if took := at.Sub(restarted); took < disconnected+failed {
+			t.Fatalf("failed %v after the restart, before its deadline of %v", took, disconnected+failed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("never failed after the restart")
+	}
+}

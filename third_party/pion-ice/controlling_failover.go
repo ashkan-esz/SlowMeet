@@ -4,6 +4,8 @@ package ice
 
 import (
 	"context"
+	"slices"
+	"sort"
 	"sync"
 	"time"
 )
@@ -59,7 +61,11 @@ import (
 // checks the pair it left once per keepalive and moves back once that pair
 // has answered every check for failbackHold (two consent windows), so a path
 // that came back (or whose keepalive answers were only lost for a moment) is
-// used again, without flapping on one that answers intermittently.
+// used again, without flapping on one that answers intermittently. After
+// several failovers in a row (direct, one relay, another relay) every pair left
+// that outranks the selected one is checked this way, at most maxFailbackPairs
+// of them, and the best that has held is used: with only the last one
+// remembered the agent never returned to the direct path.
 
 // controllingFailoverState is the failover and failback state (agent loop
 // only, except the timer).
@@ -72,13 +78,22 @@ type controllingFailoverState struct {
 	selectedCheckSent time.Time // last such check
 	selectedChecks    int       // such checks sent since selectedCheck
 
-	left            *CandidatePair // pair a failover moved away from
-	failbackCheckAt time.Time
-	failbackOKSince time.Time
+	left []failbackPair // pairs failovers moved away from, best first
 
 	timerMu sync.Mutex // guards timer
 	timer   *time.Timer
 }
+
+// failbackPair is a pair a failover moved away from.
+type failbackPair struct {
+	pair    *CandidatePair
+	checkAt time.Time // last failback check
+	okSince time.Time // since when it has answered every check, or zero
+}
+
+// maxFailbackPairs bounds the pairs checked for a failback, and so the checks
+// per keepalive.
+const maxFailbackPairs = 3
 
 func (s *controllingFailoverState) resetProbe() {
 	s.pending = nil
@@ -99,19 +114,46 @@ const failoverSelectedChecks = 3
 
 func (s *controllingFailoverState) resetFailback() {
 	s.left = nil
-	s.failbackCheckAt = time.Time{}
-	s.failbackOKSince = time.Time{}
+}
+
+// leave remembers selected, which a failover to pair moves away from, next to
+// the pairs earlier failovers left. All of them start their hold over.
+func (s *controllingFailoverState) leave(selected, pair *CandidatePair) {
+	left := make([]failbackPair, 0, len(s.left)+1)
+	for _, entry := range s.left {
+		if entry.pair != selected && entry.pair != pair {
+			left = append(left, failbackPair{pair: entry.pair})
+		}
+	}
+	left = append(left, failbackPair{pair: selected})
+	sort.SliceStable(left, func(i, j int) bool { return left[i].pair.priority() > left[j].pair.priority() })
+	s.left = left
+	s.keepAbove(pair)
+	if len(s.left) > maxFailbackPairs {
+		s.left = s.left[:maxFailbackPairs]
+	}
+}
+
+// keepAbove forgets the pairs that would be no gain over selected, and those
+// that have failed.
+func (s *controllingFailoverState) keepAbove(selected *CandidatePair) {
+	s.left = slices.DeleteFunc(s.left, func(entry failbackPair) bool {
+		return entry.pair == selected || entry.pair.priority() <= selected.priority() ||
+			entry.pair.state == CandidatePairStateFailed
+	})
 }
 
 // retarget moves the state held for oldPair to newPair, which replaced it
 // (agent.go, retargetPatchPairHolders): the probe keeps its start time, so a
-// pass-over carries on, and the failback keeps the pair it left.
+// pass-over carries on, and the failback keeps the pairs it left.
 func (s *controllingFailoverState) retarget(oldPair, newPair *CandidatePair) {
 	if s.pending == oldPair {
 		s.pending = newPair
 	}
-	if s.left == oldPair {
-		s.left = newPair
+	for i := range s.left {
+		if s.left[i].pair == oldPair {
+			s.left[i].pair = newPair
+		}
 	}
 	if since, ok := s.probing[oldPair]; ok {
 		delete(s.probing, oldPair)
@@ -332,59 +374,60 @@ func (s *controllingSelector) failoverTo(pair, selected *CandidatePair) {
 		selected, pair)
 	state := &s.agent.controllingFailover
 	state.resetProbe()
-	state.resetFailback()
-	if selected.priority() > pair.priority() {
-		state.left = selected
-	}
+	state.leave(selected, pair)
 	pair.nominated = true
 	s.agent.setSelectedPair(pair)
 }
 
 // maybeFailback (agent loop) runs on every controlling tick while a pair is
-// selected: it checks the pair the last failover left and moves back once
-// that pair has answered every check for failbackHold.
+// selected: it checks the pairs failovers left and moves to the best of them
+// that has answered every check for failbackHold.
 func (s *controllingSelector) maybeFailback() {
 	agent := s.agent
 	state := &agent.controllingFailover
-	left, selected := state.left, agent.getSelectedPair()
-	if left == nil {
+	selected := agent.getSelectedPair()
+	if len(state.left) == 0 {
 		return
 	}
-	if selected == nil || selected == left || left.priority() <= selected.priority() ||
-		left.state == CandidatePairStateFailed {
+	if selected == nil {
 		state.resetFailback()
 
 		return
 	}
+	state.keepAbove(selected)
 	now := time.Now()
 	if !agent.pairConsentFresh(selected, now) {
 		return // a failover from the current pair comes first
 	}
-	// The ticks come a keepalive interval apart, but a new remote candidate
-	// forces one in between (requestConnectivityCheck). The check sent on
-	// the last tick may then still be in flight: judging it unanswered would
-	// restart the hold, and a second check would break the one-per-keepalive
-	// pacing. Such a tick leaves the failback alone.
-	if !state.failbackCheckAt.IsZero() && now.Sub(state.failbackCheckAt) < agent.keepaliveInterval/2 {
-		return
-	}
-	if !state.failbackCheckAt.IsZero() {
-		if left.LastResponseReceivedAt().Before(state.failbackCheckAt) {
-			state.failbackOKSince = time.Time{}
-		} else if state.failbackOKSince.IsZero() {
-			state.failbackOKSince = state.failbackCheckAt
+	for i := range state.left {
+		left := &state.left[i]
+		// The ticks come a keepalive interval apart, but a new remote
+		// candidate forces one in between (requestConnectivityCheck). The
+		// check sent on the last tick may then still be in flight: judging it
+		// unanswered would restart the hold, and a second check would break
+		// the one-per-keepalive pacing. Such a tick leaves the pair alone.
+		if !left.checkAt.IsZero() && now.Sub(left.checkAt) < agent.keepaliveInterval/2 {
+			continue
 		}
-	}
-	if !state.failbackOKSince.IsZero() && now.Sub(state.failbackOKSince) >= agent.failbackHold() {
-		s.log.Infof("Pair %s answered checks for %s again; switching back from %s",
-			left, agent.failbackHold(), selected)
-		state.resetFailback()
-		left.nominated = true
-		agent.setSelectedPair(left)
-		s.nominatePair(left)
+		if !left.checkAt.IsZero() {
+			if left.pair.LastResponseReceivedAt().Before(left.checkAt) {
+				left.okSince = time.Time{}
+			} else if left.okSince.IsZero() {
+				left.okSince = left.checkAt
+			}
+		}
+		if !left.okSince.IsZero() && now.Sub(left.okSince) >= agent.failbackHold() {
+			pair := left.pair
+			s.log.Infof("Pair %s answered checks for %s again; switching back from %s",
+				pair, agent.failbackHold(), selected)
+			state.keepAbove(pair) // the better ones are still waited for
+			pair.nominated = true
+			agent.setSelectedPair(pair)
+			s.nominatePair(pair)
 
-		return
+			return
+		}
+		left.checkAt = now
+		s.PingCandidate(left.pair.Local, left.pair.Remote)
 	}
-	state.failbackCheckAt = now
-	s.PingCandidate(left.Local, left.Remote)
 }

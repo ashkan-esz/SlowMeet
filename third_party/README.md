@@ -45,6 +45,16 @@ call's path for as long as the browser uses it:
   10 s, not 10 s after the restart;
 - the agent does not fail from "checking" while it holds a legacy pair.
 
+The checking deadline (30 s) also starts over with each restart. Upstream it
+kept running when a restart came while the agent was still checking, so the
+last of the browser's recovery restarts (5 or 12 s apart) could be cut off
+after a few seconds.
+
+Once the restarted session selects a pair, the legacy pair drains: it is
+closed when the browser has sent nothing on it for 500 ms, and at the latest
+10 s after that selection. The 10 s used to count from the restart, so after
+a slow one a browser that still sent on its old pair lost its uplink.
+
 Measured with real Chromium on a rotating TURN/TCP call whose TURN server
 refused every new connection for 30 s: before, the participant's media
 stopped 7 s after the next rotation and came back only with a rejoin after
@@ -60,7 +70,7 @@ resume when the server does.
   `releaseLegacyPair`, plus a mux variant of the guard tests.
 - **Ports.** Without a mux each restart holds the legacy pair's UDP port until
   the legacy pair is released (from 500 ms after the new pair is selected, at
-  most 10 s after the restart; without a new pair, until the browser has been
+  most 10 s after that; without a new pair, until the browser has been
   silent on it for 10 s), so a participant on a rotating method can use two
   ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range for
   that.
@@ -107,7 +117,9 @@ first rotation) and a random 64-bit one on direct calls (a coin flip per
 participant; also seen when a participant joins a meeting already in
 progress). So after an SFU-offered restart the SFU is controlling on relay
 calls and in about half of the direct ones, for the rest of the call. The
-conflict is logged at Debug with both tiebreakers.
+conflict is logged at Debug with both tiebreakers. The check that makes the
+agent switch roles is answered in the new role (RFC 8445 §7.3.1.1); upstream
+dropped it, and the browser had to send another.
 
 A controlling agent upstream never leaves its selected pair: without
 renomination nothing moves it, and the controlled browser cannot. The patch
@@ -145,7 +157,10 @@ browser still uses (a check or data from it within that window):
   keepalive ticks (a new remote candidate arrived) leaves the failback alone
   when the last failback check went out less than half a keepalive before:
   that check may still be in flight, and counting it unanswered restarted
-  the 8 s hold;
+  the 8 s hold. After several failovers in a row (direct, one relay, another
+  relay) every pair left that outranks the selected one is checked this way,
+  at most three, and the best that has held is used. With only the last one
+  remembered, the agent never returned to the direct path;
 - a pair the initial checks gave up on is not lost for good. Before a pair is
   selected pion marks a pair Failed after 8 unanswered checks (about 1.6 s),
   for example the direct pairs of a restart that runs while the direct path
@@ -196,7 +211,9 @@ except that a new peer-reflexive candidate takes the slot of the held one
 the remote has been silent on longest, once that silence reaches 30 s
 (libwebrtc drops such a connection by then) and no pair on it is selected,
 nominated or held by the patch's failover, nomination or backup-keepalive
-state; its pairs leave the checklist with it. Without that, a client whose
+state; its pairs leave the checklist with it, and it leaves the local
+candidates' source caches, so data from that address is credited to the
+candidate held for it if the browser comes back to it. Without that, a client whose
 NAT rebound its port more than 16 times between ICE restarts (a long direct
 call on a mobile network) had its next address refused.
 See the comment at the top of `pion-ice/remote_candidate_budget.go`. The
@@ -393,7 +410,8 @@ the monitor thread is woken as before.
   selected pair went quiet, the selected pair's grace period, one lost check
   not moving the selection, the number of unanswered checks before it does, a
   recovered whole-link stall, also one that follows an answer on the relay
-  pair, failback after the hold time, passing over a
+  pair, failback after the hold time, also after two failovers in a row, the
+  answer to a check that switches the role, passing over a
   pair that does not answer, rate of checks, no flapping, media-only,
   single-check and peer-reflexive triggers, Restart during a check, failback
   to a peer-reflexive pair replaced by a signaled candidate, a pair that went
@@ -455,6 +473,7 @@ the monitor thread is woken as before.
    `NewAgent`, `updateConnectionState`, `handleRoleConflict`'s log line,
    `Restart`, `setSelectedPair`, `validateNonSTUNTraffic`,
    `addRemoteCandidate`, `shouldAcceptRemoteCandidate`,
+   `connectivityChecks`, `handleInboundRequest`,
    `replaceRemoteInPairs` and the new `retargetPatchPairHolders` after
    `retargetKnownPairHolders` in `agent.go`; the
    controlled selector's `shouldSwitchSelectedPair` and
@@ -464,6 +483,7 @@ the monitor thread is woken as before.
    `Conn.Write` in `transport.go`; `localInterfaces` in `net.go`;
    `udpAddrPortReaderWriter` and `asAddrPortReaderWriter` in `addr.go`; the
    read in `newECNPacketReader` in `ecn_unix.go`;
+   `replaceRemoteCandidateCacheValues` in `candidate_base.go`;
    `legacy_pair.go`, `nomination_follow.go`, `controlling_failover.go`,
    `remote_candidate_budget.go`, `backup_keepalive.go`,
    `controlling_nomination.go`, `raw_udp_linux.go`,
