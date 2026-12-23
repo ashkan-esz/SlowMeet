@@ -366,29 +366,29 @@ func newPeerWithAddresses(configuration pion.Configuration, portMin, portMax int
 	// handshake without it.
 	settingEngine.SetDTLSInsecureSkipHelloVerify(true)
 	// Without the cookie exchange the server answers the ClientHello with
-	// flight 4 (ServerHello to ServerHelloDone; dtls/v3@v3.1.10
-	// flight0handler.go:129) and then waits for the client's flight 5. If
-	// flight 4 is lost, only this server's retransmit timer sends it again:
-	// the browser does retransmit its ClientHello on its own RTT-scaled
-	// timer, but while waiting for flight 5 pion parses it with flight4Parse,
-	// which finds no flight 5 messages and returns 0 (flight4handler.go:
-	// 37-40), and wait() then just keeps reading on the timer it already
-	// set, without resending (handshaker.go:292,314-315). That timer starts
-	// at 1 s (conn.go:32,167-170) and doubles on every expiry
-	// (handshaker.go:339), so one lost flight 4 delays first media by a
-	// second and two by three. DTLS starts only after ICE has selected a
-	// pair, so the round trip is known to be short; on a path slower than
-	// 250 ms (a relayed TURN leg across continents) the cost is one
-	// redundant flight 4 before the doubling takes the interval past the
-	// round trip. pion/webrtc applies this as dtls.WithFlightInterval
+	// flight 4 (ServerHello to ServerHelloDone; dtls/v3@v3.1.16
+	// flight0handler.go:61-64) and then waits for the client's flight 5. If
+	// flight 4 is lost, two things send it again. One is a repeated
+	// ClientHello from the browser, which retransmits on its own RTT-scaled
+	// timer: the first repeat is answered at once, later ones only 1 s or
+	// more after the last resend (handshaker.go:347-352, 427-448). The other
+	// is this server's retransmit timer, which does not depend on another
+	// packet from the browser getting through. It starts at 1 s
+	// (conn.go:34, 177-180) and doubles on every expiry
+	// (handshaker.go:380-393, 421-425), so when the repeat is lost or late
+	// too, a lost flight 4 would delay first media by a second. DTLS starts
+	// only after ICE has selected a pair, so the round trip is known to be
+	// short; on a path slower than 250 ms (a relayed TURN leg across
+	// continents) the cost is one redundant flight 4 before the doubling
+	// takes the interval past the round trip. pion/webrtc applies this as dtls.WithFlightInterval
 	// (webrtc/v4@v4.2.30 dtlstransport.go:480-485).
 	settingEngine.SetDTLSRetransmissionInterval(dtlsRetransmissionInterval)
 	// Without a connect context maker pion/webrtc runs the handshake with
 	// context.Background() (webrtc/v4@v4.2.30 dtlstransport.go:631-634), and
 	// pion/dtls has no overall timeout of its own: SetDTLSConnectContextMaker's
-	// doc mentions a 30 s default that dtls/v3@v3.1.10 does not have. Its only
+	// doc mentions a 30 s default that dtls/v3@v3.1.16 does not have. Its only
 	// timer is the flight retransmit, which caps at 60 s and repeats forever
-	// (handshaker.go:330-347). So with ICE up and DTLS blocked (a middlebox
+	// (handshaker.go:380-398, 421-425). So with ICE up and DTLS blocked (a middlebox
 	// that passes STUN but drops DTLS) the transport never fails, watchDTLS
 	// never reports it, and the participant sits on "Connecting media..."
 	// until they reload. With a deadline the handshake returns an error, the

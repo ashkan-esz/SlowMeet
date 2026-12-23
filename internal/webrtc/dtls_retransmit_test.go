@@ -66,9 +66,9 @@ func (c *serverHelloDroppingConn) ReadFrom(buf []byte) (int, net.Addr, error) {
 	}
 }
 
-// A lost DTLS flight 4 is recovered only by the server's retransmit timer:
-// pion ignores the client's retransmitted ClientHello while it waits for
-// flight 5 (dtls/v3@v3.1.10 flight4handler.go:37-40, handshaker.go:314-315).
+// When a DTLS flight 4 is lost, the server's retransmit timer sends it again
+// without waiting for the client to repeat its ClientHello, which dtls also
+// answers (dtls/v3@v3.1.16 handshaker.go:345-353, 380-393).
 // With dtls' 1 s default the connection would wait a full second; the
 // server's shorter interval must bring it up well before that.
 func TestPeerRecoversALostDTLSServerFlightQuickly(t *testing.T) {
@@ -81,9 +81,9 @@ func TestPeerRecoversALostDTLSServerFlightQuickly(t *testing.T) {
 	var settings pion.SettingEngine
 	settings.SetNet(dropper)
 	settings.SetNetworkTypes([]pion.NetworkType{pion.NetworkTypeUDP4})
-	// A browser retransmits its ClientHello on a timer scaled to the ICE
-	// round trip; a short one here shows that this does not help.
-	settings.SetDTLSRetransmissionInterval(50 * time.Millisecond)
+	// The client does not repeat its ClientHello within the test, as if the
+	// repeat were lost too, so only the server's timer can recover.
+	settings.SetDTLSRetransmissionInterval(10 * time.Second)
 	pair := connectStateTestPairWithClient(t, nil, settings)
 
 	pair.awaitServerState(t, pion.PeerConnectionStateConnected,

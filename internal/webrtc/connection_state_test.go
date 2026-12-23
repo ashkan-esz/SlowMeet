@@ -125,7 +125,7 @@ func TestPeerReportsWhoClosedTheConnection(t *testing.T) {
 			pair := connectStateTestPair(t, nil)
 			pair.awaitServerState(t, pion.PeerConnectionStateConnected)
 			// The client sends close_notify only once its own handshake has
-			// completed (pion/dtls/v3@v3.1.10 conn.go:1441-1445), which can
+			// completed (pion/dtls/v3@v3.1.16 conn.go:1730-1732), which can
 			// be a moment after the server's.
 			deadline := time.Now().Add(10 * time.Second)
 			for pair.client.ConnectionState() != pion.PeerConnectionStateConnected {
