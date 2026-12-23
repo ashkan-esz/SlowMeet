@@ -1258,3 +1258,85 @@ func TestControllingFailoverWhileControlled(t *testing.T) {
 	wireWaitFor(t, 5*keepalive, "direct pair selected on the browser's nomination",
 		func() bool { return browser.selectedPath() == browser.direct })
 }
+
+// The other pair's first check is lost. The next one goes out a check interval
+// later, without waiting for a keepalive tick (there is no ticker here), and
+// its answer completes the failover.
+func TestControllingFailoverRepeatsLostCheckWithoutTick(t *testing.T) {
+	u := newCFUnit(t)
+	legacyTestOnLoop(t, u.agent, func() {
+		cfAge(u.direct, time.Second, -1)
+		cfAge(u.relay, time.Second, -1)
+		u.agent.maybeFailover()
+	})
+	if cfReadUseCandidate(t, u.relayPeer, time.Second) == nil {
+		t.Fatal("precondition: no nominating check on the relay pair")
+	}
+	second := cfReadUseCandidate(t, u.relayPeer, time.Second)
+	if second == nil {
+		t.Fatal("the lost check on the relay pair was not repeated before the next tick")
+	}
+	u.respond(t, second, u.remoteRelay)
+	if !u.waitSelected(u.relay) {
+		t.Fatalf("selected %v, want the relay pair", u.selected())
+	}
+}
+
+// The best backup relay died with the direct path. The next relay is checked at
+// the same time, without USE-CANDIDATE, and is selected as soon as the direct
+// pair counts as dead, while the dead relay is still being checked.
+func TestControllingFailoverChecksNextRelayAlongside(t *testing.T) {
+	u := newCFUnit(t)
+	remote, peer := followTestRemote(t, true)
+	var next *CandidatePair
+	legacyTestOnLoop(t, u.agent, func() {
+		u.agent.remoteCandidates[NetworkTypeUDP4] = append(u.agent.remoteCandidates[NetworkTypeUDP4], remote)
+		next = u.agent.addPair(u.local, remote)
+		next.state = CandidatePairStateSucceeded
+		next.setPriorityOverride(u.relay.priority() - 1)
+		cfAge(u.direct, time.Second, -1)
+		cfAge(u.relay, time.Second, -1)
+		cfAge(next, time.Second, -1)
+		u.agent.maybeFailover()
+	})
+	req, _ := followTestReadCheck(peer, time.Second)
+	if req == nil {
+		t.Fatal("the next relay got no check while the first one was tried")
+	}
+	if req.Contains(stun.AttrUseCandidate) {
+		t.Fatal("the next relay was nominated before it answered")
+	}
+	u.respond(t, req, remote)
+	if !u.waitSelected(next) {
+		t.Fatalf("selected %v, want the relay pair that answered", u.selected())
+	}
+	if cfReadUseCandidate(t, peer, time.Second) == nil {
+		t.Fatal("the pair switched to was not nominated to the remote")
+	}
+}
+
+// Three dead pairs a failover left, all of higher priority, do not keep out a
+// direct pair that answers.
+func TestControllingFailoverDeadPairsLeaveRoomForWorkingOne(t *testing.T) {
+	u := newCFUnit(t)
+	legacyTestOnLoop(t, u.agent, func() {
+		state := &u.agent.controllingFailover
+		u.agent.setSelectedPair(u.relay)
+		cfAge(u.relay, 0, 0)
+		cfAge(u.direct, 0, 0)
+		for i := range maxFailbackPairs {
+			dead := newCandidatePair(u.local, u.remoteDirect, true)
+			dead.state = CandidatePairStateSucceeded
+			dead.setPriorityOverride(u.direct.priority() + uint64(i) + 1)
+			cfAge(dead, time.Minute, -1)
+			state.left = append(state.left, failbackPair{pair: dead})
+		}
+		u.agent.adoptDirectPair(u.relay, time.Now())
+		if len(state.left) != maxFailbackPairs {
+			t.Fatalf("%d pairs kept, want %d", len(state.left), maxFailbackPairs)
+		}
+		if last := state.left[maxFailbackPairs-1]; last.pair != u.direct || !last.adopted {
+			t.Errorf("left = %+v, want the working direct pair kept, in priority order", state.left)
+		}
+	})
+}

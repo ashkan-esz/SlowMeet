@@ -169,7 +169,21 @@ answered the last backup keepalive (change 6), one in use first:
   to the relay, which had stalled with it, and back after the failback hold:
   20 of 20 times in a test, none since. A pair checked for a whole consent
   window without answering is passed over for one window, so the next one
-  gets its turn. These checks go out at most once per check interval;
+  gets its turn. These checks go out at most once per check interval, and a
+  timer repeats them at that interval until a pair answers. Before, they
+  waited for the next keepalive tick or browser check, so one lost check
+  cost up to a keepalive. The best pair of each other path is checked at the
+  same time without USE-CANDIDATE, at most three paths in all, and the best
+  pair that has answered is the one switched to. Before, a dead relay was
+  tried alone for over 2 s, for example TURN/UDP when all of the client's UDP
+  had failed and only TURN/TCP worked. With the fake browser at ten times
+  the speed (four to eight runs each), scaled back to real time, the failover
+  took 2.5 s as before when the relay answered at once, 2.5 s instead of
+  3.2 s with one check lost, 3.3 s instead of 4.8 s with the first relay dead
+  too, and 3.3 s instead of 5.5 s with both. Under random loss on both
+  paths (24 calls of 400 s, 40 ms round trip) the selection moved about as
+  often as before: 0 against 0 times a call at 10 % each way, 0.12 against
+  0.08 at 20 %, 1.04 against 1.00 at 30 %;
 - a failover to a lower-priority pair is undone: pion checks the pair it
   left once per keepalive and moves back once that pair has answered every
   check for eight keepalives (8 s), so a path that came back, or whose
@@ -181,7 +195,9 @@ answered the last backup keepalive (change 6), one in use first:
   the 8 s hold. After several failovers in a row (direct, one relay, another
   relay) every pair left that outranks the selected one is checked this way,
   at most three, and the best that has held is used. With only the last one
-  remembered, the agent never returned to the direct path;
+  remembered, the agent never returned to the direct path. When there are
+  more than three, those that answered a check lately are kept first: three
+  dead pairs of higher priority used to keep out a direct pair that worked;
 - a call that came up on a relay without a failover also moves to the direct
   path: after a restart during a short outage of that path, or one whose first
   direct checks were lost, the relay pair is selected and upstream it stayed
@@ -453,9 +469,11 @@ the monitor thread is woken as before.
   selected pair went quiet, the selected pair's grace period, one lost check
   not moving the selection, the number of unanswered checks before it does, a
   recovered whole-link stall, also one that follows an answer on the relay
-  pair, failback after the hold time, also after two failovers in a row, the
+  pair, failback after the hold time, also after two failovers in a row and
+  with dead pairs in every slot, the
   answer to a check that switches the role, passing over a
-  pair that does not answer, rate of checks, no flapping, media-only,
+  pair that does not answer, repeating a lost check without a tick, checking
+  the next relay alongside a dead one, rate of checks, no flapping, media-only,
   single-check and peer-reflexive triggers, Restart during a check, failback
   to a peer-reflexive pair replaced by a signaled candidate, a pair that went
   Failed in the initial checks and is used by the browser again, with and

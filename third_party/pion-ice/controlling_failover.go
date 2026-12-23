@@ -3,9 +3,9 @@
 package ice
 
 import (
+	"cmp"
 	"context"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 )
@@ -37,9 +37,15 @@ import (
 //     from before does not count, however fresh: a stall of the whole link
 //     that began after it has taken that pair down too. A pair checked for a
 //     whole consent window without answering is passed over for one window,
-//     so the next one gets its turn.
+//     so the next one gets its turn. Meanwhile the best pair of each other
+//     path gets a plain check too (checkOtherPaths), and the best pair that
+//     has answered since the selected pair went quiet is the one switched to:
+//     when all of the client's UDP dies, a relay over TCP does not wait for
+//     the relay over UDP to be passed over.
 //
-// Checks for this go out at most once per check interval.
+// Checks for this go out at most once per check interval on each pair, and a
+// timer repeats them at that interval until a pair answers: left to the next
+// keepalive tick, one lost check put the failover off by up to a keepalive.
 //
 // Controlled role. The same failover runs, with plain checks, while the browser
 // controls. nomination_follow.go moves the selection on the browser's
@@ -76,7 +82,9 @@ import (
 // several failovers in a row (direct, one relay, another relay) every pair left
 // that outranks the selected one is checked this way, at most maxFailbackPairs
 // of them, and the best that has held is used: with only the last one
-// remembered the agent never returned to the direct path.
+// remembered the agent never returned to the direct path. When there are more,
+// those that answered a check lately are kept first, so pairs whose path is gone
+// for good cannot keep out one that works.
 //
 // Return from a relay nobody failed over to. A restart during a short outage of
 // the direct path, or one whose first direct checks were lost, selects the relay
@@ -185,14 +193,30 @@ func (s *controllingFailoverState) leave(selected, pair *CandidatePair) {
 	}
 	s.left = append(left, failbackPair{pair: selected})
 	s.keepAbove(pair)
-	s.sortLeft()
 }
 
-func (s *controllingFailoverState) sortLeft() {
-	sort.SliceStable(s.left, func(i, j int) bool { return s.left[i].pair.priority() > s.left[j].pair.priority() })
-	if len(s.left) > maxFailbackPairs {
-		s.left = s.left[:maxFailbackPairs]
+// boundLeft (agent loop) orders the pairs to move back to best first and keeps
+// maxFailbackPairs of them, those that answered a check lately before others.
+func (a *Agent) boundLeft(now time.Time) {
+	state := &a.controllingFailover
+	byPriority := func(x, y failbackPair) int { return cmp.Compare(y.pair.priority(), x.pair.priority()) }
+	slices.SortStableFunc(state.left, byPriority)
+	if len(state.left) <= maxFailbackPairs {
+		return
 	}
+	slices.SortStableFunc(state.left, func(x, y failbackPair) int {
+		xLately, yLately := a.answeredLately(x.pair, now), a.answeredLately(y.pair, now)
+		switch {
+		case xLately == yLately:
+			return 0
+		case xLately:
+			return -1
+		default:
+			return 1
+		}
+	})
+	state.left = state.left[:maxFailbackPairs]
+	slices.SortStableFunc(state.left, byPriority)
 }
 
 // keepAbove forgets the pairs that would be no gain over selected, and those
@@ -337,7 +361,7 @@ func (a *Agent) adoptDirectPair(selected *CandidatePair, now time.Time) {
 		return
 	}
 	state.left = append(state.left, failbackPair{pair: best, adopted: true})
-	state.sortLeft()
+	a.boundLeft(now)
 }
 
 // failoverCheck (agent loop) checks pair for a failover. A controlling agent
@@ -375,25 +399,37 @@ func (a *Agent) maybeFailover() {
 	window := a.consentStaleAfter()
 	var best *CandidatePair
 	bestUsed := false // the remote uses best now; such a pair goes first
+	bestAnswered := false
 	for _, pair := range a.checklist {
 		if pair == selected || pair.state == CandidatePairStateFailed || !a.failoverCandidate(pair, now) ||
 			state.unanswered(pair, now, window) {
 			continue
 		}
+		// The other pair must have answered since the selected pair went quiet.
+		// An older answer, however fresh its consent, says nothing about a stall
+		// of the whole link that began after it: the selection moved to a pair
+		// that was just as dead, and back again once the stall was over.
+		answered := !state.selectedCheck.IsZero() && !pair.LastResponseReceivedAt().Before(state.selectedCheck)
 		used := a.remoteStillUses(pair, now)
-		if best == nil || (used && !bestUsed) || (used == bestUsed && pair.priority() > best.priority()) {
-			best, bestUsed = pair, used
+		var better bool
+		switch {
+		case best == nil:
+			better = true
+		case answered != bestAnswered:
+			better = answered
+		case used != bestUsed:
+			better = used
+		default:
+			better = pair.priority() > best.priority()
+		}
+		if better {
+			best, bestUsed, bestAnswered = pair, used, answered
 		}
 	}
 	if best == nil {
 		return
 	}
-
-	// The other pair must have answered since the selected pair went quiet.
-	// An older answer, however fresh its consent, says nothing about a stall
-	// of the whole link that began after it: the selection moved to a pair
-	// that was just as dead, and back again once the stall was over.
-	if !state.selectedCheck.IsZero() && !best.LastResponseReceivedAt().Before(state.selectedCheck) {
+	if bestAnswered {
 		a.switchIfSelectedDead(best, selected, now)
 
 		return
@@ -410,6 +446,62 @@ func (a *Agent) maybeFailover() {
 	}
 	state.pending, state.sentAt = best, now
 	a.failoverCheck(best)
+	a.checkOtherPaths(best, selected, now)
+	// Any of these checks, or its answer, may be lost: look again when the
+	// next is due, not at the next keepalive tick.
+	a.scheduleFailover(a.checkInterval + failoverTimerSlack)
+}
+
+// checkOtherPaths (agent loop) sends a plain check on the best failover
+// candidate of each path other than best's, at most backupKeepaliveMaxPairs
+// paths with it. Nothing is nominated: maybeFailover picks among the pairs that
+// answered.
+func (a *Agent) checkOtherPaths(best, selected *CandidatePair, now time.Time) {
+	var others []*CandidatePair
+	for _, pair := range a.checklist {
+		if pair == selected || pair.state == CandidatePairStateFailed || !a.failoverCandidate(pair, now) {
+			continue
+		}
+		others = append(others, pair)
+	}
+	slices.SortStableFunc(others, func(x, y *CandidatePair) int { return cmp.Compare(y.priority(), x.priority()) })
+	checked := append(make([]backupPath, 0, backupKeepaliveMaxPairs), backupPathOf(best))
+	for _, pair := range others {
+		if len(checked) == backupKeepaliveMaxPairs {
+			return
+		}
+		path := backupPathOf(pair)
+		if slices.Contains(checked, path) {
+			continue
+		}
+		checked = append(checked, path)
+		a.getSelector().PingCandidate(pair.Local, pair.Remote)
+	}
+}
+
+// failoverTimerSlack puts the failover's timer just past the moment it waits
+// for, so the check due then is not found a moment too early.
+const failoverTimerSlack = 5 * time.Millisecond
+
+// scheduleFailover (agent loop) runs maybeFailover again after the given time,
+// replacing any earlier schedule. It ends by itself: maybeFailover arms it again
+// only while the selected pair is stale and another could take over.
+func (a *Agent) scheduleFailover(after time.Duration) {
+	if a.loop == nil {
+		return // only in upstream's tests, which drive a bare Agent by hand
+	}
+	state := &a.controllingFailover
+	state.timerMu.Lock()
+	defer state.timerMu.Unlock()
+	if state.timer != nil {
+		state.timer.Stop()
+	}
+	state.timer = time.AfterFunc(after, func() {
+		// The timer fires off the agent loop; the decision must not.
+		_ = a.loop.Run(a.loop, func(context.Context) {
+			a.maybeFailover()
+		})
+	})
 }
 
 // checkSelected (agent loop) gives the stale selected pair a chance to show
@@ -462,21 +554,7 @@ func (a *Agent) switchIfSelectedDead(pair, selected *CandidatePair, now time.Tim
 	if state.selectedChecks >= failoverSelectedChecks {
 		wait = a.failoverGrace(selected)
 	}
-	after := state.selectedCheckSent.Add(wait).Sub(now) + 5*time.Millisecond
-	if after < 5*time.Millisecond {
-		after = 5 * time.Millisecond
-	}
-	state.timerMu.Lock()
-	defer state.timerMu.Unlock()
-	if state.timer != nil {
-		state.timer.Stop()
-	}
-	state.timer = time.AfterFunc(after, func() {
-		// The timer fires off the agent loop; the decision must not.
-		_ = a.loop.Run(a.loop, func(context.Context) {
-			a.maybeFailover()
-		})
-	})
+	a.scheduleFailover(max(state.selectedCheckSent.Add(wait).Sub(now), 0) + failoverTimerSlack)
 }
 
 // failoverOnResponse (agent loop) handles the response to a failoverCheck on
@@ -504,8 +582,10 @@ func (a *Agent) failoverTo(pair, selected *CandidatePair) {
 		selected, pair, role)
 	state := &a.controllingFailover
 	state.resetProbe()
-	state.noteReturnEnded(selected, time.Now())
+	now := time.Now()
+	state.noteReturnEnded(selected, now)
 	state.leave(selected, pair)
+	a.boundLeft(now)
 	pair.nominated = true
 	a.setSelectedPair(pair)
 }
