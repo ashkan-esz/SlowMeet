@@ -44,7 +44,9 @@ import (
 // legacyPairDrainTimeout: a browser whose old pair outranks the new one (a
 // direct host pair replaced by a relay) keeps sending on the old pair until
 // its own connectivity timeout, several seconds after the restart. The drain
-// ends at the latest legacyPairMaxLifetime after the selection.
+// ends at the latest legacyPairMaxLifetime after the selection. A silent
+// microphone sends one packet every 400 ms (Opus DTX), so the timeout covers
+// one of them lost and the next one late.
 //
 // While the restarted session has selected no pair, the legacy pair is kept
 // for as long as the remote is heard on it (data or checks): it is the only
@@ -62,7 +64,7 @@ import (
 // send-only (UDPMux) or closed (TCPMux).
 const (
 	legacyPairMaxLifetime  = 10 * time.Second
-	legacyPairDrainTimeout = 500 * time.Millisecond
+	legacyPairDrainTimeout = time.Second
 )
 
 // retainSelectedPairAsLegacy must run on the agent loop, before the selected

@@ -244,6 +244,7 @@ func (s *controllingSelector) HandleSuccessResponse(
 	}
 
 	pair.UpdateRoundTripTime(rtt)
+	s.agent.selectedAnswered(pair) // SlowMeet patch: see controlling_failover.go
 }
 
 func (s *controllingSelector) PingCandidate(local, remote Candidate) {
@@ -500,6 +501,7 @@ func (s *controlledSelector) HandleSuccessResponse( //nolint:cyclop
 	}
 
 	pair.UpdateRoundTripTime(rtt)
+	s.agent.selectedAnswered(pair)   // SlowMeet patch: see controlling_failover.go
 	s.agent.failoverOnResponse(pair) // SlowMeet patch: see controlling_failover.go
 }
 

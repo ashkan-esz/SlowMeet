@@ -1340,3 +1340,112 @@ func TestControllingFailoverDeadPairsLeaveRoomForWorkingOne(t *testing.T) {
 		}
 	})
 }
+
+// On a slow link the grace period is longer than the time between the browser's
+// checks on its relay pair, each of which runs the failover again. The checks
+// sent meanwhile must not start the grace period over: the agent then never
+// left the dead pair.
+func TestControllingFailoverSlowLinkWithBusyBrowser(t *testing.T) {
+	const keepalive = 100 * time.Millisecond
+	browser, _ := newWireSetupRole(t, keepalive, true)
+	browser.direct.setRoundTrip(30 * time.Millisecond)
+	browser.relay.setRoundTrip(30 * time.Millisecond)
+	browser.connectControlling(keepalive)
+	stop := make(chan struct{})
+	defer close(stop)
+	go browser.runControlledBrowser(stop, 30*time.Millisecond, browser.relay)
+	browser.direct.dropIn.Store(true)
+	browser.direct.dropOut.Store(true)
+	wireWaitFor(t, 20*keepalive, "relay pair selected while the browser keeps checking it",
+		func() bool { return browser.selectedPath() == browser.relay })
+}
+
+// The whole link stalls for a few keepalives, and the relay may answer first
+// when it is back. The selected pair has a check of its own under way by then,
+// at any moment the stall ends, so the selection stays.
+func TestControllingFailoverWholeLinkStallAnyLengthStays(t *testing.T) {
+	const keepalive = 100 * time.Millisecond
+	for stall := 210 * time.Millisecond; stall < 360*time.Millisecond; stall += 7 * time.Millisecond {
+		t.Run(stall.String(), func(t *testing.T) {
+			t.Parallel()
+			browser, _ := newWireSetupRole(t, keepalive, true)
+			paths := []*wirePath{browser.direct, browser.relay}
+			for _, path := range paths {
+				path.setRoundTrip(10 * time.Millisecond)
+			}
+			browser.connectControlling(keepalive)
+			var switched atomic.Bool
+			if err := browser.agent.OnSelectedCandidatePairChange(func(Candidate, Candidate) {
+				switched.Store(true)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			stop := make(chan struct{})
+			defer close(stop)
+			go browser.runControlledBrowser(stop, 40*time.Millisecond, paths...)
+			for _, path := range paths {
+				path.dropIn.Store(true)
+				path.dropOut.Store(true)
+			}
+			time.Sleep(stall)
+			for _, path := range paths {
+				path.dropIn.Store(false)
+				path.dropOut.Store(false)
+			}
+			time.Sleep(5 * keepalive)
+			if switched.Load() {
+				t.Fatal("the selection moved although both paths came back together")
+			}
+		})
+	}
+}
+
+// The selected pair's answer is overdue. It is checked again and, once its
+// consent has run out, the relay pair is nominated, all without a keepalive
+// tick (there is no ticker here).
+func TestControllingFailoverChecksOverdueSelectedPairWithoutTick(t *testing.T) {
+	u := newCFUnit(t)
+	legacyTestOnLoop(t, u.agent, func() {
+		cfAge(u.direct, 60*time.Millisecond, -1)
+		cfAge(u.relay, 0, -1)
+		u.agent.maybeFailover()
+	})
+	if req, _ := followTestReadCheck(u.directPeer, time.Second); req == nil {
+		t.Fatal("the selected pair was not checked again when its answer was overdue")
+	}
+	if cfReadUseCandidate(t, u.relayPeer, time.Second) == nil {
+		t.Fatal("the failover did not start when the selected pair's consent ran out")
+	}
+}
+
+// An answer in time leaves nothing scheduled, so a healthy call has no extra
+// wake-ups.
+func TestControllingFailoverAnswerCancelsOverdueCheck(t *testing.T) {
+	u := newCFUnit(t)
+	legacyTestOnLoop(t, u.agent, func() {
+		cfAge(u.direct, 60*time.Millisecond, -1)
+		cfAge(u.relay, 0, -1)
+		u.agent.maybeFailover()
+		cfAge(u.direct, 0, -1)
+		u.agent.selectedAnswered(u.direct)
+	})
+	if req, _ := followTestReadCheck(u.directPeer, 300*time.Millisecond); req != nil {
+		t.Fatal("the selected pair was checked again although it had answered")
+	}
+}
+
+func TestSlowLinkPatience(t *testing.T) {
+	for _, test := range []struct{ rtt, want time.Duration }{
+		{0, 0},
+		{100 * time.Millisecond, 0},
+		{150 * time.Millisecond, 300 * time.Millisecond},
+		{250 * time.Millisecond, 900 * time.Millisecond},
+		{2 * time.Second, time.Second},
+	} {
+		u := newCFUnit(t)
+		u.direct.UpdateRoundTripTime(test.rtt)
+		if got := slowLinkPatience(u.direct); (got - test.want).Abs() > time.Millisecond {
+			t.Errorf("round trip %v: %v more, want %v", test.rtt, got, test.want)
+		}
+	}
+}

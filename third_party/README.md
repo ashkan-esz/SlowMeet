@@ -51,9 +51,12 @@ last of the browser's recovery restarts (5 or 12 s apart) could be cut off
 after a few seconds.
 
 Once the restarted session selects a pair, the legacy pair drains: it is
-closed when the browser has sent nothing on it for 500 ms, and at the latest
+closed when the browser has sent nothing on it for 1 s, and at the latest
 10 s after that selection. The 10 s used to count from the restart, so after
-a slow one a browser that still sent on its old pair lost its uplink.
+a slow one a browser that still sent on its old pair lost its uplink. The
+silence was 500 ms at first, but a silent microphone sends one packet every
+400 ms (Opus DTX): with 5 % of them lost the pair was closed too early in 14
+of 30 tests, and in none with 1 s.
 
 Measured with real Chromium on a rotating TURN/TCP call whose TURN server
 refused every new connection for 30 s: before, the participant's media
@@ -69,7 +72,7 @@ resume when the server does.
   neither. Adopting a mux needs the old ufrag's removal moved to
   `releaseLegacyPair`, plus a mux variant of the guard tests.
 - **Ports.** Without a mux each restart holds the legacy pair's UDP port until
-  the legacy pair is released (from 500 ms after the new pair is selected, at
+  the legacy pair is released (from 1 s after the new pair is selected, at
   most 10 s after that; without a new pair, until the browser has been
   silent on it for 10 s), so a participant on a rotating method can use two
   ports from `ICE_UDP_PORT_MIN`-`ICE_UDP_PORT_MAX` at once. Size the range for
@@ -143,8 +146,8 @@ browser still uses (a check or data from it within that window) or that
 answered the last backup keepalive (change 6), one in use first:
 
 - the selected pair gets five more checks of its own, a check interval
-  apart, and counts as dead only if none is answered, the last one for a
-  grace period (three of its RTTs, at least a check interval, at most 1 s),
+  apart, and counts as dead only if none is answered within a grace period
+  after the last (three of its RTTs, at least a check interval, at most 1 s),
   so after a stall of the whole link (a Wi-Fi roam) the recovered pair stays
   selected. One check was too few on a link that loses packets at random:
   two lost keepalives make the pair stale, and a third loss then moved the
@@ -184,6 +187,26 @@ answered the last backup keepalive (change 6), one in use first:
   paths (24 calls of 400 s, 40 ms round trip) the selection moved about as
   often as before: 0 against 0 times a call at 10 % each way, 0.12 against
   0.08 at 20 %, 1.04 against 1.00 at 30 %;
+- the checks on the selected pair go on during its grace period without
+  starting it over. They used to restart it, and the browser's checks on its
+  relay kept that going: with a fake browser at real speed that checked its
+  relay every 400 ms, the agent stayed on a dead direct pair for the 20 s
+  observed at a round trip of 200 or 300 ms. It now leaves after 3.8 and
+  4.5 s. Real Chromium did not keep the old code there: with
+  `FAILOVER_E2E_RTT_MS=200` and `300` its downlink was back after 5.1 and
+  6.0 s, and after 4.3 and 5.1 s now (means of three each). In 800 random path changes with round trips of 10 to 350 ms the agent
+  was stuck 11 times before and never since;
+- the failover starts when the selected pair's consent runs out, not at the
+  keepalive tick after, and the pair is checked again as soon as an answer is
+  overdue. A timer does both, and an answer cancels it, so a healthy call has
+  no extra wake-ups. At a 100 ms round trip a failover took 2.7 s instead of
+  3.6 s, and at 30 % loss each way the selection moved 0.3 times a call
+  instead of 1.0;
+- a pair with a round trip above 100 ms gets up to 1 s more
+  (`slowLinkPatience`): with 200 ms or more, an outage of up to 3 s of the
+  direct path alone no longer moves the call to the relay. When the whole link
+  stalls the selection stays as before: never moved in 1,200 stalls of 2 to
+  5 s, and twice in 1,200 with 5 % loss on top;
 - a failover to a lower-priority pair is undone: pion checks the pair it
   left once per keepalive and moves back once that pair has answered every
   check for eight keepalives (8 s), so a path that came back, or whose
@@ -464,10 +487,12 @@ the monitor thread is woken as before.
   three paths, the schedule of a pair replaced
   by a signaled candidate), a
   restart during a restart, inbound data on the legacy pair before any was
-  cached, the drain, the release on close and on failure, the controlling
+  cached, the drain, also of a silent microphone, the release on close and on failure, the controlling
   failover (an answer needed on both sides, the other pair's from after the
   selected pair went quiet, the selected pair's grace period, one lost check
   not moving the selection, the number of unanswered checks before it does, a
+  slow link whose browser keeps checking its relay, an overdue answer checked
+  and acted on without a tick, stalls of the whole link of any length, a
   recovered whole-link stall, also one that follows an answer on the relay
   pair, failback after the hold time, also after two failovers in a row and
   with dead pairs in every slot, the

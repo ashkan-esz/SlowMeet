@@ -27,8 +27,12 @@ import (
 //
 //   - checks the selected pair itself again, failoverSelectedChecks times a
 //     check interval apart, and treats it as dead only when none of them is
-//     answered, the last one for failoverGrace (a few of its RTTs, at least
-//     one check interval). On a link that only loses packets one of them
+//     answered for failoverGrace (a few of its RTTs, at least one check
+//     interval) after the last, plus slowLinkPatience on a slow link. The
+//     checks go on meanwhile without starting that time over: they used to,
+//     and with a round trip of 200 ms the browser's own checks on the relay
+//     kept the agent on a dead pair for good. On a link that only loses
+//     packets one of them
 //     gets through, and after a stall of the whole link the selected pair
 //     answers again; either way it stays selected;
 //   - needs an answer from the other pair that is newer than the selected
@@ -46,6 +50,9 @@ import (
 // Checks for this go out at most once per check interval on each pair, and a
 // timer repeats them at that interval until a pair answers: left to the next
 // keepalive tick, one lost check put the failover off by up to a keepalive.
+// The same timer starts all this when the selected pair's consent runs out
+// (watchSelected), and before that checks the pair again as soon as an answer is
+// overdue, so the decision is both earlier and based on more checks.
 //
 // Controlled role. The same failover runs, with plain checks, while the browser
 // controls. nomination_follow.go moves the selection on the browser's
@@ -109,6 +116,8 @@ type controllingFailoverState struct {
 	selectedCheck     time.Time // first check on the stale selected pair it has not answered
 	selectedCheckSent time.Time // last such check
 	selectedChecks    int       // such checks sent since selectedCheck
+	graceFrom         time.Time // since when all those checks are out and a backup has answered
+	overdueSent       time.Time // last check sent because the selected pair's answer is overdue
 
 	left []failbackPair // pairs to move back to, best first
 
@@ -147,6 +156,7 @@ func (s *controllingFailoverState) resetProbe() {
 	s.selectedCheck = time.Time{}
 	s.selectedCheckSent = time.Time{}
 	s.selectedChecks = 0
+	s.graceFrom = time.Time{}
 }
 
 // failoverSelectedChecks is how many checks in a row the stale selected pair
@@ -392,6 +402,7 @@ func (a *Agent) maybeFailover() {
 	}
 	if a.pairConsentFresh(selected, now) {
 		state.resetProbe()
+		a.watchSelected(selected, now)
 
 		return
 	}
@@ -512,6 +523,7 @@ func (a *Agent) checkSelected(selected *CandidatePair, now time.Time) {
 	if !state.selectedCheck.IsZero() && !selected.LastResponseReceivedAt().Before(state.selectedCheck) {
 		state.selectedCheck = time.Time{} // answered since: start over
 		state.selectedChecks = 0
+		state.graceFrom = time.Time{}
 	}
 	if !state.selectedCheck.IsZero() && now.Sub(state.selectedCheckSent) < a.checkInterval {
 		return
@@ -525,14 +537,15 @@ func (a *Agent) checkSelected(selected *CandidatePair, now time.Time) {
 }
 
 // selectedDead (agent loop) reports whether the stale selected pair has left
-// failoverSelectedChecks checks in a row unanswered, the last of them for the
+// failoverSelectedChecks checks in a row unanswered, and all since for the
 // grace period.
 func (a *Agent) selectedDead(selected *CandidatePair, now time.Time) bool {
 	state := &a.controllingFailover
+	grace := a.failoverGrace(selected) + slowLinkPatience(selected)
 
 	return state.selectedChecks >= failoverSelectedChecks &&
 		selected.LastResponseReceivedAt().Before(state.selectedCheck) &&
-		now.Sub(state.selectedCheckSent) >= a.failoverGrace(selected)
+		!state.graceFrom.IsZero() && now.Sub(state.graceFrom) >= grace
 }
 
 // switchIfSelectedDead (agent loop) moves to pair, which has answered, once
@@ -550,11 +563,17 @@ func (a *Agent) switchIfSelectedDead(pair, selected *CandidatePair, now time.Tim
 		return
 	}
 	a.checkSelected(selected, now)
-	wait := a.checkInterval
+	next := state.selectedCheckSent.Add(a.checkInterval)
 	if state.selectedChecks >= failoverSelectedChecks {
-		wait = a.failoverGrace(selected)
+		if state.graceFrom.IsZero() {
+			state.graceFrom = now
+		}
+		// The checks go on during the grace period without starting it over.
+		if end := state.graceFrom.Add(a.failoverGrace(selected) + slowLinkPatience(selected)); end.Before(next) {
+			next = end
+		}
 	}
-	a.scheduleFailover(max(state.selectedCheckSent.Add(wait).Sub(now), 0) + failoverTimerSlack)
+	a.scheduleFailover(max(next.Sub(now), 0) + failoverTimerSlack)
 }
 
 // failoverOnResponse (agent loop) handles the response to a failoverCheck on
@@ -644,4 +663,54 @@ func (s *controllingSelector) maybeFailback() {
 		left.checkAt = now
 		s.PingCandidate(left.pair.Local, left.pair.Remote)
 	}
+}
+
+// watchSelected (agent loop) looks after a selected pair whose consent is
+// fresh but whose last answer is getting old: it checks the pair again once an
+// answer is overdue, and decides as soon as the consent runs out instead of at
+// the tick after. An answer cancels it (selectedAnswered).
+func (a *Agent) watchSelected(selected *CandidatePair, now time.Time) {
+	state := &a.controllingFailover
+	last := selected.LastResponseReceivedAt()
+	if now.Sub(last) <= a.keepaliveInterval/2 {
+		return
+	}
+	stale := last.Add(a.consentStaleAfter())
+	rtt := time.Duration(selected.CurrentRoundTripTime() * float64(time.Second))
+	next := last.Add(a.keepaliveInterval + max(a.checkInterval, 2*rtt))
+	if !now.Before(next) {
+		if now.Sub(state.overdueSent) >= a.checkInterval {
+			state.overdueSent = now
+			a.getSelector().PingCandidate(selected.Local, selected.Remote)
+		}
+		next = state.overdueSent.Add(a.checkInterval)
+	}
+	if next.After(stale) {
+		next = stale
+	}
+	a.scheduleFailover(max(next.Sub(now), 0) + failoverTimerSlack)
+}
+
+// selectedAnswered (agent loop) drops the pending failover look when the
+// selected pair answers a check.
+func (a *Agent) selectedAnswered(pair *CandidatePair) {
+	if pair != a.getSelectedPair() {
+		return
+	}
+	state := &a.controllingFailover
+	state.timerMu.Lock()
+	defer state.timerMu.Unlock()
+	if state.timer != nil {
+		state.timer.Stop()
+	}
+}
+
+// slowLinkPatience is how much longer a selected pair with a long round trip
+// may stay silent before the agent leaves it. An outage of about three seconds
+// there is mostly over before a move to another path pays off. A pair with a
+// round trip up to 100 ms gets nothing extra.
+func slowLinkPatience(selected *CandidatePair) time.Duration {
+	rtt := time.Duration(selected.CurrentRoundTripTime() * float64(time.Second))
+
+	return min(max(6*(rtt-100*time.Millisecond), 0), time.Second)
 }

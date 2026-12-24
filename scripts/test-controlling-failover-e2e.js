@@ -20,6 +20,9 @@
 // (default 4) while ICE restarts, so the call comes up on the relay, and must
 // move to the direct path by itself once that works again.
 //
+// FAILOVER_E2E_RTT_MS adds a round trip to everything in the namespace (the
+// relay path has two legs, so it gets twice that).
+//
 // Run through scripts/test-controlling-failover-e2e-netns.sh (make
 // test-controlling-failover-e2e): it needs root in a user and network
 // namespace for tc, and changes nothing outside it.
@@ -43,6 +46,7 @@ const withRestart = process.env.FAILOVER_E2E_RESTART !== "0";
 const returnMode = process.env.FAILOVER_E2E_MODE === "return";
 const outageSeconds = Number(process.env.RETURN_E2E_OUTAGE_SECONDS || 4);
 const returnBudgetMs = 30000;
+const roundTripMs = Number(process.env.FAILOVER_E2E_RTT_MS || 0);
 
 if (process.env.FAILOVER_E2E_NETNS !== "1") {
   console.error("run through scripts/test-controlling-failover-e2e-netns.sh: tc must only touch a private namespace");
@@ -114,17 +118,17 @@ async function waitFor(check, description, processInfo, timeoutMs = 60000) {
 async function join(browser, baseURL, name) {
   const context = await browser.newContext({ permissions: ["camera", "microphone"] });
   const page = await context.newPage();
-  if (!withRestart) {
+  if (!withRestart || roundTripMs) {
     // On localhost the direct pair connects before Chrome starts on its TURN
     // servers, and it then stops gathering. An answer that takes as long as a
-    // real one leaves it the time.
-    await page.addInitScript(() => {
+    // real one leaves it the time (a TURN allocation takes several round trips).
+    await page.addInitScript((answerDelay) => {
       const apply = RTCPeerConnection.prototype.setRemoteDescription;
       RTCPeerConnection.prototype.setRemoteDescription = async function (description) {
-        if (description?.type === "answer") await new Promise((resolve) => setTimeout(resolve, 300));
+        if (description?.type === "answer") await new Promise((resolve) => setTimeout(resolve, answerDelay));
         return apply.call(this, description);
       };
-    });
+    }, 300 + 10 * roundTripMs);
   }
   await page.addInitScript(() => {
     window.__e2e = { restarts: [], peers: [], sockets: [] };
@@ -202,6 +206,8 @@ function iceState(page) {
     let pair = null;
     const pairs = [];
     const localCandidates = [];
+    // Pairs of an ICE session before the last restart stay in the statistics.
+    const ufrag = /a=ice-ufrag:(\S+)/.exec(meetingPeer.currentLocalDescription?.sdp || "")?.[1];
     stats.forEach((stat) => {
       if (stat.type === "transport" && stat.selectedCandidatePairId) pair = stats.get(stat.selectedCandidatePairId);
       if (stat.type === "local-candidate") {
@@ -209,7 +215,7 @@ function iceState(page) {
       }
       if (stat.type === "candidate-pair") {
         const local = stats.get(stat.localCandidateId);
-        pairs.push({ local: local?.candidateType, state: stat.state, received: stat.lastPacketReceivedTimestamp });
+        pairs.push({ local: local?.candidateType, ufrag: local?.usernameFragment, state: stat.state, received: stat.lastPacketReceivedTimestamp });
       }
     });
     const local = pair && stats.get(pair.localCandidateId);
@@ -224,7 +230,8 @@ function iceState(page) {
       localAddress: local?.address || null,
       remotePort: remote?.port || null,
       remoteAddress: remote?.address || null,
-      relayPairs: pairs.filter((candidate) => candidate.local === "relay").map((candidate) => candidate.state),
+      relayPairs: pairs.filter((candidate) => candidate.local === "relay" && candidate.ufrag === ufrag).map((candidate) => candidate.state),
+      oldRelayPairs: pairs.filter((candidate) => candidate.local === "relay" && candidate.ufrag !== ufrag).length,
       allPairs: pairs.map((candidate) => `${candidate.local}:${candidate.state}`),
       localCandidates,
       iceServers: meetingPeer.getConfiguration().iceServers.map((server) =>
@@ -277,7 +284,8 @@ const browserAddress = "10.99.0.1";
 // without one), both directions (local traffic, even to the dummy address,
 // goes through lo).
 function cutDirectPath(sfuPort) {
-  tc(["qdisc", "replace", "dev", "lo", "root", "handle", "1:", "prio"]);
+  if (roundTripMs) restoreDirectPath(); // only the filters of an earlier cut
+  else tc(["qdisc", "replace", "dev", "lo", "root", "handle", "1:", "prio"]);
   for (const [addressField, portField] of [["src", "dport"], ["dst", "sport"]]) {
     tc(["filter", "add", "dev", "lo", "parent", "1:", "protocol", "ip", "prio", "1", "u32",
       "match", "ip", "protocol", "17", "0xff",
@@ -288,7 +296,17 @@ function cutDirectPath(sfuPort) {
 }
 
 function restoreDirectPath() {
-  tc(["qdisc", "del", "dev", "lo", "root"]);
+  if (roundTripMs) tc(["filter", "del", "dev", "lo", "parent", "1:"]);
+  else tc(["qdisc", "del", "dev", "lo", "root"]);
+}
+
+// Delays every packet on the loopback by half the round trip, under the same
+// prio qdisc the cut hangs its filters on.
+function addRoundTrip() {
+  tc(["qdisc", "add", "dev", "lo", "root", "handle", "1:", "prio"]);
+  for (const band of ["1", "2", "3"]) {
+    tc(["qdisc", "add", "dev", "lo", "parent", `1:${band}`, "netem", "limit", "20000", "delay", `${roundTripMs / 2}ms`]);
+  }
 }
 
 // Restarts ICE while the participant's direct path is down, brings the path
@@ -343,6 +361,7 @@ async function main() {
   const goCache = process.env.GOCACHE || path.join(os.tmpdir(), "slowmeet-media-e2e-gocache");
   const cleanup = [];
   try {
+    if (roundTripMs) addRoundTrip();
     const turnPort = await reserveLocalPort();
     const turn = startProcess("go", ["run", "./scripts/e2e-turn-server", "-listen", `127.0.0.1:${turnPort}`,
       "-secret", turnSecret], { GOCACHE: goCache, GOPROXY: "off" });
@@ -469,12 +488,13 @@ async function main() {
       const beforeCut = await iceState(page);
       assert.equal(beforeCut.path, "host/udp", `${name} must still be on the direct path, is on ${beforeCut.path}`);
       assert.equal(beforeCut.localAddress, browserAddress, `${name}'s direct path must use the namespace's address`);
-      if (!beforeCut.localCandidates.some((candidate) => candidate.startsWith("relay/"))) {
+      if (!beforeCut.relayPairs.length) {
         // Chromium in the namespace sometimes skips its TCP and relay
         // gathering phases for a peer (no candidate, no error, same ICE
-        // configuration as the other participant). Without a relay
-        // candidate there is no backup path to test.
-        console.log(`[skip] ${name}: the browser gathered no relay candidate, so there is no backup path`);
+        // configuration as the other participant), and on a slow link it stops
+        // gathering for a restart once the direct pair works. Without a relay
+        // pair of this ICE session there is no backup path to test.
+        console.log(`[skip] ${name}: the browser has no relay pair in this ICE session, so there is no backup path`);
         results.push({ name, skipped: true });
         continue;
       }
@@ -484,7 +504,7 @@ async function main() {
       cutDirectPath(sfuPort);
       const cutAt = Date.now();
       console.log(`[cut] ${name}: all UDP ${browserAddress} <-> SFU port ${sfuPort} dropped; browser relay pairs ${
-        JSON.stringify(beforeCut.relayPairs)}`);
+        JSON.stringify(beforeCut.relayPairs)}, ${beforeCut.oldRelayPairs} from before a restart`);
       if (process.env.FAILOVER_E2E_VERBOSE === "1") {
         console.log(`[detail] ${name}: local candidates ${JSON.stringify(beforeCut.localCandidates)}; pairs ${
           JSON.stringify(beforeCut.allPairs)}; gathered ${JSON.stringify(await page.evaluate(() => window.__e2e.gathered))}`);

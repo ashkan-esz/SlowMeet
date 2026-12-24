@@ -548,3 +548,21 @@ func TestCheckingDeadlineStartsOverOnRestartWithoutLegacyPair(t *testing.T) {
 		t.Fatal("never failed after the restart")
 	}
 }
+
+// A silent microphone (Opus DTX) sends one packet every 400 ms. With one of them
+// lost the old pair is quiet for 800 ms and must still be there.
+func TestLegacyPairKeptForSilentMicrophone(t *testing.T) {
+	agent := legacyTestAgent(t)
+	pair, peer := legacyTestSelectPair(t, agent, nil)
+	if err := agent.Restart("", ""); err != nil {
+		t.Fatal(err)
+	}
+	localAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: pair.Local.Port()}
+	_, _ = peer.WriteTo([]byte{0x80, 1, 2, 3}, localAddr)
+	time.Sleep(20 * time.Millisecond)
+	legacyTestSelectPair(t, agent, nil)
+	time.Sleep(800 * time.Millisecond)
+	if agent.legacyPair.Load() != pair {
+		t.Fatal("legacy pair released between two packets of a silent microphone")
+	}
+}

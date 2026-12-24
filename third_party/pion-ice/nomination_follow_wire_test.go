@@ -57,7 +57,29 @@ func newWirePath(t *testing.T, relay bool) *wirePath {
 	t.Helper()
 	cand, conn := followTestRemote(t, relay)
 
-	return &wirePath{conn: conn, cand: cand}
+	return &wirePath{conn: &wireDelayConn{PacketConn: conn}, cand: cand}
+}
+
+// wireDelayConn sends what the browser writes after delay, which gives the path
+// that round trip.
+type wireDelayConn struct {
+	net.PacketConn
+	delay atomic.Int64
+}
+
+func (c *wireDelayConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	delay := time.Duration(c.delay.Load())
+	if delay == 0 {
+		return c.PacketConn.WriteTo(b, addr)
+	}
+	packet := append([]byte(nil), b...)
+	time.AfterFunc(delay, func() { _, _ = c.PacketConn.WriteTo(packet, addr) })
+
+	return len(b), nil
+}
+
+func (p *wirePath) setRoundTrip(rtt time.Duration) {
+	p.conn.(*wireDelayConn).delay.Store(int64(rtt)) //nolint:forcetypeassert
 }
 
 // serve answers pion's checks on the path like libwebrtc does, unless the
