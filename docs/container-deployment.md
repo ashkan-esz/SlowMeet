@@ -205,8 +205,12 @@ When `podman-compose` is that provider, `up -d` starts the existing container
 again unless the Compose configuration changed, so a rebuilt image alone does
 not replace it. After pulling a newer checkout, run `down` (it keeps the data
 volume) before `up -d --build`. `deploy/install.sh` does the same when it
-updates a Podman installation: it builds first, then removes and starts the
-containers.
+updates a Podman installation: it gets or builds the image first, then removes
+and starts the containers.
+
+Builds need BuildKit (Docker) or Podman 4 or newer: the build keeps
+compiled Go packages in a cache mount, so a rebuild on the same host compiles
+only the packages that changed.
 
 The default container limits are 0.75 CPU and 256 MiB for SlowMeet. The TURN
 relay runs inside the same container and shares them. With it enabled, raise
@@ -228,6 +232,10 @@ both engines, then promotes stable aliases. GHCR packages start private: after
 the first publication, set the package visibility to public in its package
 settings and rerun the workflow if its public-pull check failed. Later releases
 use the workflow's scoped `GITHUB_TOKEN` permission to publish new versions.
+
+Pushes to `master` can publish an image too, tagged only `sha-<commit>`, which
+[`deploy/install.sh`](install-script.md#where-the-image-comes-from) uses instead
+of building on the server.
 
 To publish manually, authenticate both engines to GHCR first, then pass the
 release tag from a clean checkout of that exact Git tag. The release targets

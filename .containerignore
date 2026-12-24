@@ -24,3 +24,4 @@ deploy
 docs
 scripts
 internal/*/*_test.go
+third_party/**/*_test.go

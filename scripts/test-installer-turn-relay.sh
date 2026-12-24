@@ -492,14 +492,14 @@ assert_contains "$ENGINE_LOG" 'podman rm -f abc123'
 
 # --- Installer flows ---------------------------------------------------------
 
-# An update builds the new image first: the old containers, coturn included,
+# An update gets or builds the new image first: the old containers, coturn included,
 # still serve meanwhile, and nothing about the installation has changed yet,
 # so a failed build leaves a coturn installation as it was. Only then does it
 # move the installation over, and it removes the coturn container right before
 # the swap, so TURN is not down for the length of a build.
 update_path=$(sed -n '/Updating the existing SlowMeet checkout/,/wait_for_updated_service$/p' "$INSTALLER")
 for expected in 'migrate_coturn_relay' 'enable_relay_compose_override' 'touch "$INSTALL_DIR/.turn-enabled"' \
-    'if [[ -f "$CERT_HOOK" ]]; then' 'write_cert_hook' 'write_podman_service' 'compose build' \
+    'if [[ -f "$CERT_HOOK" ]]; then' 'write_cert_hook' 'write_podman_service' 'prepare_image' \
     'remove_coturn_container' 'compose up -d'; do
     [[ -n "$(line_of "$update_path" "$expected")" ]] || fail "an update must run: $expected"
 done
@@ -511,7 +511,7 @@ done
     || fail 'host networking must be chosen before the relay override is added'
 [[ "$(line_of "$update_path" 'migrate_coturn_relay')" -lt "$(line_of "$update_path" 'compose up -d')" ]] \
     || fail 'the relay must be configured before the containers are started'
-[[ "$(line_of "$update_path" 'compose build')" -lt "$(line_of "$update_path" 'remove_coturn_container')" ]] \
+[[ "$(line_of "$update_path" 'prepare_image')" -lt "$(line_of "$update_path" 'remove_coturn_container')" ]] \
     || fail 'the image must be built while the coturn container still serves'
 [[ "$(line_of "$update_path" 'remove_coturn_container')" -lt "$(line_of "$update_path" 'compose up -d')" ]] \
     || fail 'the coturn container must be removed before the relay binds the TURN ports'
@@ -525,7 +525,7 @@ update_step() {
     printf '%s' "$line"
 }
 checkout_step=$(update_step 'git -C "$INSTALL_DIR" checkout -B master FETCH_HEAD')
-build_step=$(update_step 'compose build')
+build_step=$(update_step 'prepare_image')
 ((checkout_step < build_step)) || fail 'an update must build the new checkout, not the one it replaces'
 for later in 'migrate_coturn_relay' 'enable_relay_compose_override' 'touch "$INSTALL_DIR/.turn-enabled"' \
     'write_cert_hook' 'write_podman_service' 'remove_coturn_container'; do

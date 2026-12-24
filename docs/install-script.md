@@ -122,11 +122,58 @@ The installer proceeds through these steps:
    with HTTP when the proxy can bind port 80; it reports that HTTPS is
    unavailable. Browsers may restrict meeting media features over HTTP.
 7. **Start and verify the application.** It writes a Podman systemd unit when
-   Podman is selected so the Compose stack starts after reboot, builds and
-   starts SlowMeet (with its TURN relay when TURN is enabled), then checks the app's
+   Podman is selected so the Compose stack starts after reboot, gets
+   [the image](#where-the-image-comes-from) and starts SlowMeet (with its TURN relay when TURN is enabled), then checks the app's
    readiness and the local HTTP or HTTPS health endpoint. Only after checks
    pass does it mark state complete and print the URL and configured
    credentials.
+
+## Where the image comes from
+
+Compiling is by far the slowest step on a small server, so the installer avoids
+it when it can. Compose always runs `localhost/slowmeet:local`, a name that
+exists only on the server, and the installer points it at the first of these:
+
+1. The image already there, if it was built from the checked-out commit.
+2. `ghcr.io/ashkan-esz/slowmeet:sha-<commit>`, for Docker and Podman alike,
+   loaded by hand (see below) or pulled. The
+   [`master-image.yml`](../.github/workflows/master-image.yml) workflow
+   publishes it for `amd64` and `arm64` on each push to `master`, once the
+   repository variable `PUBLISH_MASTER_IMAGES` is `true` and the package is
+   public.
+3. An image built on the server, when there is no such image, the registry
+   cannot be reached, the architecture is another one, or `COMPOSE_FILE` in
+   `.env` names a Compose file of your own. Docker and Podman keep the compiled
+   Go packages between builds, so later builds compile only what changed.
+
+An image is used only if its `org.opencontainers.image.revision` label is the
+full hash of the checked-out commit and its architecture is the server's. Images
+hold the binary and its embedded web files, never `.env` or certificates.
+
+Once the new container is healthy, the image it replaced is removed, unless you
+gave it a tag of your own.
+
+Two variables change this for one run:
+
+- `SLOWMEET_IMAGE_WAIT=600` keeps asking for the published image for up to that
+  many seconds. Use it right after a push, while the workflow still runs.
+- `SLOWMEET_BUILD_ON_HOST=yes` always builds on the server.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ashkan-esz/SlowMeet/master/deploy/install.sh | sudo SLOWMEET_IMAGE_WAIT=600 bash
+```
+
+### Building the image on another machine
+
+Without the registry, build the image on a faster machine and load it before the
+update. The checkout must be clean and at the commit `master` has on GitHub, or
+the installer will not find the image and builds as usual. For an ARM server,
+add `IMAGE_PLATFORM=linux/arm64`.
+
+```sh
+make image-commit
+docker save "ghcr.io/ashkan-esz/slowmeet:sha-$(git rev-parse HEAD)" | gzip | ssh root@meet.example.com 'gunzip | docker load'
+```
 
 ## Update and resume
 
@@ -134,8 +181,8 @@ Updates are limited to a recognized installation in `/opt/slowmeet`; tracked
 local changes in that checkout stop the update rather than being overwritten.
 The script reads the existing environment and saved engine/proxy settings,
 marks the update incomplete, fetches the latest shallow `master` checkout, and
-builds the new image right away: the old containers still serve meanwhile, and
-nothing in `.env`, the renewal hook, or the Podman unit has been changed yet,
+gets or builds [the new image](#where-the-image-comes-from) right away: the old
+containers still serve meanwhile, and nothing in `.env`, the renewal hook, or the Podman unit has been changed yet,
 so a build that fails leaves the installation running as it was. Only then
 does it apply its settings, replace the containers, and wait for readiness and
 a local proxy health check. With Docker, `docker compose up -d` replaces the

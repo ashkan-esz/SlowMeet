@@ -12,6 +12,7 @@ RELEASE_VERSION = $(patsubst v%,%,$(RELEASE_TAG))
 RELEASE_VCS_REF ?= $(shell git rev-parse HEAD)
 RELEASE_BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 RELEASE_PLATFORMS ?= linux/amd64,linux/arm64
+IMAGE_PLATFORM ?= linux/amd64
 GO ?= go
 NODE ?= node
 COMPOSE ?= docker compose
@@ -22,7 +23,7 @@ PODMAN_COMPOSE ?= podman compose -f podman-compose.yml
 	test-js test-js-syntax test-camera-subscriptions test-admin test-protocol test-connection-methods test-opus-dtx test-music-mode test-video-quality test-video-codec test-relay-rotation test-plain-relay-probe test-adaptation test-room-network-scenarios test-screen-share-adaptation test-remote-camera-video test-camera-quality test-layout test-chat-notifications test-muted-speech-warning test-chat-history test-chat-rate-budget test-meeting-status test-renegotiation-queue test-reconnect-policy test-remote-track-memory test-netem-tiers test-audio-continuity test-signaling-relay test-remote-screen-video test-video-fit test-keyboard-inset test-camera-flip test-participant-identity test-media-profile test-connection-history test-media-fixes test-error-routing test-hand-state-version test-connection-ui-fixes test-media-e2e test-connection-methods-e2e test-media-e2e-netns test-media-e2e-screen-share test-media-e2e-picker test-media-e2e-real test-media-e2e-real-single smoke \
 	check docker-build docker-up docker-turn-up docker-down docker-logs \
 	podman-check podman-build podman-up podman-turn-up podman-down podman-logs \
-	container-config container-parity image-build image-build-podman image-check release-preflight \
+	container-config container-parity image-build image-build-podman image-commit image-check release-preflight \
 	image-publish image-publish-docker image-publish-podman \
 	test-login-url test-i18n test-path-memory test-settings-groups test-select-picker test-quality-slider test-weaknet test-weaknet-extended test-known-failing-go \
 	test-media-e2e-four-netns test-media-e2e-four-netns-strict test-media-e2e-four-resilience test-media-e2e-four-resilience-slow \
@@ -387,6 +388,17 @@ image-build-podman: ## Build a versioned Podman image directly
 		--build-arg VERSION=$(VERSION) \
 		--build-arg VCS_REF=$(VCS_REF) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) .
+
+image-commit: ## Build the image deploy/install.sh looks for on a server (IMAGE_PLATFORM=linux/arm64 for an ARM one)
+	@test -z "$$(git status --porcelain)" || { \
+		echo "The working tree must be clean: the image is tied to the current commit."; \
+		exit 2; \
+	}
+	docker build --platform $(IMAGE_PLATFORM) --file Dockerfile \
+		--tag $(RELEASE_IMAGE):sha-$(RELEASE_VCS_REF) \
+		--build-arg VERSION=master \
+		--build-arg VCS_REF=$(RELEASE_VCS_REF) \
+		--build-arg BUILD_DATE=$(RELEASE_BUILD_DATE) .
 
 image-check: container-parity image-build image-build-podman ## Build both local container variants
 

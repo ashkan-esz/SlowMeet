@@ -1,8 +1,12 @@
 services:
   slowmeet:
+    # A name that exists only on this host; see docker-compose.yml.
+    image: localhost/slowmeet:local
     build:
       context: .
       dockerfile: Containerfile
+      args:
+        VCS_REF: "${SLOWMEET_VCS_REF:-unknown}"
     restart: unless-stopped
     init: true
     read_only: true

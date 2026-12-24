@@ -1,8 +1,13 @@
 services:
   slowmeet:
+    # A name that exists only on this host. deploy/install.sh points it at the
+    # prebuilt image for the checked-out commit, or builds it here.
+    image: localhost/slowmeet:local
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        VCS_REF: "${SLOWMEET_VCS_REF:-unknown}"
     restart: unless-stopped
     init: true
     read_only: true

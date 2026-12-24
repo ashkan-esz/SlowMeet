@@ -95,6 +95,107 @@ compose() (
     esac
 )
 
+# The image name docker-compose.yml and podman-compose.yml run. It exists only
+# on this host; prepare_image points it at the image for the checked-out commit.
+readonly LOCAL_IMAGE=localhost/slowmeet:local
+# Images GitHub Actions publishes for each master commit, tagged sha-<commit>
+# (.github/workflows/master-image.yml).
+readonly PREBUILT_IMAGE=ghcr.io/ashkan-esz/slowmeet
+readonly IMAGE_PULL_TIMEOUT=300s
+
+# $1: image name, $2: full commit hash. Succeeds when that image is on this
+# host, was built from exactly that commit, and runs on this architecture.
+image_matches_commit() {
+    local arch found
+    case "$(uname -m)" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) return 1 ;;
+    esac
+    found=$("$container_engine" image inspect --format \
+        '{{index .Config.Labels "org.opencontainers.image.revision"}} {{.Os}}/{{.Architecture}}' \
+        "$1" 2>/dev/null) || return 1
+    [[ "$found" == "$2 linux/$arch" ]]
+}
+
+# An operator's own Compose file may build or run something else, so a prebuilt
+# image is used only with the files this repository ships.
+compose_files_are_stock() {
+    local files file
+    local -a list
+    if [[ "$container_engine" != docker ]] || ! compose_file_is_configured; then
+        return 0
+    fi
+    files=$(sed -n 's/^COMPOSE_FILE=//p' "$INSTALL_DIR/.env" | tail -n1)
+    IFS=: read -r -a list <<<"$files"
+    for file in "${list[@]}"; do
+        case "$file" in
+            docker-compose.yml|deploy/compose.turn.yml|deploy/compose.host-network.yml) ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
+# $1: image name with the commit's tag, $2: full commit hash. Gets the image
+# from the registry unless it was already loaded by hand (make image-commit).
+# SLOWMEET_IMAGE_WAIT is how many seconds to keep asking for an image that is
+# still being built.
+fetch_prebuilt_image() {
+    local image=$1 commit=$2 wait_seconds=${SLOWMEET_IMAGE_WAIT:-0} deadline
+    [[ "$wait_seconds" =~ ^[0-9]{1,4}$ ]] || fail 'SLOWMEET_IMAGE_WAIT must be a number of seconds from 0 to 9999.'
+    deadline=$((SECONDS + 10#$wait_seconds))
+    while ! image_matches_commit "$image" "$commit"; do
+        if timeout --kill-after=10s "$IMAGE_PULL_TIMEOUT" "$container_engine" pull "$image" </dev/null; then
+            image_matches_commit "$image" "$commit" && return 0
+            log "WARNING: $image does not say it was built from this commit for this architecture; ignoring it."
+            return 1
+        fi
+        ((SECONDS < deadline)) || return 1
+        log 'The prebuilt image is not available yet; trying again in 15 seconds.'
+        sleep 15
+    done
+}
+
+# Makes LOCAL_IMAGE the image for the checked-out commit: the one already here,
+# else the prebuilt one, else one built on this host. Running containers keep
+# the image they were started from, so nothing changes until they are replaced.
+prepare_image() {
+    local commit image
+    commit=$(git -C "$INSTALL_DIR" rev-parse HEAD)
+    image="$PREBUILT_IMAGE:sha-$commit"
+    replaced_image=$("$container_engine" image inspect --format '{{.Id}}' "$LOCAL_IMAGE" 2>/dev/null) || replaced_image=''
+    if [[ "${SLOWMEET_BUILD_ON_HOST:-no}" == yes ]]; then
+        log 'Building the image on this server, as SLOWMEET_BUILD_ON_HOST asks.'
+    elif ! compose_files_are_stock; then
+        log 'COMPOSE_FILE names a file of your own; building the image on this server.'
+    elif image_matches_commit "$LOCAL_IMAGE" "$commit"; then
+        log "The image for commit ${commit:0:12} is already on this server."
+        return 0
+    elif fetch_prebuilt_image "$image" "$commit"; then
+        "$container_engine" tag "$image" "$LOCAL_IMAGE"
+        # Drops only this second name; the image stays under LOCAL_IMAGE.
+        "$container_engine" image rm "$image" >/dev/null 2>&1 || true
+        log "Using the prebuilt image for commit ${commit:0:12}."
+        return 0
+    else
+        log "No prebuilt image for commit ${commit:0:12}; building it on this server, which can take several minutes."
+    fi
+    SLOWMEET_VCS_REF=$commit compose build
+}
+
+# Call once the new container is healthy. Removes the image it replaced, which
+# would otherwise pile up with every update. An image that still has a name (an
+# operator's own tag) or is in use stays.
+remove_replaced_image() {
+    local current names
+    [[ -n "${replaced_image:-}" ]] || return 0
+    current=$("$container_engine" image inspect --format '{{.Id}}' "$LOCAL_IMAGE" 2>/dev/null) || return 0
+    [[ "$current" != "$replaced_image" ]] || return 0
+    names=$("$container_engine" image inspect --format '{{len .RepoTags}}' "$replaced_image" 2>/dev/null) || return 0
+    [[ "$names" == 0 ]] || return 0
+    "$container_engine" image rm "$replaced_image" >/dev/null 2>&1 || true
+}
+
 docker_lxc_error_in_output() {
     local output_file=$1
     grep -Eq 'open sysctl net\.ipv4\.ip_unprivileged_port_start file: reopen fd [0-9]+: permission denied' "$output_file"
@@ -1343,15 +1444,15 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     git -C "$INSTALL_DIR" fetch --depth=1 origin master
     git -C "$INSTALL_DIR" checkout -B master FETCH_HEAD
 
-    # Build first: the old containers still serve meanwhile, and nothing below
-    # has changed the installation yet. A build that fails (registry or Go
-    # proxy unreachable, out of memory) therefore leaves it as it was, an
-    # installation that still runs coturn included. The image needs none of
+    # Get or build the image first: the old containers still serve meanwhile,
+    # and nothing below has changed the installation yet. A build that fails
+    # (registry or Go proxy unreachable, out of memory) therefore leaves it as
+    # it was, an installation that still runs coturn included. The image needs none of
     # the settings written below. Under Podman it does not need the relay's
     # override file either, which compose() passes only once the .turn-enabled
     # marker exists: that file says how the container runs, not how the image
     # is built.
-    compose build
+    prepare_image
 
     set_env_if_empty HTTP_PUBLISH_ADDRESS 127.0.0.1
     set_env_if_empty HTTP_PUBLISH_PORT "$app_port"
@@ -1399,6 +1500,7 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
         activate_caddy_site final
     fi
     wait_for_updated_service
+    remove_replaced_image
 
     admin_password=$(read_env_value ADMIN_PASSWORD)
     meeting_password=$(read_env_value MEETING_PASSWORD)
@@ -3132,7 +3234,8 @@ cd "$INSTALL_DIR"
 # An interrupted installation by an older installer may have left coturn
 # running on the TURN ports.
 remove_coturn_container
-compose up -d --build
+prepare_image
+compose up -d
 if [[ "$container_engine" == podman ]]; then
     systemctl enable --now slowmeet-podman.service
 fi

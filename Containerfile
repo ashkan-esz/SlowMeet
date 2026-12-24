@@ -4,23 +4,33 @@ WORKDIR /src
 ARG TARGETARCH
 COPY go.mod go.sum ./
 # go.mod replaces pion/ice with the patched copy in third_party/ (see
-# third_party/README.md), so it must exist before modules are resolved.
-COPY third_party ./third_party
+# third_party/README.md), so its go.mod must exist before modules are resolved.
+COPY third_party/pion-ice/go.mod third_party/pion-ice/go.sum ./third_party/pion-ice/
 RUN go mod download
-COPY . .
-RUN build_arch="${TARGETARCH:-$(go env GOARCH)}" \
+# Only what the binary is built from, so that a change to anything else reuses
+# the build below. A new top-level package has to be added here.
+COPY third_party/pion-ice ./third_party/pion-ice
+COPY main.go ./
+COPY internal ./internal
+COPY web ./web
+# The cache mount keeps compiled packages between builds on the same host: the
+# next build compiles only the packages that changed.
+RUN --mount=type=cache,id=slowmeet-go-build,target=/root/.cache/go-build \
+  build_arch="${TARGETARCH:-$(go env GOARCH)}" \
   && CGO_ENABLED=0 GOOS=linux GOARCH="$build_arch" go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/slowmeet .
 
 FROM alpine:3.20
+
+RUN addgroup -S -g 10001 slowmeet \
+  && adduser -S -D -H -u 10001 -G slowmeet slowmeet \
+  && mkdir -p /app/data && chown 10001:10001 /app/data
+WORKDIR /app
+COPY --from=build --chown=10001:10001 /out/slowmeet /app/slowmeet
+# These differ for every commit. Declared after the RUN above, they leave its
+# layer the same from one image to the next, so a pull skips it.
 ARG VERSION=dev
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
-
-RUN addgroup -S -g 10001 slowmeet \
-  && adduser -S -D -H -u 10001 -G slowmeet slowmeet
-WORKDIR /app
-COPY --from=build --chown=10001:10001 /out/slowmeet /app/slowmeet
-RUN mkdir -p /app/data && chown 10001:10001 /app/data
 LABEL org.opencontainers.image.title="SlowMeet" \
       org.opencontainers.image.description="Low-bandwidth WebRTC meeting SFU" \
       org.opencontainers.image.source="https://github.com/ashkan-esz/SlowMeet" \

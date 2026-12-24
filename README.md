@@ -100,13 +100,19 @@ For a fresh Ubuntu or Debian VPS, point your domain to the server and choose an
 installer. Both commands fetch the current `master` version and are not pinned
 to a release; review the script before running it with root privileges.
 
-### Build from source
+### Install from a checkout
 
 ```sh
 sudo bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y ca-certificates curl && curl -fsSL https://raw.githubusercontent.com/ashkan-esz/SlowMeet/master/deploy/install.sh | bash'
 ```
 
-This installer builds SlowMeet from source and configures HTTPS.
+This installer checks out the source and configures HTTPS. It runs the image
+published for that exact commit when there is one, and otherwise builds it on
+the server. To update an installation, the shorter form skips APT:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ashkan-esz/SlowMeet/master/deploy/install.sh | sudo bash
+```
 
 ### Install a published image
 
