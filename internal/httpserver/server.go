@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -14,6 +15,8 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -500,6 +503,63 @@ type staticAssets struct {
 	brandedHTML     map[string][]byte
 	precompressed   map[string][]byte
 	compressedEtags map[string]string
+	// versions is each script's and stylesheet's content version, the v
+	// parameter the pages request it with.
+	versions map[string]string
+	// indexCSP is the policy of index.html: the common one plus the hash of
+	// its one inline script.
+	indexCSP string
+}
+
+// assetVersionLength is the length of the hexadecimal content version.
+const assetVersionLength = 16
+
+// pageAssetPattern matches the addresses of the pages' own scripts and
+// stylesheets.
+var pageAssetPattern = regexp.MustCompile(`(?:src|href)="(/(?:js|css)/[^"?]+)"`)
+
+// assetVersions hashes every embedded script and stylesheet.
+func assetVersions() (map[string]string, error) {
+	versions := make(map[string]string)
+	err := fs.WalkDir(webassets.Files, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !(strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".css")) {
+			return err
+		}
+		contents, err := fs.ReadFile(webassets.Files, name)
+		if err != nil {
+			return err
+		}
+		versions["/"+name] = fmt.Sprintf("%x", sha256.Sum256(contents))[:assetVersionLength]
+		return nil
+	})
+	return versions, err
+}
+
+// versionPageAssets adds the content version to the page's script and
+// stylesheet addresses, so a browser may keep each file for good and a
+// return visit needs only the page itself from the network.
+func versionPageAssets(page string, versions map[string]string) string {
+	return pageAssetPattern.ReplaceAllStringFunc(page, func(attribute string) string {
+		path := pageAssetPattern.FindStringSubmatch(attribute)[1]
+		version, ok := versions[path]
+		if !ok {
+			return attribute
+		}
+		return strings.TrimSuffix(attribute, `"`) + "?v=" + version + `"`
+	})
+}
+
+// catalogVersions lists the page-language catalogs' versions for i18n.js,
+// which requests them itself.
+func catalogVersions(versions map[string]string) string {
+	var list []string
+	for path, version := range versions {
+		if code, ok := strings.CutPrefix(path, "/js/i18n/"); ok {
+			list = append(list, strings.TrimSuffix(code, ".js")+"="+version)
+		}
+	}
+	slices.Sort(list)
+	return strings.Join(list, " ")
 }
 
 var (
@@ -534,7 +594,18 @@ func appInitial(appName string) string {
 }
 
 func buildStaticAssets(appName string) *staticAssets {
+	versions, err := assetVersions()
+	if err != nil {
+		panic(fmt.Sprintf("version embedded static assets: %v", err))
+	}
+	watchdog, err := fs.ReadFile(webassets.Files, "js/load-watchdog.js")
+	if err != nil {
+		panic(fmt.Sprintf("read the load watchdog: %v", err))
+	}
+	watchdogHash := sha256.Sum256(watchdog)
 	branding := strings.NewReplacer(
+		"{{LOAD_WATCHDOG}}", string(watchdog),
+		"{{CATALOG_VERSIONS}}", catalogVersions(versions),
 		"{{APP_NAME}}", html.EscapeString(appName),
 		"{{APP_INITIAL}}", html.EscapeString(appInitial(appName)),
 	)
@@ -546,7 +617,7 @@ func buildStaticAssets(appName string) *staticAssets {
 	precompressed := make(map[string][]byte)
 	compressedEtags := make(map[string]string)
 	var gzipper staticGzipper
-	err := fs.WalkDir(webassets.Files, ".", func(name string, entry fs.DirEntry, err error) error {
+	err = fs.WalkDir(webassets.Files, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -558,7 +629,7 @@ func buildStaticAssets(appName string) *staticAssets {
 			return err
 		}
 		if strings.HasSuffix(name, ".html") {
-			contents = []byte(branding.Replace(string(contents)))
+			contents = []byte(branding.Replace(versionPageAssets(string(contents), versions)))
 			brandedHTML["/"+name] = contents
 			if name == "index.html" {
 				brandedHTML["/"] = contents
@@ -588,6 +659,8 @@ func buildStaticAssets(appName string) *staticAssets {
 		brandedHTML:     brandedHTML,
 		precompressed:   precompressed,
 		compressedEtags: compressedEtags,
+		versions:        versions,
+		indexCSP:        contentSecurityPolicy(" 'sha256-" + base64.StdEncoding.EncodeToString(watchdogHash[:]) + "'"),
 	}
 }
 
@@ -634,6 +707,9 @@ func newStaticFileHandler(appName string) http.Handler {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
+			if r.URL.Path != "/admin.html" {
+				w.Header().Set("Content-Security-Policy", assets.indexCSP)
+			}
 			if servePrecompressed(w, r, r.URL.Path, "no-cache") {
 				return
 			}
@@ -656,6 +732,12 @@ func newStaticFileHandler(appName string) http.Handler {
 				cacheControl := "public, max-age=0, must-revalidate"
 				if strings.HasSuffix(r.URL.Path, ".html") || r.URL.Path == "/" {
 					cacheControl = "no-cache"
+				}
+				// The address names exactly these bytes. A page from before
+				// an update asks for a version this server no longer has: it
+				// gets the current file, but may not keep it under that name.
+				if version, ok := assets.versions[r.URL.Path]; ok && r.URL.RawQuery == "v="+version {
+					cacheControl = "public, max-age=31536000, immutable"
 				}
 				if servePrecompressed(w, r, r.URL.Path, cacheControl) {
 					return
@@ -1061,12 +1143,18 @@ func appendMetric[T metricInteger](buf []byte, name string, v T) []byte {
 	return append(buf, '\n')
 }
 
+// contentSecurityPolicy is the policy of every response; extraScriptSources
+// is appended to script-src.
+func contentSecurityPolicy(extraScriptSources string) string {
+	return "default-src 'self'; script-src 'self'" + extraScriptSources + "; style-src 'self'; " +
+		"connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; " +
+		"frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+}
+
 func withSecurityHeaders(next http.Handler) http.Handler {
+	policy := contentSecurityPolicy("")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy",
-			"default-src 'self'; script-src 'self'; style-src 'self'; "+
-				"connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; "+
-				"frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", policy)
 		w.Header().Set("Permissions-Policy", "camera=(self), microphone=(self), display-capture=(self)")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="application-name" content="{{APP_NAME}}">
+  <script>{{LOAD_WATCHDOG}}</script>
   <link rel="icon" href="/icon.png" type="image/png">
   <title>{{APP_NAME}}</title>
   <link rel="stylesheet" href="/css/style.css">
@@ -379,7 +380,7 @@
   </main>
   <!-- defer keeps the load order (each module may depend on earlier ones)
        while letting the browser parse the document without blocking. -->
-  <script defer src="/js/i18n.js"></script>
+  <script defer src="/js/i18n.js" data-catalog-versions="{{CATALOG_VERSIONS}}"></script>
   <script defer src="/js/adaptation-policy.js"></script>
   <script defer src="/js/meeting-layout.js"></script>
   <script defer src="/js/renegotiation-queue.js"></script>

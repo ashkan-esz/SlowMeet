@@ -201,6 +201,7 @@
     return;
   }
 
+  const catalogVersions = root.document?.currentScript?.dataset?.catalogVersions || "";
   const catalogs = root.SlowMeetI18nCatalogs = root.SlowMeetI18nCatalogs || {};
   const protectedNames = new Set();
   const translator = createTranslator({}, {isProtected: (text) => protectedNames.has(text)});
@@ -246,6 +247,13 @@
     return true;
   }
 
+  // The server lists each catalog's version on this script's tag
+  // ("de=<hash> fa=<hash> ..."); the versioned address is cached for good.
+  function catalogURL(code) {
+    const entry = catalogVersions.split(" ").find((item) => item.startsWith(`${code}=`));
+    return `/js/i18n/${code}.js${entry ? `?v=${entry.slice(code.length + 1)}` : ""}`;
+  }
+
   function loadCatalog(code) {
     if (code === DEFAULT_LANGUAGE || registerLoaded(code)) return Promise.resolve(true);
     if (loading.has(code)) return loading.get(code);
@@ -257,7 +265,7 @@
         timedOut = true;
         resolve(false);
       }, 8000);
-      script.src = `/js/i18n/${code}.js`;
+      script.src = catalogURL(code);
       script.async = true;
       script.onload = () => {
         root.clearTimeout(timer);

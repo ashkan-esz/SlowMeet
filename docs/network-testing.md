@@ -89,6 +89,16 @@ host interface:
     bars still never climbs. Over the hotspot itself, three alternating
     3-minute two-camera runs against fin averaged level 1.07 against 0.67,
     with no rise in concealed audio.
+    The same hotspot also leaves whole TCP connections dead: on 2026-12-25, 3
+    of 10 first visits had not loaded after 15 s, and one of eight downloads
+    hung from fin and from GitHub alike. `web/js/load-watchdog.js`, inlined in
+    the page, reloads it when a second request for a missing file overtakes
+    the first (`scripts/test-load-watchdog.js`). In Chrome, with the first
+    connection frozen by a proxy, the page was ready in 4.3 s instead of
+    never; on links shaped to 60, 100 and 250 kbps it was never reloaded and
+    loaded as fast as before (within 0.3 s). Scripts and stylesheets are
+    requested by content version and kept for good, so a return visit makes
+    about 5 requests instead of 43.
   - `all-fast-link-top-quality` — all four participants on the `fast` tier
     (20 mbit/10 ms/0% loss, both directions; shaped, unlike the unshaped
     clean default class), each on its own copy of it (`fast-2`…`fast-4`,
