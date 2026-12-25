@@ -49,6 +49,10 @@ type downlinkMeter struct {
 	// stores are atomic and carry the same sequence number, so a reader sees
 	// one send time or the other.
 	sent [downlinkRingSize]atomic.Uint64
+	// sizes holds each slot's packet size on the wire.
+	sizes [downlinkRingSize]atomic.Uint32
+	// sentBytes is everything sent to the participant, on the wire.
+	sentBytes atomic.Int64
 
 	mu sync.Mutex
 	// fate is what feedback said about each slot's packet: 0 nothing yet,
@@ -84,8 +88,25 @@ type downlinkMeter struct {
 	// window is measured against.
 	windowHasTransit bool
 	windowMinTransit int64
-	baseline         [downlinkBaselineWindows]downlinkBaselineWindow
-	baselineNext     int
+	// windowTransitSum adds up the window's transits over windowTransits
+	// packets. meanTransitUs is the mean of the last complete window with
+	// enough packets and meanWindow counts those windows (meanTransit).
+	windowTransitSum int64
+	windowTransits   int
+	meanTransitUs    int64
+	meanWindow       uint64
+	// Packets sent right behind one another arrive as far apart as the
+	// slowest link on the way needs for the second: pairBytes over pairUs is
+	// its rate, over the last pairs packet pairs (pairRate). lastSequence and
+	// lastArrivalUs are the packet the next one is paired with.
+	pairs         int
+	pairBytes     int64
+	pairUs        int64
+	pairStarted   bool
+	lastSequence  uint16
+	lastArrivalUs int64
+	baseline      [downlinkBaselineWindows]downlinkBaselineWindow
+	baselineNext  int
 
 	// result and partial are the last complete window and the window in
 	// progress, packed by packDownlink; 0 when there is none. resultQueue
@@ -170,7 +191,11 @@ func (m *downlinkMeter) BindLocalStream(info *interceptor.StreamInfo, writer int
 	return interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
 		if extension := header.GetExtension(id); len(extension) >= 2 {
 			// time.Since reads only the monotonic clock, which is all Sub uses here.
-			m.recordSentAfter(binary.BigEndian.Uint16(extension), time.Since(m.start))
+			sequence := binary.BigEndian.Uint16(extension)
+			size := len(payload) + downlinkPacketOverhead
+			m.sizes[int(sequence)%downlinkRingSize].Store(uint32(size))
+			m.sentBytes.Add(int64(size))
+			m.recordSentAfter(sequence, time.Since(m.start))
 		}
 		return writer.Write(header, payload, attributes)
 	})
@@ -385,6 +410,9 @@ func (m *downlinkMeter) noteReceivedLocked(sequence uint16, arrivalUs int64) {
 	if !m.windowHasTransit || transitUs < m.windowMinTransit {
 		m.windowHasTransit, m.windowMinTransit = true, transitUs
 	}
+	m.notePairLocked(sequence, sentUs, arrivalUs)
+	m.windowTransitSum += transitUs
+	m.windowTransits++
 	if m.jitterStarted {
 		difference := math.Abs(float64(transitUs - m.lastTransitUs))
 		if difference > downlinkMaxTransitStepUs {
@@ -402,6 +430,10 @@ func (m *downlinkMeter) noteReceivedLocked(sequence uint16, arrivalUs int64) {
 func (m *downlinkMeter) closeWindowLocked(now time.Time) {
 	m.result.Store(packDownlink(m.windowLost, m.windowReceived, m.windowJitterUs))
 	m.resultQueue.Store(m.packQueueLocked(now))
+	if m.windowTransits >= downlinkMinPackets {
+		m.meanTransitUs = m.windowTransitSum / int64(m.windowTransits)
+		m.meanWindow++
+	}
 	if m.windowHasTransit {
 		m.baseline[m.baselineNext] = downlinkBaselineWindow{minTransit: m.windowMinTransit, at: now, ok: true}
 		m.baselineNext = (m.baselineNext + 1) % downlinkBaselineWindows
@@ -452,6 +484,7 @@ func (m *downlinkMeter) dropWindowLocked(now time.Time) {
 }
 
 func (m *downlinkMeter) startWindowLocked(now time.Time) {
+	m.windowTransitSum, m.windowTransits = 0, 0
 	m.partial.Store(0)
 	m.partialQueue.Store(0)
 	m.windowHasTransit = false
@@ -564,4 +597,67 @@ func (m *downlinkMeter) queueDelay(now time.Time) (queueMs int, ok bool) {
 		queueMs, ok = max(queueMs, windowQueue), true
 	}
 	return queueMs, ok
+}
+
+// meanTransit returns the mean transit (arrival on the participant's clock
+// minus the SFU's send time, so only differences mean anything) of the last
+// complete window with enough packets, and that window's number.
+func (m *downlinkMeter) meanTransit() (us int64, window uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.meanTransitUs, m.meanWindow
+}
+
+const (
+	// downlinkPairGapUs is how close together two packets must have been sent
+	// to be a pair, downlinkPairBytes how large the second must be for its
+	// time on the link to stand out from the jitter, and downlinkPairMaxUs
+	// what is taken for a disturbance instead.
+	downlinkPairGapUs = 1000
+	downlinkPairBytes = 600
+	downlinkPairMaxUs = 400_000
+	// The jitter of single pairs is larger than what they measure, but it
+	// averages out: 25 ms of it leave about 3 ms over downlinkPairsNeeded
+	// pairs, where a 1200-byte packet takes 24 ms at 400 kbit and 14 at 700.
+	downlinkPairsNeeded = 120
+	// downlinkPacketOverhead is what the wire adds to a payload: IP, UDP,
+	// SRTP and RTP headers with their extensions.
+	downlinkPacketOverhead = 70
+)
+
+// notePairLocked pairs an arrived packet with the one sent just before it.
+func (m *downlinkMeter) notePairLocked(sequence uint16, sentUs, arrivalUs int64) {
+	previous, previousArrivalUs, started := m.lastSequence, m.lastArrivalUs, m.pairStarted
+	m.lastSequence, m.lastArrivalUs, m.pairStarted = sequence, arrivalUs, true
+	if !started || sequence != previous+1 {
+		return
+	}
+	size := int64(m.sizes[int(sequence)%downlinkRingSize].Load())
+	if size < downlinkPairBytes {
+		return
+	}
+	previousSentUs, known := m.sentAt(previous)
+	apart := arrivalUs - previousArrivalUs
+	if !known || sentUs-previousSentUs > downlinkPairGapUs || sentUs < previousSentUs || absInt64(apart) > downlinkPairMaxUs {
+		return
+	}
+	m.pairs++
+	m.pairBytes += size
+	m.pairUs += apart
+	if m.pairs >= 2*downlinkPairsNeeded {
+		// Older pairs count half, so the rate follows the link.
+		m.pairs, m.pairBytes, m.pairUs = m.pairs/2, m.pairBytes/2, m.pairUs/2
+	}
+}
+
+// pairRate returns the bits per second the download carries, as the packet
+// pairs show it, and false before there are enough of them.
+func (m *downlinkMeter) pairRate() (bits int64, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pairs < downlinkPairsNeeded {
+		return 0, false
+	}
+	// On a fast link the jitter can be all there is, of either sign.
+	return m.pairBytes * 8 * 1_000_000 / max(m.pairUs, int64(m.pairs)*100), true
 }

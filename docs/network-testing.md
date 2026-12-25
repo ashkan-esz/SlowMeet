@@ -160,6 +160,23 @@ host interface:
       frames a second. But without loss the time from a frame's arrival to
       its display rose from 42-46 ms to 94 ms (L1T2) and 90-145 ms (L1T3),
       which every viewer would pay on every link (two 45 s runs each).
+    - Early resends (`internal/webrtc/early_resend.go`): a video packet is
+      sent a second time after 25 ms on a download that loses packets and
+      has room, so a loss costs no round trip. Frozen time of the video in
+      90 s, before and with them: 28 s and 3 to 8 s at 700 kbit with 5%
+      loss, 21 s and 14 to 16 s at 550 kbit with 3%, 21 s and 10 s at
+      2 Mbit with loss in bursts. The voice buffer (about 95 ms) and the
+      missing voice stayed as they were, and the time from arrival to
+      display fell from about 95 to 50 ms at 700 kbit. The copies nearly
+      double the video sent to that viewer, up to 500 kbps more. They start
+      about 30 s into a call, once enough packets were timed.
+      They must not start where they do not fit: at 400 kbit even one to two
+      seconds of trying, or a burst of 8 kB to measure the room, grew the
+      browser's voice buffer from 100 to 170 ms for a minute. The room is
+      therefore measured on the video's own packets
+      (`downlinkMeter.pairRate`: 363 to 385 kbit read on the 400 kbit link,
+      231 to 245 on 250, 500 to 608 on 700), and on 400 and 250 kbit no copy
+      is sent. `slowmeet_nack_resends_total{result="early"}` counts them.
     - The same test with the fake beeping microphone, or with both
       directions in one queue, says little about voice: FEC repairs speech
       (9% lost, 1.5% missing) and does nothing for the beep.

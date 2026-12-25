@@ -438,7 +438,9 @@ resent. `suppressed` were not, because the same packet had been resent less
 than the subscriber's round trip (from its receiver reports) plus 5 ms
 earlier: that request was sent before the earlier resend could have arrived.
 `refused` were dropped by the per-stream resend budget that bounds what a
-subscriber can draw with NACKs.
+subscriber can draw with NACKs. `early` were not asked for: they are second
+copies sent 25 ms after the packet to a subscriber whose download loses
+packets and has room for them.
 
 `slowmeet_audio_read_errors_total` and `slowmeet_video_read_errors_total`
 count publisher packets the SFU read but could not use, such as one that does

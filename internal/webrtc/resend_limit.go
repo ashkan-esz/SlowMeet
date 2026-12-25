@@ -70,6 +70,11 @@ func (l *resendLimiter) BindLocalStream(info *interceptor.StreamInfo, writer int
 			stream.earn()
 			return writer.Write(header, payload, attributes)
 		}
+		// A copy sent unasked is at most one a packet and has a bound of its
+		// own (early_resend.go); the budget is for what a receiver asks for.
+		if early, ok := attributes[earlyResendKey{}].(*bool); ok && *early {
+			return writer.Write(header, payload, attributes)
+		}
 		if !stream.spend() {
 			l.refused.Add(1)
 			// The responder's resends say so, to let the packet be asked

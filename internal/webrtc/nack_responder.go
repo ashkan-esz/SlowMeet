@@ -78,13 +78,14 @@ const (
 // NackResendCounts are, over the whole process, the packets the NACK
 // responders were asked for and still held: sent, skipped because the same
 // packet was resent less than a round trip earlier, or refused by the resend
-// limiter (resend_limit.go).
+// limiter (resend_limit.go). Early counts the copies sent before any request
+// (early_resend.go).
 type NackResendCounts struct {
-	Sent, Suppressed, Refused uint64
+	Sent, Suppressed, Refused, Early uint64
 }
 
 var nackResendTotals struct {
-	sent, suppressed, refused atomic.Uint64
+	sent, suppressed, refused, early atomic.Uint64
 }
 
 // NackResendTotals returns the process's NackResendCounts.
@@ -93,6 +94,7 @@ func NackResendTotals() NackResendCounts {
 		Sent:       nackResendTotals.sent.Load(),
 		Suppressed: nackResendTotals.suppressed.Load(),
 		Refused:    nackResendTotals.refused.Load(),
+		Early:      nackResendTotals.early.Load(),
 	}
 }
 
@@ -144,6 +146,9 @@ var errNackPaddingOverflow = errors.New("padding size exceeds payload size")
 // nackResponderFactory builds one responder for each peer connection's
 // registry.
 type nackResponderFactory struct {
+	// meter measures the peer's download for the early resends
+	// (early_resend.go); without one there are none.
+	meter         *downlinkMeter
 	loggerFactory logging.LoggerFactory
 }
 
@@ -152,7 +157,9 @@ func (f nackResponderFactory) NewInterceptor(string) (interceptor.Interceptor, e
 	if loggerFactory == nil {
 		loggerFactory = logging.NewDefaultLoggerFactory()
 	}
-	return newNackResponder(loggerFactory.NewLogger("nack_responder")), nil
+	responder := newNackResponder(loggerFactory.NewLogger("nack_responder"))
+	responder.meter = f.meter
+	return responder, nil
 }
 
 // nackResponder resends the packets a receiver asks for with a NACK, as the
@@ -166,6 +173,8 @@ type nackResponder struct {
 	// now is a monotonic clock that packets are stamped and released by.
 	now       func() time.Duration
 	retention time.Duration
+	meter     *downlinkMeter
+	early     earlyResendGate
 
 	mu      sync.Mutex
 	streams map[uint32]*nackResponderStream
@@ -324,7 +333,11 @@ func (n *nackResponder) BindLocalStream(info *interceptor.StreamInfo, writer int
 		if err := stream.store(header, payload, n.now(), n.retention); err != nil {
 			return 0, err
 		}
-		return writer.Write(header, payload, attributes)
+		written, err := writer.Write(header, payload, attributes)
+		if err == nil {
+			n.maybeResendEarly(stream, header.SequenceNumber, len(payload))
+		}
+		return written, err
 	})
 }
 
@@ -378,6 +391,7 @@ func (n *nackResponder) sweepLoop() {
 			return
 		case <-ticker.C:
 			streams = n.sweep(streams[:0])
+			n.observeDownlink(n.now())
 		}
 	}
 }
@@ -510,6 +524,9 @@ type nackResend struct {
 	// limiter sets when it drops the resend (resendRefusalKey).
 	attributes interceptor.Attributes
 	refused    bool
+	// early marks a copy sent unasked, which the limiter passes on without
+	// spending the budget kept for requests (earlyResendKey).
+	early bool
 	// stamp and previousStamp are the mark load put on the packet and the
 	// one it replaced, to give back if the limiter refuses the resend.
 	stamp, previousStamp uint32
@@ -519,9 +536,13 @@ type nackResend struct {
 // resend limiter sets when it drops the resend.
 type resendRefusalKey struct{}
 
+// earlyResendKey is the attribute under which a resend carries a *bool that is
+// set while it is a copy sent unasked (early_resend.go).
+type earlyResendKey struct{}
+
 var nackResends = sync.Pool{New: func() any {
 	resend := &nackResend{wire: make([]byte, 0, nackBufferSizes[len(nackBufferSizes)-1])}
-	resend.attributes = interceptor.Attributes{resendRefusalKey{}: &resend.refused}
+	resend.attributes = interceptor.Attributes{resendRefusalKey{}: &resend.refused, earlyResendKey{}: &resend.early}
 	return resend
 }}
 

@@ -356,7 +356,7 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		for _, entry := range []struct {
 			result string
 			count  uint64
-		}{{"sent", resends.Sent}, {"suppressed", resends.Suppressed}, {"refused", resends.Refused}} {
+		}{{"sent", resends.Sent}, {"suppressed", resends.Suppressed}, {"refused", resends.Refused}, {"early", resends.Early}} {
 			buf = append(buf, `slowmeet_nack_resends_total{result=`...)
 			buf = strconv.AppendQuote(buf, entry.result)
 			buf = append(buf, `} `...)

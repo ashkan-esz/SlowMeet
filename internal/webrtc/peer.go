@@ -258,7 +258,7 @@ func newMediaEngineAndRegistry(settingEngine *pion.SettingEngine) (*pion.MediaEn
 	// of packets no request can still name (nack_responder.go).
 	mediaEngine.RegisterFeedback(pion.RTCPFeedback{Type: "nack"}, pion.RTPCodecTypeVideo)
 	mediaEngine.RegisterFeedback(pion.RTCPFeedback{Type: "nack", Parameter: "pli"}, pion.RTPCodecTypeVideo)
-	registry.Add(nackResponderFactory{loggerFactory: loggerFactory})
+	registry.Add(nackResponderFactory{meter: downlink, loggerFactory: loggerFactory})
 	nacks := newNackGenerator(MaxNacksPerLostPacket)
 	registry.Add(nacks)
 	// Before the report interceptors, so the receiver reports they write
