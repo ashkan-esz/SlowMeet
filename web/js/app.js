@@ -4311,6 +4311,7 @@ let listenersOverloadedAt = null;
 const voiceCap = createVoiceCap();
 const voiceOnlyHold = createVoiceOnlyHold();
 const pauseRecovery = createPauseRecovery();
+const ownDelayMemory = createOwnDelayMemory();
 const sampleVoiceUplinkLoss = createVoiceUplinkLoss();
 
 // The microphone's bitrate: the chosen or the profile's one, under the cap
@@ -9565,6 +9566,8 @@ async function runDiagnosticsUpdate() {
     voiceOnly, estimateKbps: values.availableOutgoingKbps, sentKbps: values.outboundAudioKbps || 0,
     calm: networkCondition.rttCalm && !poor
   });
+  const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);
+  const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);
   if (isAdaptiveProfile()) {
     // The sender's own saturated uplink is invisible to inbound-rtp; the
     // camera's outbound loss is the direct evidence, and the ladder is the
@@ -9588,12 +9591,16 @@ async function runDiagnosticsUpdate() {
         rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor,
         uplinkLossPct: voiceShowsFullUpload ? voiceUplinkLossPct : uplinkLossPct,
         rttFresh: rttSample.fresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
+        // Delay of the own path alone steps nothing down while the upload
+        // has room.
+        poorOnDelayAlone: networkCondition.poorOnDelayAlone,
+        uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps }),
         // The SFU's word that every viewer of this video is overloaded.
         viewersOverloaded,
         // Upload loss steps the ladder down only on a link that is full
         // (uploadLossShowsAFullLink): the estimate against what is sent.
         estimateKbps: voiceOnly ? null : values.availableOutgoingKbps,
-        sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)
+        sentKbps
       },
       { profileCount: activeLadder().length, climbBackoff }
     );

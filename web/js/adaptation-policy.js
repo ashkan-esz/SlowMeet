@@ -480,6 +480,37 @@ function uploadLossShowsAFullLink({ uplinkLossPct, estimateKbps, sentKbps } = {}
   return estimateKbps < sentKbps * uploadLossEstimateRatio;
 }
 
+// uploadHasRoom says whether the send estimate is clearly above what is sent.
+// A mobile link can hold packets back for 200 to 1300 ms and then deliver them
+// together, whatever the load: the round trip and the jitter pass the poor bars
+// with no loss and no queue, and sending less does not cure it. Measured on
+// such a link with 2 mbit of room, the ladder went to the lowest level, 10
+// instead of 15 frames a second and 28 to 46 kbps of voice, with an estimate
+// that stayed at 486 kbps for the 230 sent. A link that is full pulls the
+// estimate down to about what is sent, and then the delay counts.
+const uploadRoomRatio = 1.5;
+function uploadHasRoom({ estimateKbps, sentKbps } = {}) {
+  return estimateKbps > 0 && sentKbps > 0 && estimateKbps >= sentKbps * uploadRoomRatio;
+}
+
+// Whether the delay is the own path's: its round trip was raised within the
+// last ownDelaySamples. Jitter alone can come from the others, whose packets it
+// is measured on. On a fast link beside a participant on 180 kbit it is the
+// first sign that their link is full, and stepping down on it matters: without
+// that the overload lasted 3 s longer and their camera was paused for 28 to
+// 56 s instead of 0 to 33.
+const ownDelaySamples = 15;
+function createOwnDelayMemory() {
+  let since = Infinity;
+  return {
+    // One sample; rttCalm is classifyNetworkSample's.
+    tick(rttCalm) {
+      since = rttCalm ? since + 1 : 0;
+      return since < ownDelaySamples;
+    }
+  };
+}
+
 function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
   const uplinkPoor = uploadLossShowsAFullLink(sample) || sample.viewersOverloaded === true;
   // A tick poor only on a round trip already counted (sample.rttFresh false,
@@ -487,7 +518,9 @@ function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
   // and both streaks stay, and no step-down is charged to the climb. The
   // back-off still ticks, as it counts ticks since a climb. Healthy stale
   // ticks still count toward the climb below.
-  if (sample.rttFresh === false && sample.poorOnRTTAlone && !uplinkPoor) {
+  // So does one poor only on delay while the upload has room (uploadHasRoom).
+  if (!uplinkPoor && ((sample.rttFresh === false && sample.poorOnRTTAlone) ||
+      (sample.poorOnDelayAlone && sample.uploadHasRoom === true))) {
     climbBackoff.tick();
     return {
       level: state.level, poorSamples: state.poorSamples, goodSamples: state.goodSamples,
@@ -1156,8 +1189,11 @@ function classifyNetworkSample({ rttMs, packetLoss, jitterMs, availableOutgoingK
   // round trip (selectedCandidatePairRTTSample) then must not move a streak.
   const poorOnRTTAlone = poor && !((lossKnown && packetLoss > 5) || (jitterKnown && jitterMs > 50) ||
     (capacityKnown && isBelowBitrate(availableOutgoingKbps, 220)));
+  // The same for the round trip and the jitter together (uploadHasRoom).
+  const poorOnDelayAlone = poor && !((lossKnown && packetLoss > 5) ||
+    (capacityKnown && isBelowBitrate(availableOutgoingKbps, 220)));
   const criticalOnRTTAlone = critical && !((lossKnown && packetLoss > 10) || (jitterKnown && jitterMs > 120));
-  return { poor, critical, good, transportHealthy, transportSteady, transportUsable, rttCalm, jitterCalm, sendPathPoor, poorOnRTTAlone, criticalOnRTTAlone };
+  return { poor, critical, good, transportHealthy, transportSteady, transportUsable, rttCalm, jitterCalm, sendPathPoor, poorOnRTTAlone, poorOnDelayAlone, criticalOnRTTAlone };
 }
 
 // The voice bitrate a voice-only call keeps while the browser's estimate is
@@ -1865,6 +1901,8 @@ if (typeof module !== "undefined") {
     countLadderSteadySamples,
     steadyStreakClimbs,
     stepAdaptationLadder,
+    uploadHasRoom,
+    createOwnDelayMemory,
     uploadLossShowsAFullLink,
     shouldPauseVideo,
     countCriticalSamples,

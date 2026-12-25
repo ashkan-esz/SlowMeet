@@ -177,6 +177,20 @@ host interface:
       (`downlinkMeter.pairRate`: 363 to 385 kbit read on the 400 kbit link,
       231 to 245 on 250, 500 to 608 on 700), and on 400 and 250 kbit no copy
       is sent. `slowmeet_nack_resends_total{result="early"}` counts them.
+    - A phone hotspot without loss, measured on 2026-12-25 with 700 pings at
+      100 ms: round trip 120 ms at least, 264 median, 490 at p90, 1288 at
+      most; nothing lost or reordered, but packets held back for 85 to
+      400 ms and then delivered together. Replayed with netem's `slot` and
+      stalls of 250 to 950 ms every 2.5 to 8 s, with 2 mbit of room, the
+      ladder took the delay for a full link: level 0, 28 to 46 kbps of voice
+      and 10 to 14 frames a second in the worst of three runs. Delay of the
+      own path alone no longer steps the ladder down while the browser's
+      estimate is 1.5 times what is sent or more (`uploadHasRoom`,
+      `createOwnDelayMemory`): level 3, 96 kbps and 15 frames throughout. On
+      links of 180 to 300 kbit the estimate falls to what is sent and the
+      ladder steps down as before. What stays: a listener misses about 1% of
+      the voice in the stalls, and the browser's voice buffer grows to 350
+      to 450 ms.
     - The same test with the fake beeping microphone, or with both
       directions in one queue, says little about voice: FEC repairs speech
       (9% lost, 1.5% missing) and does nothing for the beep.

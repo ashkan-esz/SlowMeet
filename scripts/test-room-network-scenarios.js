@@ -16,6 +16,8 @@ const {
   stabilizeParticipantQuality,
   createClimbBackoff,
   roundTripWithoutDownloadQueue,
+  uploadHasRoom,
+  createOwnDelayMemory,
   stepAdaptationLadder,
   countLadderSteadySamples,
   steadyStreakClimbs,
@@ -82,7 +84,10 @@ const localBadge = "local";
     "uplinkLossPct: voiceShowsFullUpload ? voiceUplinkLossPct : uplinkLossPct,",
     "steadyStreak = ladder.steady;",
     "estimateKbps: voiceOnly ? null : values.availableOutgoingKbps,",
-    "sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)",
+    "const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);",
+    "poorOnDelayAlone: networkCondition.poorOnDelayAlone,",
+    "const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);",
+    "uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps }),",
     "{ profileCount: activeLadder().length, climbBackoff }",
     "const senderUplink = (participantID, stream) => senderUplinkForStream(remoteSourceQuality.get(participantID), stream);",
     "const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);",
@@ -150,6 +155,7 @@ function runLadder(ticks, sampleAt, {
   let cameraLayer = startLayer;
   let cameraLayerPoorSamples = 0;
   let cameraLayerGoodSamples = 0;
+  const ownDelayMemory = createOwnDelayMemory();
   const climbBackoff = createClimbBackoff();
   const rttBaseline = createRTTBaseline();
   const badges = new Map();
@@ -312,14 +318,18 @@ function runLadder(ticks, sampleAt, {
     const { critical } = pauseCondition;
     criticalSamples = countCriticalSamples(criticalSamples, pauseCondition, rttFresh);
 
+    const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);
+    const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);
     const ladder = stepAdaptationLadder(
       { level: adaptationLevel, poorSamples, goodSamples, steady: steadyStreak },
       {
         poor, transportHealthy, transportSteady: networkCondition.transportSteady,
         rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
         rttFresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
+        poorOnDelayAlone: networkCondition.poorOnDelayAlone,
+        uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps }),
         estimateKbps: values.availableOutgoingKbps,
-        sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)
+        sentKbps
       },
       { profileCount: automaticProfileCount, climbBackoff }
     );

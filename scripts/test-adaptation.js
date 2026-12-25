@@ -15,6 +15,8 @@ const {
   createClimbBackoff,
   createVoiceCap,
   createPauseRecovery,
+  uploadHasRoom,
+  createOwnDelayMemory,
   createVoiceUplinkLoss,
   createVoiceOnlyHold,
   roundTripWithoutDownloadQueue,
@@ -529,6 +531,38 @@ function ladderFor(climbBackoff) {
   backoff.noteClimb(2);
   for (let tick = 0; tick < 40; tick += 1) backoff.tick();
   assert.equal(backoff.threshold(2), 5);
+}
+
+// Delay without loss steps nothing down while the upload has room: a mobile
+// link that holds packets back and delivers them together.
+{
+  const assert = require("node:assert/strict");
+  assert.equal(uploadHasRoom({ estimateKbps: 486, sentKbps: 230 }), true);
+  assert.equal(uploadHasRoom({ estimateKbps: 250, sentKbps: 230 }), false, "a full link's estimate is about what is sent");
+  assert.equal(uploadHasRoom({ estimateKbps: 0, sentKbps: 230 }), false, "no estimate yet");
+  assert.equal(uploadHasRoom({ estimateKbps: 486, sentKbps: 0 }), false);
+  const run = (network, extra, ticks = 40) => {
+    const condition = classifyNetworkSample({ rttBaselineMs: 200, ...network });
+    let state = { level: 3, poorSamples: 0, goodSamples: 0, steady: null };
+    const climbBackoff = createClimbBackoff();
+    for (let tick = 0; tick < ticks; tick += 1) {
+      state = stepAdaptationLadder(state, { ...condition, rttFresh: true, uploadHasRoom: true, ...extra }, { profileCount: 4, climbBackoff });
+    }
+    return state.level;
+  };
+  const memory = createOwnDelayMemory();
+  assert.equal(memory.tick(true), false, "a calm path: jitter is the others'");
+  assert.equal(memory.tick(false), true);
+  for (let i = 0; i < 14; i += 1) assert.equal(memory.tick(true), true);
+  assert.equal(memory.tick(true), false, "calm for 15 samples");
+  const stalls = { rttMs: 900, jitterMs: 90, packetLoss: 0, availableOutgoingKbps: 486 };
+  assert.equal(classifyNetworkSample({ rttBaselineMs: 200, ...stalls }).poor, true);
+  assert.equal(run(stalls), 3, "delay alone, with room");
+  assert.equal(run(stalls, { uploadHasRoom: false }), 0, "delay on a full link");
+  assert.equal(run({ ...stalls, packetLoss: 8 }), 0, "loss besides the delay");
+  assert.equal(run({ ...stalls, availableOutgoingKbps: 150 }), 0, "a low estimate");
+  assert.equal(run(stalls, { viewersOverloaded: true }), 0, "every viewer overloaded");
+  assert.equal(run(stalls, { uplinkLossPct: 9, estimateKbps: 300, sentKbps: 230 }), 0, "upload loss on a full link");
 }
 
 // A paused camera comes back on a link that always loses a little.
