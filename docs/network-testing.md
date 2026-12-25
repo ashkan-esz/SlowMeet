@@ -99,6 +99,34 @@ host interface:
     loaded as fast as before (within 0.3 s). Scripts and stylesheets are
     requested by content version and kept for good, so a return visit makes
     about 5 requests instead of 43.
+    The signaling WebSocket dies the same way, and nothing noticed: with it
+    frozen by a proxy, a page stayed on "Joining meeting…" for the 90 s it
+    was watched, and a call never found out that its chat and controls were
+    gone. `web/js/dead-connection.js` (`scripts/test-dead-connection.js`)
+    gives a join 8 s for its first answer (12, 18 and 25 s on the retries)
+    and then starts it again on a new connection. A retry carries the same
+    `join_id`, so when only the reply was lost it takes over the session
+    already made. In a call the page sends `ping` after 10 s of silence. It
+    replaces the connection only when the server has not answered for 8 s
+    and a second connection, opened then, gets through, because the
+    replacement restarts audio and video too. With the proxy a frozen join
+    connected after 8.3 s, and a call was whole again about 25 s after the
+    freeze. Loss alone does not cause this: 24 of 24 joins worked at up to
+    25% random loss before the change, and 12 of 12 on bad links after it.
+    A screen share on a slow link failed for another reason, its first
+    1920x1080 keyframe. On 700 kbps shared by both directions (150 ms round
+    trip) viewers saw nothing for 12 to 24 s, with 0, 5 and 10% loss alike.
+    A share now starts at about 360 lines unless the browser's upload
+    estimate is known to be higher (`startLines` in
+    `web/js/screen-share-adaptation.js`), and grows with the estimate or,
+    on a quiet link, one size at a time. The first frame came after 4 s at
+    all three loss rates. On a fast link, a share with no camera before it
+    is full size within 4 s; on a 400 kbps upload it reaches 1280x720 after
+    about 30 s. Each size is on trial for 15 s and goes back when viewers
+    keep asking for a new picture. Still open: the estimate says nothing
+    about a viewer's own slow download. With a fast sharer and one viewer on
+    400 kbps the picture grows to full size, stalls for about 24 s and comes
+    back small.
   - `all-fast-link-top-quality` — all four participants on the `fast` tier
     (20 mbit/10 ms/0% loss, both directions; shaped, unlike the unshaped
     clean default class), each on its own copy of it (`fast-2`…`fast-4`,

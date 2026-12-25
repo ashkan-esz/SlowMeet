@@ -33,7 +33,147 @@ function overWindow(harness, bytes, elapsedMs) {
   return bytes * 8 * 1000 / elapsedMs;
 }
 
+// A share on a track of the given size whose estimate, bytes and picture
+// requests the test moves one sample at a time.
+function makeStartHarness({ width = 1920, height = 1080, estimate }) {
+  let parameters = { encodings: [{}] };
+  const stat = { type: "outbound-rtp", kind: "video", bytesSent: 0, timestamp: 0, framesEncoded: 0, pliCount: 0 };
+  const harness = {
+    estimate,
+    scale: () => parameters.encodings[0].scaleResolutionDownBy,
+    async window({ seconds = 5, kbps = 10, frames = 10, requests = 0 } = {}) {
+      stat.timestamp += seconds * 1000;
+      stat.bytesSent += kbps * 125 * seconds;
+      stat.framesEncoded += frames * seconds;
+      stat.pliCount += requests;
+      await harness.adaptation.sample();
+      return harness.scale();
+    }
+  };
+  harness.adaptation = createScreenShareAdaptation({
+    track: { getSettings: () => ({ width, height }) },
+    getParameters: () => structuredClone(parameters),
+    async setParameters(next) { parameters = next; },
+    async getStats() { return new Map([["outbound", { ...stat }]]); }
+  }, { estimateKbps: () => harness.estimate });
+  return harness;
+}
+
+async function testStartingSize() {
+  const start = async (options) => {
+    const harness = makeStartHarness(options);
+    await harness.adaptation.update(800000, 15);
+    return harness;
+  };
+  const stop = (harness) => harness.adaptation.stop();
+  // The starting size follows the estimate; without one (Firefox) or with
+  // room for a full keyframe the share starts at full size.
+  for (const [estimate, scale] of [[null, 1], [undefined, 1], [0, 3], [300, 3], [450, 2], [700, 1.5], [1000, 1], [5000, 1]]) {
+    const harness = await start({ estimate });
+    assert.equal(harness.scale(), scale, `estimate ${estimate}`);
+    stop(harness);
+  }
+  const portrait = await start({ width: 1080, height: 1920, estimate: 300 });
+  assert.equal(portrait.scale(), 3);
+  stop(portrait);
+  const small = await start({ width: 640, height: 360, estimate: 300 });
+  assert.equal(small.scale(), 1, "a small screen is never enlarged or cut");
+  stop(small);
+
+  // Fast link: full size at the first sample with frames, not before, and
+  // the first two seconds are sampled fast.
+  {
+    const harness = await start({ estimate: 303 });
+    assert.equal(harness.adaptation.state().sampleIntervalMs, 2000);
+    harness.estimate = 1600;
+    assert.equal(await harness.window({ seconds: 2, kbps: 0, frames: 0 }), 3, "no frames yet");
+    assert.equal(await harness.window({ seconds: 2, kbps: 230 }), 1);
+    // Later dips of the estimate do not bring the starting size back.
+    harness.estimate = 200;
+    assert.equal(await harness.window(), 1);
+    stop(harness);
+  }
+  // In between it grows one size at a time, on two samples in a row.
+  {
+    const harness = await start({ estimate: 303 });
+    harness.estimate = 700;
+    assert.equal(await harness.window({ seconds: 2, kbps: 300 }), 3);
+    assert.equal(await harness.window({ seconds: 2, kbps: 300 }), 2);
+    stop(harness);
+  }
+  // A quiet screen whose estimate stays low is tried larger; steady sending
+  // near the estimate is not.
+  {
+    const harness = await start({ estimate: 350 });
+    await harness.window();
+    assert.equal(await harness.window(), 3);
+    assert.equal(await harness.window(), 2, "10 s quiet");
+    assert.equal(await harness.window({ kbps: 200, requests: 1 }), 2, "one request is the size's own keyframe");
+    await harness.window();
+    assert.equal(await harness.window(), 1.5);
+    for (let i = 0; i < 10; i++) assert.equal(await harness.window(), 1.5, "350 kbps does not carry a full-size keyframe");
+    stop(harness);
+    const busy = await start({ estimate: 350 });
+    for (let i = 0; i < 10; i++) assert.equal(await busy.window({ kbps: 200 }), 3);
+    stop(busy);
+    const thin = await start({ estimate: 120 });
+    for (let i = 0; i < 10; i++) assert.equal(await thin.window(), 3);
+    stop(thin);
+  }
+  // A size viewers cannot get goes back, and is tried again only after a
+  // longer quiet spell.
+  {
+    const harness = await start({ estimate: 200 });
+    await harness.window();
+    await harness.window();
+    assert.equal(await harness.window(), 2);
+    await harness.window({ kbps: 200, requests: 1 });
+    assert.equal(await harness.window({ kbps: 200, requests: 1 }), 3);
+    const samplesUntilLarger = async () => {
+      for (let samples = 1; samples < 40; samples++) {
+        if (await harness.window() < 3) return samples;
+      }
+      return Infinity;
+    };
+    assert.equal(await samplesUntilLarger(), 8, "30 s hold, then 10 s quiet");
+    await harness.window({ kbps: 200, requests: 2 });
+    assert.equal(harness.scale(), 3);
+    assert.equal(await samplesUntilLarger(), 20, "90 s hold, then 10 s quiet");
+    stop(harness);
+  }
+  // The sharer's link is fast, a viewer's is not: full size fails, and it
+  // returns one size at a time.
+  {
+    const harness = await start({ estimate: 1600 });
+    assert.equal(harness.scale(), 1, "known to be fast: full size at once");
+    stop(harness);
+    const unknown = await start({ estimate: 303 });
+    unknown.estimate = 1600;
+    assert.equal(await unknown.window({ seconds: 2 }), 1);
+    assert.equal(await unknown.window({ requests: 2 }), 3);
+    for (let i = 0; i < 6; i++) assert.equal(await unknown.window({ kbps: 800 }), 3);
+    await unknown.window({ kbps: 800 });
+    assert.equal(await unknown.window({ kbps: 800 }), 2, "a moving picture grows back too");
+    // Requests after the trial are ordinary ones, a new viewer for example.
+    for (let i = 0; i < 12; i++) await unknown.window({ kbps: 800 });
+    assert.equal(unknown.scale(), 1);
+    for (let i = 0; i < 4; i++) await unknown.window({ kbps: 800 });
+    assert.equal(await unknown.window({ requests: 3 }), 1);
+    stop(unknown);
+  }
+  // An overloaded path (estimate 0) never makes the picture larger.
+  {
+    const harness = await start({ estimate: 300 });
+    harness.estimate = 0;
+    for (let i = 0; i < 6; i++) assert.equal(await harness.window(), 3);
+    harness.estimate = null;
+    for (let i = 0; i < 6; i++) assert.equal(await harness.window(), 3);
+    stop(harness);
+  }
+}
+
 async function main() {
+  await testStartingSize();
   let parameters = { encodings: [{}] };
   let report = { bytesSent: 0, timestamp: 0 };
   const sender = {
@@ -57,7 +197,7 @@ async function main() {
   const appSource = fs.readFileSync(path.join(__dirname, "..", "web/js/app.js"), "utf8");
   const indexSource = fs.readFileSync(path.join(__dirname, "..", "web/index.html"), "utf8");
   try {
-    assert.match(appSource, /screenShareAdaptation = createScreenShareAdaptation\(screenSender\)/);
+    assert.match(appSource, /screenShareAdaptation = createScreenShareAdaptation\(screenSender, \{\s*estimateKbps: \(\) => connectionMetrics\.availableOutgoingKbps\s*\}\)/);
     assert.match(appSource, /await applyProfile\(profile\.value, sharePeer, screenStream\)/);
     assert.match(indexSource, /screen-share-adaptation\.js/);
     await adaptation.update(500_000, 30);

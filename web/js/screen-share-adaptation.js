@@ -37,9 +37,54 @@
   // screen still comes down to about 360 lines.
   const maximumLowBudgetScale = 6;
 
-  // The scale that brings a capture of this size to about lowBudgetLines.
+  // The size a share starts at, by the browser's estimate of the upload in
+  // kbps. The first picture is a keyframe, all of which must arrive before
+  // anything shows; at 1920x1080 it is over 100 KB. Measured on a 700 kbps
+  // link shared by both directions: it overflowed the link's queue, was
+  // resent and asked for again, and the viewer saw nothing for 12 to 18 s; at
+  // 640x360 the picture was there after 4 s. The share grows as soon as the
+  // estimate allows, one size at a time below fullSizeKbps.
+  //
+  // Until video has been sent the estimate is only the browser's starting
+  // value of 300 kbps, on every link, so a share without a camera before it
+  // starts small everywhere; on a fast link it is full size about two
+  // seconds after its first frame.
+  const fullSizeKbps = 1000;
+  const startSizes = [
+    { kbps: 600, lines: 720 },
+    { kbps: 400, lines: 540 },
+    { kbps: 0, lines: lowBudgetLines }
+  ];
+  // A screen that hardly changes sends 10 kbps, and the browser does not raise
+  // its estimate for a sender that uses so little of it: measured on a 400
+  // kbps link, the estimate stayed at 350 and the share at 640x360, where text
+  // is hard to read. So after a quiet spell the next size is tried on a lower
+  // estimate, enough to send its keyframe in about three seconds.
+  const quietSizes = [
+    { kbps: 450, lines: Infinity },
+    { kbps: 300, lines: 720 },
+    { kbps: 180, lines: 540 }
+  ];
+  const quietMs = 10000;
+  // The estimate knows nothing of the viewers' downloads, and a quiet try is a
+  // guess, so each new size is on trial: when this many requests for a new
+  // picture arrive within trialMs the share goes back and holds, three times
+  // longer after each failure.
+  const failedRequests = 2;
+  const trialMs = 15000;
+  const firstHoldMs = 30000;
+  const holdGrowth = 3;
+
+  // The lines the estimate allows; Infinity is the screen's own size, also
+  // where the browser gives no estimate (Firefox).
+  function startLines(estimateKbps) {
+    if (!Number.isFinite(estimateKbps) || estimateKbps >= fullSizeKbps) return Infinity;
+    return startSizes.find((size) => estimateKbps >= size.kbps).lines;
+  }
+
+  // The scale that brings a capture of this size to about the given lines.
   // The shorter side counts, so a portrait screen is not cut below it.
-  function lowBudgetScale(track) {
+  function scaleToLines(track, lines) {
     let settings;
     try {
       settings = track?.getSettings?.() || {};
@@ -48,7 +93,7 @@
     }
     const sides = [settings.width, settings.height].filter((side) => Number.isFinite(side) && side > 0);
     if (!sides.length) return 1;
-    return Math.min(maximumLowBudgetScale, Math.max(1, Math.min(...sides) / lowBudgetLines));
+    return Math.min(maximumLowBudgetScale, Math.max(1, Math.min(...sides) / lines));
   }
 
   // Whether the encoder is starving. Where the browser reports the frames its
@@ -64,7 +109,7 @@
     return encodedFrameRate < 1 && Number.isFinite(bitrate) && maxBitrate > 0 && bitrate >= maxBitrate / 2;
   }
 
-  function createScreenShareAdaptation(sender) {
+  function createScreenShareAdaptation(sender, { estimateKbps = () => null } = {}) {
     let timer;
     let stopped = false;
     let maxBitrate = 0;
@@ -92,6 +137,20 @@
     // The scale in force when budgetScale first rose above 1, restored when
     // the budget lifts the floor again.
     let preFloorScale = 1;
+    // The smallest scale while the share grows from its starting size; 1 once
+    // it has reached full size, after which only the rules above shrink it.
+    let startScale = 1;
+    let started = false;
+    let growSamples = 0;
+    let quietForMs = 0;
+    // The scale before a size that is still on trial, else 1, with the
+    // trial's age and the requests for a new picture during it.
+    let grownFrom = 1;
+    let trialAgeMs = 0;
+    let trialRequests = 0;
+    let nextHoldMs = firstHoldMs;
+    let holdLeftMs = 0;
+    let previousRequests;
     // The codec the sender was last seen sending, and for each codec the size
     // that starved it. A size that starves VP9 is fine for AV1: without this a
     // share that shrank in one codec stayed small for minutes after the room
@@ -104,7 +163,74 @@
     let settleWindows = 0;
 
     function lowestScale() {
-      return Math.max(minimumScale, budgetScale);
+      return Math.max(minimumScale, budgetScale, startScale);
+    }
+
+    function sizeScales() {
+      return [Infinity, ...startSizes.map((size) => size.lines)].map((lines) => scaleToLines(sender?.track, lines));
+    }
+
+    // Sets how far the starting size has grown. Returns whether the sender's
+    // parameters changed.
+    function setStartScale(scale) {
+      const previousScale = resolutionScale;
+      const wasHeld = resolutionScale <= startScale;
+      startScale = scale;
+      growSamples = 0;
+      quietForMs = 0;
+      // A share the other rules made smaller than this stays there.
+      if (wasHeld) resolutionScale = lowestScale();
+      return resolutionScale !== previousScale;
+    }
+
+    // Whether the size on trial has failed: the share is back at the one
+    // before it.
+    function trialFailed(elapsedMs, requests) {
+      if (grownFrom <= 1) return false;
+      trialAgeMs += elapsedMs;
+      trialRequests += requests;
+      if (trialRequests < failedRequests) {
+        if (trialAgeMs >= trialMs) grownFrom = 1;
+        return false;
+      }
+      holdLeftMs = nextHoldMs;
+      nextHoldMs *= holdGrowth;
+      const back = grownFrom;
+      grownFrom = 1;
+      return setStartScale(back);
+    }
+
+    // The scale the link now allows a share that started small, or its
+    // present one. Below fullSizeKbps two samples in a row must allow it, and
+    // it grows by one size: each size costs a new keyframe.
+    function grownScale({ bitrate, elapsedMs, requests }) {
+      const estimate = estimateKbps();
+      // Chromium reports 0 while the path is overloaded.
+      if (!(estimate > 0)) return startScale;
+      if (holdLeftMs > 0) {
+        holdLeftMs -= elapsedMs;
+        return startScale;
+      }
+      quietForMs = requests === 0 && bitrate < estimate * 1000 / 3 ? quietForMs + elapsedMs : 0;
+      const next = Math.max(1, ...sizeScales().filter((scale) => scale < startScale));
+      const allowed = scaleToLines(sender?.track, startLines(estimate));
+      growSamples = allowed < startScale ? growSamples + 1 : 0;
+      if (allowed <= 1 && nextHoldMs === firstHoldMs) return 1;
+      if (growSamples >= 2) return next;
+      const quietLines = quietSizes.find((size) => estimate >= size.kbps)?.lines;
+      return quietForMs >= quietMs && quietLines && scaleToLines(sender?.track, quietLines) <= next ? next : startScale;
+    }
+
+    // Returns whether the sender's parameters changed.
+    function growFromStart(window) {
+      if (trialFailed(window.elapsedMs, window.requests)) return true;
+      if (startScale <= 1) return false;
+      const scale = grownScale(window);
+      if (scale >= startScale) return false;
+      grownFrom = startScale;
+      trialAgeMs = 0;
+      trialRequests = 0;
+      return setStartScale(scale);
     }
 
     // Moves what starvation taught to the codec now in use. Returns whether
@@ -120,7 +246,7 @@
       const previousScale = resolutionScale;
       // Without the size starvation forced for the previous codec, the scale
       // the bitrate rule reached on its own stays.
-      resolutionScale = Math.max(learned, budgetScale, minimumScale > 1 ? 1 : resolutionScale);
+      resolutionScale = Math.max(learned, budgetScale, startScale, minimumScale > 1 ? 1 : resolutionScale);
       minimumScale = learned;
       holdSamples = learned > 1 ? starvationHoldSamples : 0;
       starvedSamples = 0;
@@ -325,6 +451,23 @@
           }
         }
       }
+      // Frames must have been sent, or the estimate says nothing yet.
+      // The first sample has no window behind it, only the estimate.
+      const elapsedMs = Math.max(0, outbound.timestamp - previousTimestamp) || 0;
+      if ((startScale > 1 || grownFrom > 1) && outbound.framesEncoded > 0) {
+        const grown = growFromStart({
+          bitrate: (outbound.bytesSent - previousBytes) * 8 * 1000 / elapsedMs,
+          elapsedMs,
+          requests: Math.max(0, outbound.pliCount - previousRequests) || 0
+        });
+        if (grown) {
+          // The new size's first window holds its keyframe.
+          settleWindows = 1;
+          starvedSamples = 0;
+          await applyParameters();
+        }
+      }
+      previousRequests = outbound.pliCount;
       previousBytes = outbound.bytesSent;
       previousTimestamp = outbound.timestamp;
       previousFrames = outbound.framesEncoded;
@@ -350,6 +493,12 @@
           ensureSampling();
           return;
         }
+        if (!started) {
+          started = true;
+          startScale = scaleToLines(sender?.track, startLines(estimateKbps()));
+          // Sampling faster, as after a codec change, lets it grow soon.
+          if (startScale > 1) fastPending = true;
+        }
         const previousBitrate = maxBitrate;
         maxBitrate = nextBitrate;
         maxFrameRate = nextFrameRate;
@@ -365,7 +514,7 @@
         // The floor also applies to a budget that is low on purpose (the
         // very-slow profile, or a server cap under lowBudgetBitrate).
         const previousBudgetScale = budgetScale;
-        budgetScale = nextBitrate < lowBudgetBitrate ? lowBudgetScale(sender?.track) : 1;
+        budgetScale = nextBitrate < lowBudgetBitrate ? scaleToLines(sender?.track, lowBudgetLines) : 1;
         if (budgetScale > 1 && previousBudgetScale <= 1) {
           preFloorScale = resolutionScale;
         } else if (budgetScale <= 1 && previousBudgetScale > 1) {
@@ -373,7 +522,7 @@
           // so a brief dip to the lowest rung must not leave a text share small
           // for the minutes the 0.25 recovery steps take. The starvation rule
           // still shrinks a codec that cannot carry this size.
-          resolutionScale = Math.max(minimumScale, preFloorScale);
+          resolutionScale = Math.max(minimumScale, startScale, preFloorScale);
           preFloorScale = 1;
         }
         // A changed budget used to reset the learned stepping to full quality,
@@ -398,7 +547,7 @@
           frameRate = maxFrameRate;
           resolutionScale = lowestScale();
         }
-        resolutionScale = Math.min(Math.max(maximumResolutionScale, budgetScale),
+        resolutionScale = Math.min(Math.max(maximumResolutionScale, budgetScale, startScale),
           Math.max(lowestScale(), resolutionScale));
         previousBytes = undefined;
         previousTimestamp = undefined;
@@ -428,6 +577,6 @@
 
   root.createScreenShareAdaptation = createScreenShareAdaptation;
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { createScreenShareAdaptation, screenShareStarving };
+    module.exports = { createScreenShareAdaptation, screenShareStarving, startLines };
   }
 })(typeof window !== "undefined" ? window : globalThis);

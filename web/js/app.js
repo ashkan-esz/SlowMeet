@@ -11029,7 +11029,9 @@ async function startScreenShare() {
       screenSender = sharePeer.addTrack(localScreenTrack, screenStream);
       screenSenderPeer = sharePeer;
     }
-    screenShareAdaptation = createScreenShareAdaptation(screenSender);
+    screenShareAdaptation = createScreenShareAdaptation(screenSender, {
+      estimateKbps: () => connectionMetrics.availableOutgoingKbps
+    });
     await applyProfile(profile.value, sharePeer, screenStream);
     await renegotiateLocalMedia();
     // A share the user asks for lifts an automatic pause, as turning the
