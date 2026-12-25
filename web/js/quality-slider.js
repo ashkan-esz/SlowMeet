@@ -60,7 +60,8 @@
   // The option's own name without the "(server limit)" mark app.js adds to
   // a choice the server rules out.
   function optionName(option) {
-    return String(option?.textContent || "").replace(/ \(server limit\)$/, "").trim();
+    const text = option ? root.SlowMeetI18n?.sourceOf?.(option) ?? option.textContent : "";
+    return String(text || "").replace(/ \(server limit\)$/, "").trim();
   }
 
   // attach builds the control's behaviour around markup already in the page:

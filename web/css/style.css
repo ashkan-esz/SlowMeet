@@ -6997,7 +6997,7 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
    ">" open). The inline-start border is the physical right one again. */
 [dir="rtl"] :is(.settings-group__row, .picker__button)::after {
   border-inline-end: 0;
-  border-inline-start: 1.5px solid var(--lm-text-muted);
+  border-inline-start: 1.5px solid var(--lm-text-muted, var(--text-muted));
 }
 /* Settings: the camera and audio Upload quality rows are an Automatic
    switch over a slider of the fixed levels (quality-slider.js), not a
@@ -7312,3 +7312,33 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
    (a small picture over a larger one). */
 .participant-menu > [data-action="self-tile"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='8' height='7' rx='1.5'/%3E%3Crect x='13' y='4' width='8' height='7' rx='1.5'/%3E%3Crect x='3' y='13' width='8' height='7' rx='1.5'/%3E%3Crect x='13' y='13' width='8' height='7' rx='1.5'/%3E%3C/svg%3E"); }
 .participant-menu > [data-action="self-tile"][data-state="on"] { --menu-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='4' width='20' height='16' rx='2'/%3E%3Crect x='12' y='12' width='7' height='5' rx='1'/%3E%3C/svg%3E"); }
+
+/* Chat bubbles take their direction from their own text, so logical margins
+   and corners moved with each message's language: your own Persian and English
+   messages did not share an edge. Physical sides, set per page direction. */
+.chat-message--own .chat-message__body { margin-inline: 0; margin-left: 36px; border-radius: 14px 4px 14px 14px; }
+.chat-message:not(.chat-message--own, .chat-message--system) .chat-message__body { border-radius: 4px 14px 14px; }
+[dir="rtl"] .chat-message--own .chat-message__body { margin-left: 0; margin-right: 36px; border-radius: 4px 14px 14px; }
+[dir="rtl"] .chat-message:not(.chat-message--own, .chat-message--system) .chat-message__body { border-radius: 14px 4px 14px 14px; }
+
+/* Right-to-left pages (Persian). Persian letters join, so tracking tuned for
+   Latin capitals and headlines squeezes or breaks words apart. */
+html[dir="rtl"] body *:not(.participant-avatar) { letter-spacing: 0 !important; }
+/* Persian has tall marks above and below the line; .98 made them collide. */
+html[dir="rtl"] .public-page .welcome-copy h1 { max-width: none; line-height: 1.35; text-wrap: balance; }
+@media (min-width: 54.01rem) {
+  html[dir="rtl"] .public-page .welcome-copy h1 { font-size: clamp(2.4rem, 4.6vw, 3.6rem); }
+}
+/* A Latin name stays beside its avatar instead of jumping to the far side. */
+[dir="rtl"] :is(.people-list__name, .room-roster__name) { text-align: right; }
+/* The stage keeps its left-to-right layout, but a notice or a menu item on it
+   is a line of text: its icon leads from the right and its button ends it. */
+[dir="rtl"] :is(.toast, .participant-menu > button) { direction: rtl; }
+/* An empty message field is left-to-right (dir="auto" has no text to go by),
+   which put the Persian placeholder on the wrong side. */
+[dir="rtl"] #chat-input:placeholder-shown { direction: rtl; }
+[dir="rtl"] .chat-composer textarea { padding: 10px 14px 10px 44px; }
+[dir="rtl"] .chat-composer .emoji-trigger { right: auto; left: 4px; }
+[dir="rtl"] .send-button svg { transform: scaleX(-1); }
+/* A time sent before the page language changed still reads "3:07 AM". */
+.chat-message__meta time { unicode-bidi: plaintext; }

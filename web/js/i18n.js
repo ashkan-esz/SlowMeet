@@ -40,6 +40,24 @@
   const MAX_DEPTH = 3;
   const MAX_PROTECTED = 1000;
 
+  // Right-to-left text reorders a measurement around its separators: "640×360"
+  // reads "360×640" and "15 FPS" reads "FPS 15". Invisible isolates
+  // (U+2066 … U+2069) keep each one in its own left-to-right run.
+  const ISOLATES = /[\u2066\u2069]/g;
+  const NUMBER = "[<>~≈+-]?\\d+(?:[.,:]\\d+)*";
+  const AMOUNT = `(?:${NUMBER}(?:[×x]${NUMBER})?|[-—](?= / ))`;
+  const MEASURE = new RegExp(`(?<![\\p{L}\\d])${AMOUNT}(?: / (?:${AMOUNT}|[-—]))*(?: (?:[kM]B/s|FPS|ms)(?![\\p{L}\\d]))?`, "gu");
+
+  function stripIsolates(text) {
+    return text.replace(ISOLATES, "");
+  }
+
+  function isolateMeasures(text) {
+    if (!/\d/.test(text)) return text;
+    return stripIsolates(text).replace(MEASURE, (run) =>
+      /\d/.test(run) && /[^\d.,:]/.test(run) ? `\u2066${run}\u2069` : run);
+  }
+
   function normalize(code) {
     const value = String(code || "").trim().toLowerCase();
     if (CODES.includes(value)) return value;
@@ -191,7 +209,7 @@
 
   const utilities = Object.freeze({
     LANGUAGES, CODES, DEFAULT_LANGUAGE, URL_PARAMETER, STORAGE_KEY,
-    normalize, language, read, update, createTranslator
+    normalize, language, read, update, createTranslator, isolateMeasures
   });
   if (typeof module !== "undefined" && module.exports) module.exports = utilities;
 
@@ -295,11 +313,13 @@
   // whatever the catalogs map it back to. Anything else is fresh English.
   function englishOf(value, record, wide) {
     if (record && value === record.shown) return record.en;
-    return wide ? translator.translate(value, DEFAULT_LANGUAGE, null) : value;
+    return wide ? translator.translate(stripIsolates(value), DEFAULT_LANGUAGE, null) : value;
   }
 
   function translated(english) {
-    return applied === DEFAULT_LANGUAGE ? english : translator.translate(english, applied, [DEFAULT_LANGUAGE]);
+    if (applied === DEFAULT_LANGUAGE) return english;
+    const text = translator.translate(english, applied, [DEFAULT_LANGUAGE]);
+    return language(applied).dir === "rtl" ? isolateMeasures(text) : text;
   }
 
   function translateText(node, wide) {

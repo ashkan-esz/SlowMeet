@@ -69,6 +69,14 @@ const micLevelMeter = document.querySelector("#mic-level-meter");
 // when the rounded level has not moved.
 let lastMicMeterLevel = null;
 const chatTimeFormat = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+// Dates and times follow the browser's own locale, except on a Persian page:
+// there they are Persian, in the same digits as every other number shown.
+const persianPageLocale = "fa-u-nu-latn";
+const persianChatTimeFormat = new Intl.DateTimeFormat(persianPageLocale, { hour: "numeric", minute: "2-digit" });
+
+function pageDateLocale() {
+  return window.SlowMeetI18n?.current?.() === "fa" ? persianPageLocale : [];
+}
 const micIndicatorIcons = new WeakMap();
 const micOnIconMarkup = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>';
 const micOffIconMarkup = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6M4 4l16 16"/></svg>';
@@ -188,7 +196,7 @@ function updateConnectionHistoryControls() {
 }
 
 function formatHistoryTime(timestamp) {
-  return new Date(timestamp).toLocaleTimeString();
+  return new Date(timestamp).toLocaleTimeString(pageDateLocale());
 }
 
 function renderConnectionHistory() {
@@ -207,13 +215,17 @@ function renderConnectionHistory() {
     ["Video out", "outboundVideoKbps", "#0f766e"], ["Audio in", "inboundAudioKbps", "#ca8a04"],
     ["Audio out", "outboundAudioKbps", "#ea580c"]
   ];
-  if (summary) summary.textContent = `Started ${new Date(snapshot.startedAt).toLocaleString()}; ` +
-    `${snapshot.samples.length} quality samples; ${snapshot.stateTransitions.length} state events` +
-    (snapshot.endedAt ? `; stopped ${new Date(snapshot.endedAt).toLocaleString()}.` : "; recording.");
+  // Separate text nodes: the page translation knows these pieces, not every
+  // way they join.
+  if (summary) summary.replaceChildren(
+    `Started ${new Date(snapshot.startedAt).toLocaleString(pageDateLocale())}; `,
+    `${snapshot.samples.length} quality samples; ${snapshot.stateTransitions.length} state events`,
+    snapshot.endedAt ? `; stopped ${new Date(snapshot.endedAt).toLocaleString(pageDateLocale())}.` : "; recording.");
   if (eventList) {
     eventList.replaceChildren(...snapshot.stateTransitions.map((event) => {
       const item = document.createElement("li");
-      item.textContent = `${formatHistoryTime(event.at)} — ${event.state === "ice" ? "ICE" : "Connection"} state: ${event.value}${event.initial ? " (initial)" : ""}`;
+      item.append(`${formatHistoryTime(event.at)} — ${event.state === "ice" ? "ICE" : "Connection"} state: ${event.value}`);
+      if (event.initial) item.append(" (initial)");
       return item;
     }));
   }
@@ -2501,7 +2513,7 @@ function addChatMessage(author, body, system = false, own = false, timestampValu
   const parsedDate = timestampValue ? new Date(timestampValue) : new Date();
   const timestampDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
   timestamp.dateTime = timestampDate.toISOString();
-  timestamp.textContent = chatTimeFormat.format(timestampDate);
+  timestamp.textContent = (pageDateLocale() === persianPageLocale ? persianChatTimeFormat : chatTimeFormat).format(timestampDate);
   meta.append(authorLabel, timestamp);
   message.dataset.time = String(timestampDate.getTime());
   // A run of messages from one person within a few minutes reads as one
@@ -5588,7 +5600,7 @@ const bandwidthGroupHint = document.querySelector("#bandwidth-group-hint");
 // change event, so the code paths that do it call this themselves.
 function syncBandwidthGroupHint() {
   const label = serverLimitedRowLabel(profile) ||
-    profile.selectedOptions[0]?.textContent.trim().replace(/ \(server limit\)$/, "") || "";
+    optionSourceText(profile.selectedOptions[0]);
   setTextIfChanged(bandwidthGroupHint, label);
 }
 
@@ -5597,6 +5609,15 @@ function syncBandwidthGroupHint() {
 let syncProfileSlider = null;
 let syncAudioQualitySlider = null;
 let syncScreenPurpose = null;
+
+// An option's own name in English, without the "(server limit)" mark. On a
+// translated page the option shows another language; a label built from that
+// text would stay in it after the next language change.
+function optionSourceText(option) {
+  if (!option) return "";
+  const text = window.SlowMeetI18n?.sourceOf?.(option) ?? option.textContent;
+  return text.replace(/ \(server limit\)$/, "").trim();
+}
 
 // Under Automatic the ladder decides what is sent, not the choices kept in
 // the Resolution, Frame rate and Max bitrate rows. Those rows and the Upload
@@ -5609,7 +5630,8 @@ function syncAutomaticRowValues() {
   // screen resolves the camera's values.
   const camera = profile.value === "auto" ? resolveVideoProfile("auto", localStream || {}) : null;
   const labels = videoQuality.automaticRowLabels(camera && {
-    profileLabel: [...profile.options].find((option) => option.value === camera.requested.name)?.textContent.trim(),
+    // In English: the page translation turns the whole label at once.
+    profileLabel: optionSourceText([...profile.options].find((option) => option.value === camera.requested.name)),
     width: camera.width,
     height: camera.height,
     fps: camera.fps,
@@ -10114,7 +10136,7 @@ function refreshVideoCapSelects() {
     for (const option of select.options) {
       const allowed = !hostLimitsKnown || videoQuality.optionAllowed(kind, option.value, hostLimits);
       option.disabled = !allowed;
-      option.textContent = option.textContent.replace(/ \(server limit\)$/, "") + (allowed ? "" : " (server limit)");
+      option.textContent = optionSourceText(option) + (allowed ? "" : " (server limit)");
     }
     select.value = userVideoCaps[kind];
   }
@@ -10182,7 +10204,7 @@ function applyServerDefaultChoices() {
 // marked, so the row shows why it cannot be picked.
 function markServerLimit(option, allowed) {
   option.disabled = !allowed;
-  option.textContent = option.textContent.replace(/ \(server limit\)$/, "") + (allowed ? "" : " (server limit)");
+  option.textContent = optionSourceText(option) + (allowed ? "" : " (server limit)");
 }
 
 // A row whose kept choice the server's limits now rule out names what is sent
@@ -10190,7 +10212,7 @@ function markServerLimit(option, allowed) {
 function serverLimitedRowLabel(select) {
   const chosen = select?.selectedOptions[0];
   if (!hostLimitsKnown || !chosen?.disabled) return "";
-  const optionText = (option) => option?.textContent.replace(/ \(server limit\)$/, "").trim() || "";
+  const optionText = optionSourceText;
   let chosenText = chosen.textContent;
   let inForce = "";
   if (select === profile) {

@@ -26,6 +26,18 @@ assert.equal(updated.searchParams.get("connectionType"), "turn-tcp");
 assert.equal(updated.hash, "#x");
 assert.equal(new URL(update("https://meet.example/?lang=fi", "bogus"), "https://meet.example").searchParams.get("lang"), "en");
 
+// Measurements keep their own left-to-right order inside right-to-left text.
+const visible = (text) => i18n.isolateMeasures(text).replace(/\u2066/g, "[").replace(/\u2069/g, "]");
+assert.equal(visible("خودکار · 640×360"), "خودکار · [640×360]");
+assert.equal(visible("خودکار · 15 FPS · حداکثر 81 kB/s"), "خودکار · [15 FPS] · حداکثر [81 kB/s]");
+assert.equal(visible("0 / 0.1 kB/s"), "[0 / 0.1 kB/s]");
+assert.equal(visible("- / 0 kB/s"), "[- / 0 kB/s]");
+assert.equal(visible("<1 ms"), "[<1 ms]");
+assert.equal(visible("4 شرکت‌کننده"), "4 شرکت‌کننده");
+assert.equal(visible("H.264، 1080p"), "H.264، 1080p");
+assert.equal(visible("ساعت 2:51"), "ساعت 2:51");
+assert.equal(i18n.isolateMeasures(i18n.isolateMeasures("تا 93 kB/s")), i18n.isolateMeasures("تا 93 kB/s"));
+
 // Engine: exact, templates with reordered placeholders, composites, round trips.
 const translator = createTranslator({
   de: {
