@@ -3350,6 +3350,11 @@ let iceRestartReplyTimer;
 // When the current socket last delivered any message: one assignment per
 // message, read only by the restart reply deadline.
 let lastSignalingMessageAtMs = 0;
+// Finds a signaling connection that has silently died (dead-connection.js).
+let signalingWatchdog;
+// Names one press of Join on every retry of it, so that a retry after a lost
+// reply takes over the session already made (join_id in protocol.go).
+let joinID = "";
 // When TURN (relay) candidates were gathered, ICE can nominate the relay pair
 // on its own after a direct path dies; give Chrome that window before
 // resetting the agent with an ice_restart, which re-nominates the (dying)
@@ -4018,9 +4023,8 @@ async function refreshICEConfig(sessionToken) {
   const headers = sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {};
   const request = (async () => {
     try {
-      const response = await fetch(endpoint, { cache: "no-store", headers });
-      if (!response.ok) throw new Error("ICE configuration unavailable");
-      const config = await response.json();
+      const config = await window.SlowMeetDeadConnection.fetchPastDeadConnection(
+        endpoint, { cache: "no-store", headers });
       // A delayed public discovery request must not overwrite credentials from
       // the admitted-session response.
       if (requestVersion !== iceConfigRequestVersion) return false;
@@ -6823,6 +6827,7 @@ form.addEventListener("submit", async (event) => {
   stopDeviceTest();
   deviceTestStatus.textContent = "";
   intentionalClose = false;
+  joinID = newJoinID();
   connectSocket(name, passwordInput.value);
 });
 
@@ -6855,14 +6860,58 @@ function returnToJoinForm(refusal) {
   nameInput.focus();
 }
 
-function connectSocket(name, password) {
+// crypto.randomUUID exists only on secure pages; this works on plain HTTP too.
+function newJoinID() {
+  return [...crypto.getRandomValues(new Uint8Array(16))]
+    .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function signalingURL() {
+  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+}
+
+// A second connection to the same server, closed as soon as it opens.
+function openSignalingProbe(opened) {
+  const probe = new WebSocket(signalingURL());
+  probe.addEventListener("open", opened);
+  return () => probe.close();
+}
+
+// The join got no answer in time. In a call this is one more failed
+// reconnect; on the join form nobody else would try again.
+function handleJoinTimeout(targetSocket, name, password, attempt) {
+  if (!meeting.hidden) {
+    abandonSocket(targetSocket);
+    return;
+  }
+  if (attempt + 1 < window.SlowMeetDeadConnection.maxJoinAttempts) {
+    connectSocket(name, password, attempt + 1);
+    return;
+  }
+  socketGeneration++;
+  targetSocket.close();
+  setJoinStatus("Unable to connect.", "error");
+  joinButton.disabled = false;
+}
+
+function connectSocket(name, password, attempt = reconnectAttempts) {
   const generation = ++socketGeneration;
   if (socket && socket.readyState !== WebSocket.CLOSED) {
     socket.close();
   }
   setJoinStatus("Joining meeting…");
-  const currentSocket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  const currentSocket = new WebSocket(signalingURL());
   socket = currentSocket;
+  signalingWatchdog?.stop();
+  const watchdog = window.SlowMeetDeadConnection.createSignalingWatchdog({
+    isCurrent: () => generation === socketGeneration,
+    sendPing: () => currentSocket.send(JSON.stringify({ version: 1, type: "ping" })),
+    openProbe: openSignalingProbe,
+    onJoinTimeout: () => handleJoinTimeout(currentSocket, name, password, attempt),
+    onDead: () => abandonSocket(currentSocket)
+  });
+  signalingWatchdog = watchdog;
+  watchdog.joining(attempt);
   currentSocket.addEventListener("open", () => {
     if (generation !== socketGeneration) return;
     clearTimeout(reconnectTimer);
@@ -6881,7 +6930,7 @@ function connectSocket(name, password) {
       if (generation !== socketGeneration || currentSocket.readyState !== WebSocket.OPEN) return;
       try {
         currentSocket.send(JSON.stringify({
-          version: 1, type: "join", name, password, reconnect_token: reconnectToken,
+          version: 1, type: "join", name, password, reconnect_token: reconnectToken, join_id: joinID || undefined,
           video_codecs: videoCodecsClaim() || undefined
         }));
       } catch (_) {
@@ -6893,6 +6942,7 @@ function connectSocket(name, password) {
   currentSocket.addEventListener("message", ({ data }) => {
     if (generation !== socketGeneration) return;
     lastSignalingMessageAtMs = Date.now();
+    watchdog.heard();
     const message = parseSignalingMessage(data);
     if (!message) {
       showStatus("Received an invalid server message.");
@@ -7121,6 +7171,7 @@ function connectSocket(name, password) {
           announcedAssignedName = participant.name;
           publishAdmittedSocket = currentSocket;
           reconnectToken = message.reconnect_token;
+          watchdog.admitted();
           if (wasReconnectResume) {
             wasReconnectResume = false;
             connectionMetrics.reconnects += 1;
@@ -7304,6 +7355,7 @@ function connectSocket(name, password) {
     }
   });
   currentSocket.addEventListener("close", () => {
+    watchdog.stop();
     if (generation !== socketGeneration) return;
     handleSocketLost();
   });

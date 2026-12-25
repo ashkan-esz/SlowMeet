@@ -61,10 +61,16 @@ const (
 	// (subscribed true) or closes (false) its People panel. Only subscribed
 	// clients are sent publish_stats, so a closed panel costs nothing.
 	TypePublishStatsSubscription = "publish_stats_subscription"
-	TypeVideoSubscriptions       = "set_video_subscriptions"
-	TypeScreenShare              = "screen_share"
-	TypeScreenState              = "screen_share_state"
-	TypeConfigUpdate             = "config_update"
+	// TypePing is sent by a client that has heard nothing for a while, and
+	// answered at once with TypePong. Browsers do not show a page the
+	// WebSocket's own ping frames, so without these a page cannot tell a
+	// quiet connection from one whose path has silently died.
+	TypePing               = "ping"
+	TypePong               = "pong"
+	TypeVideoSubscriptions = "set_video_subscriptions"
+	TypeScreenShare        = "screen_share"
+	TypeScreenState        = "screen_share_state"
+	TypeConfigUpdate       = "config_update"
 	// TypeVideoCodecState tells the room which video codecs every current
 	// participant can decode (server to client only).
 	TypeVideoCodecState    = "video_codec_state"
@@ -88,6 +94,9 @@ var approvedReactionEmojis = map[string]struct{}{
 // Which way a participant's camera faces, carried in media_state's
 // video_facing so viewers mirror a front camera and show a back camera as it
 // is. Empty when the camera does not report a direction (desktop webcams).
+// minJoinIDLength keeps a join_id long enough that it cannot be guessed.
+const minJoinIDLength = 32
+
 const (
 	VideoFacingUser        = "user"
 	VideoFacingEnvironment = "environment"
@@ -118,11 +127,17 @@ const (
 )
 
 type Message struct {
-	Version              int      `json:"version"`
-	Type                 string   `json:"type"`
-	Name                 string   `json:"name,omitempty"`
-	Password             string   `json:"password,omitempty"`
-	ReconnectToken       string   `json:"reconnect_token,omitempty"`
+	Version        int    `json:"version"`
+	Type           string `json:"type"`
+	Name           string `json:"name,omitempty"`
+	Password       string `json:"password,omitempty"`
+	ReconnectToken string `json:"reconnect_token,omitempty"`
+	// JoinID is a random value the page picks for one press of Join and
+	// repeats on every retry of it. When the reply to a join is lost with its
+	// connection, the page holds no reconnect token; the retry then takes over
+	// the session the lost join made instead of adding a second participant.
+	// It is as secret as the token and never sent to anyone.
+	JoinID               string   `json:"join_id,omitempty"`
 	ParticipantID        string   `json:"participant_id,omitempty"`
 	CameraParticipantIDs []string `json:"camera_participant_ids,omitempty"`
 	CameraLayer          string   `json:"camera_layer,omitempty"`
@@ -340,6 +355,9 @@ func (m Message) Validate() error {
 		if len(m.ReconnectToken) > 128 {
 			return fmt.Errorf("reconnect_token is too long")
 		}
+		if m.JoinID != "" && (len(m.JoinID) < minJoinIDLength || len(m.JoinID) > 128) {
+			return fmt.Errorf("join_id length is invalid")
+		}
 		if len(m.VideoCodecs) > maxVideoCodecClaims {
 			return fmt.Errorf("video_codecs has too many entries")
 		}
@@ -348,6 +366,7 @@ func (m Message) Validate() error {
 				return fmt.Errorf("video_codecs entry is too long")
 			}
 		}
+	case TypePing:
 	case TypeLeave:
 		if m.ParticipantID == "" {
 			return fmt.Errorf("participant_id is required")

@@ -140,6 +140,7 @@ type client struct {
 	participant    meeting.Participant
 	participantID  string
 	reconnectToken string
+	joinID         string
 	resumed        bool
 	joined         bool
 	// writeWait bounds each frame write; zero means websocketWriteWait (for
@@ -881,6 +882,28 @@ func (h *Hub) releaseScreenShare(c *client) {
 	h.router.Unpublish(c.participant.ID, media.SourceRoleScreen)
 	active := false
 	h.broadcast(h.screenShareMessage(active, ""))
+}
+
+// tokenForJoinID returns the reconnect token of the session an earlier try of
+// the same join made, or "". A join is rare and a room small, so it looks
+// through the sessions instead of keeping another index in step with them.
+func (h *Hub) tokenForJoinID(joinID string) string {
+	if joinID == "" {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for token, active := range h.activeTokens {
+		if active.joinID == joinID {
+			return token
+		}
+	}
+	for token, reconnect := range h.pending {
+		if reconnect.client != nil && reconnect.client.joinID == joinID {
+			return token
+		}
+	}
+	return ""
 }
 
 func (h *Hub) reclaim(c *client, token string) (meeting.Participant, bool, bool) {
@@ -1656,6 +1679,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_ = c.write(Message{Version: ProtocolVersion, Type: TypeError, RequestType: msg.Type, Error: "room state rate limit exceeded", Code: ErrorCodeRoomStateRateLimited})
 				continue
 			}
+			if msg.Type == TypePing {
+				_ = c.write(Message{Version: ProtocolVersion, Type: TypePong})
+				continue
+			}
 			if msg.Type == TypeMediaState {
 				h.handleMediaState(c, msg)
 				continue
@@ -1754,7 +1781,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if cfg.MeetingPassword != "" {
 			h.passwordLimiter.RefundAttempt(c.remoteIP)
 		}
-		participant, resumed, activeTakeover := h.reclaim(c, msg.ReconnectToken)
+		reconnectToken := msg.ReconnectToken
+		if reconnectToken == "" {
+			reconnectToken = h.tokenForJoinID(msg.JoinID)
+		}
+		h.mu.Lock()
+		c.joinID = msg.JoinID
+		h.mu.Unlock()
+		participant, resumed, activeTakeover := h.reclaim(c, reconnectToken)
 		var err error
 		if !resumed {
 			// The join holds h.mu so that expireChatHistory's occupancy check

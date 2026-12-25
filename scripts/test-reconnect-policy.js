@@ -226,7 +226,7 @@ assert.match(appSource, /const maxReconnectAttempts = 5;/);
 const socketLostSource = appSource.slice(appSource.indexOf("function handleSocketLost() {"),
   appSource.indexOf("\nfunction reconnectSocketNow() {"));
 assert.ok(socketLostSource.length > 0, "app.js must keep the shared socket-lost handler");
-assert.match(appSource, /currentSocket\.addEventListener\("close", \(\) => \{\s*if \(generation !== socketGeneration\) return;\s*handleSocketLost\(\);\s*\}\);/,
+assert.match(appSource, /currentSocket\.addEventListener\("close", \(\) => \{\s*watchdog\.stop\(\);\s*if \(generation !== socketGeneration\) return;\s*handleSocketLost\(\);\s*\}\);/,
   "a socket's close event runs the shared handler unless the socket is stale");
 assert.match(socketLostSource,
   /const deviceOnline = navigator\.onLine !== false;\s*if \(deviceOnline\) reconnectAttempts\+\+;\s*else waitingForNetwork = true;\s*(?:\/\/[^\n]*\n\s*)*setConnection\("fair", "Reconnecting"(?:, \{ announce: false \})?\);\s*const reconnectStep = nextReconnectStep\(reconnectAttempts, maxReconnectAttempts, \{ online: deviceOnline \}\);/,

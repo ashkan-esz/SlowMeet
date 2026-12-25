@@ -424,7 +424,7 @@ assert.match(appSource, /stat\.rid, stat\.scalabilityMode\);/);
 assert.match(appSource, /if \(window\.SlowMeetVideoCodec\.simulcastCollapsed\(videoSimulcastModeSamples\)\) \{[\s\S]{0,200}videoCodecsNotSimulcast\.add\(codec\);/);
 assert.match(appSource, /let videoCodecStored = readStoredValue\("meeting\.videoCodec"\)/);
 assert.match(appSource, /writeStoredValue\("meeting\.videoCodec", videoCodecStored\)/);
-assert.match(appSource, /type: "join", name, password, reconnect_token: reconnectToken,\s*video_codecs: videoCodecsClaim\(\) \|\| undefined/,
+assert.match(appSource, /type: "join", name, password, reconnect_token: reconnectToken, join_id: joinID \|\| undefined,\s*video_codecs: videoCodecsClaim\(\) \|\| undefined/,
   "join tells the server which codecs this device plays");
 assert.match(appSource, /videoCodecClaimReady\.then\(\(\) => \{\s*if \(generation !== socketGeneration \|\| currentSocket\.readyState !== WebSocket\.OPEN\) return;/,
   "join waits for the decode probe and is dropped for a replaced or closed socket");
