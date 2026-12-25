@@ -539,6 +539,8 @@ function ladderFor(climbBackoff) {
   const assert = require("node:assert/strict");
   assert.equal(uploadHasRoom({ estimateKbps: 486, sentKbps: 230 }), true);
   assert.equal(uploadHasRoom({ estimateKbps: 250, sentKbps: 230 }), false, "a full link's estimate is about what is sent");
+  assert.equal(uploadHasRoom({ estimateKbps: 60, sentKbps: 20, videoStalled: true }), false, "a collapsed estimate with the encoder stopped");
+  assert.equal(uploadHasRoom({ estimateKbps: 120, sentKbps: 58 }), true, "voice alone: a low estimate says nothing");
   assert.equal(uploadHasRoom({ estimateKbps: 0, sentKbps: 230 }), false, "no estimate yet");
   assert.equal(uploadHasRoom({ estimateKbps: 486, sentKbps: 0 }), false);
   const run = (network, extra, ticks = 40) => {

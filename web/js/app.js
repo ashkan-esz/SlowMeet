@@ -9568,6 +9568,8 @@ async function runDiagnosticsUpdate() {
   });
   const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);
   const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);
+  const videoStalled = !values.encodedVideoFrames && !videoSuspended && [cameraSender, screenSender].some((sender) =>
+    sender?.track?.readyState === "live" && sender.track.enabled);
   if (isAdaptiveProfile()) {
     // The sender's own saturated uplink is invisible to inbound-rtp; the
     // camera's outbound loss is the direct evidence, and the ladder is the
@@ -9594,7 +9596,7 @@ async function runDiagnosticsUpdate() {
         // Delay of the own path alone steps nothing down while the upload
         // has room.
         poorOnDelayAlone: networkCondition.poorOnDelayAlone,
-        uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps }),
+        uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps, videoStalled }),
         // The SFU's word that every viewer of this video is overloaded.
         viewersOverloaded,
         // Upload loss steps the ladder down only on a link that is full

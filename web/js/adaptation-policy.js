@@ -488,8 +488,14 @@ function uploadLossShowsAFullLink({ uplinkLossPct, estimateKbps, sentKbps } = {}
 // instead of 15 frames a second and 28 to 46 kbps of voice, with an estimate
 // that stayed at 486 kbps for the 230 sent. A link that is full pulls the
 // estimate down to about what is sent, and then the delay counts.
+// videoStalled: a camera or screen should be going out and no frame was
+// encoded. Then an estimate under the poor bar is no room, whatever the ratio:
+// a browser whose estimate collapsed stops encoding and sends next to nothing.
+// Without video to send, a low estimate says nothing (sendEstimateForVerdict).
 const uploadRoomRatio = 1.5;
-function uploadHasRoom({ estimateKbps, sentKbps } = {}) {
+const uploadRoomLeastKbps = 220;
+function uploadHasRoom({ estimateKbps, sentKbps, videoStalled = false } = {}) {
+  if (videoStalled && !(estimateKbps >= uploadRoomLeastKbps)) return false;
   return estimateKbps > 0 && sentKbps > 0 && estimateKbps >= sentKbps * uploadRoomRatio;
 }
 

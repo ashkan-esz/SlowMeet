@@ -87,7 +87,7 @@ const localBadge = "local";
     "const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);",
     "poorOnDelayAlone: networkCondition.poorOnDelayAlone,",
     "const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);",
-    "uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps }),",
+    "uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps, videoStalled }),",
     "{ profileCount: activeLadder().length, climbBackoff }",
     "const senderUplink = (participantID, stream) => senderUplinkForStream(remoteSourceQuality.get(participantID), stream);",
     "const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);",
