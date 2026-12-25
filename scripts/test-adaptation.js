@@ -16,7 +16,7 @@ const {
   createVoiceCap,
   createPauseRecovery,
   createVoiceUplinkLoss,
-  voiceOnlyCap,
+  createVoiceOnlyHold,
   roundTripWithoutDownloadQueue,
   countLadderRecoverySamples,
   countLadderSteadySamples,
@@ -563,17 +563,42 @@ function ladderFor(climbBackoff) {
   assert.equal(roundTripWithoutDownloadQueue(null, { queueMs: 500 }), null);
 }
 
-// A voice-only call on a slow upload stays at 48 kbps.
+// A voice-only call on a slow upload stays at 48 kbps; one disturbance on a
+// link that carries the full voice does not hold it there.
 {
   const assert = require("node:assert/strict");
-  assert.equal(voiceOnlyCap(null, true, 303), null, "the browser's starting value: nothing known");
-  assert.equal(voiceOnlyCap(null, true, 0), null);
-  assert.equal(voiceOnlyCap(null, true, 115), 48000);
-  assert.equal(voiceOnlyCap(48000, true, 0), 48000);
-  assert.equal(voiceOnlyCap(48000, true, 230), 48000, "no flapping between the two bars");
-  assert.equal(voiceOnlyCap(null, true, 230), null);
-  assert.equal(voiceOnlyCap(48000, true, 300), null);
-  assert.equal(voiceOnlyCap(48000, false, 100), null, "with video the profile decides");
+  const run = (hold, count, estimateKbps, profileBitrate, options = {}) => {
+    for (let i = 0; i < count; i += 1) {
+      hold.tick({ voiceOnly: true, estimateKbps, profileBitrate, sentKbps: profileBitrate / 1000, calm: true, ...options });
+    }
+    return hold.cap();
+  };
+  const slow = createVoiceOnlyHold();
+  assert.equal(run(slow, 5, 303, 48000), null, "the browser's starting value: nothing known");
+  assert.equal(run(slow, 5, 0, 48000), null, "no estimate yet");
+  assert.equal(run(slow, 1, 115, 48000), 48000);
+  assert.equal(run(slow, 5, 0, 96000), 48000);
+  assert.equal(run(slow, 100, 115, 96000, { sentKbps: 48 }), 48000, "the climb back to the top level keeps the hold");
+  assert.equal(run(slow, 5, 230, 96000, { sentKbps: 48 }), 48000, "no flapping between the two bars");
+  assert.equal(run(slow, 1, 300, 96000), null);
+
+  const fast = createVoiceOnlyHold();
+  run(fast, 12, 303, 96000);
+  assert.equal(run(fast, 40, 115, 96000), null, "a starved estimate at the top level");
+  assert.equal(run(fast, 6, 115, 48000, { calm: false }), null, "the ladder dips for a moment");
+  assert.equal(run(fast, 4, 115, 96000, { calm: false }), null);
+  assert.equal(run(fast, 1, 115, 48000), 48000, "down again before it proved itself: the link did become slow");
+  const held = createVoiceOnlyHold();
+  run(held, 12, 303, 96000);
+  run(held, 6, 115, 48000);
+  run(held, 12, 115, 96000);
+  assert.equal(run(held, 6, 115, 48000), null, "proven again, excused again");
+
+  const muted = createVoiceOnlyHold();
+  run(muted, 60, 303, 96000, { sentKbps: 2 });
+  assert.equal(run(muted, 1, 115, 48000), 48000, "a muted microphone proves nothing");
+  const video = createVoiceOnlyHold();
+  assert.equal(run(video, 5, 100, 48000, { voiceOnly: false }), null, "with video the profile decides");
 }
 
 // The microphone's upload loss, from pairs of the server's reports.
@@ -604,16 +629,22 @@ function ladderFor(climbBackoff) {
   const cap = createVoiceCap();
   assert.equal(ticks(cap, 100, false), null, "no listener overloaded, no cap");
   assert.equal(ticks(cap, 1, true), null, "one sample is not enough");
+  assert.equal(ticks(cap, 1, true), 48000);
+  assert.equal(ticks(cap, 3, true), 48000, "the queue gets time to drain");
   assert.equal(ticks(cap, 1, true), 32000);
-  assert.equal(ticks(cap, 3, true), 32000, "the queue gets time to drain");
-  assert.equal(ticks(cap, 1, true), 24000);
+  assert.equal(ticks(cap, 4, true), 24000);
   assert.equal(ticks(cap, 60, true), 24000, "24 kbps is the floor: below it Opus sends no FEC");
   assert.equal(ticks(cap, 29, false), 24000);
   assert.equal(ticks(cap, 1, false), 32000, "30 calm seconds raise it one step");
   assert.equal(ticks(cap, 2, true), 24000, "which fails");
   assert.equal(ticks(cap, 59, false), 24000);
   assert.equal(ticks(cap, 1, false), 32000, "so the next try waits twice as long");
-  assert.equal(ticks(cap, 61, false), null, "a held step and the next lift the cap");
+  assert.equal(ticks(cap, 31, false), 48000, "a held step, and the wait is short again");
+  assert.equal(ticks(cap, 119, false), 48000, "lifting the cap takes two calm minutes");
+  assert.equal(ticks(cap, 1, false), null);
+  assert.equal(ticks(cap, 2, true), 48000, "the full bitrate overloads the listener again");
+  assert.equal(ticks(cap, 239, false), 48000);
+  assert.equal(ticks(cap, 1, false), null, "so the next try waits four");
   assert.equal(ticks(createVoiceCap(), 2, true, 32000), 24000, "a step that would change nothing is skipped");
   assert.equal(ticks(createVoiceCap(), 2, true, 24000), 24000, "never under the floor");
 }

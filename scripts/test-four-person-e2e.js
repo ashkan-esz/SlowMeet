@@ -3674,6 +3674,9 @@ async function scenarioLightSendersAfterDisturbance() {
     armer = armParticipantTiers(fastTierByRole);
     for (const role of roles) await waitForShapedLink(role, 15);
     await restartAutomaticLadders();
+    // A listener's overload in an earlier scenario lowers the voice of the
+    // others, and that cap takes a minute or more to lift.
+    await Promise.all(roles.map((role) => pages.get(role).evaluate(() => voiceCap.reset())));
     await Promise.all(roles.map((role) => waitForTopAutomaticLevel(role, 30000, "before the disturbance")));
     await setControl("P2", "camera", false);
     await setControl("P4", "camera", false);

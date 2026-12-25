@@ -137,9 +137,11 @@ host interface:
     - Voice only, 100 kbit: the fast side sent 96 kbps of voice for the whole
       call; the listener lost 26% of the packets, missed 5.4 to 5.9% of the
       sound and had a round trip of a second. `viewers_overloaded` now also
-      says `listeners_overloaded`, which lowers an Automatic voice to 32 and
-      24 kbps (`createVoiceCap`), and a voice-only call stays at 48 kbps
-      while the browser's estimate is under 200 kbps (`voiceOnlyCap`):
+      says `listeners_overloaded`, which lowers an Automatic voice to 48, 32
+      and 24 kbps (`createVoiceCap`), and a voice-only call stays at 48 kbps
+      while the browser's estimate is under 200 kbps (`createVoiceOnlyHold`;
+      not on a link that has carried the full voice, as one short
+      disturbance leaves the estimate low on a fast link too):
       nothing missing either way, round trip 0.3 s. Not below 24 kbps, where
       Opus stops sending FEC.
     - Two cameras, 250 kbit with 3% loss: the fast side climbed into the same

@@ -4309,28 +4309,28 @@ const viewersOverloadedMaxAgeMs = 3000;
 // while it lasts (createVoiceCap in adaptation-policy.js).
 let listenersOverloadedAt = null;
 const voiceCap = createVoiceCap();
-let voiceOnlyBitrateCap = null;
+const voiceOnlyHold = createVoiceOnlyHold();
 const pauseRecovery = createPauseRecovery();
 const sampleVoiceUplinkLoss = createVoiceUplinkLoss();
 
 // The microphone's bitrate: the chosen or the profile's one, under the cap
-// for overloaded listeners and for a voice-only call on a slow upload. A quality the participant picked, and Music mode,
-// are kept as they are.
+// for overloaded listeners and for a voice-only call on a slow upload. A
+// quality the participant picked, and Music mode, are kept as they are.
 function voiceUploadBitrate(profileAudioBitrate) {
   const bitrate = resolveAudioUploadBitrate(selectedAudioUploadQuality, profileAudioBitrate, hostLimits.maxAudioBitrate);
   if (!voiceCapApplies()) return bitrate;
-  return Math.min(bitrate, voiceCap.cap() ?? bitrate, voiceOnlyBitrateCap ?? bitrate);
+  return Math.min(bitrate, voiceCap.cap() ?? bitrate, voiceOnlyHold.cap() ?? bitrate);
 }
 
 function voiceCapApplies() {
   return selectedAudioUploadQuality === "auto" && !musicModeEffective();
 }
 
-async function updateVoiceCap(voiceOnly, estimateKbps) {
+async function updateVoiceCap(sample) {
   const overloaded = listenersOverloadedAt !== null && Date.now() - listenersOverloadedAt <= viewersOverloadedMaxAgeMs;
-  const before = [voiceCap.cap(), voiceOnlyBitrateCap];
-  voiceOnlyBitrateCap = voiceOnlyCap(voiceOnlyBitrateCap, voiceOnly, estimateKbps);
-  if ((voiceCap.tick(overloaded, lastAppliedAudioBitrate) === before[0] && voiceOnlyBitrateCap === before[1]) ||
+  const before = [voiceCap.cap(), voiceOnlyHold.cap()];
+  const held = voiceOnlyHold.tick({ ...sample, profileBitrate: lastProfileAudioBitrate });
+  if ((voiceCap.tick(overloaded, lastAppliedAudioBitrate) === before[0] && held === before[1]) ||
       !voiceCapApplies()) return;
   await applyProfile(profile.value, peer, screenStream || localStream, { audioOnly: true });
 }
@@ -9561,7 +9561,10 @@ async function runDiagnosticsUpdate() {
   const voiceOnly = !values.encodedVideoFrames && !videoSuspendedAutomatically;
   const voiceShowsFullUpload = voiceOnly && !networkCondition.rttCalm;
   criticalSamples = countCriticalSamples(criticalSamples, pauseCondition, rttSample.fresh);
-  await updateVoiceCap(voiceOnly, values.availableOutgoingKbps);
+  await updateVoiceCap({
+    voiceOnly, estimateKbps: values.availableOutgoingKbps, sentKbps: values.outboundAudioKbps || 0,
+    calm: networkCondition.rttCalm && !poor
+  });
   if (isAdaptiveProfile()) {
     // The sender's own saturated uplink is invisible to inbound-rtp; the
     // camera's outbound loss is the direct evidence, and the ladder is the
@@ -9905,6 +9908,8 @@ let cameraSimulcastFit = { bitrate: 400000 };
 // profile (resolveVideoProfile can move the adaptation level).
 let lastAppliedCameraProfile = null;
 let lastAppliedAudioBitrate = null;
+// What the profile alone gives the voice, before voiceUploadBitrate's caps.
+let lastProfileAudioBitrate = null;
 
 function applyProfile(name, targetPeer = peer, targetStream = localStream, options = {}) {
   if (!targetPeer) return Promise.resolve();
@@ -9923,6 +9928,7 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
   // not be overwritten by the one current at that time.
   const audioBitrate = voiceUploadBitrate(requested.audioBitrate);
   lastAppliedAudioBitrate = audioBitrate;
+  lastProfileAudioBitrate = requested.audioBitrate;
   if (!options.audioOnly && targetStream !== screenStream) {
     lastAppliedCameraProfile = {
       name: usesCustomLimits(profile.value) ? "custom" : requested.name,

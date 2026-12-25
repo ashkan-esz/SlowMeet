@@ -309,7 +309,7 @@ function createClimbBackoff() {
 // ladder steps down for its viewers, but nothing lowered the voice: measured
 // in a voice-only call, 96 kbps went into a listener's 100 kbit download for
 // the whole call, with a round trip over a second and a quarter of the
-// packets lost. Speech stays clear at 32 and 24 kbps. Not lower: at 16 kbps
+// packets lost. Speech stays clear at all three steps. Not lower: at 16 kbps
 // Opus leaves out its in-band FEC, the only repair a voice has. On 250 kbit
 // with 3 % loss FEC was then in 453 of 4864 packets instead of nine in ten,
 // and 2.2 % of the voice was missing instead of 1.3 %.
@@ -318,8 +318,13 @@ function createClimbBackoff() {
 // voice would have; it returns the cap in bits per second, or null for none.
 // Two overloaded samples in a row lower it one step, then the queue gets
 // voiceCapSettleSamples to drain. voiceCapCalmSamples without overload raise
-// it one step; when that fails the next try waits twice as long.
-const voiceCapSteps = [32000, 24000];
+// it one step; when that fails the next try waits twice as long. The last
+// step, from 48 kbps to no cap, waits voiceCapLiftFactor times as long: it
+// doubles the load, gains the least, and on that 100 kbit download each try
+// overloaded the listener again.
+const voiceCapSteps = [48000, 32000, 24000];
+const voiceCapLiftFactor = 4;
+const voiceCapMaxLiftSamples = 480;
 const voiceCapPoorSamples = 2;
 const voiceCapSettleSamples = 4;
 const voiceCapCalmSamples = 30;
@@ -354,7 +359,8 @@ function createVoiceCap() {
       } else {
         poor = 0;
         calm = step >= 0 ? calm + 1 : 0;
-        if (calm >= wait) {
+        const needed = step === 0 ? Math.min(voiceCapMaxLiftSamples, wait * voiceCapLiftFactor) : wait;
+        if (calm >= needed) {
           step -= 1;
           calm = 0;
           sinceRaise = 0;
@@ -1159,16 +1165,48 @@ function classifyNetworkSample({ rttMs, packetLoss, jitterMs, availableOutgoingK
 // 300 kbps, so it cannot show a fast link; but it falls on a slow one (43 to
 // 115 kbps on a 100 kbit upload, 186 on 700 kbit), and there the step from 48
 // to 96 kbps of voice cost ten seconds with a fifth of the voice missing.
+// A low estimate alone is no sign of a slow link: one 1.5 s disturbance on a
+// 20 mbit link leaves it near 100 kbps until video is sent again. So the hold
+// starts only while the ladder's own level gives the voice no more than this
+// (profileBitrate). The same disturbance can cost the ladder a level for some
+// seconds, so a link that has carried the full voice calmly for
+// voiceOnlyProvenSamples is let back up once without the hold; it has to
+// prove itself again before the next time.
 const voiceOnlySlowBitrate = 48000;
 const voiceOnlySlowBelowKbps = 200;
 const voiceOnlyFastAboveKbps = 260;
+const voiceOnlyFullVoiceKbps = 70;
+const voiceOnlyProvenSamples = 10;
 
-function voiceOnlyCap(current, voiceOnly, estimateKbps) {
-  if (!voiceOnly) return null;
-  // Browsers report zero while they have no estimate.
-  if (!(estimateKbps > 0)) return current;
-  if (estimateKbps < voiceOnlySlowBelowKbps) return voiceOnlySlowBitrate;
-  return estimateKbps > voiceOnlyFastAboveKbps ? null : current;
+function createVoiceOnlyHold() {
+  let held = false;
+  let proven = 0;
+  let excused = false;
+  return {
+    // One sample; returns the cap in bits per second, or null for none.
+    // sentKbps is what the microphone really sent, so a muted one proves
+    // nothing; calm is a round trip without a queue and no poor sample.
+    tick({ voiceOnly, estimateKbps, profileBitrate, sentKbps, calm }) {
+      const full = profileBitrate > voiceOnlySlowBitrate;
+      if (full && excused) {
+        excused = false;
+        proven = 0;
+      }
+      if (full && !calm && proven < voiceOnlyProvenSamples) proven = 0;
+      else if (full && calm && sentKbps >= voiceOnlyFullVoiceKbps) proven += 1;
+      if (!voiceOnly) {
+        held = false;
+      } else if (estimateKbps > voiceOnlyFastAboveKbps) {
+        held = false;
+      } else if (estimateKbps > 0 && estimateKbps < voiceOnlySlowBelowKbps && !full) {
+        // Browsers report zero while they have no estimate.
+        if (proven >= voiceOnlyProvenSamples) excused = true;
+        if (!excused) held = true;
+      }
+      return this.cap();
+    },
+    cap: () => (held ? voiceOnlySlowBitrate : null)
+  };
 }
 
 // The round trip without the queue the server measures on this download. A
@@ -1791,7 +1829,7 @@ if (typeof module !== "undefined") {
     createVoiceCap,
     createPauseRecovery,
     createVoiceUplinkLoss,
-    voiceOnlyCap,
+    createVoiceOnlyHold,
     roundTripWithoutDownloadQueue,
     shouldRecoverVideo,
     chooseCameraLayer,
