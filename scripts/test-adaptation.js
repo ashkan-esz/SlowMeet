@@ -13,6 +13,11 @@ const {
   stabilizeConnectionLevel,
   chooseAdaptationLevel,
   createClimbBackoff,
+  createVoiceCap,
+  createPauseRecovery,
+  createVoiceUplinkLoss,
+  voiceOnlyCap,
+  roundTripWithoutDownloadQueue,
   countLadderRecoverySamples,
   countLadderSteadySamples,
   steadyStreakClimbs,
@@ -477,6 +482,140 @@ function ladderFor(climbBackoff) {
   let climbed = state;
   for (let tick = 0; tick < 5; tick += 1) climbed = step(climbed, healthy);
   assert.ok(climbed.level >= 1, "the ladder climbs again once the viewers recover");
+}
+
+// A viewer's download carries level 1 and not level 2. The ladder must not
+// walk into it every half minute: each failure makes the next try wait
+// longer, also when level 1 held in between.
+{
+  const assert = require("node:assert/strict");
+  const healthy = { poor: false, transportHealthy: true, sendPathPoor: false, uplinkLossPct: 0 };
+  const run = (ticks, sampleAt) => {
+    const step = ladderFor(createClimbBackoff());
+    let state = { level: 1, poorSamples: 0, goodSamples: 0 };
+    let above = 0;
+    const tries = [];
+    for (let tick = 0; tick < ticks; tick += 1) {
+      const next = step(state, sampleAt(tick, above));
+      if (next.level === 2 && state.level === 1) tries.push(tick);
+      state = next;
+      above = state.level >= 2 ? above + 1 : 0;
+    }
+    return { tries, level: state.level };
+  };
+  // The queue takes 6 s to build up at the level that does not fit.
+  const { tries } = run(600, (tick, above) => ({ ...healthy, viewersOverloaded: above >= 6 }));
+  const gaps = tries.slice(1).map((tick, index) => tick - tries[index]);
+  assert.ok(gaps.every((gap, index) => index === 0 || gap >= gaps[index - 1]), `tries must not come closer together: ${gaps}`);
+  assert.ok(tries.length <= 8, `at most eight tries in ten minutes, got ${tries.length}`);
+  // Once the download has room the level is reached and kept.
+  const healed = run(600, (tick, above) => ({ ...healthy, viewersOverloaded: tick < 200 && above >= 6 }));
+  assert.equal(healed.level, 3);
+  // A step-down without a full link leaves no wait for the level.
+  const backoff = createClimbBackoff();
+  backoff.noteClimb(2);
+  backoff.noteStepDown(true, false);
+  for (let tick = 0; tick < 40; tick += 1) backoff.tick();
+  backoff.noteClimb(1);
+  for (let tick = 0; tick < 40; tick += 1) backoff.tick();
+  assert.equal(backoff.threshold(2), 5);
+  // Holding a lower level keeps the wait of a higher one; holding it clears it.
+  backoff.noteClimb(2);
+  backoff.noteStepDown(true, true);
+  backoff.noteClimb(1);
+  for (let tick = 0; tick < 40; tick += 1) backoff.tick();
+  assert.equal(backoff.threshold(2), 20);
+  assert.equal(backoff.threshold(1), 5);
+  backoff.noteClimb(2);
+  for (let tick = 0; tick < 40; tick += 1) backoff.tick();
+  assert.equal(backoff.threshold(2), 5);
+}
+
+// A paused camera comes back on a link that always loses a little.
+{
+  const assert = require("node:assert/strict");
+  const lossy = classifyNetworkSample({ rttMs: 220, rttBaselineMs: 200, packetLoss: 3, jitterMs: 20 });
+  assert.equal(lossy.transportSteady, false);
+  assert.equal(lossy.transportUsable, true);
+  const bad = classifyNetworkSample({ rttMs: 220, rttBaselineMs: 200, packetLoss: 9, jitterMs: 20 });
+  assert.equal(bad.transportUsable, false);
+  const recovery = createPauseRecovery();
+  const samplesToResume = (sample) => {
+    for (let count = 1; count <= 300; count += 1) if (recovery.tick(true, sample)) return count;
+    return Infinity;
+  };
+  for (let i = 0; i < 50; i += 1) assert.equal(recovery.tick(false, lossy), false);
+  assert.equal(samplesToResume(bad), Infinity);
+  assert.equal(samplesToResume(lossy), 15);
+  for (let i = 0; i < 10; i += 1) recovery.tick(false, lossy);
+  assert.equal(samplesToResume(lossy), 30, "paused again soon after: twice the wait");
+  for (let i = 0; i < 40; i += 1) recovery.tick(false, lossy);
+  assert.equal(samplesToResume(lossy), 15, "a resume that held restores it");
+}
+
+// The download's own queue is not the upload's.
+{
+  const assert = require("node:assert/strict");
+  assert.equal(roundTripWithoutDownloadQueue(800, { queueMs: 550 }), 250);
+  assert.equal(roundTripWithoutDownloadQueue(800, { queueMs: 0 }), 800);
+  assert.equal(roundTripWithoutDownloadQueue(800, { source: "estimate" }), 800);
+  assert.equal(roundTripWithoutDownloadQueue(200, { queueMs: 500 }), 0);
+  assert.equal(roundTripWithoutDownloadQueue(null, { queueMs: 500 }), null);
+}
+
+// A voice-only call on a slow upload stays at 48 kbps.
+{
+  const assert = require("node:assert/strict");
+  assert.equal(voiceOnlyCap(null, true, 303), null, "the browser's starting value: nothing known");
+  assert.equal(voiceOnlyCap(null, true, 0), null);
+  assert.equal(voiceOnlyCap(null, true, 115), 48000);
+  assert.equal(voiceOnlyCap(48000, true, 0), 48000);
+  assert.equal(voiceOnlyCap(48000, true, 230), 48000, "no flapping between the two bars");
+  assert.equal(voiceOnlyCap(null, true, 230), null);
+  assert.equal(voiceOnlyCap(48000, true, 300), null);
+  assert.equal(voiceOnlyCap(48000, false, 100), null, "with video the profile decides");
+}
+
+// The microphone's upload loss, from pairs of the server's reports.
+{
+  const assert = require("node:assert/strict");
+  const sample = createVoiceUplinkLoss();
+  const at = (seconds, sent, lost, { reportAge = 0, id = "out" } = {}) => sample([
+    { type: "outbound-rtp", kind: "video", id: "cam", packetsSent: 9, timestamp: seconds * 1000 },
+    { type: "outbound-rtp", kind: "audio", id, ssrc: 1, packetsSent: sent, timestamp: seconds * 1000 },
+    { type: "remote-inbound-rtp", localId: id, packetsLost: lost, timestamp: (seconds - reportAge) * 1000 }
+  ]);
+  assert.equal(at(1, 100, 0), null, "one report is no difference");
+  assert.equal(at(3, 200, 10), 10);
+  assert.equal(at(4, 250, 10, { reportAge: 1 }), 10, "no new report: the last answer stands");
+  assert.equal(at(6, 300, 10), 0);
+  assert.equal(at(30, 310, 10, { reportAge: 20 }), null, "an old report (a muted microphone) says nothing");
+  assert.equal(at(31, 400, 90, { id: "new" }), null, "a new stream starts over");
+  assert.equal(sample([]), null);
+}
+
+// The voice cap for an overloaded listener.
+{
+  const assert = require("node:assert/strict");
+  const ticks = (cap, count, overloaded, bitrate = 96000) => {
+    for (let i = 0; i < count; i += 1) cap.tick(overloaded, bitrate);
+    return cap.cap();
+  };
+  const cap = createVoiceCap();
+  assert.equal(ticks(cap, 100, false), null, "no listener overloaded, no cap");
+  assert.equal(ticks(cap, 1, true), null, "one sample is not enough");
+  assert.equal(ticks(cap, 1, true), 32000);
+  assert.equal(ticks(cap, 3, true), 32000, "the queue gets time to drain");
+  assert.equal(ticks(cap, 1, true), 24000);
+  assert.equal(ticks(cap, 60, true), 24000, "24 kbps is the floor: below it Opus sends no FEC");
+  assert.equal(ticks(cap, 29, false), 24000);
+  assert.equal(ticks(cap, 1, false), 32000, "30 calm seconds raise it one step");
+  assert.equal(ticks(cap, 2, true), 24000, "which fails");
+  assert.equal(ticks(cap, 59, false), 24000);
+  assert.equal(ticks(cap, 1, false), 32000, "so the next try waits twice as long");
+  assert.equal(ticks(cap, 61, false), null, "a held step and the next lift the cap");
+  assert.equal(ticks(createVoiceCap(), 2, true, 32000), 24000, "a step that would change nothing is skipped");
+  assert.equal(ticks(createVoiceCap(), 2, true, 24000), 24000, "never under the floor");
 }
 
 // Climb backoff: the threshold doubles after each climb that is stepped back
@@ -1549,9 +1688,9 @@ if (!appSource.includes('stat.type === "remote-inbound-rtp"') ||
 }
 const ladderFunction = /function stepAdaptationLadder[\s\S]*?\n\}\n/.exec(policySource);
 if (!ladderFunction ||
-    !/climbBackoff\.tick\(\);\s*const threshold = climbBackoff\.threshold\(\);\s*const transition = chooseAdaptationLevel\([\s\S]{0,200}threshold\s*\);/.test(ladderFunction[0]) ||
-    !/transition\.reset === "poor"\) \{\s*climbBackoff\.noteStepDown\(uplinkPoor \|\| sample\.sendPathPoor\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "poor" \};/.test(ladderFunction[0]) ||
-    !/transition\.reset === "good"\) \{\s*climbBackoff\.noteClimb\(\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "good" \};/.test(ladderFunction[0]) ||
+    !/climbBackoff\.tick\(\);\s*const threshold = climbBackoff\.threshold\(state\.level \+ 1\);\s*const transition = chooseAdaptationLevel\([\s\S]{0,200}threshold\s*\);/.test(ladderFunction[0]) ||
+    !/transition\.reset === "poor"\) \{\s*climbBackoff\.noteStepDown\(uplinkPoor \|\| sample\.sendPathPoor, uplinkPoor\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "poor" \};/.test(ladderFunction[0]) ||
+    !/transition\.reset === "good"\) \{\s*climbBackoff\.noteClimb\(transition\.level\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "good" \};/.test(ladderFunction[0]) ||
     !/ladder\.reset !== null\) \{\s*adaptationLevel = ladder\.level;\s*await applyProfile/.test(appSource)) {
   throw new Error("every ladder transition must clear both streaks and feed the climb backoff");
 }
@@ -1673,7 +1812,7 @@ const audioUploadValues = audioUploadSelect
 if (JSON.stringify(audioUploadValues) !== JSON.stringify(["auto", ...Object.keys(audioUploadQualityBitrates)])) {
   throw new Error(`audio upload quality options must be auto plus the policy levels, got ${audioUploadValues}`);
 }
-if (!appSource.includes("resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate)") ||
+if (!appSource.includes("resolveAudioUploadBitrate(selectedAudioUploadQuality, profileAudioBitrate, hostLimits.maxAudioBitrate)") ||
     !appSource.includes('writeStoredValue("meeting.audioUploadQuality", value);') ||
     !appSource.includes("{ audioOnly: true }")) {
   throw new Error("audio upload quality must resolve the audio cap, persist, and apply to audio senders only");

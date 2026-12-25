@@ -102,3 +102,34 @@ func TestPeerDownlinkOverloadedWithoutMeasurement(t *testing.T) {
 		t.Fatalf("peerDownlinkOverloaded(peer without a meter) = %v, %v, want not measured", over, ok)
 	}
 }
+
+// One overloaded listener is enough for a microphone, and neither the camera
+// nor an unmeasured download counts.
+func TestSourcesWithListenersOverloaded(t *testing.T) {
+	room := newViewerOverloadRoom()
+	room.router.pubs["cam/audio"] = &publication{key: "cam/audio", sourceID: "cam", role: SourceRoleAudio,
+		tracks: map[string]*publicationTarget{"b": nil, "c": nil}}
+	room.router.pubs["b/audio"] = &publication{key: "b/audio", sourceID: "b", role: SourceRoleAudio,
+		tracks: map[string]*publicationTarget{"c": nil}}
+	for _, test := range []struct {
+		name string
+		b, c [2]bool // overloaded, measured
+		want []string
+	}{
+		{name: "nobody", b: [2]bool{false, true}, c: [2]bool{false, true}},
+		{name: "unmeasured", b: [2]bool{true, false}, c: [2]bool{false, true}},
+		{name: "one of two", b: [2]bool{true, true}, c: [2]bool{false, true}, want: []string{"cam"}},
+		{name: "a listener of both", b: [2]bool{false, true}, c: [2]bool{true, true}, want: []string{"b", "cam"}},
+	} {
+		room.set("b", test.b[0], test.b[1])
+		room.set("c", test.c[0], test.c[1])
+		if got := sortedSources(room.router.SourcesWithListenersOverloaded()); !slices.Equal(got, test.want) {
+			t.Errorf("%s: %v, want %v", test.name, got, test.want)
+		}
+	}
+	room.set("b", false, true)
+	room.set("c", false, true)
+	if allocs := testing.AllocsPerRun(100, func() { room.router.SourcesWithListenersOverloaded() }); allocs != 0 {
+		t.Errorf("%v allocations with nobody overloaded, want none", allocs)
+	}
+}

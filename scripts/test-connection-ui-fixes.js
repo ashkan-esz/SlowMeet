@@ -29,7 +29,7 @@ const slice = (source, startMarker, endMarker) => {
 // Audio-only keeps the camera off on purpose. The video recovery tick must not
 // run there, or every five healthy samples rewrites the camera sender and
 // broadcasts an unchanged media_state.
-assert.match(appSource, /videoSuspended && !audioOnly\?\.checked && shouldRecoverVideo\(recoverySamples, recoverable\)/,
+assert.match(appSource, /videoSuspended && !audioOnly\?\.checked && \(suspendedUsable \|\| shouldRecoverVideo\(recoverySamples, recoverable\)\)/,
   "video recovery must not run while audio-only is on");
 
 // Candidates queued during a rolled-back or failed local offer must be added

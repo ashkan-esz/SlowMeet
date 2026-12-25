@@ -4305,6 +4305,35 @@ let serverDownlink = null;
 // viewersOverloadedMaxAgeMs is stale (a lost connection, an older server).
 let viewersOverloadedAt = null;
 const viewersOverloadedMaxAgeMs = 3000;
+// The same for a listener of the own microphone; voiceCap lowers the voice
+// while it lasts (createVoiceCap in adaptation-policy.js).
+let listenersOverloadedAt = null;
+const voiceCap = createVoiceCap();
+let voiceOnlyBitrateCap = null;
+const pauseRecovery = createPauseRecovery();
+const sampleVoiceUplinkLoss = createVoiceUplinkLoss();
+
+// The microphone's bitrate: the chosen or the profile's one, under the cap
+// for overloaded listeners and for a voice-only call on a slow upload. A quality the participant picked, and Music mode,
+// are kept as they are.
+function voiceUploadBitrate(profileAudioBitrate) {
+  const bitrate = resolveAudioUploadBitrate(selectedAudioUploadQuality, profileAudioBitrate, hostLimits.maxAudioBitrate);
+  if (!voiceCapApplies()) return bitrate;
+  return Math.min(bitrate, voiceCap.cap() ?? bitrate, voiceOnlyBitrateCap ?? bitrate);
+}
+
+function voiceCapApplies() {
+  return selectedAudioUploadQuality === "auto" && !musicModeEffective();
+}
+
+async function updateVoiceCap(voiceOnly, estimateKbps) {
+  const overloaded = listenersOverloadedAt !== null && Date.now() - listenersOverloadedAt <= viewersOverloadedMaxAgeMs;
+  const before = [voiceCap.cap(), voiceOnlyBitrateCap];
+  voiceOnlyBitrateCap = voiceOnlyCap(voiceOnlyBitrateCap, voiceOnly, estimateKbps);
+  if ((voiceCap.tick(overloaded, lastAppliedAudioBitrate) === before[0] && voiceOnlyBitrateCap === before[1]) ||
+      !voiceCapApplies()) return;
+  await applyProfile(profile.value, peer, screenStream || localStream, { audioOnly: true });
+}
 // The camera uplink's jitter from the latest SFU receiver report, reported in
 // network_state alongside the uplink loss.
 let cameraUplinkJitterMs = null;
@@ -7268,6 +7297,7 @@ function connectSocket(name, password, attempt = reconnectAttempts) {
       // Every receiver of this participant's video is on an overloaded
       // download; the server repeats it every second while it holds.
       viewersOverloadedAt = message.viewers_overloaded === true ? Date.now() : null;
+      listenersOverloadedAt = message.listeners_overloaded === true ? Date.now() : null;
     }
     if (message.type === "participant_left" && message.participant?.id) {
       const leftParticipant = message.participant;
@@ -7469,6 +7499,7 @@ function resetMediaConnection() {
   localPublishStats = null;
   serverDownlink = null;
   viewersOverloadedAt = null;
+  listenersOverloadedAt = null;
   participantOrder.splice(0);
   pendingHandState = undefined;
   updateRaisedHandsUI();
@@ -7557,6 +7588,7 @@ function resetMediaConnection() {
   // The server measured the old peer connection's download.
   serverDownlink = null;
   viewersOverloadedAt = null;
+  listenersOverloadedAt = null;
   videoSuspended = preserveVideoSuspension || Boolean(audioOnly?.checked);
   videoSuspendedAutomatically = preserveAutomaticSuspension && !audioOnly?.checked;
 }
@@ -9515,14 +9547,21 @@ async function runDiagnosticsUpdate() {
   // download: it kept the camera paused in 34 of 35 samples, against 0-9 on
   // the estimate. The measurement still drives the ladder.
   const pauseCondition = ownLink.source === "server" ? classifyNetworkSample({
-    rttMs: values.rttMs,
+    rttMs: roundTripWithoutDownloadQueue(values.rttMs, ownLink),
     rttBaselineMs: rttBaseline.value(),
     packetLoss: ownLinkEstimate.lossPct ?? undefined,
     jitterMs: estimatedJitterMs,
     availableOutgoingKbps: sendEstimateKbps
   }) : networkCondition;
   const { critical } = pauseCondition;
+  const voiceUplinkLossPct = sampleVoiceUplinkLoss(reportStats);
+  // Without video the voice is all there is to judge the upload on. Its loss
+  // counts only beside a raised round trip, the sign of a queue: a link that
+  // loses packets at random does not lose fewer at a lower bitrate.
+  const voiceOnly = !values.encodedVideoFrames && !videoSuspendedAutomatically;
+  const voiceShowsFullUpload = voiceOnly && !networkCondition.rttCalm;
   criticalSamples = countCriticalSamples(criticalSamples, pauseCondition, rttSample.fresh);
+  await updateVoiceCap(voiceOnly, values.availableOutgoingKbps);
   if (isAdaptiveProfile()) {
     // The sender's own saturated uplink is invisible to inbound-rtp; the
     // camera's outbound loss is the direct evidence, and the ladder is the
@@ -9543,13 +9582,14 @@ async function runDiagnosticsUpdate() {
       { level: adaptationLevel, poorSamples, goodSamples, steady: steadyStreak },
       {
         poor, transportHealthy, transportSteady: networkCondition.transportSteady,
-        rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
+        rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor,
+        uplinkLossPct: voiceShowsFullUpload ? voiceUplinkLossPct : uplinkLossPct,
         rttFresh: rttSample.fresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
         // The SFU's word that every viewer of this video is overloaded.
         viewersOverloaded,
         // Upload loss steps the ladder down only on a link that is full
         // (uploadLossShowsAFullLink): the estimate against what is sent.
-        estimateKbps: values.availableOutgoingKbps,
+        estimateKbps: voiceOnly ? null : values.availableOutgoingKbps,
         sentKbps: (values.outboundKbps || 0) + (values.outboundAudioKbps || 0)
       },
       { profileCount: activeLadder().length, climbBackoff }
@@ -9584,6 +9624,8 @@ async function runDiagnosticsUpdate() {
     transportSteady: pauseCondition.transportSteady, rttCalm: pauseCondition.rttCalm, jitterCalm: pauseCondition.jitterCalm
   }) : null;
   const suspendedSteady = !critical && steadyStreakClimbs(pauseSteadyStreak, 5);
+  // The last way needs its own long streak, so it resumes at once when met.
+  const suspendedUsable = pauseRecovery.tick(videoSuspended && videoSuspendedAutomatically, pauseCondition) && !critical;
   const recoverable = pauseCondition.good || (atFloorProfile && !pauseCondition.poor && !critical) || suspendedHealthy || suspendedSteady;
   recoverySamples = recoverable ? recoverySamples + 1 : 0;
   if (simulcastEnabled) {
@@ -9625,7 +9667,7 @@ async function runDiagnosticsUpdate() {
       addChatSystem("Auto quality dropped to audio only");
       showToast("Your video paused to protect audio");
     }
-  } else if (!critical && videoSuspended && !audioOnly?.checked && shouldRecoverVideo(recoverySamples, recoverable)) {
+  } else if (!critical && videoSuspended && !audioOnly?.checked && (suspendedUsable || shouldRecoverVideo(recoverySamples, recoverable))) {
     // Audio-only keeps the camera off on purpose (setVideoSending(true) would
     // leave it off again); recovering here only rewrote the sender and sent a
     // room-wide media_state every few samples. Leaving audio-only resumes the
@@ -9834,7 +9876,7 @@ function resolveVideoProfile(name, targetStream = localStream, { forScreen = tar
   }
   const width = capturePreset ? Math.min(requested.width, capturePreset.width) : requested.width;
   const height = capturePreset ? Math.min(requested.height, capturePreset.height) : requested.height;
-  const audioBitrate = resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate);
+  const audioBitrate = voiceUploadBitrate(requested.audioBitrate);
   return { selected, requested, capturePreset, bitrate, fps, width, height, audioBitrate };
 }
 
@@ -9879,7 +9921,7 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
   // may have resolved its profile before awaiting capture setup (the camera
   // start path), and a newer audio upload quality choice made meanwhile must
   // not be overwritten by the one current at that time.
-  const audioBitrate = resolveAudioUploadBitrate(selectedAudioUploadQuality, requested.audioBitrate, hostLimits.maxAudioBitrate);
+  const audioBitrate = voiceUploadBitrate(requested.audioBitrate);
   lastAppliedAudioBitrate = audioBitrate;
   if (!options.audioOnly && targetStream !== screenStream) {
     lastAppliedCameraProfile = {

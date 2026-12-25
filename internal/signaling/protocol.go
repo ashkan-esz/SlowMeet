@@ -210,8 +210,12 @@ type Message struct {
 	QueueDelayMs int `json:"queue_delay_ms,omitempty"`
 	// ViewersOverloaded is the state viewers_overloaded reports.
 	ViewersOverloaded bool `json:"viewers_overloaded,omitempty"`
-	VideoKbps         int  `json:"video_kbps,omitempty"`
-	AudioKbps         int  `json:"audio_kbps,omitempty"`
+	// ListenersOverloaded, in the same message, says that at least one
+	// listener of the participant's microphone is on an overloaded download
+	// (media.Router.SourcesWithListenersOverloaded).
+	ListenersOverloaded bool `json:"listeners_overloaded,omitempty"`
+	VideoKbps           int  `json:"video_kbps,omitempty"`
+	AudioKbps           int  `json:"audio_kbps,omitempty"`
 	// UplinkLoss10 and UplinkJitterMs are the sender's own uplink loss (tenths
 	// of a percent) and jitter as the SFU's receiver reports describe them;
 	// -1 when unknown. Reported in network_state. In source_quality,

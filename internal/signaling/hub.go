@@ -196,7 +196,7 @@ type client struct {
 	downlinkSentQueueMs  int
 	// viewersOverloadedSent and viewersOverloadedSentAt are the last
 	// viewers_overloaded sent to this connection (guarded by Hub.mu).
-	viewersOverloadedSent   bool
+	viewersOverloadedSent   overloadState
 	viewersOverloadedSentAt time.Time
 	// opusDTX marks the SDP sent to this client so its browser sends
 	// discontinuous Opus; set once at join, before any description is sent.
@@ -334,6 +334,9 @@ type Hub struct {
 	// viewersOverloadedForTest replaces the router's
 	// SourcesWithViewersOverloaded in tests.
 	viewersOverloadedForTest func() map[string]bool
+	// listenersOverloadedForTest does the same for
+	// SourcesWithListenersOverloaded.
+	listenersOverloadedForTest func() map[string]bool
 	// setVideoSubscriptionsForTest replaces the router call for a
 	// subscription update, so tests can see which update was applied.
 	setVideoSubscriptionsForTest func(receiverID string, cameraParticipantIDs []string, cameraLayer string, cameraLayers map[string]string)
@@ -1301,14 +1304,28 @@ func (h *Hub) sourcesWithViewersOverloaded() map[string]bool {
 	return h.router.SourcesWithViewersOverloaded()
 }
 
+// overloadState is what viewers_overloaded tells one participant.
+type overloadState struct{ viewers, listeners bool }
+
+func (h *Hub) sourcesWithListenersOverloaded() map[string]bool {
+	if h.listenersOverloadedForTest != nil {
+		return h.listenersOverloadedForTest()
+	}
+	if h.router == nil {
+		return nil
+	}
+	return h.router.SourcesWithListenersOverloaded()
+}
+
 // relayViewersOverloaded tells each room member whether every viewer of its
-// video is on an overloaded download: every sourceQualityMinInterval while
+// video, and whether any listener of its microphone, is on an overloaded
+// download: every sourceQualityMinInterval while
 // that holds, so the browser can tell a fresh word from a stale one, at once
 // when it starts, and once when it ends. A member that was never told
 // anything is sent nothing while it does not hold, which is the common case:
 // the tick then sends no message at all.
 func (h *Hub) relayViewersOverloaded(now time.Time) {
-	overloaded := h.sourcesWithViewersOverloaded()
+	viewers, listeners := h.sourcesWithViewersOverloaded(), h.sourcesWithListenersOverloaded()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -1319,12 +1336,13 @@ func (h *Hub) relayViewersOverloaded(now time.Time) {
 		if id == "" {
 			continue
 		}
-		state := overloaded[id]
-		if state == c.viewersOverloadedSent && (!state || now.Sub(c.viewersOverloadedSentAt) < sourceQualityMinInterval) {
+		state := overloadState{viewers: viewers[id], listeners: listeners[id]}
+		if state == c.viewersOverloadedSent && (state == overloadState{} || now.Sub(c.viewersOverloadedSentAt) < sourceQualityMinInterval) {
 			continue
 		}
 		c.viewersOverloadedSent, c.viewersOverloadedSentAt = state, now
-		_ = c.write(Message{Version: ProtocolVersion, Type: TypeViewersOverloaded, ParticipantID: id, ViewersOverloaded: state})
+		_ = c.write(Message{Version: ProtocolVersion, Type: TypeViewersOverloaded, ParticipantID: id,
+			ViewersOverloaded: state.viewers, ListenersOverloaded: state.listeners})
 	}
 }
 

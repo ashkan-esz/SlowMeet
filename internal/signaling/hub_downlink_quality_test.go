@@ -2,6 +2,7 @@ package signaling
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -101,6 +102,35 @@ func TestHubTellsEachMemberItsOwnDownlink(t *testing.T) {
 		if msg.ParticipantID != avery.id {
 			t.Fatalf("Avery got another participant's downlink: %+v", msg)
 		}
+	}
+}
+
+// An overloaded listener of a microphone is reported in the same message,
+// apart from the video's viewers, at once and once when it ends.
+func TestHubTellsASpeakerAListenerIsOverloaded(t *testing.T) {
+	t.Parallel()
+	var overloaded atomic.Pointer[map[string]bool]
+	_, socketURL := newFourSeatHub(t, 5*time.Second, func(h *Hub) {
+		h.downlinkQualityForTest = func(string) (int, int, int) { return -1, -1, -1 }
+		h.listenersOverloadedForTest = func() map[string]bool {
+			if state := overloaded.Load(); state != nil {
+				return *state
+			}
+			return nil
+		}
+	})
+	avery := joinTestParticipant(t, socketURL, "Avery", "")
+	blake := joinTestParticipant(t, socketURL, "Blake", "")
+	waitForRoster(t, []*testParticipant{avery, blake})
+	overloaded.Store(&map[string]bool{avery.id: true})
+	last := func() Message { messages := avery.viewersOverloaded(); return messages[len(messages)-1] }
+	waitWithin(t, 2*time.Second, "Avery is told a listener is overloaded", func() bool {
+		return len(avery.viewersOverloaded()) > 0 && last().ListenersOverloaded && !last().ViewersOverloaded
+	})
+	overloaded.Store(nil)
+	waitWithin(t, 2*time.Second, "Avery is told it ended", func() bool { return !last().ListenersOverloaded })
+	if got := blake.viewersOverloaded(); len(got) != 0 {
+		t.Fatalf("Blake got %+v", got[0])
 	}
 }
 

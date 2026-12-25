@@ -7,12 +7,13 @@ const files = ['https://m.test/css/style.css', 'https://m.test/js/i18n.js', 'htt
 
 // arrivals: when each file's first request finishes (ms, absent for never).
 // copyMs: how long a second request takes, null when it never gets a byte.
-async function run({ arrivals = {}, copyMs = 1000, copyChunks = 1, seconds = 40, parsedAt = 0, stored = null, storage = true, ok = true }) {
+async function run({ arrivals = {}, copyMs = 1000, copyChunks = 1, seconds = 40, parsedAt = 0, stored = null, storage = true, ok = true, failures = {}, inMeeting = false }) {
   let now = 0;
   let sequence = 0;
   let timers = [];
   let observe = () => {};
   let loaded = () => {};
+  let fail = () => {};
   const at = (delay, fn, every = 0) => { timers.push({ id: ++sequence, at: now + delay, fn, every }); return sequence; };
   const store = new Map(stored === null ? [] : [['slowmeet.loadReloads', String(stored)]]);
   const arrived = new Set();
@@ -22,7 +23,8 @@ async function run({ arrivals = {}, copyMs = 1000, copyChunks = 1, seconds = 40,
     document: {
       get readyState() { return now >= parsedAt ? 'interactive' : 'loading'; },
       querySelectorAll: () => files.map((name) => (name.endsWith('.css') ? { href: name } : { src: name })),
-      addEventListener: (type, fn) => { if (type === 'DOMContentLoaded') loaded = fn; }
+      addEventListener: (type, fn) => { if (type === 'DOMContentLoaded') loaded = fn; else if (type === 'error') fail = fn; },
+      querySelector: () => (inMeeting ? { hidden: false } : { hidden: true })
     },
     sessionStorage: {
       getItem: (key) => { if (!storage) throw new Error('blocked'); return store.get(key) ?? null; },
@@ -49,6 +51,9 @@ async function run({ arrivals = {}, copyMs = 1000, copyChunks = 1, seconds = 40,
   startLoadWatchdog(root);
   for (const [name, ms] of Object.entries(arrivals)) {
     at(ms, () => { arrived.add(name); observe({ initiatorType: 'script' }); if (arrived.size === files.length) loaded(); });
+  }
+  for (const [name, ms] of Object.entries(failures)) {
+    at(ms, () => { arrived.add(name); fail({ target: { localName: 'script', src: name } }); if (arrived.size === files.length) loaded(); });
   }
   for (; now <= seconds * 1000 && !result.reloads.length; now += 100) {
     for (const timer of timers.filter((item) => item.at <= now)) {
@@ -83,5 +88,17 @@ async function run({ arrivals = {}, copyMs = 1000, copyChunks = 1, seconds = 40,
   assert.deepEqual((await run({ parsedAt: 60000 })).copies, ['https://m.test/'], 'a page cut short is itself the missing file');
   assert.deepEqual((await run({ stored: 3 })).reloads, [], 'three reloads are the most');
   assert.deepEqual((await run({ storage: false })).reloads, [], 'without storage to count in there is no reload');
+
+  // A network change failed one file and the page finished without it.
+  const changed = await run({ arrivals: { [style]: 300, [app]: 1500 }, failures: { [i18n]: 900 }, copyMs: 700 });
+  assert.deepEqual([changed.reloads.length, changed.copies, changed.store.get('slowmeet.loadReloads')], [1, [i18n], '1'], 'a page with a failed file is reloaded');
+  assert.ok(changed.reloads[0] <= 2500, `without waiting for a quiet spell (${changed.reloads[0]} ms)`);
+  const gone = await run({ arrivals: { [style]: 300, [app]: 1500 }, failures: { [i18n]: 900 }, copyMs: null });
+  assert.deepEqual(gone.reloads, [], 'not before the file can be fetched');
+  assert.ok(gone.copies.length >= 3, 'which is tried until it works');
+  assert.deepEqual((await run({ arrivals: { [style]: 300, [app]: 1500 }, failures: { [i18n]: 900 }, inMeeting: true })).reloads, [], 'a page already in a meeting is never reloaded');
+  assert.deepEqual((await run({ arrivals: { [style]: 300, [app]: 1500 }, failures: { [i18n]: 900 }, stored: 3 })).reloads, [], 'three reloads are the most here too');
+  const missing = await run({ arrivals: { [style]: 300, [app]: 1500 }, failures: { [i18n]: 900 }, ok: false });
+  assert.deepEqual([missing.reloads, missing.copies.length], [[], 1], 'a file the server does not have is not asked for again');
   console.log('Load watchdog tests passed');
 })();

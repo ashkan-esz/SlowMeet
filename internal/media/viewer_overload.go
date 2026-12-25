@@ -75,6 +75,36 @@ func (r *Router) SourcesWithViewersOverloaded() map[string]bool {
 	return verdict
 }
 
+// SourcesWithListenersOverloaded returns the publishers of a microphone that
+// at least one receiver takes on an overloaded download. One is enough here,
+// unlike for video: a listener cannot shed a voice, and a lower voice bitrate
+// costs the others almost nothing. Returns nil, without allocating, when no
+// receiver is overloaded; called once per hub tick.
+func (r *Router) SourcesWithListenersOverloaded() map[string]bool {
+	overloaded := r.downlinkOverloaded
+	if overloaded == nil {
+		overloaded = peerDownlinkOverloaded
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var verdict map[string]bool
+	for _, pub := range r.pubs {
+		if pub.role != SourceRoleAudio {
+			continue
+		}
+		for receiverID := range pub.tracks {
+			if over, ok := overloaded(r.peers[receiverID]); ok && over {
+				if verdict == nil {
+					verdict = make(map[string]bool)
+				}
+				verdict[pub.sourceID] = true
+				break
+			}
+		}
+	}
+	return verdict
+}
+
 func viewerOverloadVideo(pub *publication) bool {
 	return pub.role == SourceRoleScreen || (pub.role == SourceRoleCamera && pub.layer == "")
 }

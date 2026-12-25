@@ -99,6 +99,10 @@ host interface:
     loaded as fast as before (within 0.3 s). Scripts and stylesheets are
     requested by content version and kept for good, so a return visit makes
     about 5 requests instead of 43.
+    A phone that changes network while the page loads fails its requests
+    instead (`ERR_NETWORK_CHANGED`), and the page then ran without the failed
+    scripts and could not join. It is now reloaded once the failed file can
+    be fetched.
     The signaling WebSocket dies the same way, and nothing noticed: with it
     frozen by a proxy, a page stayed on "Joining meeting…" for the 90 s it
     was watched, and a call never found out that its chat and controls were
@@ -127,6 +131,36 @@ host interface:
     about a viewer's own slow download. With a fast sharer and one viewer on
     400 kbps the picture grows to full size, stalls for about 24 s and comes
     back small.
+    Voice and cameras on such links, measured on 2026-12-25 between a slow
+    participant (190 ms round trip with 25 ms of jitter, real speech) and one
+    on a fast link, three pairs of runs each:
+    - Voice only, 100 kbit: the fast side sent 96 kbps of voice for the whole
+      call; the listener lost 26% of the packets, missed 5.4 to 5.9% of the
+      sound and had a round trip of a second. `viewers_overloaded` now also
+      says `listeners_overloaded`, which lowers an Automatic voice to 32 and
+      24 kbps (`createVoiceCap`), and a voice-only call stays at 48 kbps
+      while the browser's estimate is under 200 kbps (`voiceOnlyCap`):
+      nothing missing either way, round trip 0.3 s. Not below 24 kbps, where
+      Opus stops sending FEC.
+    - Two cameras, 250 kbit with 3% loss: the fast side climbed into the same
+      overload about every 35 s, and the slow side's camera was paused and
+      stayed off, because every way back needed under 1% loss. A level that
+      failed on a full link now waits 20 to 120 s before the next try
+      (`levelWaits`), the download's own queue no longer pauses the camera
+      (`roundTripWithoutDownloadQueue`), and a paused camera returns after
+      15 s with up to 5% loss (`createPauseRecovery`). The slow side's
+      camera showed 4.8 to 9.9 frames a second instead of mostly 1 to 5.
+      The voice did not change (about 1% missing), nor did the fast side's
+      picture (20 to 28 s of 90 frozen).
+    - Temporal layers were tried against those freezes and not built. With
+      VP9 at 700 kbit and 5% loss, L1T2 cut the frozen time from 21-25 s to
+      9-11 s of 60 and L1T3 to 5-9 s, at about 13 and 12 instead of 15
+      frames a second. But without loss the time from a frame's arrival to
+      its display rose from 42-46 ms to 94 ms (L1T2) and 90-145 ms (L1T3),
+      which every viewer would pay on every link (two 45 s runs each).
+    - The same test with the fake beeping microphone, or with both
+      directions in one queue, says little about voice: FEC repairs speech
+      (9% lost, 1.5% missing) and does nothing for the beep.
   - `all-fast-link-top-quality` — all four participants on the `fast` tier
     (20 mbit/10 ms/0% loss, both directions; shaped, unlike the unshaped
     clean default class), each on its own copy of it (`fast-2`…`fast-4`,

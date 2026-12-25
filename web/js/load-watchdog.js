@@ -16,6 +16,11 @@
 // the copy is dropped. Only when the copy is complete and the first request
 // still is not has that one's connection died. With the network away the copy
 // does not arrive either, and nothing is reloaded into an error page.
+//
+// A phone that changes network while the page loads (mobile data to Wi-Fi)
+// fails the requests under way instead. The page then finished without those
+// scripts, and Join did nothing. A page that ends up with a failed file is
+// reloaded as soon as that file can be fetched.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory;
   else factory(root);
@@ -28,6 +33,7 @@
   let lastProgress = performance.now();
   let copy = null;
   let finished = false;
+  const failed = [];
 
   // Without storage the reloads cannot be counted, so there are none.
   function reloads() {
@@ -44,6 +50,7 @@
   // that is only slow.
   function missingFile() {
     if (document.readyState === 'loading') return root.location.href;
+    if (failed.length) return failed[0];
     return [...document.querySelectorAll('script[src], link[rel="stylesheet"]')]
       .map((element) => element.src || element.href)
       .filter((address) => performance.getEntriesByName(address).length === 0)
@@ -59,7 +66,14 @@
       const response = await root.fetch(address, { cache: 'reload', signal: abort.signal });
       const reader = response.body.getReader();
       while (!(await reader.read()).done) current.lastBytes = performance.now();
-      if (response.ok && copy === current && !finished) reload();
+      if (response.ok && copy === current && !finished) {
+        // The page may have been usable without the failed file.
+        if (document.querySelector('#meeting')?.hidden === false) finish();
+        else reload();
+      } else if (failed.length && copy === current) {
+        // The server has no such file: another try gives the same answer.
+        finish();
+      }
     } catch (_) {
       // Dropped, or the network is away: the next quiet spell tries again.
     }
@@ -102,6 +116,21 @@
   // Every script is deferred, so this event means all of them have run. From
   // here on the page may be in a call and is never reloaded.
   document.addEventListener('DOMContentLoaded', () => {
+    if (!failed.length) {
+      finish();
+      return;
+    }
+    copy?.abort.abort();
+    requestCopy(failed[0]);
+  }, { once: true });
+  // A failed script or stylesheet reports to its element only, which the
+  // capture phase sees.
+  document.addEventListener('error', ({ target }) => {
+    const address = target?.localName === 'script' ? target.src : target?.rel === 'stylesheet' && target.href;
+    if (address) failed.push(address);
+  }, true);
+
+  function finish() {
     finished = true;
     root.clearInterval(timer);
     observer.disconnect();
@@ -111,5 +140,5 @@
     } catch (_) {
       // Nothing was counted either.
     }
-  }, { once: true });
+  }
 });

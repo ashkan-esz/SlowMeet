@@ -215,6 +215,10 @@ function stabilizeConnectionLevel(current, candidate, samples = {}) {
 const climbBaseSamples = 5;
 const climbMaxSamples = 60;
 const failedClimbWindowSamples = 15;
+// What a failed climb leaves behind for the level it reached (levelWaits).
+const levelWaitFirstSamples = 20;
+const levelWaitMaxSamples = 120;
+const levelTrialSamples = 30;
 
 function chooseAdaptationLevel(level, poorSamples, goodSamples, profileCount, climbSamples = climbBaseSamples) {
   if (poorSamples >= 2 && level > 0) {
@@ -242,14 +246,35 @@ function chooseAdaptationLevel(level, poorSamples, goodSamples, profileCount, cl
 // their reports arriving late — is not a failed climb, and doubling there
 // kept a participant on a fast link below the top level long after the
 // remote damage was discounted. noteStepDown(onSendPath) says which it was.
+//
+// The doubling alone forgets: after a fall of several levels the climb back
+// holds at each lower level, which restored the base threshold just before
+// the level that had failed. Measured in a two-person call with one side on
+// 250 kbit: the other climbed into the same overload every 35 s, each time
+// with a round trip near a second and 10 to 17 % of the voice missing. So
+// each level also keeps its own wait: a step-down for a link known to be full
+// (linkFull: the viewers' downloads, or this upload losing packets) within
+// levelTrialSamples of the climb to a level makes the next climb to that
+// level wait 20 samples, then 40, 80 and 120, until the level has held for
+// that long. A round-trip spike is no such proof: charging it here kept the
+// recorded phone hotspot at the floor for 230 of 538 s instead of 185.
+// Callers that pass no level get the doubling alone.
 function createClimbBackoff() {
   let samples = climbBaseSamples;
   let sinceClimb = null;
+  const levelWaits = new Map();
+  let trial = null;
 
   return {
-    threshold: () => samples,
+    threshold: (level) => Math.max(samples, levelWaits.get(level) || 0),
     // Once per classified network sample.
     tick() {
+      if (trial !== null && ++trial.age > levelTrialSamples) {
+        for (const level of levelWaits.keys()) {
+          if (level <= trial.level) levelWaits.delete(level);
+        }
+        trial = null;
+      }
       if (sinceClimb === null) return;
       sinceClimb += 1;
       if (sinceClimb > failedClimbWindowSamples) {
@@ -257,10 +282,16 @@ function createClimbBackoff() {
         sinceClimb = null;
       }
     },
-    noteClimb() {
+    noteClimb(level) {
       sinceClimb = 0;
+      trial = Number.isInteger(level) ? { level, age: 0 } : null;
     },
-    noteStepDown(onSendPath = true) {
+    noteStepDown(onSendPath = true, linkFull = false) {
+      if (trial !== null && linkFull) {
+        levelWaits.set(trial.level, Math.min(levelWaitMaxSamples,
+          Math.max(levelWaitFirstSamples, (levelWaits.get(trial.level) || 0) * 2)));
+      }
+      trial = null;
       if (sinceClimb === null) return;
       if (onSendPath) samples = Math.min(climbMaxSamples, samples * 2);
       sinceClimb = null;
@@ -268,6 +299,75 @@ function createClimbBackoff() {
     reset() {
       samples = climbBaseSamples;
       sinceClimb = null;
+      levelWaits.clear();
+      trial = null;
+    }
+  };
+}
+
+// The voice bitrate while a listener's download is overloaded. The camera
+// ladder steps down for its viewers, but nothing lowered the voice: measured
+// in a voice-only call, 96 kbps went into a listener's 100 kbit download for
+// the whole call, with a round trip over a second and a quarter of the
+// packets lost. Speech stays clear at 32 and 24 kbps. Not lower: at 16 kbps
+// Opus leaves out its in-band FEC, the only repair a voice has. On 250 kbit
+// with 3 % loss FEC was then in 453 of 4864 packets instead of nine in ten,
+// and 2.2 % of the voice was missing instead of 1.3 %.
+//
+// tick(overloaded, bitrate) is called once a second with the bitrate the
+// voice would have; it returns the cap in bits per second, or null for none.
+// Two overloaded samples in a row lower it one step, then the queue gets
+// voiceCapSettleSamples to drain. voiceCapCalmSamples without overload raise
+// it one step; when that fails the next try waits twice as long.
+const voiceCapSteps = [32000, 24000];
+const voiceCapPoorSamples = 2;
+const voiceCapSettleSamples = 4;
+const voiceCapCalmSamples = 30;
+const voiceCapMaxCalmSamples = 240;
+
+function createVoiceCap() {
+  let step = -1;
+  let poor = 0;
+  let calm = 0;
+  let settle = 0;
+  let wait = voiceCapCalmSamples;
+  let sinceRaise = null;
+  return {
+    tick(overloaded, bitrate) {
+      if (settle > 0) settle -= 1;
+      if (sinceRaise !== null && ++sinceRaise > voiceCapCalmSamples) {
+        sinceRaise = null;
+        wait = voiceCapCalmSamples;
+      }
+      if (overloaded) {
+        calm = 0;
+        poor += 1;
+        if (poor >= voiceCapPoorSamples && settle === 0 && step < voiceCapSteps.length - 1) {
+          if (sinceRaise !== null) wait = Math.min(voiceCapMaxCalmSamples, wait * 2);
+          sinceRaise = null;
+          step += 1;
+          // A step at or above what the voice has anyway changes nothing.
+          while (step < voiceCapSteps.length - 1 && voiceCapSteps[step] >= bitrate) step += 1;
+          poor = 0;
+          settle = voiceCapSettleSamples;
+        }
+      } else {
+        poor = 0;
+        calm = step >= 0 ? calm + 1 : 0;
+        if (calm >= wait) {
+          step -= 1;
+          calm = 0;
+          sinceRaise = 0;
+        }
+      }
+      return this.cap();
+    },
+    cap: () => (step >= 0 ? voiceCapSteps[step] : null),
+    reset() {
+      step = -1;
+      poor = calm = settle = 0;
+      wait = voiceCapCalmSamples;
+      sinceRaise = null;
     }
   };
 }
@@ -311,6 +411,8 @@ function countLadderRecoverySamples(goodSamples, { transportHealthy, uplinkPoor 
 // one lone unsteady sample (a single round-trip spike) is passed over without
 // counting; a second in a row, or a full uplink, ends the streak.
 const steadyClimbFactor = 3;
+// The longest a steady link waits for a climb, however often it failed.
+const steadyClimbMaxSamples = 180;
 
 // streak: { samples, rttCalm, jitterCalm, missed } or null; returns the next one.
 function countLadderSteadySamples(streak, { transportSteady, rttCalm, jitterCalm, uplinkPoor }) {
@@ -329,7 +431,7 @@ function countLadderSteadySamples(streak, { transportSteady, rttCalm, jitterCalm
 
 function steadyStreakClimbs(streak, threshold) {
   return Boolean(streak && streak.rttCalm && streak.jitterCalm &&
-    streak.samples >= threshold * steadyClimbFactor);
+    streak.samples >= Math.min(threshold * steadyClimbFactor, Math.max(threshold, steadyClimbMaxSamples)));
 }
 
 // One diagnostics tick of the Auto ladder, as a decision. Pure apart from
@@ -400,7 +502,7 @@ function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
     uplinkPoor
   });
   climbBackoff.tick();
-  const threshold = climbBackoff.threshold();
+  const threshold = climbBackoff.threshold(state.level + 1);
   const transition = chooseAdaptationLevel(
     state.level,
     poorSamples,
@@ -409,11 +511,11 @@ function stepAdaptationLadder(state, sample, { profileCount, climbBackoff }) {
     threshold
   );
   if (transition.reset === "poor") {
-    climbBackoff.noteStepDown(uplinkPoor || sample.sendPathPoor);
+    climbBackoff.noteStepDown(uplinkPoor || sample.sendPathPoor, uplinkPoor);
     return { level: transition.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "poor" };
   }
   if (transition.reset === "good") {
-    climbBackoff.noteClimb();
+    climbBackoff.noteClimb(transition.level);
     return { level: transition.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "good" };
   }
   return { level: state.level, poorSamples, goodSamples, steady, reset: null };
@@ -1034,6 +1136,9 @@ function classifyNetworkSample({ rttMs, packetLoss, jitterMs, availableOutgoingK
   // whose round trip and jitter never settle (countLadderSteadySamples).
   const transportSteady = (rttKnown || lossKnown || jitterKnown) && !critical &&
     (!rttKnown || rttMs <= poorAboveMs) && (!lossKnown || packetLoss < 1) && (!jitterKnown || jitterMs <= 50);
+  // Steady but for a loss under the poor bar, for createPauseRecovery alone.
+  const transportUsable = (rttKnown || lossKnown || jitterKnown) && !critical &&
+    (!rttKnown || rttMs <= poorAboveMs) && (!lossKnown || packetLoss <= 5) && (!jitterKnown || jitterMs <= 50);
   // Each of the two under its healthy bar (or not measured) on this sample.
   const rttCalm = !rttKnown || rttMs < healthyBelowMs;
   const jitterCalm = !jitterKnown || jitterMs < 30;
@@ -1046,7 +1151,104 @@ function classifyNetworkSample({ rttMs, packetLoss, jitterMs, availableOutgoingK
   const poorOnRTTAlone = poor && !((lossKnown && packetLoss > 5) || (jitterKnown && jitterMs > 50) ||
     (capacityKnown && isBelowBitrate(availableOutgoingKbps, 220)));
   const criticalOnRTTAlone = critical && !((lossKnown && packetLoss > 10) || (jitterKnown && jitterMs > 120));
-  return { poor, critical, good, transportHealthy, transportSteady, rttCalm, jitterCalm, sendPathPoor, poorOnRTTAlone, criticalOnRTTAlone };
+  return { poor, critical, good, transportHealthy, transportSteady, transportUsable, rttCalm, jitterCalm, sendPathPoor, poorOnRTTAlone, criticalOnRTTAlone };
+}
+
+// The voice bitrate a voice-only call keeps while the browser's estimate is
+// low, or null. Without video the estimate never rises above its starting
+// 300 kbps, so it cannot show a fast link; but it falls on a slow one (43 to
+// 115 kbps on a 100 kbit upload, 186 on 700 kbit), and there the step from 48
+// to 96 kbps of voice cost ten seconds with a fifth of the voice missing.
+const voiceOnlySlowBitrate = 48000;
+const voiceOnlySlowBelowKbps = 200;
+const voiceOnlyFastAboveKbps = 260;
+
+function voiceOnlyCap(current, voiceOnly, estimateKbps) {
+  if (!voiceOnly) return null;
+  // Browsers report zero while they have no estimate.
+  if (!(estimateKbps > 0)) return current;
+  if (estimateKbps < voiceOnlySlowBelowKbps) return voiceOnlySlowBitrate;
+  return estimateKbps > voiceOnlyFastAboveKbps ? null : current;
+}
+
+// The round trip without the queue the server measures on this download. A
+// download that another participant fills holds the round trip up exactly as a
+// full upload does, and pausing the own camera cannot empty it: measured with
+// one side on 250 kbit, that side's camera was paused by the other's video
+// and stayed off for the rest of the call.
+function roundTripWithoutDownloadQueue(rttMs, ownLink) {
+  if (!Number.isFinite(rttMs) || !(ownLink?.queueMs > 0)) return rttMs;
+  return Math.max(0, rttMs - ownLink.queueMs);
+}
+
+// The microphone's upload loss between two of the server's reports, in
+// percent, or null without a new enough pair. The ladder judges the upload on
+// the camera's packets; in a voice-only call there are none, and it climbed
+// to 96 kbps of voice on a 100 kbit upload again and again.
+const voiceUplinkMinPackets = 50;
+const voiceUplinkMaxAgeMs = 10000;
+
+function createVoiceUplinkLoss() {
+  let previous = null;
+  let lossPct = null;
+  return function sample(stats) {
+    const outbound = stats.findLast((stat) => stat.type === "outbound-rtp" && stat.kind === "audio");
+    const remote = outbound && stats.findLast((stat) => stat.type === "remote-inbound-rtp" &&
+      (stat.localId === outbound.id || (stat.ssrc != null && stat.ssrc === outbound.ssrc)));
+    if (!Number.isFinite(remote?.packetsLost) || !Number.isFinite(outbound.packetsSent) ||
+        outbound.timestamp - remote.timestamp > voiceUplinkMaxAgeMs) {
+      previous = null;
+      lossPct = null;
+      return null;
+    }
+    const current = { id: outbound.id, at: remote.timestamp, sent: outbound.packetsSent, lost: remote.packetsLost };
+    if (previous?.id !== current.id || current.sent < previous.sent) {
+      previous = current;
+      lossPct = null;
+    } else if (current.at !== previous.at && current.sent - previous.sent >= voiceUplinkMinPackets) {
+      lossPct = Math.min(100, Math.max(0, current.lost - previous.lost) / (current.sent - previous.sent) * 100);
+      previous = current;
+    }
+    return lossPct;
+  };
+}
+
+// The slowest way back for an automatically paused camera. The other ways need
+// under 1 % loss, which a mobile link that always loses 2 or 3 % never has:
+// measured on 250 kbit with 3 % loss, a camera paused by one burst stayed off
+// for the rest of the call. The paused camera sends nothing, so the loss that
+// is left is not its own, and the lowest level plays through it. A resume
+// that is paused again within pauseRetryHoldSamples makes the next one wait
+// twice as long.
+const pauseRetrySamples = 15;
+const pauseRetryHoldSamples = 30;
+const pauseRetryMaxSamples = 120;
+
+function createPauseRecovery() {
+  let streak = null;
+  let wait = pauseRetrySamples;
+  let sinceResume = null;
+  let wasPaused = false;
+  return {
+    // One sample; returns whether the paused camera may resume.
+    tick(paused, { transportUsable, rttCalm, jitterCalm } = {}) {
+      if (!paused) {
+        if (wasPaused) sinceResume = 0;
+        else if (sinceResume !== null && ++sinceResume > pauseRetryHoldSamples) {
+          sinceResume = null;
+          wait = pauseRetrySamples;
+        }
+        wasPaused = false;
+        streak = null;
+        return false;
+      }
+      if (!wasPaused && sinceResume !== null) wait = Math.min(pauseRetryMaxSamples, wait * 2);
+      if (!wasPaused) sinceResume = null;
+      wasPaused = true;
+      streak = countLadderSteadySamples(streak, { transportSteady: transportUsable, rttCalm, jitterCalm });
+      return Boolean(streak.rttCalm && streak.jitterCalm && streak.samples >= wait);
+    }
+  };
 }
 
 // The critical streak that pauses the camera (shouldPauseVideo). A tick
@@ -1586,6 +1788,11 @@ if (typeof module !== "undefined") {
     stabilizeConnectionLevel,
     chooseAdaptationLevel,
     createClimbBackoff,
+    createVoiceCap,
+    createPauseRecovery,
+    createVoiceUplinkLoss,
+    voiceOnlyCap,
+    roundTripWithoutDownloadQueue,
     shouldRecoverVideo,
     chooseCameraLayer,
     chooseSenderCameraLayers,
