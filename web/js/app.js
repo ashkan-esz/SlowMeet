@@ -1104,7 +1104,10 @@ function sendPublishStatsSubscription(open) {
   publishStatsSubscribedSocket = open ? socket : null;
   // What was relayed before may be stale; the server sends everyone's
   // current uploads in reply.
-  if (open) remotePublishStats.clear();
+  if (open) {
+    remotePublishStats.clear();
+    remoteRoundTrips.clear();
+  }
 }
 
 // Requests the app sends on its own; their errors are recovered or retried
@@ -1144,7 +1147,7 @@ function peopleMediaLine(line) {
   spoken.className = "sr-only";
   spoken.textContent = "uploading ";
   // A camera that is off or a muted microphone says so in place of a rate.
-  if (line.off) rate.append(line.rate);
+  if (line.off || line.kind === "delay") rate.append(line.rate);
   else rate.append(arrow, spoken, line.rate);
   const detail = document.createElement("span");
   detail.className = "people-list__stream-detail";
@@ -1154,19 +1157,26 @@ function peopleMediaLine(line) {
 }
 
 // Fills each People row with what that participant uploads: the local row
-// from this browser's own senders, the others from their relayed reports.
+// from this browser's own senders, the others from their relayed reports,
+// each with the estimated delay it is heard at here.
 // Only while the panel is open; opening it calls this again.
 function updatePeopleMedia() {
   if (!mediaProfile || peopleMediaNodes.size === 0 || !peopleListVisible()) return;
   const local = localPublishStats ? mediaProfile.normalizePublishStats(mediaProfile.publishReport(localPublishStats)) : null;
+  const now = Date.now();
   peopleMediaNodes.forEach((node, participantID) => {
     const isLocal = participantID === localParticipantID;
     const element = participantElements.get(participantID);
-    let lines = element?.item.dataset.connection === "left" || element?.item.dataset.connection === "reconnecting"
+    const connection = element?.item.dataset.connection;
+    let lines = connection === "left" || connection === "reconnecting"
       ? []
       : mediaProfile.describePublishStats(isLocal ? local : remotePublishStats.get(participantID));
     // A relayed screen line outlives the share by up to one report.
     if (!isLocal && screenShareOwner !== participantID) lines = lines.filter((line) => line.kind !== "screen");
+    const delay = isLocal || connection === "left" || connection === "reconnecting"
+      ? null
+      : participantDelay?.delayLine(delayMeter.estimate(participantID, pathRTTHold?.rttMs, remoteRoundTrips.get(participantID), now));
+    if (delay) lines = [delay, ...lines];
     const key = lines.map((line) => `${line.kind}\u0001${line.detail}\u0001${line.rate}\u0001${line.off ? 1 : 0}`).join("\u0002");
     if (peopleMediaKeys.get(participantID) === key) return;
     peopleMediaKeys.set(participantID, key);
@@ -3474,6 +3484,7 @@ let cameraSenderLayerState = {};
 // the server's limits: those are not known until /config answers.
 const videoQuality = window.SlowMeetVideoQuality;
 const mediaProfile = window.SlowMeetMediaProfile;
+const participantDelay = window.SlowMeetParticipantDelay;
 const { clampCameraLayer } = videoQuality;
 const userVideoCaps = {
   videoFps: videoQuality.normalizeCap("videoFps", readStoredValue("meeting.videoFpsCap")),
@@ -4279,6 +4290,11 @@ const remoteSourceQualityMaxAgeMs = 5000;
 // it; localPublishStats is the same for this participant, from its own
 // senders, refreshed on every stats tick and reported in network_state.
 const remotePublishStats = new Map();
+// Each remote participant's round trip to the server, relayed with its
+// uploads, and the meter that estimates its delay from it for the People
+// panel. The meter reads playout statistics only while the panel is open.
+const remoteRoundTrips = new Map();
+const delayMeter = participantDelay?.createDelayMeter();
 let localPublishStats = null;
 // The last publish report sent in network_state, when, and on which socket:
 // a report goes out only when it changed (mediaProfile.publishReportChanged)
@@ -7282,6 +7298,9 @@ function connectSocket(name, password, attempt = reconnectAttempts) {
       const stats = mediaProfile?.normalizePublishStats(message.publish);
       if (stats) remotePublishStats.set(message.participant_id, stats);
       else remotePublishStats.delete(message.participant_id);
+      const roundTrip = participantDelay?.normalizeRoundTrip(message.rtt_ms) ?? null;
+      if (roundTrip === null) remoteRoundTrips.delete(message.participant_id);
+      else remoteRoundTrips.set(message.participant_id, roundTrip);
       updatePeopleMedia();
     }
     if (message.type === "downlink_quality") {
@@ -7355,6 +7374,8 @@ function connectSocket(name, password, attempt = reconnectAttempts) {
         remoteSourceQuality.delete(leftParticipant.id);
         lastSpokeAt.delete(leftParticipant.id);
         remotePublishStats.delete(leftParticipant.id);
+        remoteRoundTrips.delete(leftParticipant.id);
+        delayMeter?.forget(leftParticipant.id);
         // The per-sender camera cap of the old session must not carry over to
         // a quick rejoin under the same ID.
         delete cameraSenderLayers[leftParticipant.id];
@@ -7495,6 +7516,8 @@ function resetMediaConnection() {
   remoteTrackMemory?.clear();
   remoteSourceQuality.clear();
   remotePublishStats.clear();
+  remoteRoundTrips.clear();
+  delayMeter?.reset();
   clearTimeout(publishStatsRetryTimer);
   publishStatsRetryTimer = undefined;
   localPublishStats = null;
@@ -9196,6 +9219,10 @@ async function runDiagnosticsUpdate() {
       if (owner) trackStatsOwners.set(stat.id, owner);
     }
   }
+  const measuringDelay = Boolean(delayMeter) && peopleListVisible();
+  // Waits measured before the panel closed say nothing about now.
+  if (!measuringDelay) delayMeter?.reset();
+  const delayNow = Date.now();
   for (const stat of reportStats) {
     timestamp = Math.max(timestamp, stat.timestamp || 0);
     if (stat.type === "outbound-rtp" && stat.kind === "video") {
@@ -9270,6 +9297,7 @@ async function runDiagnosticsUpdate() {
       }
       const participantID = participantForInboundStat(stat, trackStatsOwners);
       recordParticipantPacketDeltas(participantID, packetDeltas);
+      if (measuringDelay) delayMeter.observe(participantID, role, stat, delayNow);
       if (role === "camera" && participantID && Number.isFinite(stat.framesDecoded)) {
         cameraFramesDecodedByParticipant.set(participantID,
           (cameraFramesDecodedByParticipant.get(participantID) || 0) + stat.framesDecoded);
@@ -9289,6 +9317,7 @@ async function runDiagnosticsUpdate() {
       if (stat.jitter != null && values.jitterMs == null) values.jitterMs = Math.round(stat.jitter * 1000);
       const participantID = participantForInboundStat(stat, trackStatsOwners);
       recordParticipantPacketDeltas(participantID, packetDeltas);
+      if (measuringDelay) delayMeter.observe(participantID, "audio", stat, delayNow);
     }
   }
   if (receiveFrameStat) values.receiveResolution = `${receiveFrameStat.frameWidth}x${receiveFrameStat.frameHeight}`;

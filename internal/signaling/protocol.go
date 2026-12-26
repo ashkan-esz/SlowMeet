@@ -55,7 +55,9 @@ const (
 	// TypePublishStats is sent by the server only: what another participant
 	// uploads (camera, screen share and microphone), each stream's profile
 	// and measured rate, from that participant's own network_state report.
-	// The People panel shows it.
+	// Its rtt_ms is that participant's round trip to this server, left out
+	// while unknown; the People panel shows the uploads and estimates each
+	// participant's delay from the round trip.
 	TypePublishStats = "publish_stats"
 	// TypePublishStatsSubscription is sent by a client when it opens
 	// (subscribed true) or closes (false) its People panel. Only subscribed

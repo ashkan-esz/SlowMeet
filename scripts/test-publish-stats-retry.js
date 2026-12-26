@@ -23,6 +23,7 @@ const sandbox = {
   publishStatsSubscribedSocket: null,
   publishStatsRetryTimer: undefined,
   remotePublishStats: new Map([["someone", {}]]),
+  remoteRoundTrips: new Map([["someone", 40]]),
   panelOpen: true,
   peopleListVisible: () => sandbox.panelOpen,
   setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },

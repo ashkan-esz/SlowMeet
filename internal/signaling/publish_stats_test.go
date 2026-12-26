@@ -149,6 +149,82 @@ func (p *testParticipant) setPublishStatsSubscription(t *testing.T, subscribed b
 	}
 }
 
+func TestPublishRTTWorthRelaying(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name           string
+		previous, next int
+		sinceLast      time.Duration
+		want           bool
+	}{
+		{"still unknown", 0, 0, time.Minute, false},
+		{"first known goes out at once", 0, 40, 0, true},
+		{"small change", 40, 55, time.Minute, false},
+		{"large change too soon", 40, 90, publishRTTMinInterval - time.Millisecond, false},
+		{"large change", 40, 90, publishRTTMinInterval, true},
+		{"large drop", 90, 40, publishRTTMinInterval, true},
+		{"step grows with the round trip", 400, 450, time.Minute, false},
+		{"past the grown step", 400, 480, time.Minute, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := publishRTTWorthRelaying(test.previous, test.next, test.sinceLast); got != test.want {
+				t.Fatalf("publishRTTWorthRelaying(%d, %d, %v) = %v, want %v", test.previous, test.next, test.sinceLast, got, test.want)
+			}
+		})
+	}
+}
+
+// A round trip is relayed with unchanged uploads, and doing so does not hold
+// back the next upload change, which the browser would not report again.
+func TestHubRelaysRoundTripWithoutUploadChange(t *testing.T) {
+	t.Parallel()
+	hub, socketURL := newFourSeatHub(t, 5*time.Second)
+	sender := joinTestParticipant(t, socketURL, "Avery", "")
+	receiver := joinTestParticipant(t, socketURL, "Blake", "")
+	waitForRoster(t, []*testParticipant{sender, receiver})
+	receiver.setPublishStatsSubscription(t, true)
+	var source *client
+	waitWithin(t, 3*time.Second, "the receiver's panel is open", func() bool {
+		hub.mu.RLock()
+		defer hub.mu.RUnlock()
+		open := false
+		for member := range hub.roomMembers {
+			switch member.participant.ID {
+			case sender.id:
+				source = member
+			case receiver.id:
+				open = member.wantsPublishStats
+			}
+		}
+		return open && source != nil
+	})
+	uploads := func(kbps int) *PublishStats {
+		return &PublishStats{Audio: &PublishStream{Profile: "good", TargetKbps: 48, Kbps: kbps}}
+	}
+	start := time.Now()
+	hub.notePublishStats(source, nil, 40, start) // no uploads known yet
+	hub.notePublishStats(source, uploads(20), -1, start)
+	hub.notePublishStats(source, nil, 200, start.Add(time.Second)) // too soon
+	hub.notePublishStats(source, nil, 200, start.Add(6*time.Second))
+	hub.notePublishStats(source, nil, -1, start.Add(12*time.Second)) // unknown keeps the last
+	hub.notePublishStats(source, uploads(40), 200, start.Add(6*time.Second+time.Millisecond))
+
+	waitWithin(t, 3*time.Second, "three relays", func() bool { return len(receiver.publishStatsFor(sender.id)) >= 3 })
+	time.Sleep(100 * time.Millisecond)
+	got := receiver.publishStatsFor(sender.id)
+	want := []struct{ rttMs, kbps int }{{40, 20}, {200, 20}, {200, 40}}
+	if len(got) != len(want) {
+		t.Fatalf("receiver got %d publish_stats messages, want %d", len(got), len(want))
+	}
+	for i, message := range got {
+		if message.RTTMs != want[i].rttMs || message.Publish.Audio.Kbps != want[i].kbps {
+			t.Fatalf("message %d = %d ms, %d kbps, want %+v", i, message.RTTMs, message.Publish.Audio.Kbps, want[i])
+		}
+	}
+}
+
 func TestValidatePublishStatsSubscription(t *testing.T) {
 	t.Parallel()
 	if err := (Message{Version: ProtocolVersion, Type: TypePublishStatsSubscription}).Validate(); err == nil {
@@ -216,8 +292,11 @@ func TestHubRelaysPublishStats(t *testing.T) {
 	if first.Publish.Screen != nil {
 		t.Fatal("a screen stream was relayed from a participant that is not the screen sharer")
 	}
-	if first.RTTMs != 0 || first.VideoKbps != 0 {
-		t.Fatalf("the relay leaked the sender's network report: %+v", first)
+	if first.RTTMs != 40 {
+		t.Fatalf("relayed round trip = %d ms, want 40", first.RTTMs)
+	}
+	if first.JitterMs != 0 || first.VideoKbps != 0 {
+		t.Fatalf("the relay leaked the rest of the sender's network report: %+v", first)
 	}
 
 	// An unchanged report is not relayed again.

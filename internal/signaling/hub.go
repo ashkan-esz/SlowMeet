@@ -1739,7 +1739,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.metrics.ObserveNetwork(msg.RTTMs, msg.PacketLoss10, msg.JitterMs, msg.VideoKbps, msg.AudioKbps)
 				now := time.Now()
 				h.noteSourceQuality(c, msg.UplinkLoss10, msg.UplinkJitterMs, msg.AudioUplinkJitterMs, now)
-				h.notePublishStats(c, msg.Publish, now)
+				h.notePublishStats(c, msg.Publish, msg.RTTMs, now)
 				continue
 			}
 			if msg.Type == TypePublishStatsSubscription {

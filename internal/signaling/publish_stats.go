@@ -52,6 +52,12 @@ const (
 	// publishStatsFPSStep is the smallest frame-rate change worth relaying;
 	// encoders wander by a frame or two every second.
 	publishStatsFPSStep = 3
+	// publishRTTMinInterval, publishRTTMinStepMs and publishRTTStepPercent
+	// bound how often a change in a participant's round trip is relayed on
+	// its own: at most once per interval, and only past the larger step.
+	publishRTTMinInterval = 5 * time.Second
+	publishRTTMinStepMs   = 20
+	publishRTTStepPercent = 20
 )
 
 var (
@@ -120,10 +126,31 @@ type publishStatsState struct {
 	sent    PublishStats
 	sentAt  time.Time
 	relayed bool
+	// rttMs is the participant's last reported round trip to this server,
+	// zero while unknown. sentRTTMs and sentRTTAt are what the room was last
+	// told; they are kept apart from sentAt so a round-trip relay never holds
+	// back an upload change, which the browser reports only once.
+	rttMs     int
+	sentRTTMs int
+	sentRTTAt time.Time
 }
 
-func publishStatsMessage(participantID string, stats PublishStats) Message {
-	return Message{Version: ProtocolVersion, Type: TypePublishStats, ParticipantID: participantID, Publish: &stats}
+func publishStatsMessage(participantID string, stats PublishStats, rttMs int) Message {
+	return Message{Version: ProtocolVersion, Type: TypePublishStats, ParticipantID: participantID, Publish: &stats, RTTMs: rttMs}
+}
+
+// publishRTTWorthRelaying reports whether a round trip is worth a message of
+// its own: the first one known at once, a later one past the step and the
+// interval.
+func publishRTTWorthRelaying(previous, next int, sinceLast time.Duration) bool {
+	if next == 0 || next == previous {
+		return false
+	}
+	if previous == 0 {
+		return true
+	}
+	step := max(publishRTTMinStepMs, previous*publishRTTStepPercent/100)
+	return sinceLast >= publishRTTMinInterval && absInt(previous-next) >= step
 }
 
 // publishStreamProfileChanged reports a change the room should hear at once:
@@ -179,34 +206,50 @@ func publishStatsWorthRelaying(previous, next PublishStats, sinceLast time.Durat
 // trade every participant's per-second report with every other participant.
 // A screen stream is kept only from the room's current screen sharer. The
 // relayed message is a fresh copy of the validated fields, never the
-// client's own message.
-func (h *Hub) notePublishStats(c *client, reported *PublishStats, now time.Time) {
+// client's own message. reported is nil when the uploads did not change.
+//
+// Each message also carries the participant's round trip to this server,
+// from which viewers estimate its delay (see publishRTTWorthRelaying). rttMs
+// is -1 while the browser has not measured one; the last one known stands.
+func (h *Hub) notePublishStats(c *client, reported *PublishStats, rttMs int, now time.Time) {
 	participantID := c.participant.ID
-	if participantID == "" || reported == nil {
+	if participantID == "" || (reported == nil && rttMs < 0) {
 		return
-	}
-	next := PublishStats{
-		Camera: clonePublishStream(reported.Camera),
-		Screen: clonePublishStream(reported.Screen),
-		Audio:  clonePublishStream(reported.Audio),
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, member := h.roomMembers[c]; !member {
 		return
 	}
-	if h.screenSharer != c {
-		next.Screen = nil
-	}
 	state := h.publishStats[participantID]
 	if state == nil {
 		state = &publishStatsState{}
 		h.publishStats[participantID] = state
 	}
-	if state.relayed && !publishStatsWorthRelaying(state.sent, next, now.Sub(state.sentAt)) {
+	if rttMs >= 0 {
+		// Zero means unknown on the wire, so a round trip under 1 ms is 1.
+		state.rttMs = max(1, rttMs)
+	}
+	uploadsChanged := false
+	if reported != nil {
+		next := PublishStats{
+			Camera: clonePublishStream(reported.Camera),
+			Audio:  clonePublishStream(reported.Audio),
+		}
+		if h.screenSharer == c {
+			next.Screen = clonePublishStream(reported.Screen)
+		}
+		if !state.relayed || publishStatsWorthRelaying(state.sent, next, now.Sub(state.sentAt)) {
+			state.sent, state.sentAt, state.relayed = next, now, true
+			uploadsChanged = true
+		}
+	}
+	// Until the uploads are relayed once there is no row to add a delay to.
+	if !uploadsChanged && (!state.relayed ||
+		!publishRTTWorthRelaying(state.sentRTTMs, state.rttMs, now.Sub(state.sentRTTAt))) {
 		return
 	}
-	state.sent, state.sentAt, state.relayed = next, now, true
+	state.sentRTTMs, state.sentRTTAt = state.rttMs, now
 	// Sent under h.mu so a panel opening (setPublishStatsSubscription) and
 	// this relay cannot both miss or both carry the change. Only open People
 	// panels are sent it: with every panel closed a report costs no traffic.
@@ -216,7 +259,7 @@ func (h *Hub) notePublishStats(c *client, reported *PublishStats, now time.Time)
 			continue
 		}
 		if msg == nil {
-			m := publishStatsMessage(participantID, next)
+			m := publishStatsMessage(participantID, state.sent, state.rttMs)
 			m.prepare()
 			msg = &m
 		}
@@ -244,6 +287,6 @@ func (h *Hub) setPublishStatsSubscription(c *client, subscribed bool) {
 		if _, ok := h.announced[participantID]; !ok {
 			continue
 		}
-		_ = c.write(publishStatsMessage(participantID, stats.sent))
+		_ = c.write(publishStatsMessage(participantID, stats.sent, stats.rttMs))
 	}
 }
