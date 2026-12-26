@@ -1284,6 +1284,7 @@ func (h *Hub) refreshSourceQuality() {
 	h.relayDownlinkQuality(now)
 	h.relayViewersOverloaded(now)
 	if h.router != nil {
+		h.router.RefreshResendLimits()
 		h.router.RefreshAudioLossHints(now)
 	}
 	h.mu.Lock()

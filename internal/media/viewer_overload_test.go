@@ -133,3 +133,34 @@ func TestSourcesWithListenersOverloaded(t *testing.T) {
 		t.Errorf("%v allocations with nobody overloaded, want none", allocs)
 	}
 }
+
+// Each peer is told whether its own download is overloaded; one without a
+// measurement is told it is not.
+func TestRefreshResendLimits(t *testing.T) {
+	r := NewRouter()
+	newPeer := func() *webrtc.Peer {
+		peer, err := webrtc.NewPeer(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = peer.Close() })
+		return peer
+	}
+	over, fine, unmeasured := newPeer(), newPeer(), newPeer()
+	r.peers["over"], r.peers["fine"], r.peers["unmeasured"] = over, fine, unmeasured
+	unmeasured.SetDownlinkOverloaded(true)
+	r.downlinkOverloaded = func(peer *webrtc.Peer) (bool, bool) {
+		switch peer {
+		case over:
+			return true, true
+		case fine:
+			return false, true
+		}
+		return true, false
+	}
+	r.RefreshResendLimits()
+	if !over.DownlinkOverloaded() || fine.DownlinkOverloaded() || unmeasured.DownlinkOverloaded() {
+		t.Fatalf("overloaded: over %v, fine %v, unmeasured %v; want true, false, false",
+			over.DownlinkOverloaded(), fine.DownlinkOverloaded(), unmeasured.DownlinkOverloaded())
+	}
+}

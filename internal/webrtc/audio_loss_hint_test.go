@@ -122,7 +122,7 @@ func TestAudioLossHintForgetsUnboundAudio(t *testing.T) {
 // a microphone that lost nothing on its way to the SFU says 26/256 lost and
 // still counts no packet lost, and the camera's report says nothing lost.
 func TestPeerChainReceiverReportsCarryAudioLossHint(t *testing.T) {
-	_, registry, _, _, hint, err := newMediaEngineAndRegistry(&pion.SettingEngine{})
+	_, registry, _, _, hint, _, err := newMediaEngineAndRegistry(&pion.SettingEngine{})
 	if err != nil {
 		t.Fatal(err)
 	}

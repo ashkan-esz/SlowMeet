@@ -6642,6 +6642,7 @@ async function scenarioLoneViewerOverloadLowersSender() {
   await setPressed(viewer, "#mic", false);
   const senderID = await participantIDFor(viewer, names[roles.indexOf(senderRole)]);
   let lastIn = null;
+  let lastTc = null;
   const read = async () => {
     const inbound = await viewer.evaluate(async () => {
       const pc = [...(window.__slowMeetTest?.peerConnections || [])].at(-1);
@@ -6666,6 +6667,19 @@ async function scenarioLoneViewerOverloadLowersSender() {
       inKbps = { rtp: kbps("rtpBytes"), video: kbps("videoBytes"), audio: kbps("audioBytes"), rtx: kbps("rtxBytes") };
     }
     lastIn = inbound;
+    let tcStats = null;
+    try {
+      const text = execFileSync("tc", ["-s", "qdisc", "show", "dev", "lo"], { encoding: "utf8" });
+      const block = text.split(/\n(?=qdisc )/).find((part) => / 40: /.test(part.split("\n")[0]));
+      const m = block && block.match(/Sent (\d+) bytes (\d+) pkt \(dropped (\d+)/);
+      if (m) tcStats = { bytes: Number(m[1]), pkts: Number(m[2]), dropped: Number(m[3]), at: Date.now() };
+    } catch (_) {}
+    let link = null;
+    if (tcStats && lastTc) {
+      const sec = (tcStats.at - lastTc.at) / 1000;
+      link = { sentKbps: Math.round((tcStats.bytes - lastTc.bytes) * 8 / sec / 1000), sentPps: Math.round((tcStats.pkts - lastTc.pkts) / sec), droppedPps: Math.round((tcStats.dropped - lastTc.dropped) / sec) };
+    }
+    lastTc = tcStats;
     const view = await viewer.evaluate(() => {
       const quality = window.__slowMeetTest?.networkQuality || {};
       return {
@@ -6683,7 +6697,7 @@ async function scenarioLoneViewerOverloadLowersSender() {
         sentVideoKbps: quality.outgoingVideoKbps ?? null
       };
     });
-    return { ...view, ...send, inKbps };
+    return { ...view, ...send, inKbps, link };
   };
   // Let the sender settle on the clean link first.
   await delay(8000);
