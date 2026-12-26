@@ -191,6 +191,33 @@ host interface:
       ladder steps down as before. What stays: a listener misses about 1% of
       the voice in the stalls, and the browser's voice buffer grows to 350
       to 450 ms.
+    - An upload that collapses under a camera, 2026-12-26. The round trip is
+      known only once its answer is back, 2 to 10 s later, and the ladder
+      then went down a level at a time: the camera paused 5 to 15 s after the
+      fall. Now a check unanswered for 2 s beside an estimate under 220 kbps
+      sets the lowest level and pauses the camera at once (`createAnswerWait`,
+      `uploadCollapsed`). Local calls, an upload falling for 15 s, voice
+      missing for the listener during the fall: 90 kbit 20 to 18%, 60 kbit
+      29 to 25% (12 runs each), 40 kbit with 20% loss 41 to 37% (9 runs). The
+      picture is gone for 2 to 4 s longer, and the voice buffer is up to 10%
+      larger during the fall and about 10% smaller after it. Most of what is
+      still missing was queued in the first 2 to 4 s. With stalls of 250 to
+      950 ms and of 500 to 3000 ms it never paused the camera (10 runs). A
+      shared screen is left out: at 90 kbit it went from 9 to 16% missing.
+    - Tried and not kept, 2026-12-26: a shared screen that slows down to
+      40 kbps and 3 frames a second instead of stopping with the protect-audio
+      pause. Local calls with a 1080p screen, 3 or 4 runs each, on an upload
+      that falls to 40 to 90 kbit for 15 s and heals, or stays there for 60 s.
+      Slowing down before pausing left the listener's voice buffer at about
+      1750 ms instead of 320 after a fall to 60 kbit. Pausing at once and
+      coming back slowly, once three samples in a row were usable, cut the
+      time without a new picture from 22 to 11 s after a fall to 90 kbit and
+      from 24 to 18 s after one to 60. But on an upload that stays at 90 kbit
+      every return costs a whole picture: the voice buffer went from 800 to
+      1320 ms and the missing voice from 6 to 10%, for a frame or so per try.
+      The pause itself is not the main cost: with 40 to 60 kbit a listener
+      misses 25 to 50% of the voice during the fall in every version, most of
+      it before the pause starts.
     - The same test with the fake beeping microphone, or with both
       directions in one queue, says little about voice: FEC repairs speech
       (9% lost, 1.5% missing) and does nothing for the beep.

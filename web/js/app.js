@@ -4328,6 +4328,7 @@ const voiceCap = createVoiceCap();
 const voiceOnlyHold = createVoiceOnlyHold();
 const pauseRecovery = createPauseRecovery();
 const ownDelayMemory = createOwnDelayMemory();
+const answerWait = createAnswerWait();
 const sampleVoiceUplinkLoss = createVoiceUplinkLoss();
 
 // The microphone's bitrate: the chosen or the profile's one, under the cap
@@ -9203,6 +9204,9 @@ async function runDiagnosticsUpdate() {
   // answer or one already counted (selectedCandidatePairRTTSample).
   const rttSample = selectedCandidatePairRTTSample(report, previousStats?.rttSample, reportStats);
   values.rttMs = rttSample.rttMs;
+  const answerWaitMs = answerWait.tick({
+    id: selectedPair?.id, requests: selectedPair?.requestsSent, responses: selectedPair?.responsesReceived
+  }, performance.now());
   values.availableOutgoingKbps = Number.isFinite(selectedPair?.availableOutgoingBitrate)
     ? Math.round(selectedPair.availableOutgoingBitrate / 1000)
     : null;
@@ -9697,7 +9701,20 @@ async function runDiagnosticsUpdate() {
     setCameraLayer(layerDecision.layer);
   }
   applyIncomingCameraShed(ownLink);
-  if (shouldPauseVideo(isAdaptiveProfile(), adaptationLevel, criticalSamples)) {
+  // Not with a shared screen: there it left more of the voice missing, as the
+  // fall to the lowest level sends the screen's new size as a whole picture.
+  const collapsed = !videoSuspended && !screenStream && uploadCollapsed({
+    answerWaitMs, estimateKbps: values.availableOutgoingKbps, encodedVideoFrames: values.encodedVideoFrames
+  });
+  if (collapsed && isAdaptiveProfile() && adaptationLevel > 0) {
+    climbBackoff.noteStepDown(true, false);
+    adaptationLevel = 0;
+    poorSamples = 0;
+    goodSamples = 0;
+    steadyStreak = null;
+    await applyProfile(profiles[0].name, peer, screenStream || localStream);
+  }
+  if (collapsed || shouldPauseVideo(isAdaptiveProfile(), adaptationLevel, criticalSamples)) {
     lastPauseCriticalSamples = criticalSamples;
     criticalSamples = 0;
     recoverySamples = 0;

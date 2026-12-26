@@ -1070,6 +1070,38 @@ function formatRTT(rttMs) {
 // its floor was learned cannot excuse itself.
 const rttBaselineCapMs = 300;
 
+// How long the selected pair's oldest unanswered connection check has waited.
+// The round trip is only known once the answer is back, and on an upload that
+// just collapsed that takes 2 to 10 s, while the queue grows all the time.
+function createAnswerWait() {
+  let previous = null;
+  let since = null;
+  return {
+    // One sample; returns the wait in ms, 0 when nothing is unanswered.
+    tick({ id = null, requests, responses } = {}, nowMs) {
+      if (!Number.isFinite(requests) || !Number.isFinite(responses)) {
+        previous = null;
+        since = null;
+        return 0;
+      }
+      if (!previous || previous.id !== id || responses !== previous.responses) since = null;
+      else if (since === null && requests > previous.requests) since = nowMs;
+      previous = { id, requests, responses };
+      return since === null ? 0 : nowMs - since;
+    }
+  };
+}
+// Whether the upload has collapsed under video: a check unanswered for 2 s and
+// an estimate under the poor bar. Then the ladder's steps and the critical
+// samples, which take 5 to 15 s, are skipped. A mobile link that holds packets
+// back answers within about a second, and one that is only cut off keeps its
+// estimate, so neither is taken for it.
+const collapseWaitMs = 2000;
+const collapseEstimateKbps = 220;
+function uploadCollapsed({ answerWaitMs, estimateKbps, encodedVideoFrames } = {}) {
+  return answerWaitMs >= collapseWaitMs && encodedVideoFrames > 0 &&
+    Number.isFinite(estimateKbps) && estimateKbps < collapseEstimateKbps;
+}
 function rttThresholds(baselineMs) {
   const baseline = Number.isFinite(baselineMs) && baselineMs > 0 ? Math.min(baselineMs, rttBaselineCapMs) : 0;
   return {
@@ -1908,6 +1940,8 @@ if (typeof module !== "undefined") {
     steadyStreakClimbs,
     stepAdaptationLadder,
     uploadHasRoom,
+    createAnswerWait,
+    uploadCollapsed,
     createOwnDelayMemory,
     uploadLossShowsAFullLink,
     shouldPauseVideo,

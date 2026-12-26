@@ -167,7 +167,7 @@ assert.match(app, /if \(receiveQualityRow\) receiveQualityRow\.hidden = !simulca
   "incoming quality is only offered with simulcast");
 // Custom drives the ladder, the pause rule and the capture frame rate.
 assert.match(app, /\{ profileCount: activeLadder\(\)\.length, climbBackoff \}/);
-assert.match(app, /if \(shouldPauseVideo\(isAdaptiveProfile\(\), adaptationLevel, criticalSamples\)\) \{/);
+assert.match(app, /if \(collapsed \|\| shouldPauseVideo\(isAdaptiveProfile\(\), adaptationLevel, criticalSamples\)\) \{/);
 assert.match(app, /function cameraConstraintsForQuality\(quality, fpsOverride = null\) \{/);
 assert.match(app, /cameraConstraints = cameraConstraintsForQuality\(selectedCameraQuality, customCaptureFps\(\)\);/);
 // Each cap listener enters Custom through the shared helper, not by setting

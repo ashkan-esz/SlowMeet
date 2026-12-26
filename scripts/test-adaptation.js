@@ -16,6 +16,8 @@ const {
   createVoiceCap,
   createPauseRecovery,
   uploadHasRoom,
+  createAnswerWait,
+  uploadCollapsed,
   createOwnDelayMemory,
   createVoiceUplinkLoss,
   createVoiceOnlyHold,
@@ -531,6 +533,34 @@ function ladderFor(climbBackoff) {
   backoff.noteClimb(2);
   for (let tick = 0; tick < 40; tick += 1) backoff.tick();
   assert.equal(backoff.threshold(2), 5);
+}
+
+// A connection check left unanswered on a collapsed upload pauses the camera
+// without waiting for the late answer.
+{
+  const assert = require("node:assert/strict");
+  const wait = createAnswerWait();
+  const tick = (id, requests, responses, nowMs) => wait.tick({ id, requests, responses }, nowMs);
+  assert.equal(tick("a", 10, 9, 0), 0, "the first sample only sets a baseline");
+  assert.equal(tick("a", 10, 9, 1000), 0, "no new check, nothing waits");
+  assert.equal(tick("a", 11, 9, 2000), 0, "a new check starts the wait");
+  assert.equal(tick("a", 11, 9, 3000), 1000);
+  assert.equal(tick("a", 12, 9, 4000), 2000, "a further check does not restart it");
+  assert.equal(tick("a", 12, 10, 5000), 0, "an answer ends it");
+  assert.equal(tick("a", 13, 10, 6000), 0);
+  assert.equal(tick("b", 5, 1, 9000), 0, "another pair starts afresh");
+  assert.equal(tick("b", 6, 1, 10000), 0);
+  assert.equal(tick("b", undefined, undefined, 13000), 0, "a browser without the counters never waits");
+  assert.equal(tick("b", 7, 1, 14000), 0);
+
+  const video = { encodedVideoFrames: 10 };
+  assert.equal(uploadCollapsed({ ...video, answerWaitMs: 2000, estimateKbps: 97 }), true);
+  assert.equal(uploadCollapsed({ ...video, answerWaitMs: 2000, estimateKbps: 0 }), true, "Chromium reports 0 on an overloaded path");
+  assert.equal(uploadCollapsed({ ...video, answerWaitMs: 1000, estimateKbps: 97 }), false, "a stall of a mobile link");
+  assert.equal(uploadCollapsed({ ...video, answerWaitMs: 5000, estimateKbps: 486 }), false, "a link cut off, not full");
+  assert.equal(uploadCollapsed({ ...video, answerWaitMs: 5000, estimateKbps: null }), false, "no estimate, as in Firefox");
+  assert.equal(uploadCollapsed({ encodedVideoFrames: 0, answerWaitMs: 5000, estimateKbps: 97 }), false, "no video to pause");
+  assert.equal(uploadCollapsed(), false);
 }
 
 // Delay without loss steps nothing down while the upload has room: a mobile
