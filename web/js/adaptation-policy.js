@@ -1179,15 +1179,15 @@ function createRTTBaseline(bucketSamples = 60) {
 // 9 s before it came back, and went from 3 to 2 for 7 to 9 s (12 of 14).
 // Leaving the first 4 s of video out as well only moved that step 4 s later
 // (6 of 6, once to level 1), so it was taken out again.
-// A shared screen that hardly changes is another: it sends a few kbps, which
-// keeps the estimate as low as without video. Measured on a phone hotspot with
-// 2 mbit of room: 167 kbps for the 32 sent, and the ladder at the lowest level
-// with 24 kbps of voice for the whole call. So during a share the estimate
-// says nothing while it is clearly above what is sent (sharedScreenKbps,
-// uploadHasRoom).
-function sendEstimateForVerdict(availableOutgoingKbps, encodedVideoFrames, pausedAutomatically, sharedScreenKbps = null) {
+// A sender held to little is another: the browser does not raise its estimate
+// far above what is sent. Measured on a phone hotspot with 2 mbit of room and
+// no loss: 167 kbps for the 32 of a still shared screen, 120 to 240 for the
+// 110 of a camera at the lowest level, and the level then stayed there, with
+// 24 kbps of voice, for most of the call. So the estimate says nothing either
+// while it is clearly above what is sent (sentKbps, uploadHasRoom).
+function sendEstimateForVerdict(availableOutgoingKbps, encodedVideoFrames, pausedAutomatically, sentKbps = null) {
   if (encodedVideoFrames === 0 && !pausedAutomatically) return undefined;
-  if (!pausedAutomatically && uploadHasRoom({ estimateKbps: availableOutgoingKbps, sentKbps: sharedScreenKbps })) return undefined;
+  if (!pausedAutomatically && uploadHasRoom({ estimateKbps: availableOutgoingKbps, sentKbps })) return undefined;
   return availableOutgoingKbps;
 }
 

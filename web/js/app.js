@@ -9567,7 +9567,7 @@ async function runDiagnosticsUpdate() {
   const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);
   const sendEstimateKbps = sendEstimateForVerdict(
     values.availableOutgoingKbps, values.encodedVideoFrames, videoSuspendedAutomatically,
-    screenStream ? sentKbps : null);
+    sentKbps);
   const networkCondition = classifyNetworkSample({
     rttMs: values.rttMs,
     rttBaselineMs: rttBaseline.observe(values.rttMs),

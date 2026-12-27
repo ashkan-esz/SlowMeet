@@ -191,6 +191,20 @@ host interface:
       ladder steps down as before. What stays: a listener misses about 1% of
       the voice in the stalls, and the browser's voice buffer grows to 350
       to 450 ms.
+    - Camera calls of 2 to 4 from the moment of joining, 2026-12-28, on the
+      same links. Clean links: the first picture after 1 s, the top level
+      after 4 s, nothing missing. On the hotspot the first picture comes after
+      1 to 2 s, but 10 of 35 participants in rooms where all were on one sent
+      less than 70 kbps of voice over the call, some 24 kbps for 50 s: at the
+      lowest level a camera and voice send 110 kbps, which held the estimate
+      at 120 to 240. The rule for a shared screen below now counts for a
+      camera too: 3 of 35, 87 instead of 78 kbps on average, and 2 instead of
+      9 s at the two lowest levels after the first 15 s, with the same missing
+      voice (0.8%) and buffer (about 500 ms). Uploads of 130 (12 runs), 180
+      and 300 kbit (4 each) are no worse. On an upload that falls to 60 or 90
+      kbit for 15 s the missing voice is the same and the buffer 9 to 16%
+      larger (6 runs each). Tried and not kept: stopping at "normal" when only
+      the others' packets jitter, which changed nothing.
     - Rooms of 2 to 4 with voice, cameras and a shared screen, 2026-12-27, on
       clean links and with one or all on the replayed phone hotspot. Clean
       links: no voice missing, 23 to 37 ms of voice buffer, 15 frames a second.
