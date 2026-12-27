@@ -45,6 +45,7 @@ case "$1" in
     esac ;;
   inspect)
     case "$*" in
+      *NetworkMode*) echo "${FAKE_NETWORK_MODE:-bridge}" ;;
       *Config.Env*) [ -n "${FAKE_CONTAINER_ENV:-}" ] && cat "$FAKE_CONTAINER_ENV" ;;
       *--format*) echo 0123456789abcdef0123 ;;
       *) echo '[]' ;;
@@ -426,6 +427,38 @@ hook.cmd=/etc/letsencrypt/renewal-hooks/deploy/coturn: docker restart coturn" re
   doctor_case "revision label matches HEAD" "revision.label=1111111111111111111111111111111111111111" ""
   doctor_case "image built before HEAD was committed" "revision.image_created_epoch=1800000000" revision
   doctor_case "rebuilt image not restarted" "revision.tag_image_id=sha256:bbbb" revision
+  doctor_case "UDP drops on SlowMeet's sockets" "sysctl.net.core.rmem_max=4194304
+udp.app_socket_drops_sum=5120" udp-rcvbuf
+  doctor_case "a few UDP drops are fine" "udp.app_socket_drops_sum=14" ""
+  doctor_case "UDP drops of other software are not SlowMeet's" "udp.app_socket_drops_sum=0
+nstat.UdpRcvbufErrors=1103312" ""
+}
+
+# Drops are counted on SlowMeet's own sockets: by process on the host network,
+# where the container sees every socket, and in the container's own namespace
+# otherwise.
+test_snapshot_counts_own_udp_drops() {
+  local fake="$tmp/ssbin" got
+  mkdir -p "$fake"
+  cat >"$fake/ss" <<'EOF'
+#!/bin/sh
+case "$*" in *u*) ;; *) exit 0 ;; esac
+cat <<'OUT'
+UNCONN 0 0 0.0.0.0:3478 0.0.0.0:* users:(("slowmeet",pid=10,fd=7))
+	 skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d30)
+UNCONN 0 0 *:53 *:* users:(("other-dns",pid=11,fd=4))
+	 skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d9000)
+UNCONN 0 0 [::]:50001 [::]:* users:(("slowmeet",pid=10,fd=9))
+	 skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d12)
+OUT
+EOF
+  chmod +x "$fake/ss"
+  printf '  sl  local_address\n   1: 00000000:C351 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 1 2 0 5\n' >"$tmp/udp-own"
+  got="$(bin="$fake:$bin" FAKE_NETWORK_MODE=host run_on_root "$tmp/hostA" snapshot 2>/dev/null | grep '^udp.app_socket')"
+  if [ "$got" = "udp.app_socket_drops_sum=42" ]; then pass "host network: only SlowMeet's sockets are counted"; else fail "host network UDP drops: got '$got'"; fi
+  cp "$tmp/udp-own" "$tmp/udp"
+  got="$(bin="$fake:$bin" run_on_root "$tmp/hostA" snapshot 2>/dev/null | grep '^udp.app_socket')"
+  if [ "$got" = "udp.app_socket_drops_sum=5" ]; then pass "own network: the container's sockets are counted"; else fail "container UDP drops: got '$got'"; fi
 }
 
 # compare-deployments end to end: a fake ssh runs `bash -s snapshot` locally
@@ -473,7 +506,7 @@ while True:
   assert_no_canary "compare-deployments output" "$tmp/compare.out"
   assert_no_canary "compare-deployments saved files" "$tmp/compare"
   local missing="" want
-  for want in '==================== A: 127.0.0.1' '==================== B: root@127.0.0.2 (meet.example.test)' \
+  for want in '==================== A: 127.0.0.1 (meet.example.test)' '==================== B: root@127.0.0.2 (meet.example.test)' \
               'WARN retired-env' 'stun.sent=5 stun.answered=5 stun.loss_pct=0.0 stun.rtt_median_ms=' \
               'rtt min/avg/max/mdev' 'Resume: pmtu 1500' '-env.TURN_CPUS=0.5' '+install.domain=meet.example.test' \
               '+env.TRUSTED_PROXY_CIDRS=127.0.0.1/32'; do
@@ -488,6 +521,7 @@ while True:
 }
 
 test_snapshot_redacts_and_collects
+test_snapshot_counts_own_udp_drops
 test_live_doctor_finds_problems
 test_doctor_fixtures
 test_compare_deployments

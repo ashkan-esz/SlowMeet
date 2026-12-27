@@ -147,6 +147,8 @@ done
   for pair in "A $host_a" "B $host_b"; do
     set -- $pair
     domain="$(sed -n 's/^install\.domain=//p' "$out/$1.snapshot" | tail -n 1)"
+    # No domain file (older installs): use the certificate's first name.
+    [ -n "$domain" ] || domain="$(sed -n 's/^cert\.file\.san=\([^,]*\).*/\1/p' "$out/$1.snapshot" | tail -n 1)"
     echo "==================== $1: $2 ${domain:+($domain)} ===================="
     echo "-- doctor --"
     bash "$diag" doctor "$out/$1.snapshot" || true

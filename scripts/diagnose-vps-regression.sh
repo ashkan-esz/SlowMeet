@@ -356,7 +356,8 @@ snapshot_listeners() {
       print "listen=" $1 " " $5 " " proc
     }' | LC_ALL=C sort -u
   section "firewall (ufw status)"
-  ufw status 2>&1 | sed 's/^/ufw: /'
+  # Rules sorted: hosts that added the same rules in another order diff equal.
+  ufw status 2>&1 | awk 'NR <= 3 || /^(Status|To|--)/ { print; next } NF { print | "LC_ALL=C sort" }' | sed 's/^/ufw: /'
 }
 
 # Each certificate's names and expiry. Days left is what doctor checks.
@@ -380,6 +381,8 @@ snapshot_certs() {
   if [ -r "$file" ]; then
     echo "cert.file.path=${file#"$DIAG_ROOT"}"
     cert_lines file "$(cat "$file")"
+    # Older installs have no domain file; the certificate still names the host.
+    [ -n "$domain" ] || domain="$(openssl x509 -noout -text <"$file" 2>/dev/null | grep -o 'DNS:[^,]*' | head -1 | sed 's/^DNS://')"
   else
     echo "cert.file.path=none"
   fi
@@ -458,6 +461,20 @@ snapshot_udp() {
     NF >= 4 { local = $4 }' | sort -rn | head -20 \
     | awk -F'\t' '{ printf "udp.socket_drops=%s drops=%s rcvbuf=%s\n", $2, $1, $3 }'
   [ -n "$CONTAINER" ] || return 0
+  # What SlowMeet's own open sockets dropped, which the counters above cannot
+  # tell from other software on the host. On the host network the container
+  # sees every socket of the host, so they are picked by process there.
+  local app_drops
+  if [ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$CONTAINER" 2>/dev/null)" = host ]; then
+    app_drops="$(ss -uanmpH 2>/dev/null | awk '
+      /users:/ { own = /\(\("slowmeet",/; if (own) n++ }
+      /skmem:/ { if (own && match($0, /,d[0-9]+\)/)) sum += substr($0, RSTART + 2, RLENGTH - 3); own = 0 }
+      END { if (n) print sum + 0 }')"
+  else
+    app_drops="$(docker exec "$CONTAINER" sh -c 'cat /proc/net/udp /proc/net/udp6 2>/dev/null' 2>/dev/null \
+      | awk '$1 ~ /^[0-9]+:$/ { n++; sum += $NF } END { if (n) print sum + 0 }')"
+  fi
+  [ -z "$app_drops" ] || echo "udp.app_socket_drops_sum=$app_drops"
   docker exec "$CONTAINER" sh -c 'cat /proc/net/snmp 2>/dev/null' 2>/dev/null | awk '
     $1 == "Udp:" { if (!h) { for (i = 2; i <= NF; i++) name[i] = $i; h = 1 } else { for (i = 2; i <= NF; i++) print "container.nstat.Udp" name[i] "=" $i } }'
   docker exec "$CONTAINER" sh -c 'cat /proc/net/udp /proc/net/udp6 2>/dev/null' 2>/dev/null \
@@ -524,7 +541,7 @@ doctor_report() {
   elif ! grep -q '^env\.' "$SNAP"; then
     skip trusted-proxy ".env not readable"
   elif [ -z "$trusted" ]; then
-    warn trusted-proxy "TRUSTED_PROXY_CIDRS is empty while $proxies proxies to the app (set it to the proxy's source address, e.g. 127.0.0.1/32,::1/128)"
+    warn trusted-proxy "TRUSTED_PROXY_CIDRS is empty while the app sits behind $(printf '%s' "$proxies" | sed 's/ / and /g') (set it to the proxy's source address, e.g. 127.0.0.1/32,::1/128)"
   else
     ok trusted-proxy "TRUSTED_PROXY_CIDRS=$trusted behind $proxies"
   fi
@@ -622,6 +639,22 @@ doctor_report() {
     ok revision "image built after checkout HEAD ${head:0:12}"
   else
     skip revision "running image has no revision label or build time"
+  fi
+
+  # 8. UDP datagrams dropped because one of SlowMeet's sockets had a full
+  #    receive buffer. The host's own counter also counts other software, so
+  #    it is only shown.
+  local drops host_drops rmem
+  drops="$(snap_get udp.app_socket_drops_sum)"
+  host_drops="$(snap_get nstat.UdpRcvbufErrors)"
+  rmem="$(snap_get sysctl.net.core.rmem_max)"
+  host_drops="whole host since boot, other software included: ${host_drops:-?}"
+  if [ -z "$drops" ]; then
+    skip udp-rcvbuf "SlowMeet's UDP sockets were not readable ($host_drops)"
+  elif [ "$drops" -gt "${SLOWMEET_RCVBUF_WARN:-100}" ]; then
+    warn udp-rcvbuf "SlowMeet's open UDP sockets dropped $drops datagrams on a full receive buffer (net.core.rmem_max=${rmem:-?}; $host_drops); raise rmem_max, or check what else uses the CPU"
+  else
+    ok udp-rcvbuf "SlowMeet's open UDP sockets dropped $drops datagrams ($host_drops)"
   fi
 
   echo "doctor: $warnings warning(s)"

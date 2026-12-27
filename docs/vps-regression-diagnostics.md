@@ -274,8 +274,12 @@ checkout. `doctor` prints `WARN` lines for: an empty `TRUSTED_PROXY_CIDRS`
 behind Caddy, haproxy or nginx; retired coturn keys (`TURN_CONFIG_FILE`,
 `TURN_CPUS`, `TURN_MEMORY_LIMIT`, `TURN_PIDS_LIMIT`); built-in TURN with no
 UDP `turn:` URL; a renewal hook that restarts a container that does not exist;
-a missing `/etc/slowmeet/domain`; a certificate expiring within 21 days; and a
-running build that differs from the checkout HEAD.
+a missing `/etc/slowmeet/domain`; a certificate expiring within 21 days; a
+running build that differs from the checkout HEAD; and more than 100 datagrams
+dropped on a full receive buffer by the UDP sockets SlowMeet has open. A call's
+sockets close with it, so take the snapshot during a call. The host's own
+counter (`UdpRcvbufErrors`) is shown but never warned about, because it counts
+every program on the host.
 
 ```sh
 # On a VPS (both read-only):
