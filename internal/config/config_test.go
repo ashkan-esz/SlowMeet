@@ -157,6 +157,24 @@ func TestLoadFromEnvRejectsInvalidTrustedProxyCIDRs(t *testing.T) {
 	}
 }
 
+// A /0 is reported and not refused, so that a server that ran with it still
+// starts after an update.
+func TestTrustsEveryClient(t *testing.T) {
+	for value, want := range map[string]bool{
+		"": false, "127.0.0.1/32,::1/128": false,
+		"0.0.0.0/0": true, "::/0": true, "127.0.0.1/32,0.0.0.0/0": true,
+	} {
+		t.Setenv("TRUSTED_PROXY_CIDRS", value)
+		cfg, err := LoadFromEnv()
+		if err != nil {
+			t.Fatalf("TRUSTED_PROXY_CIDRS=%s: %v", value, err)
+		}
+		if got := cfg.TrustsEveryClient(); got != want {
+			t.Errorf("TRUSTED_PROXY_CIDRS=%s: TrustsEveryClient = %v, want %v", value, got, want)
+		}
+	}
+}
+
 func TestLoadFromEnvRequiresTURNForRelayPolicy(t *testing.T) {
 	tests := []struct {
 		name    string

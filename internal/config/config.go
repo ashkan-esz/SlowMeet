@@ -349,6 +349,21 @@ func LoadFromEnv() (Config, error) {
 	return cfg, nil
 }
 
+// TrustsEveryClient reports whether TRUSTED_PROXY_CIDRS holds a /0. That
+// trusts every peer's X-Forwarded-For, so any client can pick its own
+// rate-limit key and never run out of password attempts. It is warned about
+// and not refused, so that an update does not stop a server that ran with it.
+func (c Config) TrustsEveryClient() bool {
+	for _, cidr := range c.TrustedProxyCIDRs {
+		if _, network, err := net.ParseCIDR(strings.TrimSpace(cidr)); err == nil {
+			if ones, _ := network.Mask.Size(); ones == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c Config) Validate() error {
 	if c.HTTPAddr == "" {
 		return fmt.Errorf("HTTP_ADDR must not be empty")

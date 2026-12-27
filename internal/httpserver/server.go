@@ -45,6 +45,9 @@ type Server struct {
 	// turnStats reports what the built-in TURN relay holds open, for
 	// /metrics; nil when the relay is not running.
 	turnStats func() TURNStats
+	// untrustedProxy is set once a request arrives through a local reverse
+	// proxy that TRUSTED_PROXY_CIDRS does not name; see watchProxyTrust.
+	untrustedProxy atomic.Bool
 }
 
 // TURNStats is what the built-in TURN relay holds open at one moment.
@@ -277,6 +280,9 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		buf := (*bufferPtr)[:0]
 		buf = appendMetric(buf, "slowmeet_active_participants", meetingState.Count())
 		buf = appendMetric(buf, "slowmeet_peer_connections", snapshot.PeerConnections)
+		// 1 once a request has come through a local proxy that
+		// TRUSTED_PROXY_CIDRS does not trust.
+		buf = appendMetric(buf, "slowmeet_trusted_proxy_misconfigured", boolMetric(app.untrustedProxy.Load()))
 		if app.turnStats != nil {
 			stats := app.turnStats()
 			// One per relay candidate a browser (or a relay-only SFU peer)
@@ -490,9 +496,32 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	mux.Handle("/ws", hub)
 	mux.Handle("/admin", http.RedirectHandler("/admin.html", http.StatusFound))
 	mux.Handle("/", newStaticFileHandler(cfg.AppName))
-	app.handler = withSecurityHeaders(withGzip(mux))
+	if cfg.TrustsEveryClient() {
+		logger.Warn("trusted_proxy_trusts_everyone",
+			"effect", "any client can choose its own rate-limit budget with X-Forwarded-For",
+			"fix", "name only the proxy's address in TRUSTED_PROXY_CIDRS, such as 127.0.0.1/32,::1/128")
+	}
+	app.handler = withSecurityHeaders(withGzip(app.watchProxyTrust(mux, store, logger)))
 	app.ready.Store(true)
 	return app
+}
+
+// watchProxyTrust logs once, and flags on /metrics, a request that came
+// through a local reverse proxy TRUSTED_PROXY_CIDRS does not name. Behind such
+// a proxy every client's rate-limit key is the proxy's address, so a handful
+// of wrong admin passwords from anyone locks the operator out, and nothing
+// else says why. The forwarded header itself is never logged.
+func (s *Server) watchProxyTrust(next http.Handler, store *config.Store, logger *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.untrustedProxy.Load() && ratelimit.UntrustedForwarder(r, store.Current().TrustedProxyCIDRs) &&
+			s.untrustedProxy.CompareAndSwap(false, true) {
+			logger.Warn("trusted_proxy_not_configured",
+				"peer", ratelimit.ClientIP(r),
+				"effect", "every client behind this proxy shares one rate-limit budget",
+				"fix", "set TRUSTED_PROXY_CIDRS to the proxy's address as peer shows it, such as 127.0.0.1/32,::1/128")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // staticAssets is the per-app-name view of the embedded web files: branded
