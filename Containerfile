@@ -31,6 +31,9 @@ COPY --from=build --chown=10001:10001 /out/slowmeet /app/slowmeet
 ARG VERSION=dev
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
+# The app names it in its startup log. Set here, not compiled in, so that a
+# commit that changes no code reuses the build above.
+ENV SLOWMEET_REVISION=$VCS_REF
 LABEL org.opencontainers.image.title="SlowMeet" \
       org.opencontainers.image.description="Low-bandwidth WebRTC meeting SFU" \
       org.opencontainers.image.source="https://github.com/ashkan-esz/SlowMeet" \

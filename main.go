@@ -20,6 +20,22 @@ import (
 	"SlowMeet/internal/webrtc"
 )
 
+// buildRevision is the commit the app was built from: SLOWMEET_REVISION, which
+// the image sets, else what Go recorded for a build in a checkout.
+func buildRevision() string {
+	if revision := os.Getenv("SLOWMEET_REVISION"); revision != "" {
+		return revision
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				return setting.Value
+			}
+		}
+	}
+	return "unknown"
+}
+
 func main() {
 	if err := run(); err != nil {
 		slog.Error("server_failed", "error", err)
@@ -68,7 +84,9 @@ func run() error {
 		"max_procs", runtime.GOMAXPROCS(0),
 		"num_cpu", runtime.NumCPU(),
 		"mem_limit_bytes", debug.SetMemoryLimit(-1),
-		"aes_hw", webrtc.HardwareAES())
+		"aes_hw", webrtc.HardwareAES(),
+		"revision", buildRevision(),
+		"trusted_proxies", len(cfg.TrustedProxyCIDRs))
 	if !webrtc.HardwareAES() {
 		// Common on VPS plans that hide CPU flags from guests. The SFU then
 		// prefers AES-CTR + HMAC-SHA1, the cheapest profile in software.

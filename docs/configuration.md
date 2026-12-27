@@ -633,6 +633,12 @@ means a sender stayed above `MAX_VIDEO_BITRATE`.
 each costs many ordinary frames, so a count that climbs by several a minute
 explains a picture that crawls.
 
+The startup `runtime_info` log line names the commit the running app was built
+from as `revision`. In an image it comes from the `VCS_REF` build argument; the
+installer and the published images set it. A binary built with `go build` in a
+checkout reports the commit Go recorded. Otherwise it reads `unknown`. It is
+not on `/metrics`, which anyone who reaches the site can read.
+
 `MAX_VIDEO_BITRATE` holds for a sender's average. A frame that has waited
 250 ms for the pacer is sent at up to one and a half times that rate, and
 one that has waited a second at up to twice, until the backlog is gone:
