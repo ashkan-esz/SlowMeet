@@ -9564,8 +9564,10 @@ async function runDiagnosticsUpdate() {
   // send estimate says nothing about the link (sendEstimateForVerdict). An
   // automatic pause keeps it: videoSuspended alone is also set by
   // audio-only mode.
+  const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);
   const sendEstimateKbps = sendEstimateForVerdict(
-    values.availableOutgoingKbps, values.encodedVideoFrames, videoSuspendedAutomatically);
+    values.availableOutgoingKbps, values.encodedVideoFrames, videoSuspendedAutomatically,
+    screenStream ? sentKbps : null);
   const networkCondition = classifyNetworkSample({
     rttMs: values.rttMs,
     rttBaselineMs: rttBaseline.observe(values.rttMs),
@@ -9599,7 +9601,6 @@ async function runDiagnosticsUpdate() {
     voiceOnly, estimateKbps: values.availableOutgoingKbps, sentKbps: values.outboundAudioKbps || 0,
     calm: networkCondition.rttCalm && !poor
   });
-  const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);
   const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);
   const videoStalled = !values.encodedVideoFrames && !videoSuspended && [cameraSender, screenSender].some((sender) =>
     sender?.track?.readyState === "live" && sender.track.enabled);

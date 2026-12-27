@@ -191,6 +191,24 @@ host interface:
       ladder steps down as before. What stays: a listener misses about 1% of
       the voice in the stalls, and the browser's voice buffer grows to 350
       to 450 ms.
+    - Rooms of 2 to 4 with voice, cameras and a shared screen, 2026-12-27, on
+      clean links and with one or all on the replayed phone hotspot. Clean
+      links: no voice missing, 23 to 37 ms of voice buffer, 15 frames a second.
+      Hotspot: 0.1 to 4% of the voice missing in the stalls, 15 frames a
+      second, but whoever shared a screen from it was often left at the lowest
+      level with 24 kbps of voice. A still screen sends 8 kbps, which held the
+      browser's estimate at 167 kbps, under the 220 that count as poor. The
+      estimate is now ignored during a share while it is 1.5 times what is
+      sent or more (`sendEstimateForVerdict`). Voice sent by the sharer, 10
+      calls: 54 to 83 kbps on average, and the screen 1060 to 1470 wide, with
+      the same buffer and missing voice for the others. On uploads of 130, 180
+      and 300 kbit: 24 to 35, 40 and 51 kbps, the buffer not larger, 0.4%
+      missing at 130 where there was none. On an upload that falls to 60 kbit
+      for 15 s during a share the others miss 19 instead of 15%, with half
+      the buffer; at 90 kbit there is no clear difference (5 runs each).
+      Tried and not kept: ignoring the estimate whenever the round trip is
+      calm gave 93 kbps on the hotspot but doubled the buffer at 130 and 180
+      kbit; asking for 3 times what is sent helped little.
     - An upload that collapses under a camera, 2026-12-26. The round trip is
       known only once its answer is back, 2 to 10 s later, and the ladder
       then went down a level at a time: the camera paused 5 to 15 s after the

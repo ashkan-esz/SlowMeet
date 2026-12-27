@@ -535,6 +535,16 @@ function ladderFor(climbBackoff) {
   assert.equal(backoff.threshold(2), 5);
 }
 
+// A shared screen that hardly changes keeps the estimate low by itself.
+{
+  const assert = require("node:assert/strict");
+  assert.equal(sendEstimateForVerdict(167, 10, false, 32), undefined, "a still screen: the estimate says nothing");
+  assert.equal(sendEstimateForVerdict(97, 10, false, 83), 97, "a full link: the estimate is about what is sent");
+  assert.equal(sendEstimateForVerdict(167, 10, false), 167, "a camera keeps its estimate");
+  assert.equal(sendEstimateForVerdict(167, 10, false, null), 167);
+  assert.equal(sendEstimateForVerdict(167, 0, true, 32), 167, "so does an automatic pause");
+}
+
 // A connection check left unanswered on a collapsed upload pauses the camera
 // without waiting for the late answer.
 {
@@ -1790,6 +1800,9 @@ if (!ladderFunction ||
     !/transition\.reset === "good"\) \{\s*climbBackoff\.noteClimb\(transition\.level\);\s*return \{ level: transition\.level, poorSamples: 0, goodSamples: 0, steady: null, reset: "good" \};/.test(ladderFunction[0]) ||
     !/ladder\.reset !== null\) \{\s*adaptationLevel = ladder\.level;\s*await applyProfile/.test(appSource)) {
   throw new Error("every ladder transition must clear both streaks and feed the climb backoff");
+}
+if (!/videoSuspendedAutomatically,\s*screenStream \? sentKbps : null\);/.test(appSource)) {
+  throw new Error("the diagnostics loop must say what a shared screen sends beside the estimate");
 }
 if (!appSource.includes("rttBaselineMs: rttBaseline.observe(values.rttMs)") ||
     !appSource.includes("rttBaseline.reset();")) {
