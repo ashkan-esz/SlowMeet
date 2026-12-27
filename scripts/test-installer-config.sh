@@ -915,6 +915,8 @@ run_update() {
     : > "$UPDATE_CALLS"
     rm -f "$UPDATE_CALLS.moved"
     tr ' ' '\n' <<<"$1" > "$UPDATE_PARTICIPANTS"
+    # The sourced installer functions read these variables.
+    # shellcheck disable=SC2034
     (
         # Stubs for steps covered elsewhere, and the installer's own fail().
         # shellcheck disable=SC2317
@@ -968,8 +970,9 @@ assert_called_before() {
     local first second
     first=$(line_in_calls "$1")
     second=$(line_in_calls "$2")
-    [[ -n "$first" && -n "$second" ]] && ((first < second)) \
-        || fail "expected '$1' before '$2' in the update's calls: $(cat "$UPDATE_CALLS")"
+    if [[ -z "$first" || -z "$second" ]] || ((first >= second)); then
+        fail "expected '$1' before '$2' in the update's calls: $(cat "$UPDATE_CALLS")"
+    fi
 }
 assert_not_called() {
     if grep -Fq -- "$1" "$UPDATE_CALLS"; then
@@ -997,8 +1000,10 @@ assert_called_before 'fetch --depth=1 origin master' 'checkout -B master FETCH_H
 build_line=$(line_in_calls "$compose_build")
 second_read=$({ grep -n '/metrics' "$UPDATE_CALLS" || true; } | sed -n 2p | cut -d: -f1)
 up_line=$(line_in_calls "$compose_up")
-[[ -n "$build_line" && -n "$second_read" && -n "$up_line" ]] && ((build_line < second_read && second_read < up_line)) \
-    || fail "the participant check must run between the build and the restart: $(cat "$UPDATE_CALLS")"
+if [[ -z "$build_line" || -z "$second_read" || -z "$up_line" ]] \
+    || ((build_line >= second_read || second_read >= up_line)); then
+    fail "the participant check must run between the build and the restart: $(cat "$UPDATE_CALLS")"
+fi
 assert_not_contains "$update_out" 'admin-secret-4821'
 assert_not_contains "$update_out" 'meeting-secret-7354'
 assert_not_contains "$update_out" 'Admin password:'
@@ -1123,6 +1128,7 @@ grep -qx 'validate_slowmeet_ref' "$INSTALLER" || fail 'the installer must valida
 
 # Podman's rollback starts the containers from the kept image the way the
 # update does: down first, with the relay override when TURN is on.
+# shellcheck disable=SC2034
 podman_rollback=$(
     INSTALL_DIR=$update_install
     container_engine=podman
