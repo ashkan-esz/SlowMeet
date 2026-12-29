@@ -2758,8 +2758,41 @@ detect_caddy_tls_mode() {
     fi
 }
 
+# The server may host other applications, so the installer never installs or
+# enables a firewall: turning one on would block every port it does not know
+# about. Only when the operator already runs UFW does it add SlowMeet's own
+# ports, because calls would otherwise be blocked.
+allow_ports_in_active_ufw() {
+    local ufw_status='' ports='TCP 80'
+    [[ "$https_required" != yes ]] || ports+=', TCP 443'
+    ports+=', UDP 50000-50100'
+    [[ "$enable_turn" != yes ]] || ports+=', UDP/TCP 3478, TCP 5349'
+
+    if command -v ufw >/dev/null; then
+        ufw_status=$(LC_ALL=C ufw status 2>/dev/null || true)
+    fi
+    if [[ "$ufw_status" != 'Status: active'* ]]; then
+        log "UFW is not active; the host firewall was left unchanged. If another host or cloud firewall applies, allow: $ports."
+        return 0
+    fi
+
+    log "UFW is already active; allowing SlowMeet's ports: $ports."
+    ufw allow 80/tcp comment 'SlowMeet ACME HTTP'
+    if [[ "$https_required" == yes ]]; then
+        ufw allow 443/tcp comment 'SlowMeet HTTPS'
+    fi
+    ufw allow 50000:50100/udp comment 'SlowMeet WebRTC media'
+    if [[ "$enable_turn" == yes ]]; then
+        ufw allow 3478/udp comment 'SlowMeet TURN UDP'
+        ufw allow 3478/tcp comment 'SlowMeet TURN TCP'
+        ufw allow 5349/tcp comment 'SlowMeet TURN TLS'
+        # The relay port range (49152-49999) needs no rule: the TURN relay runs
+        # inside SlowMeet, and only its own SFU ever sends to those ports.
+    fi
+}
+
 prepare_install_apt_sources() {
-    local -a prerequisite_packages=(ca-certificates curl git gnupg iproute2 jq openssl ufw)
+    local -a prerequisite_packages=(ca-certificates curl git gnupg iproute2 jq openssl)
 
     log "Installing prerequisites on ${PRETTY_NAME:-$ID}."
     export DEBIAN_FRONTEND=noninteractive
@@ -3256,25 +3289,7 @@ else
 fi
 check_app_port_available
 
-ssh_port=22
-if command -v sshd >/dev/null; then
-    detected_ssh_port=$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2; exit}' || true)
-    [[ "$detected_ssh_port" =~ ^[0-9]+$ ]] && ssh_port=$detected_ssh_port
-fi
-ufw allow "$ssh_port/tcp" comment 'SlowMeet installer SSH'
-ufw allow 80/tcp comment 'SlowMeet ACME HTTP'
-if [[ "$https_required" == yes ]]; then
-    ufw allow 443/tcp comment 'SlowMeet HTTPS'
-fi
-ufw allow 50000:50100/udp comment 'SlowMeet WebRTC media'
-if [[ "$enable_turn" == yes ]]; then
-    ufw allow 3478/udp comment 'SlowMeet TURN UDP'
-    ufw allow 3478/tcp comment 'SlowMeet TURN TCP'
-    ufw allow 5349/tcp comment 'SlowMeet TURN TLS'
-    # The relay port range (49152-49999) needs no rule: the TURN relay runs
-    # inside SlowMeet, and only its own SFU ever sends to those ports.
-fi
-ufw --force enable
+allow_ports_in_active_ufw
 
 if [[ "$proxy_mode" == caddy ]]; then
     if [[ "$https_required" == yes ]]; then

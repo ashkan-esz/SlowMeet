@@ -186,6 +186,45 @@ done
     -lt "$(line_of "$fresh_install" 'enable_relay_compose_override')" ]] \
     || fail 'host networking must be chosen before the relay override is added'
 
+# --- Host firewall -----------------------------------------------------------
+
+# The server may host other applications: the installer must never install or
+# enable UFW, and adds its rules only when the operator already runs it.
+assert_not_contains "$INSTALLER" 'ufw --force enable'
+assert_not_contains "$INSTALLER" 'ufw enable'
+assert_not_contains "$INSTALLER" 'openssl ufw'
+[[ "$(grep -c '^allow_ports_in_active_ufw$' "$INSTALLER")" == 1 ]] \
+    || fail 'a fresh installation must run allow_ports_in_active_ufw once'
+# shellcheck source=/dev/null
+source <(sed -n '/^allow_ports_in_active_ufw() {/,/^}/p' "$INSTALLER")
+(
+    UFW_LOG="$TEMP_DIR/ufw.log"
+    ufw() {
+        if [[ "$1" == status ]]; then printf 'Status: %s\n' "$fake_ufw_status"; else printf '%s\n' "$*" >> "$UFW_LOG"; fi
+    }
+    https_required=yes
+    enable_turn=yes
+
+    fake_ufw_status=inactive
+    : > "$UFW_LOG"; : > "$LOG_FILE"
+    allow_ports_in_active_ufw
+    [[ ! -s "$UFW_LOG" ]] || fail 'an inactive UFW must be left unchanged'
+    assert_contains "$LOG_FILE" 'allow: TCP 80, TCP 443, UDP 50000-50100, UDP/TCP 3478, TCP 5349.'
+
+    fake_ufw_status=active
+    allow_ports_in_active_ufw
+    for rule in 80/tcp 443/tcp 50000:50100/udp 3478/udp 3478/tcp 5349/tcp; do
+        assert_contains "$UFW_LOG" "allow $rule "
+    done
+    [[ "$(wc -l < "$UFW_LOG")" == 6 ]] || fail 'an active UFW must only receive the six allow rules'
+
+    https_required=no
+    enable_turn=no
+    : > "$UFW_LOG"
+    allow_ports_in_active_ufw
+    [[ "$(wc -l < "$UFW_LOG")" == 2 ]] || fail 'without HTTPS and TURN only HTTP and media ports are allowed'
+)
+
 # --- Resource limits ---------------------------------------------------------
 
 # .env starts as a copy of .env.example, so its shipped limits count as unset.

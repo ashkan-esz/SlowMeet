@@ -21,7 +21,8 @@
 #   127.0.0.1:8080), so it stays reachable only through the reverse proxy
 #   unless you publish it on another address. HTTP_ADDR from .env is ignored.
 # - Nothing is published by Docker; the host firewall must allow
-#   ICE_UDP_PORT_MIN-ICE_UDP_PORT_MAX/udp (the installer's UFW rules already do).
+#   ICE_UDP_PORT_MIN-ICE_UDP_PORT_MAX/udp (the installer adds the
+#   rule only when UFW is already active).
 # - The container shares the host's network namespace, so Docker's network
 #   isolation no longer applies to it. The other hardening in
 #   docker-compose.yml (read-only root, dropped capabilities, non-root user,

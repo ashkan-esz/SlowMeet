@@ -125,7 +125,7 @@ caddy_install_method=apt
 https_required=yes
 : > "$COMMAND_TRACE"
 prepare_install_apt_sources
-assert_before 'apt-get install -y ca-certificates curl git gnupg iproute2 jq openssl ufw certbot' 'tls-preflight'
+assert_before 'apt-get install -y ca-certificates curl git gnupg iproute2 jq openssl certbot' 'tls-preflight'
 assert_before 'tls-preflight' "install -m 0755 -d /usr/share/keyrings"
 [[ -f "$CADDY_APT_SOURCE_FILE" ]] || fail 'HTTPS preflight did not continue to create the Caddy APT source'
 

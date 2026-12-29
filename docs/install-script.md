@@ -48,9 +48,9 @@ domain and options instead of creating a second, conflicting setup.
 The installer proceeds through these steps:
 
 1. **Install prerequisites.** It updates APT metadata and installs CA
-   certificates, `curl`, Git, GnuPG, `iproute2`, OpenSSL, Certbot, and UFW.
-   These provide secure downloads, repository access, network inspection,
-   certificate management, and host firewall management.
+   certificates, `curl`, Git, GnuPG, `iproute2`, `jq`, OpenSSL, and Certbot.
+   These provide secure downloads, repository access, network inspection, and
+   certificate management.
 2. **Install the selected runtime.** Docker mode configures Docker's signed APT
    repository and installs Docker Engine, Buildx, and the Compose plugin.
    Podman mode installs Podman and `podman-compose`. The selected engine is
@@ -99,12 +99,18 @@ The installer proceeds through these steps:
 
    The relay forwards only to this server's own address, so a TURN credential
    cannot be used to relay elsewhere or to reach private services.
-4. **Configure UFW.** It allows the detected SSH port (or TCP 22), TCP 80, the
-   WebRTC UDP range `50000:50100`, and TCP 443 when HTTPS is enabled. TURN adds
-   UDP/TCP 3478 and TCP 5349. The relay port range (`49152:49999`) gets no
-   rule: only SlowMeet's own SFU sends to it. It then enables
-   UFW. These are host firewall rules; the script cannot change a cloud
-   provider's separate firewall.
+4. **Allow ports if UFW is already active.** The installer never installs or
+   enables UFW, because that would block other applications on the server. If
+   UFW is already active, it allows TCP 80, the WebRTC UDP range
+   `50000:50100`, and TCP 443 when HTTPS is enabled. TURN adds UDP/TCP 3478 and
+   TCP 5349. The relay port range (`49152:49999`) gets no rule: only SlowMeet's
+   own SFU sends to it. Otherwise it leaves the host firewall unchanged and
+   prints the ports to allow in any other firewall. The script cannot change a
+   cloud provider's separate firewall.
+
+   Earlier versions of the installer did enable UFW, and updating does not turn
+   it off. If it blocks other applications, allow their ports with
+   `ufw allow <port>`, or turn UFW off with `ufw disable`.
 5. **Set up the web proxy and HTTPS.** If Nginx is already active, the script
    adds its own site file under `/etc/nginx/conf.d/` and uses Certbot for the
    domain certificate. Otherwise it uses Caddy. Caddy obtains certificates
