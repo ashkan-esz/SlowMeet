@@ -499,6 +499,58 @@ function uploadHasRoom({ estimateKbps, sentKbps, videoStalled = false } = {}) {
   return estimateKbps > 0 && sentKbps > 0 && estimateKbps >= sentKbps * uploadRoomRatio;
 }
 
+// createFreezeMemory brings the quality back after the link froze. A mobile link
+// can stop for 5 to 20 s, in both directions, and then deliver all it held back.
+// Meanwhile the ladder goes to the lowest level and the camera is paused, as on
+// a full upload, and the climb back took 40 s and more with 24 to 32 kbps of
+// voice. On a full link packets keep coming, only fewer, so silence of
+// freezeSamples or more is a freeze. Once packets come again with a round trip
+// under the critical bar and no poor estimate, the level and camera go back to
+// what they were before it. A link that is not well again within
+// freezeRecoveryMs has to climb as usual.
+const freezeSamples = 3;
+const freezeRecoveryMs = 15000;
+const freezeLeastEstimateKbps = 220;
+function createFreezeMemory() {
+  let previous = null;
+  let before = null;
+  let silent = 0;
+  let returnedAt = null;
+  const reset = () => {
+    previous = null;
+    before = null;
+    silent = 0;
+    returnedAt = null;
+  };
+  return {
+    reset,
+    // One sample; received is the selected pair's count of packets or bytes.
+    // Returns what to go back to ({ level, paused }), or null.
+    tick({ id = null, received, level, paused = false, rttMs, rttFresh, rttLimitMs, estimateKbps } = {}, nowMs) {
+      if (!Number.isFinite(received)) return null;
+      const known = previous !== null && previous.id === id && received >= previous.received;
+      const arrived = known && received > previous.received;
+      previous = { id, received };
+      if (!known) return null;
+      if (!arrived) {
+        silent += 1;
+        return null;
+      }
+      if (silent >= freezeSamples && before) returnedAt = nowMs;
+      silent = 0;
+      if (returnedAt !== null && nowMs - returnedAt > freezeRecoveryMs) returnedAt = null;
+      if (returnedAt === null) {
+        before = { level, paused };
+        return null;
+      }
+      const estimatePoor = Number.isFinite(estimateKbps) && estimateKbps < freezeLeastEstimateKbps;
+      if (!rttFresh || !(rttMs <= rttLimitMs) || estimatePoor) return null;
+      returnedAt = null;
+      return before;
+    }
+  };
+}
+
 // createSkippedFrameWatch notices a camera encoder left skipping frames. When
 // a mobile link holds packets back, Chromium counts them as a full link: it
 // halves the encoder's bitrate and skips every second frame. It lifts that
@@ -1990,6 +2042,7 @@ if (typeof module !== "undefined") {
     steadyStreakClimbs,
     stepAdaptationLadder,
     uploadHasRoom,
+    createFreezeMemory,
     createSkippedFrameWatch,
     createAnswerWait,
     uploadCollapsed,

@@ -4330,6 +4330,7 @@ const pauseRecovery = createPauseRecovery();
 const ownDelayMemory = createOwnDelayMemory();
 const answerWait = createAnswerWait();
 const skippedFrameWatch = createSkippedFrameWatch();
+const freezeMemory = createFreezeMemory();
 const sampleVoiceUplinkLoss = createVoiceUplinkLoss();
 
 // The microphone's bitrate: the chosen or the profile's one, under the cap
@@ -9719,6 +9720,24 @@ async function runDiagnosticsUpdate() {
     setCameraLayer(layerDecision.layer);
   }
   applyIncomingCameraShed(ownLink);
+  const beforeFreeze = freezeMemory.tick({
+    id: selectedPair?.id, received: selectedPair?.packetsReceived ?? selectedPair?.bytesReceived,
+    level: adaptationLevel, paused: videoSuspended,
+    rttMs: values.rttMs, rttFresh: rttSample.fresh, rttLimitMs: rttThresholds(rttBaseline.value()).criticalAboveMs,
+    estimateKbps: values.availableOutgoingKbps
+  }, performance.now());
+  if (beforeFreeze) {
+    criticalSamples = 0;
+    const level = Math.min(beforeFreeze.level, activeLadder().length - 1);
+    if (isAdaptiveProfile() && level > adaptationLevel) {
+      adaptationLevel = level;
+      poorSamples = 0;
+      goodSamples = 0;
+      steadyStreak = null;
+      await applyProfile(profile.value === "custom" ? "custom" : profiles[adaptationLevel].name, peer, screenStream || localStream);
+    }
+    if (videoSuspended && videoSuspendedAutomatically && !beforeFreeze.paused) await setVideoSending(true);
+  }
   // Not with a shared screen: there it left more of the voice missing, as the
   // fall to the lowest level sends the screen's new size as a whole picture.
   const collapsed = !videoSuspended && !screenStream && uploadCollapsed({
@@ -10224,6 +10243,7 @@ profile.addEventListener("change", async () => {
   writeStoredValue("meeting.bandwidthProfile", profile.value);
   serverDefaultProfile = false;
   climbBackoff.reset();
+  freezeMemory.reset();
   if (profile.value === "auto") {
     adaptationLevel = Math.min(adaptationLevel, automaticProfileCount - 1);
     poorSamples = 0;
@@ -10258,6 +10278,7 @@ function enterCustomProfile() {
   writeStoredValue("meeting.bandwidthProfile", next);
   serverDefaultProfile = false;
   climbBackoff.reset();
+  freezeMemory.reset();
   poorSamples = 0;
   goodSamples = 0;
   adaptationLevel = activeLadder().length - 1;
@@ -11708,6 +11729,7 @@ leave.addEventListener("click", () => {
   poorSamples = 0;
   goodSamples = 0;
   climbBackoff.reset();
+  freezeMemory.reset();
   resetIncomingCameraShed();
   cameraLayer = "medium";
   cameraLayerPoorSamples = 0;

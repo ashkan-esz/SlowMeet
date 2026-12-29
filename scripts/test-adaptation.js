@@ -16,6 +16,7 @@ const {
   createVoiceCap,
   createPauseRecovery,
   uploadHasRoom,
+  createFreezeMemory,
   createSkippedFrameWatch,
   createAnswerWait,
   uploadCollapsed,
@@ -544,6 +545,56 @@ function ladderFor(climbBackoff) {
   assert.equal(sendEstimateForVerdict(180, 10, false, 110), undefined, "a camera at the lowest level");
   assert.equal(sendEstimateForVerdict(167, 10, false, null), 167, "what is sent not known: the estimate counts");
   assert.equal(sendEstimateForVerdict(167, 0, true, 32), 167, "so does an automatic pause");
+}
+
+// After a link froze the quality goes back to what it was before.
+{
+  const assert = require("node:assert/strict");
+  const start = () => ({ memory: createFreezeMemory(), at: 0, received: 0 });
+  const run = (state, seconds, packets, extra = {}) => {
+    const results = [];
+    for (let i = 0; i < seconds; i += 1) {
+      state.at += 1000; state.received += packets;
+      results.push(state.memory.tick({ id: "a", received: state.received, level: 0, paused: true, rttMs: 220, rttFresh: true,
+        rttLimitMs: 520, estimateKbps: 450, ...extra }, state.at));
+    }
+    return results;
+  };
+  const well = { level: 3, paused: false };
+  const nothing = (results) => results.every((result) => result === null);
+  let state = start();
+  assert.ok(nothing(run(state, 10, 50, well)));
+  assert.ok(nothing(run(state, 9, 0)), "nothing during the freeze");
+  assert.deepEqual(run(state, 3, 50), [well, null, null], "back at once, and only once");
+
+  state = start();
+  run(state, 10, 50, well);
+  assert.ok(nothing(run(state, 2, 0)) && nothing(run(state, 20, 50)), "a short stall is no freeze");
+
+  state = start();
+  run(state, 10, 50, well);
+  assert.ok(nothing(run(state, 30, 2)), "a full link still delivers a little");
+
+  state = start();
+  run(state, 10, 50, well);
+  run(state, 9, 0);
+  assert.ok(nothing(run(state, 4, 50, { rttFresh: false })), "the old round trip says nothing");
+  assert.ok(nothing(run(state, 4, 50, { rttMs: 1500 })), "still delayed");
+  assert.ok(nothing(run(state, 4, 50, { estimateKbps: 90 })), "a poor estimate");
+  assert.deepEqual(run(state, 1, 50, { estimateKbps: null }), [well], "a browser without an estimate");
+
+  state = start();
+  run(state, 10, 50, well);
+  run(state, 9, 0);
+  assert.ok(nothing(run(state, 17, 50, { rttMs: 1500 })) && nothing(run(state, 10, 50)), "a link that stays bad climbs as usual");
+
+  state = start();
+  run(state, 10, 50, well);
+  run(state, 9, 0);
+  run(state, 1, 50, { rttFresh: false });
+  run(state, 9, 0);
+  assert.deepEqual(run(state, 1, 50), [well], "two freezes in a row: still the level before the first");
+  assert.ok(nothing([state.memory.tick({}, 0)]), "a browser without the counters");
 }
 
 // A camera encoder left skipping every second frame after a stall.

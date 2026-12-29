@@ -205,6 +205,22 @@ host interface:
       kbit for 15 s the missing voice is the same and the buffer 9 to 16%
       larger (6 runs each). Tried and not kept: stopping at "normal" when only
       the others' packets jitter, which changed nothing.
+    - A link that freezes, 2026-12-29. In the evening the same hotspot passed
+      nothing at all for about 10 and 18 s, then delivered almost everything
+      it had held back (pings of up to 18.8 s, 0.7% lost). Replayed in calls
+      of 2 to 4: the connection survives 18 s and the voice is back within a
+      second or so, but the ladder had gone to the lowest level and climbed
+      from there, although the estimate was back at 400 to 450 kbps at once.
+      Now a silence of 3 s or more counts as a freeze and not as a full link,
+      on which packets keep coming, and the level and the camera go back to
+      what they were once a fresh round trip is under the critical bar
+      (`createFreezeMemory`). Paired calls with freezes of 8 to 18 s, 43
+      people on the hotspot each: about 65 instead of 33 kbps of voice sent
+      in the 40 s after it, the own camera back after about 2 instead of 4 s,
+      the same missing voice (about 1.8%) and voice buffer (about 570 ms). 14
+      listeners on fast links: buffer 290 instead of 269 ms and 0.7 instead
+      of 0.6% missing, within the spread between calls. On uploads
+      that fall to 60 or 90 kbit for 15 s it never acted (3 runs).
     - A camera left at half its frame rate, 2026-12-29, in calls of 2 to 4 on
       the same links. After a stall some senders on the hotspot encoded
       exactly every second frame, 7 to 8 a second at the top level, for the
