@@ -16,6 +16,7 @@ const {
   createVoiceCap,
   createPauseRecovery,
   uploadHasRoom,
+  createSkippedFrameWatch,
   createAnswerWait,
   uploadCollapsed,
   createOwnDelayMemory,
@@ -543,6 +544,31 @@ function ladderFor(climbBackoff) {
   assert.equal(sendEstimateForVerdict(180, 10, false, 110), undefined, "a camera at the lowest level");
   assert.equal(sendEstimateForVerdict(167, 10, false, null), 167, "what is sent not known: the estimate counts");
   assert.equal(sendEstimateForVerdict(167, 0, true, 32), 167, "so does an automatic pause");
+}
+
+// A camera encoder left skipping every second frame after a stall.
+{
+  const assert = require("node:assert/strict");
+  const run = (watch, state, seconds, { source = 15, encoded = 7.5, maxFps = 15, hasRoom = true } = {}) => {
+    const refreshes = [];
+    for (let i = 0; i < seconds; i += 1) {
+      state.at += 1000; state.source += source; state.encoded += encoded;
+      if (watch.tick({ sourceFrames: state.source, encodedFrames: state.encoded, maxFps, hasRoom }, state.at)) refreshes.push(state.at / 1000);
+    }
+    return refreshes;
+  };
+  const start = () => ({ at: 0, source: 0, encoded: 0 });
+  assert.deepEqual(run(createSkippedFrameWatch(), start(), 60, { encoded: 15 }), [], "every frame encoded");
+  assert.deepEqual(run(createSkippedFrameWatch(), start(), 60, { hasRoom: false }), [], "a full link may skip frames");
+  assert.deepEqual(run(createSkippedFrameWatch(), start(), 60, { source: 24, encoded: 10, maxFps: 10 }), [], "the profile's own lower rate");
+  assert.deepEqual(run(createSkippedFrameWatch(), start(), 60, { encoded: 0 }), [], "a stopped encoder is another fault");
+  assert.deepEqual(run(createSkippedFrameWatch(), start(), 200), [4, 14, 34, 74, 154], "a refresh that does not hold waits longer");
+  const watch = createSkippedFrameWatch();
+  const state = start();
+  assert.deepEqual(run(watch, state, 5), [4]);
+  assert.deepEqual(run(watch, state, 60, { encoded: 15 }), []);
+  assert.deepEqual(run(watch, state, 14), [68, 78], "one that held restores the first wait");
+  assert.equal(createSkippedFrameWatch().tick({}, 0), false, "a browser without the counters");
 }
 
 // A connection check left unanswered on a collapsed upload pauses the camera

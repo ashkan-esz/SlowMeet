@@ -205,6 +205,23 @@ host interface:
       kbit for 15 s the missing voice is the same and the buffer 9 to 16%
       larger (6 runs each). Tried and not kept: stopping at "normal" when only
       the others' packets jitter, which changed nothing.
+    - A camera left at half its frame rate, 2026-12-29, in calls of 2 to 4 on
+      the same links. After a stall some senders on the hotspot encoded
+      exactly every second frame, 7 to 8 a second at the top level, for the
+      rest of the call. The camera still gave 15, the estimate stayed at 410
+      to 450 kbps, and the encoder's target had halved with
+      `qualityLimitationReason` "none". That is how Chromium's congestion
+      window pushback would act (inferred, its source was not read). Any
+      write of a changed `maxBitrate` lifts it within a second, so
+      `createSkippedFrameWatch` does that after 3 such seconds, while the
+      upload has room, and waits 10 to 80 s before the next one. Paired
+      calls, people on the slow side stuck for more than 8 s: hotspot 1 of 32
+      before and 0 of 32 after; hotspot with 20 s in which packets are held
+      for 200 to 1300 ms (the real link had round trips up to 2.6 s that day)
+      5 of 24 and 2 of 24. Those two had estimates of 126 and 213 kbps in the
+      spell, where the watch rightly does nothing. Missing voice
+      and voice buffer are the same, on uploads of 130, 180 and 300 kbit too
+      (2 runs each).
     - Rooms of 2 to 4 with voice, cameras and a shared screen, 2026-12-27, on
       clean links and with one or all on the replayed phone hotspot. Clean
       links: no voice missing, 23 to 37 ms of voice buffer, 15 frames a second.

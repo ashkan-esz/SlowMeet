@@ -4329,6 +4329,7 @@ const voiceOnlyHold = createVoiceOnlyHold();
 const pauseRecovery = createPauseRecovery();
 const ownDelayMemory = createOwnDelayMemory();
 const answerWait = createAnswerWait();
+const skippedFrameWatch = createSkippedFrameWatch();
 const sampleVoiceUplinkLoss = createVoiceUplinkLoss();
 
 // The microphone's bitrate: the chosen or the profile's one, under the cap
@@ -9119,6 +9120,9 @@ async function runDiagnosticsUpdate() {
   // with the camera off too (measured: 70 to 294 kbps of video-stream
   // bytes, 0 frames, while the server asked for them without limit).
   let encodedVideoFrames = 0;
+  // The camera alone, for skippedFrameWatch; the largest simulcast layer counts.
+  let cameraEncodedFrames = null;
+  let cameraSourceFrames = null;
   let receivedBytes = 0;
   let sentAudioBytes = 0;
   let receivedAudioBytes = 0;
@@ -9233,7 +9237,10 @@ async function runDiagnosticsUpdate() {
       sentBytes += stat.bytesSent || 0;
       const fromScreen = isScreenOutboundStat(stat, report, screenSenderMid);
       if (fromScreen) sentScreenBytes += stat.bytesSent || 0;
-      else sentCameraBytes += stat.bytesSent || 0;
+      else {
+        sentCameraBytes += stat.bytesSent || 0;
+        if (stat.framesEncoded > 0) cameraEncodedFrames = Math.max(cameraEncodedFrames ?? 0, stat.framesEncoded);
+      }
       if (stat.active !== false && stat.frameWidth > 0 && stat.frameHeight > 0) {
         const frame = { width: stat.frameWidth, height: stat.frameHeight, fps: stat.framesPerSecond ?? null };
         if (fromScreen) {
@@ -9253,6 +9260,9 @@ async function runDiagnosticsUpdate() {
       values.codec = resolveCodecName(codecById, stat.codecId) || values.codec;
       noteOutboundVideoStat(codecById.get(stat.codecId), stat.qualityLimitationReason, stat.id, stat.framesEncoded,
         stat.rid, stat.scalabilityMode);
+    }
+    if (stat.type === "media-source" && stat.kind === "video" && stat.trackIdentifier === cameraSender?.track?.id) {
+      cameraSourceFrames = stat.frames ?? null;
     }
     if (stat.type === "outbound-rtp" && stat.kind === "audio") {
       sentAudioBytes += stat.bytesSent || 0;
@@ -9601,6 +9611,13 @@ async function runDiagnosticsUpdate() {
     voiceOnly, estimateKbps: values.availableOutgoingKbps, sentKbps: values.outboundAudioKbps || 0,
     calm: networkCondition.rttCalm && !poor
   });
+  if (skippedFrameWatch.tick({
+    sourceFrames: videoSuspended ? null : cameraSourceFrames,
+    encodedFrames: cameraEncodedFrames,
+    maxFps: lastAppliedCameraProfile?.fps,
+    hasRoom: values.availableOutgoingKbps >= uploadRoomLeastKbps &&
+      uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps })
+  }, performance.now())) refreshCameraEncoder();
   const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);
   const videoStalled = !values.encodedVideoFrames && !videoSuspended && [cameraSender, screenSender].some((sender) =>
     sender?.track?.readyState === "live" && sender.track.enabled);
@@ -10058,6 +10075,23 @@ async function doApplyProfile(name, targetPeer, targetStream, options = {}) {
     await sender.setParameters(parameters).catch(() => {});
   }
   await applyAudioSenderBitrate(targetPeer, audioBitrate);
+}
+
+// Frees a camera encoder left skipping frames (createSkippedFrameWatch): any
+// change of its bitrate cap does, so the cap goes down by 1 kbps and back.
+function refreshCameraEncoder() {
+  const run = async () => {
+    const sender = cameraSender;
+    for (const change of [-1000, 1000]) {
+      const parameters = sender?.getParameters();
+      const capped = (parameters?.encodings || []).filter((encoding) => encoding.maxBitrate > 2000);
+      if (capped.length === 0) return;
+      for (const encoding of capped) encoding.maxBitrate += change;
+      await sender.setParameters(parameters).catch(() => {});
+    }
+  };
+  senderParameterChain = senderParameterChain.then(run, run);
+  return senderParameterChain;
 }
 
 async function applyAudioSenderBitrate(targetPeer, audioBitrate) {

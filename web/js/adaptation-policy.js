@@ -499,6 +499,49 @@ function uploadHasRoom({ estimateKbps, sentKbps, videoStalled = false } = {}) {
   return estimateKbps > 0 && sentKbps > 0 && estimateKbps >= sentKbps * uploadRoomRatio;
 }
 
+// createSkippedFrameWatch notices a camera encoder left skipping frames. When
+// a mobile link holds packets back, Chromium counts them as a full link: it
+// halves the encoder's bitrate and skips every second frame. It lifts that
+// only with the next change of its estimate or of the sender's parameters, and
+// on a link that has room neither may come: measured on a phone hotspot, 7 to 8
+// instead of 15 frames a second for the rest of the call. Writing the
+// parameters again lifts it at once (refreshCameraEncoder in app.js).
+// Only while the upload has room, as on a full link the skipping is right.
+const skippedFrameRatio = 0.65;
+const skippedFrameLeastFps = 8;
+const skippedFrameSamples = 3;
+const skippedFrameWaitMs = 10000;
+const skippedFrameLongestWaitMs = 80000;
+function createSkippedFrameWatch() {
+  let previous = null;
+  let samples = 0;
+  let waitMs = skippedFrameWaitMs;
+  let refreshedAt = -Infinity;
+  return {
+    // One sample of the camera's frame counters and frame rate cap; returns
+    // whether to write the parameters again. A refresh that did not hold
+    // doubles the wait for the next one.
+    tick({ sourceFrames, encodedFrames, maxFps, hasRoom } = {}, nowMs) {
+      const last = previous;
+      previous = Number.isFinite(sourceFrames) && Number.isFinite(encodedFrames)
+        ? { sourceFrames, encodedFrames, nowMs } : null;
+      const seconds = last && previous ? (nowMs - last.nowMs) / 1000 : 0;
+      const source = seconds > 0 ? (sourceFrames - last.sourceFrames) / seconds : 0;
+      const encoded = seconds > 0 ? (encodedFrames - last.encodedFrames) / seconds : 0;
+      const expected = maxFps > 0 ? Math.min(source, maxFps) : source;
+      const skipping = hasRoom === true && expected >= skippedFrameLeastFps &&
+        encoded > 0 && encoded <= expected * skippedFrameRatio;
+      samples = skipping ? samples + 1 : 0;
+      if (samples < skippedFrameSamples || nowMs - refreshedAt < waitMs) return false;
+      waitMs = nowMs - refreshedAt < waitMs * 2
+        ? Math.min(waitMs * 2, skippedFrameLongestWaitMs) : skippedFrameWaitMs;
+      refreshedAt = nowMs;
+      samples = 0;
+      return true;
+    }
+  };
+}
+
 // Whether the delay is the own path's: its round trip was raised within the
 // last ownDelaySamples. Jitter alone can come from the others, whose packets it
 // is measured on. On a fast link beside a participant on 180 kbit it is the
@@ -1947,6 +1990,7 @@ if (typeof module !== "undefined") {
     steadyStreakClimbs,
     stepAdaptationLadder,
     uploadHasRoom,
+    createSkippedFrameWatch,
     createAnswerWait,
     uploadCollapsed,
     createOwnDelayMemory,
