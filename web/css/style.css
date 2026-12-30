@@ -7318,3 +7318,21 @@ html[dir="rtl"] .public-page .welcome-copy h1 { max-width: none; line-height: 1.
 [dir="rtl"] .send-button svg { transform: scaleX(-1); }
 /* A time sent before the page language changed still reads "3:07 AM". */
 .chat-message__meta time { unicode-bidi: plaintext; }
+
+/* Two tiles per row on an upright phone (choosePhonePairLayout). The rows share
+   the stage height, so upright pictures fill their tiles. An odd last tile
+   stays on the left: the floating self-view starts in the free corner. */
+.meeting-layout-host[data-layout-mode="grid"] > .participant-grid[data-phone-pairs="true"][data-columns="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  grid-template-rows: repeat(var(--layout-rows, 2), minmax(0, 1fr)) !important;
+  grid-auto-rows: unset !important;
+  gap: var(--lm-gap);
+  align-content: stretch !important;
+}
+.meeting-layout-host[data-layout-mode="grid"] > .participant-grid[data-count][data-phone-pairs="true"][data-columns="2"] > .participant-tile:nth-child(n) {
+  grid-column: auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  aspect-ratio: auto !important;
+  justify-self: stretch !important;
+}

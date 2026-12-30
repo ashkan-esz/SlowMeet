@@ -1915,6 +1915,26 @@ function chooseParticipantLayout({
   return rankedCandidates[0] || fallback;
 }
 
+// On an upright phone stage, chooseParticipantLayout stacks three to six tiles
+// in one column, because it sizes them as 16:9. People on phones send upright
+// pictures, which are tiny in such a strip, so two tiles share each row and the
+// rows fill the stage height. The one-column layout stays when most cameras
+// that are on send a landscape picture. Returns null when it does not apply.
+const phonePairMinTiles = 3;
+const phonePairMaxTiles = 6;
+const phonePairMinTileWidth = 120;
+
+function choosePhonePairLayout({ width, height, count, gap = 8, portraitCameras = 0, landscapeCameras = 0 }) {
+  if (count < phonePairMinTiles || count > phonePairMaxTiles) return null;
+  if (!(width > 0) || !(height > width) || landscapeCameras > portraitCameras) return null;
+  const rows = Math.ceil(count / 2);
+  const tileWidth = (width - gap) / 2;
+  const tileHeight = (height - gap * (rows - 1)) / rows;
+  if (tileWidth < phonePairMinTileWidth || tileHeight <= 0) return null;
+  const rowCounts = Array.from({ length: rows }, (_, row) => Math.min(2, count - row * 2));
+  return { columns: 2, rows, tileWidth, tileHeight, rowCounts, overflow: false };
+}
+
 // A remote camera tile is stalled when the sender says its camera is on, this
 // device is receiving it, and the decoded-frame count has not advanced for the
 // threshold. A null baseline (no frame progress observed yet) is not a stall.
@@ -2070,6 +2090,7 @@ if (typeof module !== "undefined") {
     orderCamerasForShed,
     incomingOverload,
     chooseIncomingCameraShed,
-    chooseParticipantLayout
+    chooseParticipantLayout,
+    choosePhonePairLayout
   };
 }
