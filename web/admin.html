@@ -8,7 +8,28 @@
   <link rel="stylesheet" href="/css/style.css">
 </head>
 <body class="admin-page">
-  <div class="admin-app">
+  <main id="admin-login" class="admin-login">
+    <form id="login-form" class="login-card" novalidate>
+      <p class="view-kicker">{{APP_NAME}}</p>
+      <h1>Admin sign in</h1>
+      <div class="form-field">
+        <label for="password">Admin password</label>
+        <div class="unlock-row">
+          <div class="password-input">
+            <input id="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" aria-describedby="password-help" autofocus>
+            <button id="password-toggle" class="password-toggle" type="button" aria-label="Show password" aria-pressed="false" aria-controls="password">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="password-toggle__slash" d="m4 4 16 16"/></svg>
+            </button>
+          </div>
+          <button id="unlock" class="button-primary" type="submit">Sign in</button>
+        </div>
+        <span id="password-help" class="field-help">Remembered in this tab for 1 hour, so a refresh stays signed in. Closing the tab forgets it.</span>
+        <p id="unlock-status" class="unlock-status" role="status"></p>
+      </div>
+      <noscript><p class="field-help">This page needs JavaScript.</p></noscript>
+    </form>
+  </main>
+  <div id="admin-app" class="admin-app" hidden>
     <header class="admin-topbar">
       <a class="brand-mark" href="/" aria-label="{{APP_NAME}} home">
         <span class="brand-mark__dot" aria-hidden="true"></span>
@@ -104,9 +125,9 @@
               <a class="card-link" href="#settings">Edit</a>
             </div>
             <dl id="policy-summary" class="policy-summary">
-              <div><dt>Video</dt><dd>Unlock with the admin password</dd></div>
-              <div><dt>Audio</dt><dd>Locked</dd></div>
-              <div><dt>Features</dt><dd>Locked</dd></div>
+              <div><dt>Video</dt><dd>Loading</dd></div>
+              <div><dt>Audio</dt><dd>Loading</dd></div>
+              <div><dt>Features</dt><dd>Loading</dd></div>
             </dl>
           </section>
 
@@ -129,21 +150,10 @@
             <h1 id="settings-title" tabindex="-1">Meeting settings</h1>
             <p class="view-intro">Changes apply to the active meeting; media policy is broadcast to connected clients.</p>
           </div>
+          <span id="save-state" class="status-chip">Loaded</span>
         </header>
 
         <form id="admin-form" class="admin-form" novalidate>
-          <div class="unlock-bar">
-            <div class="form-field">
-              <label for="password">Admin password</label>
-              <div class="unlock-row">
-                <input id="password" type="password" autocomplete="current-password" aria-describedby="password-help">
-                <button id="unlock" class="button-secondary" type="button">Unlock</button>
-              </div>
-              <span id="password-help" class="field-help">Settings are read-only until unlocked. The password is never stored or logged.</span>
-              <p id="unlock-status" class="unlock-status" role="status"></p>
-            </div>
-            <span id="save-state" class="status-chip">Locked</span>
-          </div>
           <p id="validation-summary" class="validation-summary" role="alert" hidden></p>
 
           <div class="settings-layout">
@@ -335,7 +345,7 @@
 
           <div class="form-actions">
             <p id="status" role="status" class="form-status"></p>
-            <span id="dirty-state" class="dirty-state">Unlock to change settings</span>
+            <span id="dirty-state" class="dirty-state">No unsaved changes</span>
             <button id="save" class="button-primary" type="submit">Save settings</button>
           </div>
         </form>

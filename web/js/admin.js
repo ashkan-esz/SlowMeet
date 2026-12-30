@@ -82,14 +82,14 @@ let serviceAvailability = "checking";
 let refreshTimer;
 let refreshInFlight;
 let settingsRequest;
-let publicPolicyRequest;
 // Snapshot of the form as last loaded or saved; differs from the form only by unsaved edits.
 let formBaseline = null;
 // Bumped when a save starts or succeeds so a settings GET that began earlier cannot overwrite it.
 let settingsGeneration = 0;
 // The first status load shows the "checking" state; later timer refreshes are quiet.
 let hasRefreshed = false;
-// Settings stay read-only until the admin config has loaded with the password.
+// Nothing but the sign-in form shows, and no status is fetched, until the admin
+// config has loaded with the password.
 let adminSettingsLoaded = false;
 
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
@@ -100,7 +100,10 @@ const settingsPanels = settingsTabs.map((tab) => document.getElementById(tab.get
 const dirtyState = document.querySelector("#dirty-state");
 const formActions = document.querySelector(".form-actions");
 const settingsFields = document.querySelector("#settings-fields");
-const unlockButton = document.querySelector("#unlock");
+const loginView = document.querySelector("#admin-login");
+const loginForm = document.querySelector("#login-form");
+const passwordToggle = document.querySelector("#password-toggle");
+const adminApp = document.querySelector("#admin-app");
 const unlockStatus = document.querySelector("#unlock-status");
 const settingsNavLink = adminNavLinks.find((link) => link.getAttribute("href") === "#settings");
 const topBar = document.querySelector(".admin-topbar");
@@ -141,15 +144,16 @@ function showView(hash) {
   return view;
 }
 
-// On a view change (not the first load) focus moves to the view's heading, so
+// Focus moves to the view's heading on sign-in and on a view change, so
 // keyboard and screen reader users land in the new view.
-function updateActiveNav(event) {
+function updateActiveNav({focus = false} = {}) {
+  if (!adminSettingsLoaded) return;
   const hash = location.hash || "#overview";
   const view = showView(hash);
   const anchor = hash !== `#${view.id}` ? elementForHash(hash) : null;
   if (anchor) anchor.scrollIntoView({block: "start"});
   else window.scrollTo({top: 0, left: 0, behavior: "instant"});
-  if (!event) return;
+  if (!focus) return;
   const heading = anchor?.querySelector("h2") || view.querySelector("h1");
   heading?.focus({preventScroll: true});
 }
@@ -232,8 +236,8 @@ function updateDirtyState() {
   const state = changed.length ? "dirty" : adminSettingsLoaded ? "clean" : "locked";
   if (formActions) formActions.dataset.state = state;
   if (dirtyState) {
-    dirtyState.textContent = state === "dirty" ? (adminSettingsLoaded ? "Unsaved changes" : "Unsaved changes; unlock to save")
-      : state === "clean" ? "No unsaved changes" : "Unlock to change settings";
+    dirtyState.textContent = state === "dirty" ? "Unsaved changes"
+      : "No unsaved changes";
   }
 }
 
@@ -252,12 +256,55 @@ function describeMarker(element) {
   if (note.textContent !== text) note.textContent = text;
 }
 
+// The accepted password is kept in this tab's sessionStorage, so a refresh
+// stays signed in. An open, visible page keeps renewing it; it expires
+// passwordMemoryMs after the page was last in use. Storage may be blocked, in
+// which case every load asks again.
+const passwordMemoryKey = "slowmeet.admin.password";
+const passwordMemoryMs = 60 * 60 * 1000;
+
+function rememberPassword() {
+  try {
+    sessionStorage.setItem(passwordMemoryKey, JSON.stringify({value: password.value, expires: Date.now() + passwordMemoryMs}));
+  } catch (_) {}
+}
+
+function forgetPassword() {
+  try {
+    sessionStorage.removeItem(passwordMemoryKey);
+  } catch (_) {}
+}
+
+function rememberedPassword() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(passwordMemoryKey));
+    if (typeof saved?.value === "string" && saved.expires > Date.now()) return saved.value;
+  } catch (_) {}
+  forgetPassword();
+  return "";
+}
+
+function showPassword(visible) {
+  password.type = visible ? "text" : "password";
+  passwordToggle.setAttribute("aria-pressed", String(visible));
+}
+
 function setUnlocked(unlocked) {
-  const hadFocus = Boolean(settingsFields?.contains(document.activeElement));
+  const changed = adminSettingsLoaded !== unlocked;
   adminSettingsLoaded = unlocked;
   if (settingsFields) settingsFields.disabled = !unlocked;
-  if (!unlocked && hadFocus) password.focus();
+  loginView.hidden = unlocked;
+  adminApp.hidden = !unlocked;
+  showPassword(false);
   updateDirtyState();
+  if (!unlocked) {
+    clearTimeout(refreshTimer);
+    document.title = baseTitle;
+    password.focus();
+  } else if (changed) {
+    updateActiveNav({focus: true});
+    refreshStatus();
+  }
 }
 
 function setUnlockStatus(message, level) {
@@ -373,7 +420,7 @@ function renderPolicySummary(values) {
   const summaryValues = policySummary.querySelectorAll("dd");
   if (summaryValues.length < 3) return;
   if (!values.default_video_quality && !values.max_video_quality) {
-    summaryValues.forEach((value, index) => { value.textContent = index === 0 ? "Unlock with the admin password" : "Locked"; });
+    summaryValues.forEach((value) => { value.textContent = "No data"; });
     return;
   }
   const videoQuality = values.default_video_quality || "Unknown";
@@ -459,26 +506,6 @@ function formatRateMetric(kilobits) {
 
 function formatCount(value, suffix = "") {
   return Number.isFinite(value) && value >= 0 ? `${value.toLocaleString()}${suffix}` : "No data";
-}
-
-function loadPublicPolicy() {
-  if (publicPolicyRequest) return publicPolicyRequest;
-  publicPolicyRequest = (async () => {
-    try {
-      const response = await fetch("/config", {cache: "no-store"});
-      if (!response.ok) return false;
-      const values = await response.json();
-      settingsValues = {...values, ...settingsValues};
-      applyLoadedSettings(settingsValues);
-      renderPolicySummary(settingsValues);
-      return true;
-    } catch (_) {
-      return false;
-    }
-  })().finally(() => {
-    publicPolicyRequest = undefined;
-  });
-  return publicPolicyRequest;
 }
 
 // The rate fields hold kB/s; bitrateFromField turns them into the bits per
@@ -731,7 +758,8 @@ async function refreshStatus({manual = false} = {}) {
 
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
-  if (document.hidden) return;
+  if (document.hidden || !adminSettingsLoaded) return;
+  rememberPassword();
   refreshTimer = setTimeout(() => refreshStatus(), 10000);
 }
 
@@ -750,7 +778,8 @@ function loadSettings({silent = false} = {}) {
         setSaveState("Locked");
         setUnlocked(false);
         password.value = "";
-        if (!silent) setUnlockStatus("Admin password rejected, or admin editing is off on this server.", "danger");
+        forgetPassword();
+        if (!silent) setUnlockStatus("Admin password rejected, or no admin password is set on this server.", "danger");
         return false;
       }
       if (response.status === 429) {
@@ -768,9 +797,11 @@ function loadSettings({silent = false} = {}) {
       const applied = applyLoadedSettings(values);
       renderValidation({});
       renderPolicySummary(values);
+      rememberPassword();
       setUnlocked(true);
-      if (!silent) setUnlockStatus(applied ? "Unlocked. Settings loaded." : "Unlocked. Unsaved edits were kept.", "success");
-      setSaveState("Unlocked", "info");
+      setUnlockStatus("");
+      setFormStatus(applied ? "" : "Signed in again. Your unsaved edits were kept.", applied ? undefined : "success");
+      setSaveState("Loaded", "info");
       recordEvent("Settings loaded");
       return true;
     } catch (_) {
@@ -785,16 +816,8 @@ function loadSettings({silent = false} = {}) {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  // Nothing is saved until the admin settings are loaded; a submit before
-  // that unlocks instead.
-  if (!adminSettingsLoaded) {
-    if (password.value) loadSettings();
-    else {
-      setUnlockStatus("Enter the admin password first.", "warning");
-      password.focus();
-    }
-    return;
-  }
+  // Nothing is saved until the admin settings are loaded.
+  if (!adminSettingsLoaded) return;
   if (save.getAttribute("aria-disabled") === "true") return;
   const body = collectSettings();
   const errors = validateSettings(body, settingsValues);
@@ -825,9 +848,10 @@ form.addEventListener("submit", async (event) => {
       body: JSON.stringify(body)
     });
     if (response.status === 401) {
-      setFormStatus("Admin password rejected. Your edits are kept; unlock again to save.", "danger");
-      setUnlockStatus("Admin password rejected. Enter it again to unlock.", "danger");
+      setFormStatus("");
+      setUnlockStatus("Admin password rejected. Your edits are kept; sign in again to save.", "danger");
       password.value = "";
+      forgetPassword();
       setSaveState("Locked");
       setUnlocked(false);
     } else if (response.status === 429) {
@@ -864,15 +888,16 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
-// Enter in the password field unlocks; it never saves.
-password.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter") return;
-  event.preventDefault();
-  loadSettings();
+passwordToggle.addEventListener("click", () => {
+  showPassword(password.type === "password");
+  password.focus();
 });
-unlockButton?.addEventListener("click", () => {
-  if (password.value) loadSettings();
-  else {
+loginForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (password.value) {
+    setUnlockStatus("Checking…");
+    loadSettings();
+  } else {
     setUnlockStatus("Enter the admin password first.", "warning");
     password.focus();
   }
@@ -917,16 +942,19 @@ document.addEventListener("visibilitychange", () => {
     clearTimeout(refreshTimer);
     return;
   }
-  refreshStatus();
+  if (adminSettingsLoaded) refreshStatus();
 });
-window.addEventListener("hashchange", updateActiveNav);
+window.addEventListener("hashchange", () => updateActiveNav({focus: true}));
 form.addEventListener("input", updateDirtyState);
 form.addEventListener("change", updateDirtyState);
 wireSettingsTabs();
 trackTopBarHeight();
 setUnlocked(false);
-// Snapshot the form before any async load can run, so early edits are seen as unsaved.
+// Snapshot the form before the settings load, so the server's values may replace it.
 captureFormBaseline();
-loadPublicPolicy();
-updateActiveNav();
-refreshStatus();
+const savedPassword = rememberedPassword();
+if (savedPassword) {
+  password.value = savedPassword;
+  setUnlockStatus("Signing in…");
+  loadSettings();
+}

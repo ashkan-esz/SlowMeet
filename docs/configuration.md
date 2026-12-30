@@ -10,7 +10,10 @@ runtime settings changed through `/admin`.
 ## Passwords and administration
 
 - Set `MEETING_PASSWORD` to require a password when joining the meeting.
-- Set `ADMIN_PASSWORD` to protect `/admin` and its runtime controls.
+- Set `ADMIN_PASSWORD` to use `/admin`. The page shows nothing else until
+  it is accepted; without it set, nobody can sign in. The browser tab keeps the
+  password in `sessionStorage` until 1 hour after the page was last in use,
+  so a refresh stays signed in; closing the tab forgets it.
 - Passwords and TURN secrets stay server-side and are not included in public
   configuration responses or application logs.
 - Failed password attempts on the join, roster-preview, and admin surfaces are

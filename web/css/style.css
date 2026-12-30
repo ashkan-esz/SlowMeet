@@ -4262,6 +4262,11 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 .admin-page :is(a, button, input, select, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .admin-page code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
 
+/* Sign-in: the only thing shown until the admin password is accepted. */
+.admin-page .admin-login { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: 1.25rem; }
+.admin-page .login-card { width: min(100%, 26rem); padding: 1.75rem; background: var(--surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); }
+.admin-page .login-card h1 { margin-bottom: 1.25rem; font-size: 1.5rem; letter-spacing: -.02em; }
+
 /* Top bar: brand, view switcher, live service status. */
 .admin-page .admin-topbar {
   position: sticky;
@@ -4475,20 +4480,8 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 .admin-page .activity-event--danger .activity-event__indicator { background: var(--danger); }
 .admin-page .recent-events time { flex: 0 0 auto; color: var(--caption); font-size: .75rem; font-variant-numeric: tabular-nums; }
 
-/* Settings: unlock bar, then one setting group at a time. */
+/* Settings: one setting group at a time. */
 .admin-page .admin-form { min-width: 0; }
-.admin-page .unlock-bar {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1rem;
-  padding: 1rem 1.25rem;
-  background: linear-gradient(90deg, rgba(118, 195, 243, .07), transparent 60%), var(--surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-card);
-}
-.admin-page .unlock-bar .form-field { flex: 0 1 26rem; }
 .admin-page .validation-summary { margin: 0 0 1rem; padding: .7rem .9rem; color: var(--danger); background: var(--danger-soft); border: 1px solid #5b3337; border-radius: var(--radius-control); font-size: .8rem; line-height: 1.45; }
 
 .admin-page .settings-layout { display: grid; grid-template-columns: 12.5rem minmax(0, 1fr); gap: 1rem; align-items: start; }
@@ -4697,8 +4690,6 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .admin-page .overview-grid { grid-template-columns: minmax(0, 1fr); }
   .admin-page .admin-card,
   .admin-page .settings-panel { padding: 1.1rem; }
-  .admin-page .unlock-bar { flex-direction: column; gap: .75rem; padding: 1rem; }
-  .admin-page .unlock-bar .form-field { flex: 1 1 auto; width: 100%; }
   .admin-page .pair-head { display: none; }
   .admin-page .pair-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem .75rem; padding: .9rem; }
   .admin-page .pair-name { grid-column: 1 / -1; }
@@ -4720,12 +4711,17 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
   .admin-page .settings-tab[aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--primary); }
 }
 
-/* Settings stay read-only until unlocked; the group tabs stay usable for reading. */
 .admin-page fieldset.settings-panels { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .admin-page .settings-panels:disabled :is(input, select) { opacity: .6; cursor: not-allowed; }
 .admin-page .settings-panels:disabled .checkbox-row { cursor: not-allowed; opacity: .75; }
 .admin-page .unlock-row { display: flex; gap: .5rem; }
-.admin-page .unlock-row input { flex: 1 1 auto; }
+.admin-page .password-input { position: relative; flex: 1 1 auto; min-width: 0; }
+.admin-page .password-input input { width: 100%; margin-top: 0; padding-right: 2.9rem; }
+.admin-page .password-input input::-ms-reveal { display: none; }
+.admin-page .password-toggle { position: absolute; inset: 0 0 0 auto; display: grid; place-items: center; width: 2.75rem; min-height: 0; margin: 0; padding: 0; color: var(--text-muted); background: none; border: 0; border-radius: var(--radius-control); box-shadow: none; cursor: pointer; }
+.admin-page .password-toggle:hover { color: var(--text); }
+.admin-page .password-toggle svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.admin-page .password-toggle[aria-pressed="false"] .password-toggle__slash { display: none; }
 .admin-page .unlock-status { margin: 0; color: var(--text-muted); font-size: .8rem; line-height: 1.45; }
 .admin-page .unlock-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .admin-page .unlock-status[data-level="success"] { color: var(--success); }

@@ -138,17 +138,30 @@ const adminSource = fs.readFileSync(path.join(__dirname, '..', 'web/js/admin.js'
 const adminMarkup = fs.readFileSync(path.join(__dirname, '..', 'web/admin.html'), 'utf8');
 const appSource = fs.readFileSync(path.join(__dirname, '..', 'web/js/app.js'), 'utf8');
 const appMarkup = fs.readFileSync(path.join(__dirname, '..', 'web/index.html'), 'utf8');
-assert.match(adminSource, /fetch\("\/config", \{cache: "no-store"\}\)/);
+// The password is remembered per tab and with an expiry, never in localStorage,
+// and a rejected one is forgotten.
+assert.match(adminSource, /saved\.expires > Date\.now\(\)/);
+assert.doesNotMatch(adminSource, /localStorage/);
+assert.equal(adminSource.match(/password\.value = "";\n\s+forgetPassword\(\);/g).length, 2);
+assert.match(adminMarkup, /id="password-toggle"[^>]+type="button"[^>]+aria-label="Show password"/);
+// Nothing but the sign-in form shows, and nothing is fetched, before the
+// password is accepted.
+assert.match(adminMarkup, /<div id="admin-app" class="admin-app" hidden>/);
+assert.ok(adminMarkup.indexOf('id="password"') < adminMarkup.indexOf('id="admin-app"'), 'the password field is outside the hidden app');
+assert.doesNotMatch(adminSource, /fetch\("\/config"/);
+assert.match(adminSource, /loginView\.hidden = unlocked;\n  adminApp\.hidden = !unlocked;/);
+assert.match(adminSource, /if \(document\.hidden \|\| !adminSettingsLoaded\) return;/);
+assert.match(adminSource, /if \(adminSettingsLoaded\) refreshStatus\(\);/);
+assert.doesNotMatch(adminSource, /^(refreshStatus|loadSettings|updateActiveNav)\(/m, 'no load-time fetch or view');
 assert.match(adminSource, /const confirmed = await response\.json\(\);/);
 assert.match(adminSource, /last_network_sample_timestamp_seconds/);
 assert.match(adminSource, /document\.addEventListener\("visibilitychange"/);
-assert.match(adminSource, /applyLoadedSettings\(settingsValues\)/);
 assert.match(adminSource, /if \(!password\.value\) return Promise\.resolve\(false\);/);
 // Blurring the password must not revert unsaved edits, and a settings GET that
 // raced a save must not overwrite the saved state.
 assert.match(adminSource, /function hasUnsavedEdits\(\) \{\n  return formBaseline === null \|\| JSON\.stringify\(collectSettings\(\)\) !== formBaseline;\n\}/);
 assert.doesNotMatch(adminSource, /formBaseline !== null && /);
-assert.match(adminSource, /captureFormBaseline\(\);\nloadPublicPolicy\(\);/);
+assert.match(adminSource, /^captureFormBaseline\(\);/m);
 assert.match(adminSource, /function applyLoadedSettings\(values\) \{\n  if \(hasUnsavedEdits\(\)\) return false;/);
 assert.match(adminSource, /const applied = applyLoadedSettings\(values\);/);
 assert.match(adminSource, /if \(generation !== settingsGeneration\) return false;/);
