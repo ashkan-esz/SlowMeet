@@ -10736,7 +10736,8 @@ function addParticipant(participant) {
   state.hidden = true;
   state.setAttribute("role", "status");
   const shareLabel = document.createElement("span");
-  shareLabel.className = "participant-share-label";
+  // For screen readers only: the picture itself shows that this is a screen.
+  shareLabel.className = "sr-only";
   shareLabel.hidden = true;
   shareLabel.textContent = "Screen sharing";
   const video = document.createElement("video");

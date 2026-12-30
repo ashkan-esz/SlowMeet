@@ -1144,19 +1144,6 @@ html:has(.meeting-shell:not([hidden])) #root {
   text-align: center;
   transform: translate(-50%, -50%);
 }
-.participant-share-label {
-  position: absolute;
-  inset-block-start: 12px;
-  inset-inline-start: 12px;
-  z-index: 4;
-  padding: 5px 8px;
-  color: var(--lm-text);
-  background: rgba(13, 16, 20, .76);
-  border: 1px solid rgba(130, 173, 255, .3);
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-}
 .participant-menu-trigger {
   position: absolute;
   inset-block-start: 8px;
@@ -1799,7 +1786,6 @@ html:has(.meeting-shell:not([hidden])) #root {
 .participant-mic.is-off { color: #fff; background: var(--lm-danger); border-radius: 4px; }
 .participant-video-paused, .participant-video-stalled { color: var(--lm-on-warning); background: var(--lm-warning); }
 .participant-state { z-index: 3; color: var(--lm-text-muted); background: rgba(27, 34, 43, .94); border-color: var(--lm-border); }
-.participant-share-label { color: var(--lm-text); background: rgba(13, 16, 20, .84); border-color: rgba(133, 173, 255, .35); }
 .participant-quality { border-color: var(--lm-stage); }
 .participant-tile[data-quality="good"] .participant-quality { background: var(--lm-success); }
 .participant-tile[data-quality="degraded"] .participant-quality { background: var(--lm-warning); }
@@ -2603,9 +2589,6 @@ body { overflow-x: hidden; }
   box-shadow: 0 0 0 2px rgb(80 155 255 / 18%);
 }
 .participant-tile.is-speaking .participant-meta { color: white; }
-.participant-share-label::before { content: "Screen share"; }
-.participant-share-label { font-size: 0; }
-.participant-share-label::before { font-size: .72rem; }
 .meeting-layout-host[data-layout-mode="grid"] > .participant-grid.has-remote > .participant-tile.is-local {
   position: relative;
   inset: auto;
@@ -6129,14 +6112,13 @@ html:has(body.admin-page) { background: #0a0f16; scroll-padding: calc(var(--admi
 }
 /* The floating tile carries no tile chrome: at its phone sizes there is no
    room for it, and on any screen a self-view needs no name, You badge or
-   state label over the user's own picture. Its name, state and share
-   label stay in the tile's accessible name; the muted-mic badge, the raised
+   state label over the user's own picture. Its name and state
+   stay in the tile's accessible name; the muted-mic badge, the raised
    hand and the camera switch remain, smaller. */
 #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-video::after,
 #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-name,
 #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-you,
 #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-state,
-#meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-share-label,
 #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-hand-order,
 #meeting-layout-host > #self-float-layer > .participant-tile:not(.is-stage-focused) .participant-menu-trigger svg {
   display: none;
