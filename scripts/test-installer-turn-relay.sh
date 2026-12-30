@@ -197,21 +197,27 @@ assert_not_contains "$INSTALLER" 'openssl ufw'
     || fail 'a fresh installation must run allow_ports_in_active_ufw once'
 # shellcheck source=/dev/null
 source <(sed -n '/^allow_ports_in_active_ufw() {/,/^}/p' "$INSTALLER")
+cat > "$TEMP_DIR/bin/ufw" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == status ]]; then
+    printf 'Status: %s\n' "$FAKE_UFW_STATUS"
+else
+    printf '%s\n' "$*" >> "$UFW_LOG"
+fi
+STUB
+chmod +x "$TEMP_DIR/bin/ufw"
 (
-    UFW_LOG="$TEMP_DIR/ufw.log"
-    ufw() {
-        if [[ "$1" == status ]]; then printf 'Status: %s\n' "$fake_ufw_status"; else printf '%s\n' "$*" >> "$UFW_LOG"; fi
-    }
+    export UFW_LOG="$TEMP_DIR/ufw.log"
     https_required=yes
     enable_turn=yes
 
-    fake_ufw_status=inactive
+    export FAKE_UFW_STATUS=inactive
     : > "$UFW_LOG"; : > "$LOG_FILE"
     allow_ports_in_active_ufw
     [[ ! -s "$UFW_LOG" ]] || fail 'an inactive UFW must be left unchanged'
     assert_contains "$LOG_FILE" 'allow: TCP 80, TCP 443, UDP 50000-50100, UDP/TCP 3478, TCP 5349.'
 
-    fake_ufw_status=active
+    export FAKE_UFW_STATUS=active
     allow_ports_in_active_ufw
     for rule in 80/tcp 443/tcp 50000:50100/udp 3478/udp 3478/tcp 5349/tcp; do
         assert_contains "$UFW_LOG" "allow $rule "
