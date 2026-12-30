@@ -17,6 +17,7 @@ const {
   createClimbBackoff,
   roundTripWithoutDownloadQueue,
   uploadHasRoom,
+  ladderLossPct,
   createOwnDelayMemory,
   stepAdaptationLadder,
   countLadderSteadySamples,
@@ -77,17 +78,19 @@ const localBadge = "local";
     "rttBaselineMs: rttBaseline.observe(values.rttMs),",
     "packetLoss: lossKnown ? packetLoss : undefined,",
     "criticalSamples = countCriticalSamples(criticalSamples, pauseCondition, rttSample.fresh);",
-    "rttFresh: rttSample.fresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,",
+    "rttFresh: rttSample.fresh, poorOnRTTAlone: ladderCondition.poorOnRTTAlone,",
     "const ladder = stepAdaptationLadder(",
-    "poor, transportHealthy, transportSteady: networkCondition.transportSteady,",
-    "rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor,",
+    "packetLoss: lossKnown ? ladderLossPct(packetLoss, hasRoom, values.availableOutgoingKbps) : undefined,",
+    "poor: ladderCondition.poor, transportHealthy: ladderCondition.transportHealthy, transportSteady: ladderCondition.transportSteady,",
+    "rttCalm: ladderCondition.rttCalm, jitterCalm: ladderCondition.jitterCalm, sendPathPoor: ladderCondition.sendPathPoor,",
     "uplinkLossPct: voiceShowsFullUpload ? voiceUplinkLossPct : uplinkLossPct,",
     "steadyStreak = ladder.steady;",
     "estimateKbps: voiceOnly ? null : values.availableOutgoingKbps,",
     "const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);",
-    "poorOnDelayAlone: networkCondition.poorOnDelayAlone,",
+    "poorOnDelayAlone: ladderCondition.poorOnDelayAlone,",
     "const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);",
-    "uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps, videoStalled }),",
+    "const hasRoom = uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps, videoStalled });",
+    "uploadHasRoom: ownDelay && hasRoom,",
     "{ profileCount: activeLadder().length, climbBackoff }",
     "const senderUplink = (participantID, stream) => senderUplinkForStream(remoteSourceQuality.get(participantID), stream);",
     "const cameraDownlinkLossPct = cameraStreamsLossPct(streamLossSamples, senderUplink, values.cameraPacketLossPct);",
@@ -321,14 +324,22 @@ function runLadder(ticks, sampleAt, {
 
     const sentKbps = (values.outboundKbps || 0) + (values.outboundAudioKbps || 0);
     const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);
+    const hasRoom = uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps });
+    const ladderCondition = classifyNetworkSample({
+      rttMs: values.rttMs,
+      rttBaselineMs: rttBaseline.value(),
+      packetLoss: lossKnown ? ladderLossPct(packetLoss, hasRoom, values.availableOutgoingKbps) : undefined,
+      jitterMs: values.jitterMs,
+      availableOutgoingKbps: values.availableOutgoingKbps
+    });
     const ladder = stepAdaptationLadder(
       { level: adaptationLevel, poorSamples, goodSamples, steady: steadyStreak },
       {
-        poor, transportHealthy, transportSteady: networkCondition.transportSteady,
-        rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor, uplinkLossPct,
-        rttFresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
-        poorOnDelayAlone: networkCondition.poorOnDelayAlone,
-        uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps }),
+        poor: ladderCondition.poor, transportHealthy: ladderCondition.transportHealthy, transportSteady: ladderCondition.transportSteady,
+        rttCalm: ladderCondition.rttCalm, jitterCalm: ladderCondition.jitterCalm, sendPathPoor: ladderCondition.sendPathPoor, uplinkLossPct,
+        rttFresh, poorOnRTTAlone: ladderCondition.poorOnRTTAlone,
+        poorOnDelayAlone: ladderCondition.poorOnDelayAlone,
+        uploadHasRoom: ownDelay && hasRoom,
         estimateKbps: values.availableOutgoingKbps,
         sentKbps
       },
@@ -574,6 +585,33 @@ const hotspotTrace = [
   assert.ok(hotspot.climbs.length + hotspot.stepDowns.length <= 20,
     `the steady climb must not flip the level every few seconds (${hotspot.climbs.length + hotspot.stepDowns.length} changes)`);
   assert.deepEqual(hotspot.pauses, [], "a lossless hotspot must never pause video");
+}
+
+// The same hotspot losing 2 to 3 % at random, as on 2026-12-30: chance samples
+// over 5 %, few under 1 %. With room to send it must climb and stay up; on an
+// upload whose estimate is about what is sent it must not.
+{
+  const profileKbps = [90, 180, 400, 650];
+  const pairs = hotspotTrace.length / 2;
+  const losses = [2.2, 5.6, 5.4, 1.7, 0, 3.7, 2.6, 4.8, 9.1, 5.3, 1.3, 2.7, 0.4, 3.5, 4.1, 2.0, 1.1, 4.3, 6.3, 2.3];
+  const lossy = (estimate) => runLadder(pairs * 2, (tick, { level }) => {
+    const at = ((tick - 1) % pairs) * 2;
+    return {
+      rttMs: hotspotTrace[at],
+      rttFresh: at === 0 || hotspotTrace[at] !== hotspotTrace[at - 2],
+      packetLoss: losses[tick % losses.length],
+      jitterMs: hotspotTrace[at + 1],
+      outboundKbps: Math.min(140, profileKbps[level]),
+      outboundAudioKbps: [24, 32, 48, 96][level],
+      availableOutgoingKbps: estimate(level),
+      uplinkLossPct: 0
+    };
+  }, { startLevel: 0 });
+  const room = lossy(() => 450);
+  const top = room.levels.filter((level) => level === topLevel).length;
+  assert.ok(top > room.levels.length * 0.7, `a lossy hotspot with room must hold the top level (${top} of ${room.levels.length} ticks)`);
+  const full = lossy((level) => Math.min(140, profileKbps[level]) * 1.2);
+  assert.ok(full.levels.slice(20).every((level) => level === 0), "a full link with loss must stay at the floor");
 }
 
 // The same hotspot after a three-second outage (seen on the same link on

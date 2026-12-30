@@ -9622,6 +9622,14 @@ async function runDiagnosticsUpdate() {
   const ownDelay = ownDelayMemory.tick(networkCondition.rttCalm);
   const videoStalled = !values.encodedVideoFrames && !videoSuspended && [cameraSender, screenSender].some((sender) =>
     sender?.track?.readyState === "live" && sender.track.enabled);
+  const hasRoom = uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps, videoStalled });
+  const ladderCondition = classifyNetworkSample({
+    rttMs: values.rttMs,
+    rttBaselineMs: rttBaseline.value(),
+    packetLoss: lossKnown ? ladderLossPct(packetLoss, hasRoom, values.availableOutgoingKbps) : undefined,
+    jitterMs: values.jitterMs,
+    availableOutgoingKbps: sendEstimateKbps
+  });
   if (isAdaptiveProfile()) {
     // The sender's own saturated uplink is invisible to inbound-rtp; the
     // camera's outbound loss is the direct evidence, and the ladder is the
@@ -9641,14 +9649,14 @@ async function runDiagnosticsUpdate() {
     const ladder = stepAdaptationLadder(
       { level: adaptationLevel, poorSamples, goodSamples, steady: steadyStreak },
       {
-        poor, transportHealthy, transportSteady: networkCondition.transportSteady,
-        rttCalm: networkCondition.rttCalm, jitterCalm: networkCondition.jitterCalm, sendPathPoor: networkCondition.sendPathPoor,
+        poor: ladderCondition.poor, transportHealthy: ladderCondition.transportHealthy, transportSteady: ladderCondition.transportSteady,
+        rttCalm: ladderCondition.rttCalm, jitterCalm: ladderCondition.jitterCalm, sendPathPoor: ladderCondition.sendPathPoor,
         uplinkLossPct: voiceShowsFullUpload ? voiceUplinkLossPct : uplinkLossPct,
-        rttFresh: rttSample.fresh, poorOnRTTAlone: networkCondition.poorOnRTTAlone,
+        rttFresh: rttSample.fresh, poorOnRTTAlone: ladderCondition.poorOnRTTAlone,
         // Delay of the own path alone steps nothing down while the upload
         // has room.
-        poorOnDelayAlone: networkCondition.poorOnDelayAlone,
-        uploadHasRoom: ownDelay && uploadHasRoom({ estimateKbps: values.availableOutgoingKbps, sentKbps, videoStalled }),
+        poorOnDelayAlone: ladderCondition.poorOnDelayAlone,
+        uploadHasRoom: ownDelay && hasRoom,
         // The SFU's word that every viewer of this video is overloaded.
         viewersOverloaded,
         // Upload loss steps the ladder down only on a link that is full

@@ -16,6 +16,7 @@ const {
   createVoiceCap,
   createPauseRecovery,
   uploadHasRoom,
+  ladderLossPct,
   createFreezeMemory,
   createSkippedFrameWatch,
   createAnswerWait,
@@ -545,6 +546,17 @@ function ladderFor(climbBackoff) {
   assert.equal(sendEstimateForVerdict(180, 10, false, 110), undefined, "a camera at the lowest level");
   assert.equal(sendEstimateForVerdict(167, 10, false, null), 167, "what is sent not known: the estimate counts");
   assert.equal(sendEstimateForVerdict(167, 0, true, 32), 167, "so does an automatic pause");
+}
+
+// Loss of the download does not count for what is sent while the upload has room.
+{
+  const assert = require("node:assert/strict");
+  assert.equal(ladderLossPct(2.6, true, 400), 0);
+  assert.equal(ladderLossPct(9.1, true, 220), 0);
+  assert.equal(ladderLossPct(12, true, 400), 12, "loss past the critical bar always counts");
+  assert.equal(ladderLossPct(2.6, false, 400), 2.6, "a full link");
+  assert.equal(ladderLossPct(2.6, true, 90), 2.6, "voice alone on a thin link");
+  assert.equal(ladderLossPct(2.6, true, null), 2.6, "a browser without an estimate");
 }
 
 // After a link froze the quality goes back to what it was before.

@@ -594,6 +594,21 @@ function createSkippedFrameWatch() {
   };
 }
 
+// ladderLossPct is the download's loss as far as it counts for what is sent.
+// Sending less does not mend a download, and a radio link loses 1 to 3 % at
+// random whatever the load. Judged on that, a hotspot with 2 % of loss and 2
+// mbit of room stepped down on two chance samples over 5 % and never came up
+// again, as the climb wants many samples under 1 %: 24 to 31 kbps of voice for
+// the whole call. So while the upload has room (uploadHasRoom) and the estimate
+// is not poor, loss up to the critical bar counts as none. The estimate must
+// pass the poor bar because voice alone on a thin link leaves it at 40 to 130
+// kbps, which looks like room beside 24 kbps. A browser without an estimate
+// keeps the loss.
+const ladderLossLimitPct = 10;
+function ladderLossPct(lossPct, hasRoom, estimateKbps) {
+  return hasRoom === true && estimateKbps >= uploadRoomLeastKbps && lossPct <= ladderLossLimitPct ? 0 : lossPct;
+}
+
 // Whether the delay is the own path's: its round trip was raised within the
 // last ownDelaySamples. Jitter alone can come from the others, whose packets it
 // is measured on. On a fast link beside a participant on 180 kbit it is the
@@ -2042,6 +2057,7 @@ if (typeof module !== "undefined") {
     steadyStreakClimbs,
     stepAdaptationLadder,
     uploadHasRoom,
+    ladderLossPct,
     createFreezeMemory,
     createSkippedFrameWatch,
     createAnswerWait,

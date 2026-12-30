@@ -205,6 +205,25 @@ host interface:
       kbit for 15 s the missing voice is the same and the buffer 9 to 16%
       larger (6 runs each). Tried and not kept: stopping at "normal" when only
       the others' packets jitter, which changed nothing.
+    - A hotspot that also loses packets, 2026-12-30. That night it lost 2 to
+      3% at random (round trip 235 ms median, 870 at most). Replayed in calls
+      of 2 to 4 with 1 to 2% lost each way, 35 of 36 participants sent less
+      than 50 kbps of voice over the call, though the estimate was 260 to 570
+      kbps for the 115 sent: two chance samples over 5% stepped the ladder
+      down, and the climb wants many under 1%. That is loss of the download,
+      which sending less does not mend. Now it does not count for the ladder,
+      up to 10%, while the upload has room and the estimate is 220 kbps or
+      more (`ladderLossPct`): 10 of 36 under 50 kbps, 71 instead of 36 kbps
+      on average, voice alone included, with the same missing voice (1.1%)
+      and buffer (about 475 ms). Those still low started with a collapsed
+      estimate and were climbing. Uploads of 130, 180 and 300 kbit, and of 60
+      and 100 kbit with voice alone, all with 3% loss, stay at the levels they
+      had. The bar of 220 is needed: without it voice alone on 100 kbit
+      climbed, with a buffer of 134 instead of 99 ms. An upload that falls to
+      60 or 90 kbit for 15 s with 2% loss (6 pairs) had 4.6 instead of 3.7%
+      missing and a buffer of 715 instead of 600 ms, as more was being sent
+      before the fall; pairs without loss, where nothing changed, differ as
+      much.
     - A link that freezes, 2026-12-29. In the evening the same hotspot passed
       nothing at all for about 10 and 18 s, then delivered almost everything
       it had held back (pings of up to 18.8 s, 0.7% lost). Replayed in calls
