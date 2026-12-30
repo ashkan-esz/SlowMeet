@@ -72,8 +72,8 @@ host interface:
     covers, both as own-path contracts (each participant's media rides one
     client↔SFU connection, so remote tiles only see per-stream loss): a
     pure-latency link (RTT ≈ 350 ms, poor but not critical) turns the
-    participant's own chip poor and steps the ladder while video keeps
-    decoding at full rate, and a jitter-only link crosses the 50 ms jitter
+    participant's own chip poor while video keeps decoding at full rate, and
+    does not lower the ladder while the upload has room, and a jitter-only link crosses the 50 ms jitter
     bar and steps the ladder without suspending video; the clean pair's
     chips stay unaffected, and the ladder climbs back from the floor on
     transport health once the tiers lift.

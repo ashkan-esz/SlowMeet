@@ -2949,9 +2949,11 @@ async function scenarioImpairedSharerScreenShare() {
 // browsers render (remote-tile quality keys on per-stream loss plus the
 // observer's shared connection RTT, and pure delay produces no loss). The
 // latency tier pushes P2's measured RTT to ~350 ms — poor (>250 ms) but not
-// critical (>500 ms) — so P2's chip goes poor and the ladder steps down
-// while throughput is fully preserved: P2 keeps decoding every stream at
-// full rate and protect-audio never engages. The jitter tier keeps audio
+// critical (>500 ms) — so P2's chip goes poor while throughput is fully
+// preserved: P2 keeps decoding every stream at full rate and protect-audio
+// never engages. Delay alone must not lower P2's ladder while the upload has
+// room (uploadHasRoom); the send estimate can dip as the delay starts, and a
+// step-down on that dip is allowed. The jitter tier keeps audio
 // and video flowing but pushes the smoothed jitter past the 50 ms poor bar,
 // stepping the ladder down without suspension. The clean pair's own chips
 // must stay good (own-link attribution); everything recovers on lift.
@@ -3018,17 +3020,15 @@ async function scenarioDelayAndJitterLinks() {
       await waitForAudioFlow(pages.get(role), `${role} receiving audio under the delay/jitter tiers`);
     }
     // Latency contract on P2's own diagnostics: poor chip, never critical;
-    // the ladder steps down; protect-audio never fires; and throughput is
-    // preserved — P2 keeps decoding P1's camera at full rate. The chip
-    // state is polled (a renegotiation gap can blank one sample) while the
-    // ladder/suspension state is stable.
+    // protect-audio never fires; and throughput is preserved — P2 keeps
+    // decoding P1's camera at full rate. The chip state is polled (a
+    // renegotiation gap can blank one sample). The ladder is watched during
+    // the jitter window below, once the send estimate has settled.
     await pages.get("P2").waitForFunction(() => {
       const quality = window.__slowMeetTest?.networkQuality || {};
       return quality.poor === true && quality.critical === false;
     }, null, { timeout: 30000 });
     const p2Adaptation = await pages.get("P2").evaluate(() => window.__slowMeetTest?.adaptationState || {});
-    assert.ok(p2Adaptation.profileLevel < 2,
-      `the latency link's poor samples never stepped the ladder down (profileLevel=${p2Adaptation.profileLevel})`);
     // The tier itself cannot reach the critical bar (RTT ≈ 350 < 500, no
     // loss, no jitter) — but a protect-audio pause can still fire from
     // cross-participant churn on the shared page (a prior scenario's
@@ -3050,7 +3050,30 @@ async function scenarioDelayAndJitterLinks() {
     // observed over a poll window because the bursts are intermittent by
     // nature.
     const jitterCountersBefore = netemTiers.tierClassCounters();
-    const p3Observed = await pages.get("P3").evaluate(async () => {
+    // P2 may already sit at the floor, where nothing can step down. A fixed
+    // profile and then Automatic again start its ladder at a known level: the
+    // estimate settles under the fixed one, and Automatic must then hold it.
+    await pages.get("P2").selectOption("#profile", "slow", { force: true });
+    await pages.get("P2").waitForFunction(() =>
+      window.__slowMeetTest?.adaptationState?.profileLevel === 1, null, { timeout: 10000 });
+    const p2LevelsObserved = pages.get("P2").evaluate(async () => {
+      const deadline = Date.now() + 25000;
+      const samples = [];
+      while (Date.now() < deadline) {
+        const quality = window.__slowMeetTest?.networkQuality || {};
+        samples.push({
+          level: window.__slowMeetTest?.adaptationState?.profileLevel ?? null,
+          estimateKbps: quality.estimatedOutgoingKbps ?? null,
+          videoKbps: quality.outgoingVideoKbps ?? null,
+          lossPct: quality.packetLossPct ?? null,
+          uplinkLossPct: quality.uplinkLossPct ?? null,
+          viewersOverloaded: quality.viewersOverloaded === true
+        });
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      return samples;
+    });
+    const p3ObservedPromise = pages.get("P3").evaluate(async () => {
       const deadline = Date.now() + 25000;
       const observed = { poorSeen: false, minLevel: 4, suspended: false, jitterMs: null };
       while (Date.now() < deadline) {
@@ -3064,6 +3087,22 @@ async function scenarioDelayAndJitterLinks() {
       }
       return observed;
     });
+    const p2Automatic = delay(6000).then(() =>
+      pages.get("P2").selectOption("#profile", "auto", { force: true }));
+    const [p2Levels, p3Observed] = await Promise.all([p2LevelsObserved, p3ObservedPromise, p2Automatic]);
+    // A drop counts only when delay was the only trouble in the 5 s (ten
+    // samples) before it: loss, a low estimate and overloaded viewers may
+    // still lower the level. 100 kbps stands for the voice, which is not in
+    // videoKbps.
+    const delayAlone = (sample) => sample.estimateKbps >= 220 &&
+      sample.estimateKbps >= ((sample.videoKbps || 0) + 100) * 1.5 &&
+      !(sample.lossPct > 5) && !(sample.uplinkLossPct > 5) && !sample.viewersOverloaded;
+    const p2DelayAloneSamples = p2Levels.filter(delayAlone).length;
+    const p2DropAt = p2Levels.findIndex((sample, index) => index >= 10 &&
+      sample.level < p2Levels[index - 1].level && p2Levels.slice(index - 10, index + 1).every(delayAlone));
+    assert.equal(p2DropAt, -1,
+      `delay alone stepped the latency link's ladder down although the upload had room: ${JSON.stringify(p2Levels.slice(Math.max(0, p2DropAt - 10), p2DropAt + 1))}`);
+    console.log(`[delay-jitter] P2 levels ${p2Levels.map((sample) => sample.level).join("")}; ${p2DelayAloneSamples} of ${p2Levels.length} samples had delay as the only trouble`);
     // Whether P3's traffic actually crossed the jitter tier during the poll,
     // so a failure tells a shaping miss from a client that ignored jitter.
     const jitterClass = netemTiers.classCounterDelta(jitterCountersBefore, netemTiers.tierClassCounters(),
