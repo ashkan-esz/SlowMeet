@@ -798,6 +798,16 @@ function setStylePropertyIfChanged(element, name, value) {
   element.style.setProperty(name, value);
 }
 
+// Counts the tiles whose camera is on (or briefly paused) and sends a picture
+// of the given shape. A camera that is off says nothing about the shape.
+function countCameraShape(items, shape) {
+  let count = 0;
+  for (const { dataset } of items) {
+    if (dataset.videoShape === shape && (dataset.camera === "on" || dataset.camera === "paused")) count += 1;
+  }
+  return count;
+}
+
 function updateParticipantLayout() {
   if (!participants) return;
   const mode = currentMeetingLayoutMode();
@@ -849,7 +859,16 @@ function updateParticipantLayout() {
   if (bounds.width <= 0 || bounds.height <= 0 || typeof chooseParticipantLayout !== "function") return;
   const computed = getComputedStyle(participants);
   const rowGap = parseFloat(computed.rowGap);
-  const layout = chooseParticipantLayout({
+  const phonePairs = mobileLayoutQuery?.matches && mode === "grid"
+    ? choosePhonePairLayout({
+      width: bounds.width,
+      height: bounds.height,
+      count: visibleItems.length,
+      gap: Number.isFinite(rowGap) ? rowGap : 8,
+      portraitCameras: countCameraShape(visibleItems, "portrait"),
+      landscapeCameras: countCameraShape(visibleItems, "landscape")
+    }) : null;
+  const layout = phonePairs || chooseParticipantLayout({
     width: bounds.width,
     height: bounds.height,
     count: visibleItems.length,
@@ -867,6 +886,8 @@ function updateParticipantLayout() {
   setStylePropertyIfChanged(layoutContainer, "--layout-rows", String(layout.rows));
   // The floating self-view, a sibling of the grid, keeps to a share of a tile.
   if (meetingLayoutHost) setStylePropertyIfChanged(meetingLayoutHost, "--self-float-cell", `${Math.floor(layout.tileWidth)}px`);
+  const pairs = String(Boolean(phonePairs));
+  if (participants.dataset.phonePairs !== pairs) participants.dataset.phonePairs = pairs;
   if (participants.dataset.columns !== String(layout.columns)) {
     participants.dataset.columns = String(layout.columns);
   }
@@ -908,6 +929,8 @@ function updateCameraVideoFit(element) {
     if ((element.item.dataset.videoShape || "") !== shape) {
       if (shape) element.item.dataset.videoShape = shape;
       else delete element.item.dataset.videoShape;
+      // The phone grid depends on which way the cameras are held.
+      requestParticipantLayout();
     }
   }
   const fit = chooseVideoFit({
@@ -10810,7 +10833,11 @@ function updateMediaState(message) {
     }
   }
   element.item.dataset.mic = audioOn ? "on" : "off";
-  element.item.dataset.camera = videoOn ? "on" : (videoPaused ? "paused" : "off");
+  const cameraState = videoOn ? "on" : (videoPaused ? "paused" : "off");
+  if (element.item.dataset.camera !== cameraState) {
+    element.item.dataset.camera = cameraState;
+    requestParticipantLayout();
+  }
   if (!videoOn) setVideoStalled(element, false);
   updateParticipantVideoVisibility(element);
   element.pausedChip.hidden = !videoPaused;

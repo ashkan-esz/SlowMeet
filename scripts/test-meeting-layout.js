@@ -24,7 +24,7 @@ const {
   chooseActiveSpeaker,
   chooseFilmstripLayout
 } = require("../web/js/meeting-layout.js");
-const { chooseParticipantLayout } = require("../web/js/adaptation-policy.js");
+const { chooseParticipantLayout, choosePhonePairLayout } = require("../web/js/adaptation-policy.js");
 
 if (deriveMeetingLayoutMode({ pinnedParticipantIds: ["p1"], activeScreenShareId: "p2" }) !== "pinned" ||
     deriveMeetingLayoutMode({ activeScreenShareId: "p2" }) !== "grid" ||
@@ -277,6 +277,25 @@ for (const [width, height] of [[1440, 900], [1200, 620], [780, 493]]) {
       fourInApp.tileWidth < fiveInApp.tileWidth) {
     throw new Error(`four participants should use a 2x2 layout with the app's layout arguments at ${width}x${height}`);
   }
+}
+// An upright phone shows three to six tiles two per row, filling the height.
+for (const [width, height] of [[304, 470], [344, 560], [370, 740], [410, 810]]) {
+  for (const [count, rowCounts] of [[3, "2,1"], [4, "2,2"], [5, "2,2,1"], [6, "2,2,2"]]) {
+    const pairs = choosePhonePairLayout({ width, height, count, gap: 8 });
+    if (pairs?.columns !== 2 || pairs.rowCounts.join(",") !== rowCounts ||
+        Math.abs(pairs.tileWidth * 2 + 8 - width) > 0.01 ||
+        Math.abs(pairs.tileHeight * pairs.rows + 8 * (pairs.rows - 1) - height) > 0.01) {
+      throw new Error(`${count} tiles should pair up and fill a ${width}x${height} phone stage`);
+    }
+  }
+}
+const phoneStage = { width: 370, height: 740, count: 4 };
+if (choosePhonePairLayout({ ...phoneStage, count: 2 }) || choosePhonePairLayout({ ...phoneStage, count: 7 }) ||
+    choosePhonePairLayout({ ...phoneStage, width: 740, height: 320 }) ||
+    choosePhonePairLayout({ ...phoneStage, width: 200 }) ||
+    choosePhonePairLayout({ ...phoneStage, landscapeCameras: 2, portraitCameras: 1 }) ||
+    !choosePhonePairLayout({ ...phoneStage, landscapeCameras: 1, portraitCameras: 1 })) {
+  throw new Error("phone pairs are only for three to six tiles on an upright stage without mostly landscape cameras");
 }
 const wide = chooseParticipantLayout({ width: 1200, height: 620, count: 6 });
 const narrow = chooseParticipantLayout({ width: 344, height: 500, count: 6 });
@@ -690,7 +709,9 @@ for (const behavior of [
   'const screenMain = hasScreen;',
   'setStylePropertyIfChanged(filmstripContainer, "--filmstrip-columns"',
   'filmstripContainer.dataset.overflow = "false"',
-  'maxColumns: 0'
+  'maxColumns: 0',
+  'choosePhonePairLayout({',
+  'participants.dataset.phonePairs = pairs'
 ]) {
   if (!appSource.includes(behavior)) {
     throw new Error(`responsive participant layout behavior is missing: ${behavior}`);
