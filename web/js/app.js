@@ -4130,10 +4130,7 @@ function refreshConnectionMethodSelectors({ authoritative = true } = {}) {
   const reason = connectionMethodOptions.get(connectionMethod)?.reason;
   if (joinConnectionMethodHelp) {
     joinConnectionMethodHelp.textContent = reason ||
-      "Automatic suits most networks. Choose a relay type if calls keep reconnecting.";
-    // Phones drop the general advice (each choice explains itself in the
-    // list) and keep the line only when it carries a reason.
-    joinConnectionMethodHelp.dataset.reason = String(Boolean(reason));
+      "Leave this on Automatic unless calls keep reconnecting.";
   }
   // The sidebar line speaks only when the chosen method has something to
   // say (why it is unavailable); the label already names the control.
@@ -5067,14 +5064,24 @@ async function adoptFlippedCamera(stream, previousTrack, previousStream, targetP
   return true;
 }
 
+// On phones the test opens below the fold, partly behind the pinned Join
+// button, so the page moves to it. The page's own scroll-behavior decides
+// whether that is smooth (not with reduced motion).
+function revealDeviceTest() {
+  if (window.matchMedia?.("(max-width: 40rem)").matches) deviceTest?.scrollIntoView?.({ block: "start" });
+}
+
 async function runDeviceTest() {
   stopDeviceTest();
   deviceTest?.classList.add("device-test--active");
+  revealDeviceTest();
   setDeviceResult(testCamera, "pending", "Checking camera…");
   setDeviceResult(testMicrophone, "pending", "Checking microphone…");
   deviceTestStatus.textContent = "Requesting temporary access. Nothing is recorded.";
   testMedia.disabled = true;
   stopMediaTest.hidden = false;
+  // The test button gives way to the frame; keyboard focus moves with it.
+  stopMediaTest.focus({ preventScroll: true });
   const testStream = new MediaStream();
   mediaTestStream = testStream;
   let cameraReady = false;
@@ -5147,10 +5154,15 @@ async function runDeviceTest() {
     const messages = [];
     if (cameraDenied) messages.push("Camera access was denied. You can still join without video.");
     if (microphoneDenied) messages.push("Microphone access was denied. Check your browser permissions or join muted.");
-    deviceTestStatus.textContent = messages.join(" ");
+    // One element per sentence: each is translated as a text of its own.
+    deviceTestStatus.replaceChildren(...messages.map((message) => {
+      const line = document.createElement("span");
+      line.textContent = `${message} `;
+      return line;
+    }));
   } else {
     deviceTestStatus.textContent = cameraReady && microphoneReady
-      ? "Your devices are ready. The test will stop when you join."
+      ? ""
       : "Some devices need attention. You can still join and use the available media.";
   }
 }
@@ -5158,7 +5170,8 @@ async function runDeviceTest() {
 testMedia.addEventListener("click", runDeviceTest);
 stopMediaTest.addEventListener("click", () => {
   stopDeviceTest();
-  deviceTestStatus.textContent = "Device test stopped.";
+  testMedia.focus({ preventScroll: true });
+  deviceTestStatus.textContent = "";
 });
 settingsMic?.addEventListener("change", () => {
   const deviceID = settingsMic.value;

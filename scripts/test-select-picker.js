@@ -150,13 +150,16 @@ assert.match(pickerSource, /button\.addEventListener\("click", \(\) => \{\s*butt
   "clicking the row must focus its button");
 
 // The join page shows its connection type with the same control, as a form
-// field, and every type says in a line what it does.
+// field, and every type but Automatic says in a line what it does.
 const joinSelect = /<select id="join-connection-method"([^>]*)>([\s\S]*?)<\/select>/.exec(indexSource);
 assert.ok(joinSelect, "the join form must contain the connection-type select");
 assert.match(joinSelect[1], /data-picker="field"/, "the join connection type must be shown as a picker field");
 const joinOptions = [...joinSelect[2].matchAll(/<option value="([^"]+)"(?: data-picker-hint="([^"]*)")?>/g)];
 assert.equal(joinOptions.length, 7);
-for (const [, value, hint] of joinOptions) assert.ok(hint, `join connection type "${value}" must carry a hint`);
+for (const [, value, hint] of joinOptions) {
+  if (value === "auto") assert.equal(hint, undefined, "Automatic is shown without details");
+  else assert.ok(hint, `join connection type "${value}" must carry a hint`);
+}
 assert.ok(pickerSource.includes('enhanceAll(root.document.querySelector("#join-form"));'),
   "the picker must also start on the join form");
 assert.ok(pickerSource.includes('kind === "field" ? ".form-field" : ".setting-line, .device-row"'),

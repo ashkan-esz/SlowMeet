@@ -172,6 +172,8 @@ assert.match(runDeviceTestSource, /deviceId: \{ exact: selectedDeviceIDs\.video 
   "the device test must request the selected camera");
 assert.match(runDeviceTestSource, /navigator\.mediaDevices\.getUserMedia\(audioCaptureConstraints\(selectedDeviceIDs\.audio\)\)/,
   "the device test must request the selected microphone");
+assert.match(runDeviceTestSource, /classList\.add\("device-test--active"\);\s*revealDeviceTest\(\);/,
+  "starting the device test must bring it into view on phones");
 for (const resetSite of appSource.matchAll(/videoTransceiver = undefined;/g)) {
   // both reset sites (reconnect teardown and leave) must clear the audio
   // transceiver alongside the video one

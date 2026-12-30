@@ -58,7 +58,7 @@
           </div>
           <span class="status-dot status-dot--quiet" aria-hidden="true"></span>
         </div>
-        <p class="panel-copy">Use a name your teammates will recognize. A password is only needed when the room is protected.</p>
+        <p class="panel-copy">Use a name your teammates will recognize.</p>
         <p id="secure-origin-warning" class="secure-origin-warning" role="status" aria-live="polite" hidden>This address cannot access your camera or microphone because it is not using trusted HTTPS. Open {{APP_NAME}} using its HTTPS address. Plain HTTP addresses on another device cannot show a media permission prompt.</p>
         <div class="form-field">
           <label for="name">Name</label>
@@ -68,10 +68,26 @@
           <label for="password">Meeting password</label>
           <input id="password" name="password" type="password" autocomplete="current-password">
         </div>
+        <section class="device-test" aria-labelledby="device-test-title">
+          <h3 id="device-test-title" class="sr-only">Check your setup</h3>
+          <button id="test-media" class="button-secondary" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3v9l-6-3"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg><span>Test camera &amp; microphone</span></button>
+          <div class="device-stage">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3v9l-6-3"/></svg>
+            <video id="device-preview" class="device-preview" autoplay muted playsinline hidden></video>
+            <button id="stop-media-test" class="device-stage__stop" type="button" hidden>Stop test</button>
+            <div class="device-test-results" aria-live="polite">
+              <span id="test-camera" class="device-result">Camera not tested</span>
+              <span id="test-microphone" class="device-result">Microphone not tested</span>
+            </div>
+          </div>
+          <p id="device-test-status" class="device-test-status" role="status"></p>
+        </section>
+        <button id="join" class="button-primary" type="submit">Join meeting</button>
+        <p id="status" class="status-message" role="status" aria-live="polite"></p>
         <div class="form-field" id="join-connection-method-field">
           <label for="join-connection-method">Connection type</label>
           <select id="join-connection-method" autocomplete="off" aria-describedby="join-connection-method-help" data-picker="field">
-            <option value="auto" data-picker-hint="Direct first, relay if needed.">Automatic</option>
+            <option value="auto">Automatic</option>
             <option value="direct" data-picker-hint="No relay.">Direct</option>
             <option value="turn-udp" data-picker-hint="Relay over UDP.">TURN over UDP</option>
             <option value="turn-tcp" data-picker-hint="Relay over TCP, when UDP is blocked.">TURN over TCP</option>
@@ -79,29 +95,8 @@
             <option value="turn-tcp-rotate" data-picker-hint="TCP relay, reconnects every few seconds.">TURN over TCP (rotating)</option>
             <option value="turn-tls-rotate" data-picker-hint="TLS relay, reconnects every few seconds.">TURN over TLS (rotating)</option>
           </select>
-          <span id="join-connection-method-help" class="field-help">Automatic suits most networks. Choose a relay type if calls keep reconnecting.</span>
+          <span id="join-connection-method-help" class="field-help">Leave this on Automatic unless calls keep reconnecting.</span>
         </div>
-        <section class="device-test" aria-labelledby="device-test-title">
-          <div class="device-test-summary">
-            <div class="device-test-heading">
-              <h3 id="device-test-title">Check your setup</h3>
-              <span class="status-dot status-dot--quiet" aria-hidden="true"></span>
-            </div>
-            <button id="test-media" class="button-secondary" type="button">Test camera &amp; microphone</button>
-          </div>
-          <p class="device-test-copy">Preview your camera and confirm microphone access. The test stops before you enter the room.</p>
-          <div class="device-test-details">
-            <video id="device-preview" class="device-preview" autoplay muted playsinline hidden></video>
-            <div class="device-test-results" aria-live="polite">
-              <span id="test-camera" class="device-result">Camera not tested</span>
-              <span id="test-microphone" class="device-result">Microphone not tested</span>
-            </div>
-            <button id="stop-media-test" class="button-secondary" type="button" hidden>Stop test</button>
-          </div>
-          <p id="device-test-status" class="device-test-status" role="status"></p>
-        </section>
-        <button id="join" class="button-primary" type="submit">Join meeting</button>
-        <p id="status" class="status-message" role="status" aria-live="polite"></p>
       </form>
     </section>
 
