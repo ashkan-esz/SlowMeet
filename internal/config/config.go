@@ -17,6 +17,11 @@ import (
 	"time"
 )
 
+// DefaultAdminPassword is the admin password when ADMIN_PASSWORD is unset. It
+// is public knowledge, so the server warns at startup while it is in use and
+// keeps runtime profiling off.
+const DefaultAdminPassword = "admin"
+
 type Config struct {
 	AppName           string
 	AppEnv            string
@@ -289,7 +294,7 @@ func LoadFromEnv() (Config, error) {
 		HTTPAddr:              envString("HTTP_ADDR", ":8080"),
 		ConfigFile:            envString("CONFIG_FILE", "config.json"),
 		MeetingPassword:       os.Getenv("MEETING_PASSWORD"),
-		AdminPassword:         os.Getenv("ADMIN_PASSWORD"),
+		AdminPassword:         envString("ADMIN_PASSWORD", DefaultAdminPassword),
 		STUNServers:           splitCSV(os.Getenv("STUN_SERVERS")),
 		TURNURL:               os.Getenv("TURN_URL"),
 		TURNURLs:              splitCSV(os.Getenv("TURN_URLS")),

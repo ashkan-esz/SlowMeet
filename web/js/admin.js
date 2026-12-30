@@ -779,7 +779,7 @@ function loadSettings({silent = false} = {}) {
         setUnlocked(false);
         password.value = "";
         forgetPassword();
-        if (!silent) setUnlockStatus("Admin password rejected, or no admin password is set on this server.", "danger");
+        if (!silent) setUnlockStatus("Admin password rejected.", "danger");
         return false;
       }
       if (response.status === 429) {

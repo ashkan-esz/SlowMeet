@@ -912,6 +912,24 @@ func TestDebugPprofDisabledWithoutAdminPassword(t *testing.T) {
 	}
 }
 
+func TestDefaultAdminPasswordOpensAdminButNotPprof(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AdminPassword = config.DefaultAdminPassword
+	handler := New(cfg, NewLogger("error"))
+
+	for path, want := range map[string]int{
+		"/admin/config": http.StatusOK, "/debug/pprof/": http.StatusUnauthorized,
+	} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("X-Admin-Password", "admin")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("GET %s with the default password = %d, want %d", path, response.Code, want)
+		}
+	}
+}
+
 func TestPasswordSurfacesRateLimitFailedAttempts(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.MeetingPassword = "room-secret"

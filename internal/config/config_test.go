@@ -7,6 +7,19 @@ import (
 	"time"
 )
 
+func TestLoadFromEnvAdminPassword(t *testing.T) {
+	for value, want := range map[string]string{"": "admin", "my-own-password": "my-own-password"} {
+		t.Setenv("ADMIN_PASSWORD", value)
+		cfg, err := LoadFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.AdminPassword != want {
+			t.Fatalf("ADMIN_PASSWORD=%q gives admin password %q, want %q", value, cfg.AdminPassword, want)
+		}
+	}
+}
+
 func TestLoadFromEnvAppliesDefaults(t *testing.T) {
 	t.Setenv("APP_NAME", "")
 	t.Setenv("APP_ENV", "")

@@ -1008,7 +1008,7 @@ assert_not_contains "$update_out" 'admin-secret-4821'
 assert_not_contains "$update_out" 'meeting-secret-7354'
 assert_not_contains "$update_out" 'Admin password:'
 assert_not_contains "$update_out" 'Meeting password:'
-assert_not_contains "$update_out" 'Admin access is disabled'
+assert_not_contains "$update_out" 'ADMIN_PASSWORD is empty'
 assert_contains "$update_out" "the admin and meeting passwords are in $update_install/.env"
 assert_contains "$update_out" "The previous version is kept as image slowmeet:rollback-$OLD_REF."
 assert_contains "$update_out" "cd $update_install && git checkout -B master $OLD_REF && docker tag slowmeet:rollback-$OLD_REF localhost/slowmeet:local && docker compose up -d"
@@ -1017,9 +1017,9 @@ assert_contains "$update_out" "cd $update_install && git checkout -B master $OLD
 [[ "$(grep -Fc "docker tag slowmeet:rollback-$OLD_REF localhost/slowmeet:local" "$update_out")" -eq 2 ]] \
     || fail "the rollback command must be printed when the image is kept and at the end: $(cat "$update_out")"
 
-# With ADMIN_PASSWORD empty the update still says admin access is off.
+# With ADMIN_PASSWORD empty the update warns about the default password.
 run_update '0' 'ADMIN_PASSWORD=' || fail "an update without an admin password failed: $(cat "$update_out")"
-assert_contains "$update_out" 'Admin access is disabled because ADMIN_PASSWORD is empty.'
+assert_contains "$update_out" 'Warning: ADMIN_PASSWORD is empty, so the admin password is "admin". Set your own.'
 
 # People in a call before the build: nothing runs, nothing changes.
 if run_update '2'; then

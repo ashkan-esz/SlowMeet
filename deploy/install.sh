@@ -1667,7 +1667,7 @@ if [[ -z "$public_ipv4" && -z "$existing_ice" ]]; then
     # An update prints no passwords: they did not change, and its output often
     # ends up in a shared terminal or log. They stay in the environment file.
     if [[ -z "$(read_env_value ADMIN_PASSWORD)" ]]; then
-        printf 'Admin access is disabled because ADMIN_PASSWORD is empty.\n'
+        printf 'Warning: ADMIN_PASSWORD is empty, so the admin password is "admin". Set your own.\n'
     fi
     if [[ "$enable_turn" == yes && -n "$turn_urls" ]]; then
         printf 'TURN URLs: %s\n' "$turn_urls"

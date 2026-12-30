@@ -113,6 +113,10 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 		store = config.NewStore(unpersisted)
 	}
 	warnAboutICEPortRange(logger, store.Snapshot())
+	if cfg.AdminPassword == config.DefaultAdminPassword {
+		logger.Warn("admin_password_is_default",
+			"hint", "anyone who can reach /admin can sign in and change settings; set ADMIN_PASSWORD")
+	}
 	meetingState := meeting.New(store.Snapshot().MaxParticipants)
 	hub := signaling.NewHub(meetingState, store, logger)
 	app := &Server{hub: hub}
@@ -460,13 +464,13 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	// Runtime profiling behind the /admin/config credential gate, so live
 	// CPU/heap/goroutine profiles are reachable only by the authenticated
 	// admin surface. The gate is fail-closed: with no admin password
-	// configured, profiling stays disabled. Profile generation itself costs
+	// configured, or the well-known default, profiling stays disabled. Profile generation itself costs
 	// CPU while it runs, but only an authenticated admin can trigger it, and
 	// the shared admin limiter bounds password guessing on this surface too.
 	adminProfiling := func(target http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			cfg := store.Current()
-			if cfg.AdminPassword == "" {
+			if cfg.AdminPassword == "" || cfg.AdminPassword == config.DefaultAdminPassword {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}

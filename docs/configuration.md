@@ -11,9 +11,13 @@ runtime settings changed through `/admin`.
 
 - Set `MEETING_PASSWORD` to require a password when joining the meeting.
 - Set `ADMIN_PASSWORD` to use `/admin`. The page shows nothing else until
-  it is accepted; without it set, nobody can sign in. The browser tab keeps the
-  password in `sessionStorage` until 1 hour after the page was last in use,
-  so a refresh stays signed in; closing the tab forgets it.
+  it is accepted. If it is unset or empty, the password is `admin`: anyone who
+  can reach the page can then change the settings, so set your own on any
+  server others can reach. The server logs `admin_password_is_default` at
+  startup and keeps `/debug/pprof` off while the default is in use.
+- The browser tab keeps the admin password in `sessionStorage` until 1 hour
+  after the page was last in use, so a refresh stays signed in; closing the
+  tab forgets it.
 - Passwords and TURN secrets stay server-side and are not included in public
   configuration responses or application logs.
 - Failed password attempts on the join, roster-preview, and admin surfaces are
