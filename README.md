@@ -1,151 +1,211 @@
 # SlowMeet
 
-SlowMeet is a small, self-hosted video meeting app built around usable audio
-and graceful degradation on unstable connections.
+[![CI](https://github.com/ashkan-esz/SlowMeet/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/ashkan-esz/SlowMeet/actions/workflows/ci.yml)
 
-- One meeting room at `/`, with up to five participants by default
-- Browser-persisted meeting preferences and device selections
-- Camera/microphone controls, per-user remote video pause, chat, and reactions
-- One active screen-share lease with disconnect cleanup
-- SFU media forwarding without server-side transcoding or media buffering
-- Automatic video quality reduction, audio continuity controls, and diagnostics
-- Optional meeting password, runtime admin controls, and a built-in TURN relay
+SlowMeet is a small, self-hosted video meeting app for people on slow or
+unstable connections. When a link gets bad, it lowers the video quality, and
+pauses the video if it has to, to leave room for the voice.
 
-## Login links
+![A SlowMeet call with five participants](promo/screenshots/call.jpg)
 
-Share a link with `user` and `connectionType` query parameters to prefill the
-login form. For example:
+[Install on a server](#install-on-a-server) ·
+[Try it locally](#try-it-locally) ·
+[Configuration](#configuration) ·
+[Development](#development) ·
+[Documentation](#documentation)
 
-```text
-https://meet.example/?user=Arman&connectionType=turn-tcp
-```
+## Features
 
-Use a connection type offered by the app, such as `auto`, `direct`, `turn-udp`,
-`turn-tcp`, `turn-tls`, `turn-tcp-rotate`, or `turn-tls-rotate`. Add
-`autologin=true` to submit the form automatically after connection settings
-load:
+- **One room, no accounts.** Each server hosts one meeting, with up to five
+  participants by default. People join from a phone or desktop browser with
+  nothing to install.
+- **Audio first.** Video quality follows the network automatically, and each
+  participant can also pause other people's video to save data.
+- **The usual meeting tools.** Screen sharing (one person at a time), chat,
+  reactions, and raise hand.
+- **Works around blocked UDP.** An optional built-in TURN relay carries calls
+  over UDP, TCP, or TLS, without a separate TURN server.
+- **Admin page.** See live network health and change quality limits without a
+  restart.
+- **Seven languages.** English, Finnish, German, Italian, Korean, Norwegian,
+  and Persian.
+- **Light on the server.** A single Go service forwards media without
+  transcoding it.
 
-```text
-https://meet.example/?user=Arman&connectionType=turn-tcp&autologin=true
-```
+## Install on a server
 
-Automatic joining still follows the normal login flow and browser media
-permission prompts. Passwords are not accepted in the URL; if a protected room
-rejects the attempt, enter its password in the login form and retry. Only the
-exact value `autologin=true` enables automatic submission.
+You need:
 
-## How SlowMeet handles weak connections
+- an Ubuntu or Debian VPS with root access
+- a domain whose DNS records point to that VPS
+- **1 vCPU and 1 GiB RAM** for a five-person room, or **2 vCPU and 2 GiB RAM**
+  if the server also relays TURN
 
-SlowMeet uses an SFU: each participant sends one copy of their published media
-to the server, which forwards it to the other participants. This can reduce
-upload demand compared with mesh calls, where participants send separate copies
-to each peer. It does not remove the need for a reliable path to the server or
-enough download capacity for the media each participant receives.
+These sizes are practical starting points, not benchmarked requirements.
 
-Automatic quality uses network measurements to lower video quality when a
-connection struggles. If conditions become critical, SlowMeet can pause video
-to help audio remain usable. These steps manage the available bandwidth; they
-cannot create more of it or guarantee call quality.
-
-When a network blocks direct UDP, the TURN relay built into SlowMeet can provide
-another connection path over UDP, TCP, or TLS once an operator enables it; an
-external TURN server works too. Relaying can add latency. Simulcast layer
-switching is also available, but disabled by default.
-
-These features are not an Iran-specific optimization. Results depend on each
-participant's access network and routing, as well as the location and quality
-of the SFU and TURN server. Validate performance on Iranian mobile and fixed
-networks before making regional performance claims.
-
-```mermaid
-flowchart LR
-    Browsers[Participant browsers]
-    Proxy[Optional TLS reverse proxy]
-    App[SlowMeet Go SFU<br/>with optional built-in TURN relay]
-
-    Browsers -->|HTTPS and WebSocket signaling| Proxy
-    Proxy -->|HTTP and WebSocket upgrade| App
-    Browsers <-->|ICE and RTP media| App
-    Browsers <-->|Relayed media when needed| App
-    App -->|Short-lived TURN credentials| Browsers
-```
-
-## Run and develop locally
-
-```sh
-go run .
-```
-
-Open [http://localhost:8080](http://localhost:8080). Browser camera and
-microphone access on other devices requires HTTPS; see the
-[local HTTPS guide](docs/local-https.md). Native runs read configuration from
-the shell environment; `go run .` does not load `.env` automatically.
-
-Run the Go checks and browser-side protocol/adaptation checks with:
-
-```sh
-go test ./...
-go build ./...
-node scripts/test-protocol.js
-node scripts/test-adaptation.js
-```
-
-Browser signaling and media flow are described in the
-[architecture guide](ARCHITECTURE.md). For network impairment testing, see
-[`docs/network-testing.md`](docs/network-testing.md).
-
-## Deploy
-
-For a fresh Ubuntu or Debian VPS, point your domain to the server and choose an
-installer. Both commands fetch the current `master` version and are not pinned
-to a release; review the script before running it with root privileges.
-
-### Install from a checkout
+Run the installer. It downloads the current `master` version and runs it as
+root, so [read the script](deploy/install.sh) first:
 
 ```sh
 sudo bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y ca-certificates curl && curl -fsSL https://raw.githubusercontent.com/ashkan-esz/SlowMeet/master/deploy/install.sh | bash'
 ```
 
-This installer checks out the source and configures HTTPS. It runs the image
-published for that exact commit when there is one, and otherwise builds it on
-the server. To update an installation, the shorter form skips APT:
+It asks for your domain, passwords, and whether to enable TURN, then sets up
+the containers and HTTPS, and prints the meeting address at the end.
+
+If the server or your hosting provider has a firewall, allow these ports:
+
+| Port | Protocol | Used for |
+| --- | --- | --- |
+| 80, 443 | TCP | Web page, signaling, and certificates |
+| 50000–50100 | UDP | Direct audio and video |
+| 3478 | UDP and TCP | TURN, if enabled |
+| 5349 | TCP | TURN over TLS, if enabled |
+
+To update later, run the installer again:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ashkan-esz/SlowMeet/master/deploy/install.sh | sudo bash
 ```
 
-### Install a published image
+The [VPS installer guide](docs/install-script.md) explains every change the
+script makes, how it handles a busy port 443, and how to uninstall.
 
-This alternative installs a released container image without building the
-project on the VPS. It leaves firewall, proxy, and TLS setup to the operator.
+### Other ways to deploy
+
+- **Published image, your own proxy.** A
+  [smaller installer](docs/install-container-script.md) runs a released
+  container image and leaves the firewall, proxy, and TLS to you.
+- **Docker or Podman Compose.** See the
+  [container deployment guide](docs/container-deployment.md).
+
+## Try it locally
+
+With the Go version named in [`go.mod`](go.mod) installed:
 
 ```sh
-sudo bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y ca-certificates curl && curl -fsSL https://raw.githubusercontent.com/ashkan-esz/SlowMeet/master/deploy/install-container.sh | bash'
+git clone https://github.com/ashkan-esz/SlowMeet.git
+cd SlowMeet
+go run .
 ```
 
-For both installer guides, Docker or Podman Compose, and network-port details,
-see the [container deployment guide](docs/container-deployment.md). Installer
-behavior, including supported TLS port-conflict handling, is covered in the
-[VPS installer guide](docs/install-script.md) and
-[published-image installer guide](docs/install-container-script.md).
+Open [http://localhost:8080](http://localhost:8080) in two browser tabs to join
+as two people.
 
-### Host resources
+Browsers allow the camera and microphone on `localhost`, but other devices need
+HTTPS. To test with a phone on your network, follow the
+[local HTTPS guide](docs/local-https.md).
 
-For one room of up to five participants, allow at least **1 vCPU and 1 GiB RAM**
-for SlowMeet with its HTTPS proxy, or **2 vCPU and 2 GiB RAM** if it also
-relays TURN. Treat these as practical minimum starting sizes, not
-benchmarked hard requirements; allow more for heavier media use or more load.
-The Compose defaults cap the app container at 0.75 CPU and 256 MiB. The
-built-in TURN relay runs in that same container and shares both limits; the
-installer raises the memory limit to 384 MiB when TURN is enabled and keeps
-the CPU limit at 0.75. Those container limits do not include the host
-operating system or other services.
+## How it handles weak connections
 
-## Configuration and operations
+![A participant on a weak link, with video paused to protect the audio](promo/screenshots/weak-link.png)
 
-The server reads configuration from environment variables. `.env` files are
-read by Compose, but are not loaded automatically by `go run .`. Keep passwords
-and TURN credentials private. Set `MEETING_PASSWORD` to protect meeting entry
-and `ADMIN_PASSWORD` to protect `/admin`. See the
-[configuration guide](docs/configuration.md) for TURN, ICE, media limits, video codecs, and
-metrics details.
+- **Less to upload.** SlowMeet is an SFU (selective forwarding unit): you send
+  your audio and video once, and the server forwards them to everyone else. In
+  a mesh call you would send a separate copy to each person.
+- **Video gives way to audio.** SlowMeet measures the connection and lowers
+  video quality when it struggles. In critical conditions it can pause the
+  video so the audio stays usable.
+- **Another path when UDP is blocked.** With TURN enabled, calls can run over
+  TCP or TLS instead. Relaying can add some latency.
+
+SlowMeet cannot create bandwidth that is not there. Results depend on each
+participant's network and on where the server is, so test on the networks your
+participants really use.
+
+```mermaid
+flowchart LR
+    Browsers[Participant browsers]
+    Proxy[TLS reverse proxy]
+    App[SlowMeet server<br/>with optional TURN relay]
+
+    Browsers <-->|HTTPS and WebSocket signaling| Proxy
+    Proxy <-->|HTTP and WebSocket| App
+    Browsers <-->|Audio and video, direct or relayed| App
+```
+
+## Configuration
+
+SlowMeet reads its settings from environment variables.
+[`.env.example`](.env.example) lists them with comments. Compose reads a `.env`
+file; `go run .` does not, so set variables in your shell instead.
+
+These are the ones to know first:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ADMIN_PASSWORD` | `admin` | Password for `/admin` |
+| `MEETING_PASSWORD` | none | Password for joining the meeting |
+| `MAX_PARTICIPANTS` | `5` | Room size |
+| `ICE_PUBLIC_IP` | none | Public address to advertise when the server is behind 1:1 NAT |
+| `TURN_SERVER_ENABLED` | `false` | Turns on the built-in TURN relay, which also needs `TURN_SHARED_SECRET` and `TURN_URLS` |
+
+> [!WARNING]
+> Set your own `ADMIN_PASSWORD` on any server other people can reach. If it is
+> empty, the password is `admin`, and anyone can change your settings.
+
+The [configuration guide](docs/configuration.md) covers TURN, connection
+methods, media limits, video codecs, and metrics.
+
+### Admin page and monitoring
+
+![The admin overview with participants, latency, and packet loss](promo/screenshots/admin.png)
+
+The admin page is at `/admin`. Settings saved there are kept across restarts
+and take priority over the environment variables.
+
+For monitoring, the server also provides `/health`, `/ready`, and
+Prometheus-style `/metrics`. SlowMeet does not ask for a password on these.
+
+### Login links
+
+Add query parameters to the meeting address to fill in the login form:
+
+```text
+https://meet.example/?user=Arman&connectionType=turn-tcp&autologin=true
+```
+
+| Parameter | Effect |
+| --- | --- |
+| `user` | Fills in the participant's name |
+| `connectionType` | Selects a connection method the server offers: `auto`, `direct`, `turn-udp`, `turn-tcp`, `turn-tls`, `turn-tcp-rotate`, or `turn-tls-rotate` |
+| `lang` | Sets the page language: `en`, `de`, `fa`, `fi`, `it`, `ko`, or `no` |
+| `autologin=true` | Joins without pressing the button; no other value works |
+
+The browser still asks for camera and microphone permission. Passwords are not
+accepted in the link: participants type the meeting password in the form.
+
+## Development
+
+SlowMeet is written in Go with [Pion WebRTC](https://github.com/pion/webrtc),
+and the browser side is plain JavaScript with no build step. The checks also
+need Node.js.
+
+```sh
+make run    # Start the server on port 8080
+make check  # Formatting, Go tests, vet, build, and JavaScript checks
+make smoke  # Test the HTTP service
+make help   # List the available commands
+```
+
+Run `make check` before opening a pull request. The
+[repository guidelines](AGENTS.md) cover the project layout, code style, and
+commit messages.
+
+Bug reports from really bad networks are very welcome in the
+[issue tracker](https://github.com/ashkan-esz/SlowMeet/issues). Please include
+your browser, your connection method, and what happened to the audio and video.
+
+## Documentation
+
+| Guide | What it covers |
+| --- | --- |
+| [Configuration](docs/configuration.md) | Settings, TURN, codecs, limits, and metrics |
+| [VPS installer](docs/install-script.md) | What the main installer does, updates, and uninstalling |
+| [Published-image installer](docs/install-container-script.md) | Installing a released image behind your own proxy |
+| [Container deployment](docs/container-deployment.md) | Docker and Podman Compose |
+| [Local HTTPS](docs/local-https.md) | Testing with other devices on your network |
+| [Architecture essentials](ARCHITECTURE_ESSENTIALS.md) | A short introduction for contributors |
+| [Architecture](ARCHITECTURE.md) | The full design, including signaling and media flow |
+| [Network testing](docs/network-testing.md) | Simulating slow and lossy links |
+| [Browser media tests](docs/media-e2e.md) | End-to-end tests in Chromium |
