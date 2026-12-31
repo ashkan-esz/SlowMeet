@@ -205,6 +205,22 @@ host interface:
       kbit for 15 s the missing voice is the same and the buffer 9 to 16%
       larger (6 runs each). Tried and not kept: stopping at "normal" when only
       the others' packets jitter, which changed nothing.
+    - A link with almost no capacity for half a minute, 2026-12-30. The same
+      hotspot answered after 0.5 to 9 s for a minute, with 1.4% lost, and was
+      fine (40 ms) minutes later. Replayed as 10 to 200 kbit each way, new
+      every 2 s, for 30 s in calls of 2 to 4. The quality level came back
+      within about 20 s, but the voice sent to the person on that link stayed
+      at 24 to 48 kbps: the voice cap waited 30 s per step and 120 s for the
+      last. Now, when the listeners carried the uncapped voice for 30 s before
+      the overload, it waits 10 s per step and 40 s for the last, until one
+      raise fails (`voiceCapPassingSamples`). In the 45 s after the spell the
+      others sent 78 instead of 38 kbps on average, with a buffer of 295 and
+      313 ms (5 pairs of calls). Downloads that were 100 or 150 kbit from the
+      start keep the usual waits: shortening those too raised the buffer on
+      100 kbit from 183 to 572 ms. A download that turns thin for good, to
+      100 kbit, gets its first failed try at the full voice after about 60
+      instead of 180 s, which fills the buffer once more for some 20 s; the
+      waits after that are the usual ones.
     - A hotspot that also loses packets, 2026-12-30. That night it lost 2 to
       3% at random (round trip 235 ms median, 870 at most). Replayed in calls
       of 2 to 4 with 1 to 2% lost each way, 35 of 36 participants sent less

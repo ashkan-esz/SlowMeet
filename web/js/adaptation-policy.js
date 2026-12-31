@@ -322,6 +322,14 @@ function createClimbBackoff() {
 // step, from 48 kbps to no cap, waits voiceCapLiftFactor times as long: it
 // doubles the load, gains the least, and on that 100 kbit download each try
 // overloaded the listener again.
+//
+// A phone link can also lose nearly all capacity for half a minute and then be
+// fine, and with these waits the voice needed three more minutes to come back.
+// So when the listeners carried the uncapped voice for voiceCapProvenSamples
+// before the overload, the waits start from voiceCapPassingSamples, until one
+// raise fails: then the link did change, and the waits are the usual ones. Not
+// for every listener: on a download of 100 kbit that was never proven, trying
+// early tripled the listener's buffer.
 const voiceCapSteps = [48000, 32000, 24000];
 const voiceCapLiftFactor = 4;
 const voiceCapMaxLiftSamples = 480;
@@ -329,6 +337,8 @@ const voiceCapPoorSamples = 2;
 const voiceCapSettleSamples = 4;
 const voiceCapCalmSamples = 30;
 const voiceCapMaxCalmSamples = 240;
+const voiceCapProvenSamples = 30;
+const voiceCapPassingSamples = 10;
 
 function createVoiceCap() {
   let step = -1;
@@ -337,6 +347,8 @@ function createVoiceCap() {
   let settle = 0;
   let wait = voiceCapCalmSamples;
   let sinceRaise = null;
+  let uncapped = 0;
+  let passing = false;
   return {
     tick(overloaded, bitrate) {
       if (settle > 0) settle -= 1;
@@ -348,8 +360,14 @@ function createVoiceCap() {
         calm = 0;
         poor += 1;
         if (poor >= voiceCapPoorSamples && settle === 0 && step < voiceCapSteps.length - 1) {
-          if (sinceRaise !== null) wait = Math.min(voiceCapMaxCalmSamples, wait * 2);
+          if (sinceRaise !== null) {
+            wait = Math.min(voiceCapMaxCalmSamples, wait * 2);
+            passing = false;
+          } else if (step < 0) {
+            passing = uncapped >= voiceCapProvenSamples;
+          }
           sinceRaise = null;
+          uncapped = 0;
           step += 1;
           // A step at or above what the voice has anyway changes nothing.
           while (step < voiceCapSteps.length - 1 && voiceCapSteps[step] >= bitrate) step += 1;
@@ -359,7 +377,9 @@ function createVoiceCap() {
       } else {
         poor = 0;
         calm = step >= 0 ? calm + 1 : 0;
-        const needed = step === 0 ? Math.min(voiceCapMaxLiftSamples, wait * voiceCapLiftFactor) : wait;
+        if (step < 0) uncapped += 1;
+        const base = passing ? voiceCapPassingSamples : wait;
+        const needed = step === 0 ? Math.min(voiceCapMaxLiftSamples, base * voiceCapLiftFactor) : base;
         if (calm >= needed) {
           step -= 1;
           calm = 0;
@@ -374,6 +394,8 @@ function createVoiceCap() {
       poor = calm = settle = 0;
       wait = voiceCapCalmSamples;
       sinceRaise = null;
+      uncapped = 0;
+      passing = false;
     }
   };
 }

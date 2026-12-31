@@ -792,7 +792,7 @@ function ladderFor(climbBackoff) {
     return cap.cap();
   };
   const cap = createVoiceCap();
-  assert.equal(ticks(cap, 100, false), null, "no listener overloaded, no cap");
+  assert.equal(ticks(cap, 20, false), null, "no listener overloaded, no cap");
   assert.equal(ticks(cap, 1, true), null, "one sample is not enough");
   assert.equal(ticks(cap, 1, true), 48000);
   assert.equal(ticks(cap, 3, true), 48000, "the queue gets time to drain");
@@ -810,6 +810,24 @@ function ladderFor(climbBackoff) {
   assert.equal(ticks(cap, 2, true), 48000, "the full bitrate overloads the listener again");
   assert.equal(ticks(cap, 239, false), 48000);
   assert.equal(ticks(cap, 1, false), null, "so the next try waits four");
+  // Listeners that carried the full voice before: a passing spell.
+  const passing = createVoiceCap();
+  ticks(passing, 30, false);
+  assert.equal(ticks(passing, 30, true), 24000);
+  assert.equal(ticks(passing, 9, false), 24000);
+  assert.equal(ticks(passing, 1, false), 32000, "ten calm seconds are enough after a passing spell");
+  assert.equal(ticks(passing, 10, false), 48000);
+  assert.equal(ticks(passing, 39, false), 48000);
+  assert.equal(ticks(passing, 1, false), null, "the full voice is back after a minute");
+  ticks(passing, 1, false);
+  assert.equal(ticks(passing, 2, true), 48000, "the full bitrate fails: the link did change");
+  assert.equal(ticks(passing, 239, false), 48000, "so the usual, doubled wait applies");
+  assert.equal(ticks(passing, 1, false), null);
+  const unproven = createVoiceCap();
+  ticks(unproven, 29, false);
+  ticks(unproven, 30, true);
+  assert.equal(ticks(unproven, 29, false), 24000, "a listener that never carried it long gets the usual wait");
+  assert.equal(ticks(unproven, 1, false), 32000);
   assert.equal(ticks(createVoiceCap(), 2, true, 32000), 24000, "a step that would change nothing is skipped");
   assert.equal(ticks(createVoiceCap(), 2, true, 24000), 24000, "never under the floor");
 }
