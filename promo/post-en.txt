@@ -1,0 +1,18 @@
+🐌 SlowMeet: video calls for slow internet
+
+I built a small self-hosted meeting app for people on weak or unstable connections.
+
+When someone's link gets bad, SlowMeet lowers their video and can pause it, to leave room for the voice. When the link recovers, the video comes back by itself.
+
+• One room, up to 5 people by default
+• Runs in the browser on phone and desktop, nothing to install
+• Screen sharing, chat, reactions, raise hand
+• Optional built-in TURN relay for networks that block UDP
+• Admin page with live network health and quality limits
+• 7 languages, including Persian
+• One-command install on an Ubuntu or Debian VPS (1 vCPU and 1 GB RAM to start, 2 and 2 with the relay)
+
+It can't create bandwidth that isn't there, and results depend on your network and server location. Tests on really bad networks are very welcome.
+
+Go + Pion WebRTC + plain JavaScript
+https://github.com/ashkan-esz/SlowMeet
